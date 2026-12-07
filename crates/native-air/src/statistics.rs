@@ -35,32 +35,32 @@ const UNPLACED_WHY: &str = "Some air statistics belong to a country id with no C
 
 const COLUMNS: [ColumnSpec; 3 + CHANNEL_COUNT] = [
     ColumnSpec::new(COL_VIEWER, CellKind::Value, "The country's canonical holder slot (matching #slot in world.countries)").label("Country"),
-    ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region id"),
+    ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region ID"),
     ColumnSpec::new(COL_NAME, CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
-    ColumnSpec::new("c0", CellKind::Value, "Recorded air statistics channel 0 (ours)").label("Channel 1 (ours)").decimals(3),
-    ColumnSpec::new("c1", CellKind::Value, "Recorded air statistics channel 1 (ours)").label("Channel 2 (ours)").decimals(5),
-    ColumnSpec::new("c2", CellKind::Value, "Recorded air statistics channel 2 (ours)").label("Channel 3 (ours)").decimals(5),
-    ColumnSpec::new("c3", CellKind::Value, "Recorded air statistics channel 3 (ours)").label("Channel 4 (ours)").decimals(5),
-    ColumnSpec::new("c4", CellKind::Value, "Recorded air statistics channel 4 (ours)").label("Channel 5 (ours)").decimals(5),
-    ColumnSpec::new("c5", CellKind::Value, "Recorded air statistics channel 5 (ours)").label("Channel 6 (ours)").decimals(5),
-    ColumnSpec::new("c6", CellKind::Value, "Recorded air statistics channel 6 (ours)").label("Channel 7 (ours)").decimals(5),
-    ColumnSpec::new("c7", CellKind::Value, "Recorded air statistics channel 7 (ours)").label("Channel 8 (ours)").decimals(5),
-    ColumnSpec::new("c8", CellKind::Value, "Recorded air statistics channel 8 (ours)").label("Channel 9 (ours)").decimals(5),
-    ColumnSpec::new("c9", CellKind::Value, "Recorded air statistics channel 9 (ours)").label("Channel 10 (ours)").decimals(5),
-    ColumnSpec::new("c10", CellKind::Value, "Recorded air statistics channel 10 (ours)").label("Channel 11 (ours)").decimals(5),
-    ColumnSpec::new("c11", CellKind::Value, "Recorded air statistics channel 11 (ours)").label("Channel 12 (ours)").decimals(5),
-    ColumnSpec::new("c12", CellKind::Value, "Recorded air statistics channel 12 (enemy)").label("Channel 1 (enemy)").decimals(3),
-    ColumnSpec::new("c13", CellKind::Value, "Recorded air statistics channel 13 (enemy)").label("Channel 2 (enemy)").decimals(5),
-    ColumnSpec::new("c14", CellKind::Value, "Recorded air statistics channel 14 (enemy)").label("Channel 3 (enemy)").decimals(5),
-    ColumnSpec::new("c15", CellKind::Value, "Recorded air statistics channel 15 (enemy)").label("Channel 4 (enemy)").decimals(5),
-    ColumnSpec::new("c16", CellKind::Value, "Recorded air statistics channel 16 (enemy)").label("Channel 5 (enemy)").decimals(5),
-    ColumnSpec::new("c17", CellKind::Value, "Recorded air statistics channel 17 (enemy)").label("Channel 6 (enemy)").decimals(5),
-    ColumnSpec::new("c18", CellKind::Value, "Recorded air statistics channel 18 (enemy)").label("Channel 7 (enemy)").decimals(5),
-    ColumnSpec::new("c19", CellKind::Value, "Recorded air statistics channel 19 (enemy)").label("Channel 8 (enemy)").decimals(5),
-    ColumnSpec::new("c20", CellKind::Value, "Recorded air statistics channel 20 (enemy)").label("Channel 9 (enemy)").decimals(5),
-    ColumnSpec::new("c21", CellKind::Value, "Recorded air statistics channel 21 (enemy)").label("Channel 10 (enemy)").decimals(5),
-    ColumnSpec::new("c22", CellKind::Value, "Recorded air statistics channel 22 (enemy)").label("Channel 11 (enemy)").decimals(5),
-    ColumnSpec::new("c23", CellKind::Value, "Recorded air statistics channel 23 (enemy)").label("Channel 12 (enemy)").decimals(5),
+    ColumnSpec::new("c0", CellKind::Value, "Recorded air statistics channel 0 (ours)").label("Channel 1 (Ours)").decimals(3),
+    ColumnSpec::new("c1", CellKind::Value, "Recorded air statistics channel 1 (ours)").label("Channel 2 (Ours)").decimals(5),
+    ColumnSpec::new("c2", CellKind::Value, "Recorded air statistics channel 2 (ours)").label("Channel 3 (Ours)").decimals(5),
+    ColumnSpec::new("c3", CellKind::Value, "Recorded air statistics channel 3 (ours)").label("Channel 4 (Ours)").decimals(5),
+    ColumnSpec::new("c4", CellKind::Value, "Recorded air statistics channel 4 (ours)").label("Channel 5 (Ours)").decimals(5),
+    ColumnSpec::new("c5", CellKind::Value, "Recorded air statistics channel 5 (ours)").label("Channel 6 (Ours)").decimals(5),
+    ColumnSpec::new("c6", CellKind::Value, "Recorded air statistics channel 6 (ours)").label("Channel 7 (Ours)").decimals(5),
+    ColumnSpec::new("c7", CellKind::Value, "Recorded air statistics channel 7 (ours)").label("Channel 8 (Ours)").decimals(5),
+    ColumnSpec::new("c8", CellKind::Value, "Recorded air statistics channel 8 (ours)").label("Channel 9 (Ours)").decimals(5),
+    ColumnSpec::new("c9", CellKind::Value, "Recorded air statistics channel 9 (ours)").label("Channel 10 (Ours)").decimals(5),
+    ColumnSpec::new("c10", CellKind::Value, "Recorded air statistics channel 10 (ours)").label("Channel 11 (Ours)").decimals(5),
+    ColumnSpec::new("c11", CellKind::Value, "Recorded air statistics channel 11 (ours)").label("Channel 12 (Ours)").decimals(5),
+    ColumnSpec::new("c12", CellKind::Value, "Recorded air statistics channel 12 (enemy)").label("Channel 1 (Enemy)").decimals(3),
+    ColumnSpec::new("c13", CellKind::Value, "Recorded air statistics channel 13 (enemy)").label("Channel 2 (Enemy)").decimals(5),
+    ColumnSpec::new("c14", CellKind::Value, "Recorded air statistics channel 14 (enemy)").label("Channel 3 (Enemy)").decimals(5),
+    ColumnSpec::new("c15", CellKind::Value, "Recorded air statistics channel 15 (enemy)").label("Channel 4 (Enemy)").decimals(5),
+    ColumnSpec::new("c16", CellKind::Value, "Recorded air statistics channel 16 (enemy)").label("Channel 5 (Enemy)").decimals(5),
+    ColumnSpec::new("c17", CellKind::Value, "Recorded air statistics channel 17 (enemy)").label("Channel 6 (Enemy)").decimals(5),
+    ColumnSpec::new("c18", CellKind::Value, "Recorded air statistics channel 18 (enemy)").label("Channel 7 (Enemy)").decimals(5),
+    ColumnSpec::new("c19", CellKind::Value, "Recorded air statistics channel 19 (enemy)").label("Channel 8 (Enemy)").decimals(5),
+    ColumnSpec::new("c20", CellKind::Value, "Recorded air statistics channel 20 (enemy)").label("Channel 9 (Enemy)").decimals(5),
+    ColumnSpec::new("c21", CellKind::Value, "Recorded air statistics channel 21 (enemy)").label("Channel 10 (Enemy)").decimals(5),
+    ColumnSpec::new("c22", CellKind::Value, "Recorded air statistics channel 22 (enemy)").label("Channel 11 (Enemy)").decimals(5),
+    ColumnSpec::new("c23", CellKind::Value, "Recorded air statistics channel 23 (enemy)").label("Channel 12 (Enemy)").decimals(5),
 ];
 
 pub static STATISTICS: Descriptor = Descriptor {
@@ -118,7 +118,7 @@ pub(crate) fn channel_label(names: &Names, channel: usize, fallback: &str) -> St
 pub fn table_columns(names: &Names) -> Vec<Column> {
     let mut cols = Vec::with_capacity(COLUMNS.len());
     cols.push(Column::new(COL_VIEWER, "Country").format(Format::Integer));
-    cols.push(Column::new(COL_REGION, "Region id").format(Format::Integer));
+    cols.push(Column::new(COL_REGION, "Region ID").format(Format::Integer));
     cols.push(Column::new(COL_NAME, "Region"));
     for (channel, spec) in COLUMNS[3..].iter().enumerate() {
         let label = channel_label(names, channel, spec.label);

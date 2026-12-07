@@ -25,17 +25,17 @@ pub static EXILES: Descriptor = Descriptor {
             "The host country's name at the hour, from the recording's own content and identities; the recorded host country id with the reason when the host has no identity",
         )
         .label("Host"),
-        ColumnSpec::new("host-art", CellKind::Art, "The host country's recorded flag chain at the hour").label("Host flag"),
-        ColumnSpec::new("host-tag", CellKind::Text, "The host country's tag at the hour; empty when the host has no identity").label("Host tag"),
+        ColumnSpec::new("host-art", CellKind::Art, "The host country's recorded flag chain at the hour").label("Host Flag"),
+        ColumnSpec::new("host-tag", CellKind::Text, "The host country's tag at the hour; empty when the host has no identity").label("Host Tag"),
         ColumnSpec::new("legitimacy", CellKind::Value, "Exile legitimacy in percentage points (recorded in hundred-thousandths)")
             .label("Legitimacy")
             .decimals(5)
             .unit("%"),
         ColumnSpec::new("manpower", CellKind::Value, "Exile manpower available").label("Manpower"),
-        ColumnSpec::new("manpower-cap", CellKind::Value, "Exile manpower cap").label("Manpower cap"),
-        ColumnSpec::new("air-crews", CellKind::Value, "Deployed exile air crews").label("Air crews"),
-        ColumnSpec::new("leaders", CellKind::Value, "Exile army leaders").label("Army leaders"),
-        ColumnSpec::new("read-hour", CellKind::Value, "The game hour the recording last read this country's exile figures (CountryStabilityInputs is read a share of countries at a time), from the recording's slice reads; not recorded naming why when that hour is not known").label("Resources last read"),
+        ColumnSpec::new("manpower-cap", CellKind::Value, "Exile manpower cap").label("Manpower Cap"),
+        ColumnSpec::new("air-crews", CellKind::Value, "Deployed exile air crews").label("Air Crews"),
+        ColumnSpec::new("leaders", CellKind::Value, "Exile army leaders").label("Army Leaders"),
+        ColumnSpec::new("read-hour", CellKind::Value, "The game hour the recording last read this country's exile figures (CountryStabilityInputs is read a share of countries at a time), from the recording's slice reads; not recorded naming why when that hour is not known").label("Resources Last Read"),
     ],
     cadence: Cadence::Hourly,
     content: true,

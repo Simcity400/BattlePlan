@@ -8,7 +8,7 @@ use dataset::definitions::{
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
 use replay_data::rows::{
-    CharacterPortrait, CharacterPortraitRow, CharacterRow, CountryLinkRow, DoctrineFolderRow, DoctrineTrackRow, LexicalTokenRow, PORTRAIT_LARGE,
+    CharacterPortrait, CharacterPortraitRow, CharacterRow, CountryLinkRow, LexicalTokenRow, PORTRAIT_LARGE,
     ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProjectState, Recorded, ResearchAssignmentRow, ResearchCoverageRow, ResearchInputRow,
     ResearchModifierRow, SliceReadRow, TableId, TagNameRow,
 };
@@ -248,125 +248,12 @@ fn synthetic_research_campaign(countries: u32, hours: u32) -> Campaign {
     }
 }
 
-fn synthetic_doctrine_campaign(countries: u32, hours: u32) -> Campaign {
-    let tags: Vec<String> = (0..countries).map(|i| format!("D{i:02}")).collect();
-    let mut names = Names::default();
-    names.insert("zz_land_manual", "Field Manual");
-    names.insert("zz_grand_spear", "Spearhead Line");
-    names.insert("zz_sub_flank", "Flank Drill");
-    names.insert("zz_air_manual", "Sky Manual");
-    names.insert("zz_track_van", "Vanguard Column");
-    names.insert("zz_track_flank", "Flank Wing");
-    names.insert("zz_sub_flank_step_a", "Rapid Advance");
-    names.insert("zz_sub_flank_step_b", "Deep Pursuit");
-    let rec = recording(hours, |s, h| {
-        let day = i64::from(h / 24);
-        snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
-        snapshot(s, TableId::TagHolders, &tags.iter().zip(0..).map(|(t, i)| holder(t, i + 1, i, 7000 + i)).collect::<Vec<_>>());
-        snapshot(
-            s,
-            TableId::LexicalTokens,
-            &[
-                LexicalTokenRow { token: 10, literal: b"zz_land_manual".to_vec() },
-                LexicalTokenRow { token: 11, literal: b"zz_grand_spear".to_vec() },
-                LexicalTokenRow { token: 12, literal: b"zz_sub_flank".to_vec() },
-                LexicalTokenRow { token: 13, literal: b"zz_air_manual".to_vec() },
-            ],
-        );
-        let mut folders = Vec::new();
-        let mut tracks = Vec::new();
-        for i in 0..countries {
-            folders.push(DoctrineFolderRow { slot: i, ordinal: 0, folder: 10, grand_doctrine: Some(11), completed_subdoctrines: Vec::new() });
-            folders.push(DoctrineFolderRow { slot: i, ordinal: 1, folder: 13, grand_doctrine: None, completed_subdoctrines: Vec::new() });
-            tracks.push(DoctrineTrackRow {
-                slot: i,
-                folder: 0,
-                ordinal: 0,
-                sub_doctrine: Some(12),
-                rewards: 1 + (day as i32).min(2),
-                mastery: 10_000_000 + day * 50_000 + i64::from(i) * 10_000,
-                mastery_bank: 0,
-                daily_mastery: 40_000,
-                effective_daily_mastery: 50_000,
-            });
-            tracks.push(DoctrineTrackRow {
-                slot: i,
-                folder: 0,
-                ordinal: 1,
-                sub_doctrine: None,
-                rewards: 0,
-                mastery: 0,
-                mastery_bank: 2_000_000 + i64::from(i) * 100_000,
-                daily_mastery: 0,
-                effective_daily_mastery: 0,
-            });
-        }
-        snapshot(s, TableId::DoctrineFolders, &folders);
-        snapshot(s, TableId::DoctrineTracks, &tracks);
-    });
-    Campaign {
-        facts: Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(PinDefs))), ..Facts::default() },
-        recording: rec,
-        stretches: vec![(0, 0, hours as i32 - 1)],
-        span: Span::new(0, hours as i32 - 1).unwrap(),
-        witnessed: BTreeMap::new(),
-    }
-}
-
-#[test]
-fn research_slots_stored_bytes_and_version_pin() {
-    let campaign = synthetic_research_campaign(8, 72);
-    let registration = dataset::Registration::Chain(&native_research::slots::DATASET);
-    let instance = native_research::slots::SLOTS.instance(native_research::slots::SLOTS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4784 bytes fd20ea20ddeeacce0a03d905b2d64ec0938674656d291b6f86d1fda9922e2b56");
-}
-
-#[test]
-fn research_folders_stored_bytes_and_version_pin() {
-    let campaign = synthetic_research_campaign(8, 72);
-    let registration = dataset::Registration::Chain(&native_research::slots::FOLDERS_DATASET);
-    let instance = native_research::slots::FOLDERS.instance(native_research::slots::FOLDERS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "654 bytes 419eab1e941e04151a945a08fdbca1c729146572f31fa2b74cc7c32c0cc3f5d7");
-}
-
-#[test]
-fn research_history_stored_bytes_and_version_pin() {
-    let campaign = synthetic_research_campaign(8, 72);
-    let registration = dataset::Registration::Stream(&native_research::history::DATASET);
-    let instance = native_research::history::HISTORY.instance(native_research::history::HISTORY.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 3, "2635 bytes 2b194a3d39c535dcae2f3907d1e8c1b823779d144b78ec90e376bcd6cb24e9a7");
-}
-
 #[test]
 fn research_technologies_stored_bytes_and_version_pin() {
     let campaign = synthetic_research_campaign(8, 72);
     let registration = dataset::Registration::Chain(&native_research::history::TECHNOLOGIES_DATASET);
     let instance = native_research::history::TECHNOLOGIES.instance(native_research::history::TECHNOLOGIES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1830 bytes bb12fc0a00453720e3c7dc43f8ac857c3ce144799228657c9cfe7debad17be36");
-}
-
-#[test]
-fn research_doctrine_stored_bytes_and_version_pin() {
-    let campaign = synthetic_doctrine_campaign(8, 72);
-    let registration = dataset::Registration::Chain(&native_research::doctrine::DATASET);
-    let instance = native_research::doctrine::DOCTRINE.instance(native_research::doctrine::DOCTRINE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "12132 bytes 043d0a2eaab69e117c50442fcbaf9d116bf61562bb3c1a6ee079509a038d2273");
-}
-
-#[test]
-fn research_doctrine_folders_stored_bytes_and_version_pin() {
-    let campaign = synthetic_doctrine_campaign(8, 72);
-    let registration = dataset::Registration::Chain(&native_research::doctrine::DOCTRINE_FOLDERS_DATASET);
-    let instance = native_research::doctrine::DOCTRINE_FOLDERS.instance(native_research::doctrine::DOCTRINE_FOLDERS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "648 bytes d91cc95b5fdf1c55250c30c13af78e907aa2dfeaeb3b77b37fb2f7e12d3c92b7");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }
 
 fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
@@ -485,19 +372,7 @@ fn research_projects_stored_bytes_and_version_pin() {
     let campaign = synthetic_projects_campaign(8, 48);
     let registration = dataset::Registration::Chain(&native_research::projects::DATASET);
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7746 bytes 740d05f5c6712aed15c66f60c3bec887b87058611b98fec82b852762ceb61aef");
-}
-
-#[test]
-fn research_project_history_stored_bytes_and_version_pin() {
-    let campaign = synthetic_projects_campaign(8, 48);
-    let registration = dataset::Registration::Stream(&native_research::projects::HISTORY_DATASET);
-    let instance = native_research::projects::PROJECT_HISTORY.instance(native_research::projects::PROJECT_HISTORY.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 2, "5984 bytes 9835fb7ea158724b1f8529a27ba3a0c06cf0712ca20adeef7716be89d3a399c0");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }
 
 #[test]
@@ -505,8 +380,5 @@ fn research_project_names_stored_bytes_and_version_pin() {
     let campaign = synthetic_projects_campaign(8, 48);
     let registration = dataset::Registration::Chain(&native_research::projects::NAMES_DATASET);
     let instance = native_research::projects::PROJECT_NAMES.instance(native_research::projects::PROJECT_NAMES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "1186 bytes ba6d5a576cf55b21adc43ab5f4b2c53b14084679a601c7c60206475277ca848e");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }

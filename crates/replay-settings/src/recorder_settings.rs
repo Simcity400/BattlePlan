@@ -70,10 +70,6 @@ mod capture_mode {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecorderSettings {
-    #[serde(default, rename = "liveCompression")]
-    pub compression: crate::compression::Compression,
-    #[serde(default = "enabled")]
-    pub auto_compress: bool,
     #[serde(default = "enabled")]
     pub record_every_campaign: bool,
     #[serde(default = "enabled")]
@@ -124,8 +120,6 @@ pub fn same_path(first: &Path, second: &Path) -> bool {
 impl Default for RecorderSettings {
     fn default() -> Self {
         Self {
-            compression: crate::compression::Compression::default(),
-            auto_compress: true,
             record_every_campaign: true,
             auto_save: true,
             save_folder: None,
@@ -179,10 +173,6 @@ pub fn default_save_folder() -> PathBuf {
 }
 
 impl RecorderSettings {
-    pub fn choose_compression(&mut self, compression: crate::compression::Compression) {
-        self.compression = compression;
-    }
-
     pub fn path() -> PathBuf {
         directory().join("settings.json")
     }
@@ -531,28 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn old_compression_keys_are_ignored_and_auto_compress_is_on_until_turned_off() {
-        use crate::compression::Compression;
-        let root = scratch("compression");
-        let path = root.join("settings.json");
-        for old in [&br#"{"blockCompression":"high"}"#[..], br#"{"compression":"high"}"#] {
-            fs::write(&path, old).unwrap();
-            let loaded = RecorderSettings::load_from(&path).unwrap();
-            assert_eq!((loaded.compression, loaded.auto_compress), (Compression::Low, true));
-        }
-        let _ = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_compression(Compression::High);
-            settings.auto_compress = false;
-        })
-        .unwrap();
-        let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains(r#""liveCompression": "high""#) && saved.contains(r#""autoCompress": false"#), "{saved}");
-        let loaded = RecorderSettings::load_from(&path).unwrap();
-        assert_eq!((loaded.compression, loaded.auto_compress), (Compression::High, false));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn concurrent_updates_each_keep_the_other_writers_fields() {
         let root = scratch("concurrent");
         let path = root.join("settings.json");
@@ -600,12 +568,12 @@ mod tests {
         let exit = crate::exit::Exit::new();
         let written = RecorderSettings::hold_under(&exit, &path, |held| {
             assert!(exit.seal(), "BattlePlan starts closing while the operation holds its receipt");
-            let _ = held.update(|settings| settings.auto_compress = false)?;
+            let _ = held.update(|settings| settings.auto_save = false)?;
             held.update(|settings| settings.record_every_campaign = false)
         });
         assert!(written.is_ok(), "neither the save nor its compensating write asks for a second permit: {written:?}");
         let saved = RecorderSettings::load_from(&path).unwrap();
-        assert!(!saved.auto_compress && !saved.record_every_campaign);
+        assert!(!saved.auto_save && !saved.record_every_campaign);
         let refused = RecorderSettings::hold_under(&exit, &path, |held| held.update(|_| ())).unwrap_err();
         assert_eq!(refused.to_string(), crate::exit::CLOSED, "an operation that begins after the close is refused whole");
         fs::remove_dir_all(root).unwrap();

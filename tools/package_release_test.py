@@ -81,6 +81,16 @@ def appimage_package(folder, deb_listing, version=VERSION, commit=COMMIT, feed=F
     return folder
 
 
+def copy_notice_sources(root):
+    """Copy into `root` the packaging, LICENSES/ and every other file a package's notices name."""
+    shutil.copytree(pr.ROOT / "packaging", root / "packaging")
+    shutil.copytree(pr.ROOT / "LICENSES", root / "LICENSES")
+    for name in sorted(pr.notice_files()):
+        if not (root / name).exists():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(pr.ROOT / name, root / name)
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -109,10 +119,7 @@ class Fixture(unittest.TestCase):
         self.appimage_manifest = self.root / "appimage-manifest.json"
         self.appimage_manifest.write_text(json.dumps(appimage))
         index_root = self.root / "repo"
-        shutil.copytree(pr.ROOT / "packaging", index_root / "packaging")
-        shutil.copytree(pr.ROOT / "LICENSES", index_root / "LICENSES")
-        (index_root / "crates" / "scene-text" / "fonts").mkdir(parents=True)
-        shutil.copy2(pr.ROOT / "crates" / "scene-text" / "fonts" / "LICENSE-Inter.txt", index_root / "crates" / "scene-text" / "fonts")
+        copy_notice_sources(index_root)
         shutil.copy2(self.deb_manifest, index_root / "packaging" / "linux" / "deb" / "shipped.json")
         shutil.copy2(self.appimage_manifest, index_root / "packaging" / "linux" / "appimage" / "shipped.json")
         shutil.copy2(pr.ROOT / "LICENSE", index_root / "LICENSE")
@@ -223,10 +230,7 @@ class Candidates(unittest.TestCase):
         self.assertEqual(pr.notices_problems(), [])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            shutil.copytree(pr.ROOT / "packaging", root / "packaging")
-            shutil.copytree(pr.ROOT / "LICENSES", root / "LICENSES")
-            (root / "crates" / "scene-text" / "fonts").mkdir(parents=True)
-            shutil.copy2(pr.ROOT / "crates" / "scene-text" / "fonts" / "LICENSE-Inter.txt", root / "crates" / "scene-text" / "fonts")
+            copy_notice_sources(root)
             (root / "LICENSES" / "stray-LICENSE.txt").write_text("stray")
             (root / "LICENSES" / "Lucide-LICENSE.txt").unlink()
             self.assertEqual(pr.notices_problems(root=root), [

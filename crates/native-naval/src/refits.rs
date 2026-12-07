@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::categories;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -14,18 +15,18 @@ use crate::ships;
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country refitting, as world.countries shows it").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a refit line's row; on a ship's row, the key of the refit line it is on");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On a line's row, the design the ships are refitted to; on a ship's row, the ship's own recorded name, or else its design's name, partial with the reason").label("Refit to");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On a line's row, the design the ships are refitted to; on a ship's row, the ship's own recorded name, or else its design's name, partial with the reason").label("Refit To");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The icon of the design named, drawn from the installed game");
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "On a line's row, the work done as a share of the line's cost, in percentage points, two decimals; not applicable on a ship's row").label("Progress").unit("%").decimals(2);
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("strength", CellKind::Value, "On a ship's row, its strength as a share of its maximum, in percentage points, two decimals; not applicable on a line's row").label("Strength").unit("%").decimals(2);
-pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a line's row, the dockyards working it, from the line's daily record; not applicable on a ship's row").label("Dockyards").unit("dockyards");
+pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a line's row, the dockyards working it, from the line's daily record; not applicable on a ship's row").label("Dockyards").unit("Dockyards");
 
-pub const DONE: ColumnSpec = ColumnSpec::new("done", CellKind::Value, "On a line's row, the work done on it so far, in IC; not applicable on a ship's row").label("Work done").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub const DONE: ColumnSpec = ColumnSpec::new("done", CellKind::Value, "On a line's row, the work done on it so far, in IC; not applicable on a ship's row").label("Work Done").unit("IC").decimals(ships::STRENGTH_DECIMALS);
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "On a line's row, the line's whole refit cost, in IC; not applicable on a ship's row").label("Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
-pub const REMAINING: ColumnSpec = ColumnSpec::new("remaining", CellKind::Value, "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row").label("Remaining cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
-pub const SHIPS_ON: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "On a line's row, the ships on it; not applicable on a ship's row").label("Ships").unit("ships");
+pub const REMAINING: ColumnSpec = ColumnSpec::new("remaining", CellKind::Value, "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row").label("Remaining Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub const SHIPS_ON: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "On a line's row, the ships on it; not applicable on a ship's row").label("Ships").unit("Ships");
 
-pub const COLUMNS: [ColumnSpec; 18] = [
+pub const COLUMNS: [ColumnSpec; 22] = [
     COUNTRY,
     PARENT,
     NAME,
@@ -44,6 +45,10 @@ pub const COLUMNS: [ColumnSpec; 18] = [
     ships::CLASS,
     ships::TASK_FORCE,
     ships::POLICY,
+    categories::FACTORY,
+    categories::CATEGORY,
+    categories::CATEGORY_ART,
+    categories::CATEGORY_KEY,
 ];
 
 pub static REFITS: Descriptor = Descriptor {
@@ -114,6 +119,7 @@ enum Id {
 }
 
 pub struct Refits {
+    names: Arc<dataset::Names>,
     shown: Shown<Id>,
     designs: Designs,
     ships: ships::Look,
@@ -144,6 +150,7 @@ impl Refits {
             _ => Column::new(c.key, c.label),
         });
         Self {
+            names: Arc::clone(&names),
             shown: Shown::new(columns.collect()),
             designs: Designs::new(Arc::clone(&names), definitions, DESIGNS),
             ships: ships::Look::new(SHIPS, LEXICAL, names),
@@ -229,6 +236,10 @@ impl Refits {
                 Cell::Value(on_line),
             ];
             cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len()));
+            match design.as_ref() {
+                Some(design) => cells.extend(design.category_cells(&self.names)),
+                None => cells.extend(std::iter::repeat_n(Cell::Text(TextValue::NotRecorded(reason("Refit design name unavailable"))), categories::COLUMNS.len())),
+            }
             rows.insert(Id::Line(handle), (RowKey::new(key.clone()), cells));
             for &ship in ships_of.get(&handle).into_iter().flatten() {
                 on_refit.insert(ship);
@@ -237,6 +248,7 @@ impl Refits {
                 let mut cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name.clone()), found.art.clone(), not_applicable(ON_LINE), Cell::Value(found.strength.clone()), not_applicable(ON_LINE)];
                 cells.extend(std::iter::repeat_n(not_applicable(ON_LINE), 4));
                 cells.extend(found.cells());
+                cells.extend(std::iter::repeat_n(not_applicable(ON_LINE), categories::COLUMNS.len()));
                 rows.insert(Id::Ship(handle, ship), (RowKey::new(format!("{key}/s{ship}")), cells));
             }
         }

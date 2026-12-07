@@ -4,7 +4,6 @@ use content_reader_image::dds;
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
-use replay::campaign::{Replay, SeekResult};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
 use viewer_playback::reader_frames::{Framed, Frames};
@@ -2246,7 +2245,6 @@ impl Made {
     }
 }
 
-pub const NO_FRAMES: &str = "The game window was given neither the recording's reader nor its older-format playback.";
 
 enum Composed {
     Hit(GameWindowRender, RenderFrameKey),
@@ -2446,44 +2444,6 @@ impl Service {
             }
         }
         Err(GameWindowError::Cancelled)
-    }
-
-    pub fn frame_at(
-        &self,
-        replay: &Replay,
-        request: &GameWindowRequest,
-        admitted_gen: (u64, u64),
-        branch: u64,
-        tables: &[TableId],
-    ) -> Result<Arc<DecodedFrame>, GameWindowError> {
-        let key = DecodedFrameKey {
-            source_id: request.source_id.clone(),
-            revision: request.revision.clone(),
-            branch,
-            hour: request.hour,
-            tables: tables.to_vec(),
-        };
-        if let Some(frame) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).frames.get(&key) {
-            return Ok(frame);
-        }
-        let frame: Arc<DecodedFrame> = match replay
-            .seek_selected(branch, request.hour, Some(tables))
-            .map_err(|error| {
-                GameWindowError::failed(format!(
-                    "Could not seek recording to hour {}: {error}",
-                    request.hour
-                ))
-            })? {
-            SeekResult::Frame(frame) => Arc::from(frame),
-            SeekResult::Gap { reason, .. } => {
-                return Err(GameWindowError::refused(format!(
-                    "Hour {} is not recorded on this branch: {reason}",
-                    request.hour
-                )));
-            }
-        };
-        self.keep_frame(key, &frame, &request.source_id, admitted_gen);
-        Ok(frame)
     }
 
     pub fn frame_through(

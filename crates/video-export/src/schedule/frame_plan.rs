@@ -289,7 +289,7 @@ impl fmt::Display for PlanError {
                     write!(f, "Unsupported CLI export frame rate: {fps} fps (supported 1..=240)")
                 }
                 ValidationProfile::Gui => {
-                    write!(f, "Unsupported GUI export frame rate: {fps} fps (supported 30 or 60)")
+                    write!(f, "Unsupported GUI export frame rate: {fps} fps (supported 24, 30, 60 or 120)")
                 }
             },
             Self::InvalidSpeed { hours_per_second } => {
@@ -587,7 +587,7 @@ pub fn validate_schedule_request(
     }
     let fps_ok = match profile {
         ValidationProfile::Cli => (1..=240).contains(&request.fps),
-        ValidationProfile::Gui => matches!(request.fps, 30 | 60),
+        ValidationProfile::Gui => matches!(request.fps, 24 | 30 | 60 | 120),
     };
     if !fps_ok {
         return Err(PlanError::InvalidFps {
@@ -2651,7 +2651,7 @@ mod tests {
 
         let mut gui_fps = base_req();
         gui_fps.profile = ValidationProfile::Gui;
-        gui_fps.schedule.fps = 24;
+        gui_fps.schedule.fps = 25;
         assert!(matches!(FramePlan::build_video(gui_fps), Err(PlanError::InvalidFps { .. })));
 
         let mut gui_cut_low = base_req();

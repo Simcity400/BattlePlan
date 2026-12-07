@@ -14,15 +14,15 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "The ace's recorded callsign, when non-empty").label("Callsign");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");
-pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country tag");
+pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country Tag");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
-pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air wing");
+pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air Wing");
 pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "The assigned wing's aircraft design names in equipment order, or None when unassigned").label("Aircraft");
-pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft icon");
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace since").unit("hour");
+pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Alive or Killed from AirAces.alive").label("Status");
-pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("hour");
-pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed by");
+pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("Hour");
+pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed By");
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
@@ -39,6 +39,7 @@ pub static ACES: Descriptor = Descriptor {
 
 const ACE_FIELDS: [&str; 8] = ["country", "assigned_wing", "alive", "death", "name", "surname", "callsign", "presentation"];
 const DESIGNS_AT: usize = HOLDER_TABLES.len();
+const LINKS: usize = DESIGNS_AT + 3;
 const AIR_ACES: usize = DESIGNS_AT + designs::INPUTS.len();
 const AIR_WINGS: usize = AIR_ACES + 1;
 const WING_EQUIPMENT: usize = AIR_ACES + 2;
@@ -709,6 +710,8 @@ impl Fold for Aces {
         let aces_changed = self.update_aces(&aces_in, at.hour);
         let equip_changed = self.update_equipment(&equip_in);
         let wings_changed = wings_in.whole || wings_in.moved || !wings_in.quiet();
+        let links_in = at.input(LINKS);
+        let links_changed = links_in.whole || links_in.moved || !links_in.quiet();
 
         let refusal = holding
             .refused()
@@ -727,7 +730,7 @@ impl Fold for Aces {
             self.refused = false;
         }
 
-        let dirty = recovered || aces_changed || equip_changed || wings_changed || holders_changed || design_changes.all || !design_changes.variants.is_empty();
+        let dirty = recovered || aces_changed || equip_changed || wings_changed || links_changed || holders_changed || design_changes.all || !design_changes.variants.is_empty();
         if !dirty {
             return;
         }

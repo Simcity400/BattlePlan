@@ -36,7 +36,7 @@ A seek to an exact hour distinguishes a recorded gap from a read error or a miss
 
 Background native reads use below-normal-priority workers, leaving capacity for rendering, the driver and the game. The regular playback source may apply deltas in place once it no longer owns a previous frame; other owners of displayed data keep immutable frames.
 
-[Playback](../../crates/viewer-playback/src/playback.rs) · [Map binding](../../crates/viewer-playback/src/map_binding.rs) · [Native map source](../../crates/viewer-playback/src/map_source.rs)
+[Playback](../../crates/viewer-playback/src/playback.rs) · [Native map source](../../crates/viewer-playback/src/map_source.rs)
 
 ## Map icon resources load before windows
 Map icon resources load before native GUI windows are placed, and the initial set does not depend on a view's viewport. `WindowCache` places each window at its own viewport. Shared GUI registries let later font and color overrides affect both GUI and map text. Static icon pages have stable indices; the localisation pass adds GUI resources after all other static pages, drawing both registries' extra labels and keycaps from one harvest. Flags and portraits decode on first draw from retained content layers. A refused sprite, font or window resource names why.

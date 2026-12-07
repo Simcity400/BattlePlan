@@ -1996,17 +1996,6 @@ fn a_load_rebuilt_flag_reports_its_provenance() {
 
 
 #[test]
-fn a_block_played_by_two_branches_is_read_once() {
-    let block = |branch, page: u32, first: Hour| replay::campaign::BlockIndex { branch, first_hour: first, last_hour: first + 719, run: 2, page };
-    let index = [block(3, 0, 1000), block(7, 0, 1000), block(3, 1, 1720), block(7, 1, 1720), block(3, 0, 1000)];
-    let taken: Vec<(u32, Hour)> = piece_blocks(&index, 2, 1000, 2439).iter().map(|block| (block.page, block.first_hour)).collect();
-    assert_eq!(taken, [(0, 1000), (1, 1720)]);
-    assert!(piece_blocks(&index, 0, 1000, 2439).is_empty());
-    let taken: Vec<u32> = piece_blocks(&index, 2, 1800, 2000).iter().map(|block| block.page).collect();
-    assert_eq!(taken, [1]);
-}
-
-#[test]
 fn combat_engagement_refreshes_update_witness_without_rebuilding_cached_inputs() {
     use replay_data::rows::{CombatEngagementRefreshRow, TableRows};
     use replay_frame::frame::TableView;

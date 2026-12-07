@@ -584,7 +584,7 @@ struct Capture {
 struct LoadedReplay {
     document: Document,
     revision: Option<String>,
-    source: Option<Arc<dashboard_base::Source>>,
+    source: Option<Arc<playback_cost::harness_map::Source>>,
     config: Config,
 }
 
@@ -679,7 +679,7 @@ pub struct Viewer {
     dashboard_map: bool,
     host_graphics: bool,
     shared_pool: Option<Arc<crate::worker_pool::WorkerPool>>,
-    source: Option<Arc<dashboard_base::Source>>,
+    source: Option<Arc<playback_cost::harness_map::Source>>,
     loaded_config: Option<Config>,
     rendered: Option<Playhead>,
     drawn_at: Option<f64>,
@@ -891,7 +891,7 @@ pub struct Viewer {
     private_playhead: bool,
     pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
-        viewer_playback::on_reader::Held,
+        Arc<viewer_playback::on_reader::OnReader>,
         String,
         Option<dashboard_core::protocol::ResolvedMapSettings>,
     )>,
@@ -1188,7 +1188,7 @@ impl Viewer {
         config: Config,
         options: Options,
         failure: Arc<Mutex<Option<String>>>,
-        replay: Arc<replay::campaign::Replay>,
+        reader: Arc<viewer_playback::on_reader::OnReader>,
         revision: String,
         settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
     ) -> Self {
@@ -1199,7 +1199,7 @@ impl Viewer {
             options,
             None,
             failure,
-            Some((viewer_playback::on_reader::Held::Replay(replay), revision, settings)),
+            Some((reader, revision, settings)),
         )
     }
 
@@ -1211,7 +1211,7 @@ impl Viewer {
         error: Option<String>,
         failure: Arc<Mutex<Option<String>>>,
         video_source: Option<(
-            viewer_playback::on_reader::Held,
+            Arc<viewer_playback::on_reader::OnReader>,
             String,
             Option<dashboard_core::protocol::ResolvedMapSettings>,
         )>,
@@ -1696,7 +1696,7 @@ impl Viewer {
 
     pub(crate) fn configure_video_source(
         &mut self,
-        replay: viewer_playback::on_reader::Held,
+        replay: Arc<viewer_playback::on_reader::OnReader>,
         revision: String,
         settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
     ) {
@@ -2637,12 +2637,13 @@ impl Viewer {
     }
 
     pub(crate) fn map_loading(&self) -> bool {
-        self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
-    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<Option<(recording::Revision, Option<recording::LineId>)>> {
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
         let document = self.document.as_ref()?;
-        Some(document.playback.recording().reading().map(|on| (on.reader().revision(), on.line(branch).map(|line| line.id))))
+        let on = document.playback.recording();
+        Some((on.reader().revision(), on.line(branch).map(|line| line.id)))
     }
 
     pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
@@ -2700,7 +2701,7 @@ impl Viewer {
             return Some(failure.to_owned());
         }
         let clock = self.playhead?;
-        document.playback.recording().gap_reason(clock.branch, clock.hour)
+        (!document.playback.recording().records(clock.branch, clock.hour)).then(|| viewer_playback::on_reader::UNRECORDED.to_owned())
     }
 
     fn follow_continuity(&mut self, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
@@ -2761,13 +2762,10 @@ impl Viewer {
         Some((continuity, restart))
     }
 
-    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, viewer_playback::on_reader::Held)> {
+    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, Arc<viewer_playback::on_reader::OnReader>)> {
         self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.recording().clone()))
     }
 
-    pub(crate) fn battle_frames(&self) -> Option<viewer_playback::reader_frames::Frames> {
-        self.document.as_ref().and_then(|document| document.playback.frames())
-    }
 
     pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
@@ -2949,7 +2947,6 @@ impl Viewer {
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
         let harness_map = self.harness_map();
-        let map_seed = self.uses_map_seed();
         let verify_revision = harness_map.is_some();
         let config = self.config.clone();
         let mut content = Vec::new();
@@ -2958,7 +2955,7 @@ impl Viewer {
             && loaded.game_dir == config.game_dir
             && loaded.user_dir == config.user_dir
         {
-            content.push((source.key().clone(), Arc::clone(&document.content)));
+            content.push((source.key.clone(), Arc::clone(&document.content)));
         }
         if let Some(stale) = self.stale_visual_revision.take() {
             content.retain(|(_, content)| content.visual_revision != stale);
@@ -2983,7 +2980,6 @@ impl Viewer {
                 );
                 drop(startup_content);
                 let initial = InitialHour {
-                    map_seed,
                     branch: options.branch,
                     hour: options.hour,
                     hour_fraction: options.hour_fraction,
@@ -3019,7 +3015,7 @@ impl Viewer {
                         .and_then(|source| {
                             harness_map
                                 .as_ref()
-                                .map(|map| map.campaign_settings(&source.replay()))
+                                .map(|map| map.campaign_settings(&source.reader))
                         })
                         .or_else(|| {
                             video_preload
@@ -3029,17 +3025,17 @@ impl Viewer {
                         .unwrap_or_default();
                     let recording = source.as_ref().map(|source| {
                         crate::visual_fallback::recording(
-                            &source.key().source_id,
-                            &source.key().revision,
+                            &source.key.source_id,
+                            &source.key.revision,
                         )
                     });
                     let decisions = recording.as_ref().map(|recording| {
                         crate::visual_fallback::lock(&fallbacks).decisions(recording)
                     });
                     content_reader_layers::stop::check().map_err(|error| error.to_string())?;
-                    let mut document = match &source {
+                    let document = match &source {
                         Some(source) => match content.iter().find(|(key, content)| {
-                            key == source.key()
+                            key == &source.key
                                 && content.fallback.as_ref().is_none_or(|built| {
                                     crate::visual_fallback::lock(&fallbacks).current(built)
                                 })
@@ -3051,66 +3047,53 @@ impl Viewer {
                                 viewer_runtime::load_record::count("content reused", 1, 0);
                                 Document::from_shared_content(
                                     Arc::clone(content),
-                                    viewer_playback::on_reader::Held::Replay(source.replay()),
+                                    Arc::clone(&source.reader),
                                     &initial,
                                 )
                             }
-                            None => Document::load_shared(
+                            None => Document::load_reading(
                                 &path,
+                                &source.reader,
                                 &resolve,
                                 options.allow_unverified,
                                 &initial,
-                                source.replay(),
-                                source,
                                 preferences.visual_mods.as_deref(),
                                 preferences.graphics.texture_quality,
                                 recording.as_deref().zip(decisions.as_ref()),
                             ),
                         },
                         None => match &video_preload {
-                            Some((pre_held, pre_rev, pre_settings)) => {
+                            Some((on, _, pre_settings)) => {
                                 let mods = match pre_settings {
                                     Some(resolved) => resolved.visual_mods.as_deref(),
                                     None => (!options.visual_mods.is_empty())
                                         .then_some(options.visual_mods.as_slice()),
                                 };
-                                match pre_held {
-                                    viewer_playback::on_reader::Held::Replay(pre_replay) => Document::load_replay(
+                                match early_tx {
+                                    Some(sender) => Document::load_reading_progressive(
                                         &path,
-                                        Arc::clone(pre_replay),
-                                        pre_rev.clone(),
+                                        on,
                                         &resolve,
                                         options.allow_unverified,
                                         &initial,
                                         mods,
                                         preferences.graphics.texture_quality,
+                                        None,
+                                        move |early| {
+                                            let _ = sender.try_send(early);
+                                            viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
+                                        },
                                     ),
-                                    viewer_playback::on_reader::Held::Reader(on) => match early_tx {
-                                        Some(sender) => Document::load_reading_progressive(
-                                            &path,
-                                            on,
-                                            &resolve,
-                                            options.allow_unverified,
-                                            &initial,
-                                            mods,
-                                            preferences.graphics.texture_quality,
-                                            None,
-                                            move |early| {
-                                                let _ = sender.try_send(early);
-                                                viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
-                                            },
-                                        ),
-                                        None => Document::load_reading(
-                                            &path,
-                                            on,
-                                            &resolve,
-                                            options.allow_unverified,
-                                            &initial,
-                                            mods,
-                                            preferences.graphics.texture_quality,
-                                            None,
-                                        ),
-                                    },
+                                    None => Document::load_reading(
+                                        &path,
+                                        on,
+                                        &resolve,
+                                        options.allow_unverified,
+                                        &initial,
+                                        mods,
+                                        preferences.graphics.texture_quality,
+                                        None,
+                                    ),
                                 }
                             }
                             None => Document::load(
@@ -3125,9 +3108,6 @@ impl Viewer {
                         },
                     }
                     .map_err(|error| error.to_string())?;
-                    if let Some(source) = &source {
-                        document.bind_source(source);
-                    }
                     Ok(LoadedReplay {
                         document,
                         revision,
@@ -3366,7 +3346,7 @@ impl Viewer {
                 self.uploaded = Uploaded::default();
                 self.loading = None;
                 if let (Some(map), Some(source)) = (self.harness_map(), &self.source) {
-                    let settings = map.campaign_settings(&source.replay());
+                    let settings = map.campaign_settings(&source.reader);
                     self.set_embedded_graphics(&settings);
                 }
             }
@@ -4282,7 +4262,6 @@ impl Viewer {
             }));
             let content = Arc::clone(&document.content);
             self.combat.set_navy_sources_of(Arc::new(move |frame, ours, region| content.naval_dominance_sources(frame, ours, region)));
-            self.combat.set_battle_title_source(crate::battle_title_source(document));
         }
         let combat_ask = self.combat.asking(&document.combat, &document.playback.roster_sampler(), &self.perspective, self.counter_view.settings.nato);
         self.overlay_asked = overlay_ask.as_ref().map(|ask| ask.shown(&document.content.counters.defines));
@@ -4371,7 +4350,7 @@ impl Viewer {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
             }
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
+            let opened = crate::playhead_host::open_document(document, Some(at), self.orders_policy(), move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
@@ -4390,11 +4369,6 @@ impl Viewer {
                 }
                 Ok(side) => {
                     self.head_rows.open_clicks(side.views());
-                    if let Some(entry) = side.playhead_entry() {
-                        document.playback.read_rosters_of(entry);
-                    }
-                    let released = document.playback.release_source();
-                    self.retire(released);
                     self.presented.reopened = true;
                     self.playhead_refused = None;
                     self.side_opened(side);
@@ -4597,7 +4571,6 @@ impl Viewer {
                 self.postfx,
                 &mut self.scene_target,
                 &mut self.placed,
-                &self.overlay_style,
             );
             if !painted_early {
                 ui.centered_and_justified(|ui| {
@@ -7080,8 +7053,8 @@ impl Viewer {
                     }
                     if diagnostics {
                         let warning = ui.visuals().warn_fg_color;
-                        partial_notice(ui, document.playback.recording().partial());
-                        capture_mode_notice(ui, document.playback.recording().capture_mode());
+                        partial_notice(ui, document.playback.recording().recorded().partial());
+                        capture_mode_notice(ui, document.capture_mode());
                         if software {
                             ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
                         }
@@ -7184,13 +7157,7 @@ impl Viewer {
         };
         let art_busy = document.icons.lazy.busy();
         if self.finish_first_picture(&mut document.playback, art_busy, overlay_fresh) {
-            if document.content.finish_loading()
-                && let Some(source) = &self.source
-                && std::env::var_os("BATTLEPLAN_SOURCE_ADMISSION_FILE").or_else(|| std::env::var_os("HOI4_SOURCE_ADMISSION_FILE")).is_some()
-                && let Ok(options) = self.config.resolve_options()
-            {
-                crate::perf_log::source_admission_probe(source, &options);
-            }
+            document.content.finish_loading();
         }
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
@@ -7809,7 +7776,6 @@ impl Viewer {
                             self.postfx,
                             &mut self.scene_target,
                             &mut self.placed,
-                            &self.overlay_style,
                         )
                     {
                         return true;

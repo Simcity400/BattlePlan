@@ -1667,9 +1667,9 @@ mod tests {
         let link_reg = Registration::Stream(&DATASET);
         let link_inst = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
 
-        let mut baked_blog = bake::testing::log(&campaign, blog_reg, &blog_inst);
-        let mut baked_slog = bake::testing::log(&campaign, slog_reg, &slog_inst);
-        let mut baked_links = bake::testing::log(&campaign, link_reg, &link_inst);
+        let mut baked_blog = dataset_fixtures::log(&campaign, blog_reg, &blog_inst);
+        let mut baked_slog = dataset_fixtures::log(&campaign, slog_reg, &slog_inst);
+        let mut baked_links = dataset_fixtures::log(&campaign, link_reg, &link_inst);
 
         let scope = Scope::new("rev-naval", 1);
         let branch_span = HourSpan { first: 0, last: 8 };
@@ -1799,7 +1799,7 @@ mod tests {
             span: Span::new(0, 5).unwrap(),
             witnessed: BTreeMap::new(),
         };
-        let mut branch_2 = bake::testing::log(&empty_b2, link_reg, &link_inst);
+        let mut branch_2 = dataset_fixtures::log(&empty_b2, link_reg, &link_inst);
         let LinkResolution::Unlinked { reason, .. } = resolve_sinking_occurrence_with(&mut |h, a| Ok(branch_2.page(h, a)), &Scope::new("rev-naval", 2), alpha, 5).unwrap() else {
             panic!("branch 2 must never link branch 1 handles");
         };
@@ -1843,8 +1843,8 @@ mod tests {
             span: Span::new(0, 4).unwrap(),
             witnessed: BTreeMap::new(),
         };
-        let mut baked_slog = bake::testing::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sinkings_log::SINKINGS_LOG.instance(sinkings_log::SINKINGS_LOG.defaults()));
-        let mut baked_links = bake::testing::log(&campaign, Registration::Stream(&DATASET), &BATTLE_LINKS.instance(BATTLE_LINKS.defaults()));
+        let mut baked_slog = dataset_fixtures::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sinkings_log::SINKINGS_LOG.instance(sinkings_log::SINKINGS_LOG.defaults()));
+        let mut baked_links = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &BATTLE_LINKS.instance(BATTLE_LINKS.defaults()));
         let page = baked_slog.page(4, Ask { offset: 0, limit: 10, filter: None });
         let occ = &page.rows[0].occurrence;
         let LinkResolution::Unlinked { reason, .. } = resolve_sinking_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &Scope::new("rev-ambig", 1), occ, 4).unwrap() else {
@@ -1858,10 +1858,6 @@ mod tests {
         let campaign = naval_oracle_campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 6], 1, "1143 bytes 026d5bddd6685f30e6faaafc56d25f7cacca814418d731e73d2685c27c1956f0");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

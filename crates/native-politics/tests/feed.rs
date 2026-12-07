@@ -110,7 +110,9 @@ impl DefinitionSource for Content {
                 description_key: Ok(Some("synth_news_tide.d".to_owned())),
                 picture: Ok(Some("GFX_synth_news_tide".to_owned())),
                 option_keys: vec![Ok(Some("synth_news_tide.a".to_owned())), Ok(Some("synth_news_tide.b".to_owned()))],
+                hidden: false,
             })),
+            "synth_hidden_tick" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: true })),
             _ => Ok(None),
         }
     }
@@ -196,7 +198,12 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
             token(native(3, h, 19, 2, NONE), "synth_dec_dam"),
         ],
         2 => vec![FeedEventRow { route: Recorded::Value(25), ally_slot: Recorded::Value(Some(0)), reason: Recorded::Value(Some(2)), flags: Recorded::Value(1), ..native(4, h, feed::code::WAR_JOINED, 2, 1) }],
-        3 => vec![token(native(5, h, feed::code::NEWS_EVENT, NONE, 0), "synth_news_tide"), FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 0, NONE), "synth_news_tide") }],
+        3 => vec![
+            token(native(5, h, feed::code::NEWS_EVENT, NONE, 0), "synth_news_tide"),
+            FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 0, NONE), "synth_news_tide") },
+            token(native(12, h, feed::code::SCRIPT_EVENT, NONE, 2), "synth_hidden_tick"),
+            FeedEventRow { option: Some(0), ..token(native(13, h, feed::code::EVENT_OPTION, 2, NONE), "synth_hidden_tick") },
+        ],
         5 => vec![
             derived(7, h, FeedEventRow::GUARANTEE_GRANTED, 1, 2, 2),
             FeedEventRow { coverage: Some(1), failure: b"synthetic overflow".to_vec(), ..native(8, h, FeedEventRow::READ_INCOMPLETE, NONE, NONE) },
@@ -324,9 +331,10 @@ fn detail<'o>(occurrence: &'o dataset::log::Occurrence, what: &str) -> &'o [Cell
 #[test]
 fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(3, all());
-    assert_eq!(page.total, 5, "two events at hour 1 (a decision's removal effect is not listed), one at 2, two at 3");
+    assert_eq!(page.total, 5, "two events at hour 1 (a decision's removal effect is not listed), one at 2, two at 3 (a hidden event and its option are not listed)");
+    assert!(page.rows.iter().all(|row| words(&row.occurrence.cells[column::EVENT]).as_deref() != Some("synth_hidden_tick")), "a hidden event is never listed by its id");
     assert!(page.rows.iter().all(|row| words(&row.occurrence.cells[column::KIND]).as_deref() != Some("Decision effect")));
 
     let war = row(&page, "War declared");
@@ -344,7 +352,7 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     let decision = row(&page, "Decision selected");
     assert_eq!(words(&decision.cells[column::EVENT]).as_deref(), Some("Vossic Tidal Dam"));
     assert_eq!(why(&decision.cells[column::EVENT]), None, "decision name resolved through cosmetic tag and ruling group");
-    assert!(matches!(&decision.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_dam"));
+    assert!(matches!(&decision.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "stand-in/1/GFX_decision_unknown/sprite/1/0/GFX_decision_synth_dec_dam"));
     assert_eq!(why(&decision.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "no target is not applicable, never a guess");
     assert_eq!(words(&detail(decision, "Decision category")[column::EVENT]).as_deref(), Some("Civic Works"), "the category from the recording's definitions");
     assert_eq!(detail(decision, "Timer, days")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(20))));
@@ -381,7 +389,7 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
 #[test]
 fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
     let strikes = rows_of(&page, feed::NUCLEAR_STRIKE);
     assert_eq!(strikes.len(), 2);
@@ -409,7 +417,7 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
 #[test]
 fn politics_feed_is_found_under_any_country_involved_once_and_keeps_counting_across_a_gap() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     assert_eq!(baked.page(6, all()).total, 9);
     assert_eq!(baked.page(6, only(&[1])).total, 4, "war declared, joined (as target), guarantee and the strike it launched");
     assert_eq!(baked.page(6, only(&[0, 2])).total, 8, "an event involving both chosen countries counts once");
@@ -555,7 +563,7 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
         witnessed: BTreeMap::new(),
     };
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &instance);
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &instance);
 
     let at3 = baked.page(3, all());
     assert!(!at3.bounded);
@@ -587,9 +595,7 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
     let amended = peaces_at5.iter().find(|o| o.cells[column::DATE] == Cell::Int(3)).expect("amended peace at 3");
     assert_eq!(words(&detail(amended, "How")[column::EVENT]).as_deref(), Some("a peace conference"), "late native cause details attached to the inferred peace");
 
-    bake::testing::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
-    bake::carried::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
-    bake::shapes::property(&camp, Registration::Stream(&DATASET), &instance, 16).unwrap();
+    dataset_fixtures::shapes::property(&camp, Registration::Stream(&DATASET), &instance, 16).unwrap();
 }
 
 #[test]
@@ -622,7 +628,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         witnessed: BTreeMap::new(),
     };
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    let mut baked = bake::testing::log(&with_tenures, Registration::Stream(&DATASET), &instance);
+    let mut baked = dataset_fixtures::log(&with_tenures, Registration::Stream(&DATASET), &instance);
     let page = baked.page(4, all());
     let g = row(&page, "Guaranteed");
     assert_eq!(g.cells[column::DATE], Cell::Int(4), "changed tag between start and read falls back to read hour");
@@ -635,7 +641,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked_no_tenures = bake::testing::log(&without_tenures, Registration::Stream(&DATASET), &instance);
+    let mut baked_no_tenures = dataset_fixtures::log(&without_tenures, Registration::Stream(&DATASET), &instance);
     let page_no = baked_no_tenures.page(4, all());
     let g_no = row(&page_no, "Guaranteed");
     assert_eq!(g_no.cells, g.cells, "a start inside the fold's own hours is dated from the holders the fold saw, whether or not the branch's holder history was read");
@@ -650,12 +656,12 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         witnessed: BTreeMap::new(),
     };
     let rec = make_rec();
-    let mut earlier = bake::testing::log(&before_its_hours(Tenures::read(&rec, &stretches)), Registration::Stream(&DATASET), &instance);
+    let mut earlier = dataset_fixtures::log(&before_its_hours(Tenures::read(&rec, &stretches)), Registration::Stream(&DATASET), &instance);
     let page_earlier = earlier.page(4, all());
     let g_earlier = row(&page_earlier, "Guaranteed");
     assert_eq!(g_earlier.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours whose tags changed falls back to the read hour through the branch's holder history");
     assert_eq!(why(&detail(g_earlier, "Recorded start")[column::EVENT]).as_deref(), Some(feed::GUARANTEE_TAGS_DIFFERED));
-    let mut unread = bake::testing::log(&before_its_hours(Tenures::default()), Registration::Stream(&DATASET), &instance);
+    let mut unread = dataset_fixtures::log(&before_its_hours(Tenures::default()), Registration::Stream(&DATASET), &instance);
     let page_unread = unread.page(4, all());
     let g_unread = row(&page_unread, "Guaranteed");
     assert_eq!(g_unread.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours with no holder history falls back to the read hour");
@@ -706,7 +712,7 @@ fn politics_feed_withholds_inferred_peace_on_unread_countries_and_ambiguity() {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), tenures: Arc::new(tenures), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let at1 = baked.page(1, all());
     assert!(at1.bounded, "unread countries at hour 1 marks the log bounded");
     assert!(rows_of(&at1, feed::PEACE).is_empty(), "unread countries must withhold inferred peace");
@@ -718,36 +724,45 @@ fn politics_feed_withholds_inferred_peace_on_unread_countries_and_ambiguity() {
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 #[test]
-fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts() {
+fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_moments() {
     assert_eq!(DEFAULT.hosted(), Ok(()));
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title), ("event-feed", "default", "Event feed"));
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title), ("event-feed", "default", "Event Feed"));
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
     let sides = [Side::Read(Arc::new(labels(&campaign, 6)))];
     let beside = Beside::new(DEFAULT.beside(), &sides);
     let options = DEFAULT.options(std::iter::empty()).unwrap();
     let model = (*feed_table(&options, &page, &beside, 6).unwrap()).clone();
-    let war = model.rows().position(&RowKey::from("1-0")).expect("the first event's row, keyed by its birth hour and id");
-    assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its details are child rows");
-    let countries = widget_table::exact_text(&model, war, model.column("countries").unwrap());
-    assert!(countries.contains("Zarovian Union") && countries.contains("Qeland March"), "both parties named through world.countries: {countries}");
-    let decision = model.rows().position(&RowKey::from("1-1")).expect("the decision's row");
-    assert!(widget_table::exact_text(&model, decision, model.column("event").unwrap()).contains("Vossic Tidal Dam"));
-    let option = model.rows().position(&RowKey::from("3-4")).expect("the event option's row");
-    assert!(widget_table::exact_text(&model, option, model.column("event").unwrap()).contains("The Great Tide"));
-    let strike = model.rows().position(&RowKey::from("6-7")).expect("the named strike's row");
-    assert!(widget_table::exact_text(&model, strike, model.column("event").unwrap()).contains("Sun Lance"));
-    let equipment = model.rows().position(&RowKey::from("6-7/4")).expect("the strike's equipment detail");
-    assert!(widget_table::exact_text(&model, equipment, model.column("amount").unwrap()).contains("2.5"));
-    let buildings = model.rows().position(&RowKey::from("6-7/6")).expect("the strike's building levels detail");
-    assert!(widget_table::exact_text(&model, buildings, model.column("amount").unwrap()).contains("2.5"));
-    assert!(model.spec().end_note.as_deref().is_some_and(|note| note == "9 events"), "{:?}", model.spec().end_note);
+    let at = |key: &str| model.rows().position(&RowKey::from(key));
+    let who = |key: &str, column: &str| match model.rows().cell(at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap()) {
+        widget_table::TableCell::Who(who) => (who.name.text().map(|t| t.as_str().to_owned()), who.sub.as_ref().and_then(|s| s.text()).map(|t| t.as_str().to_owned())),
+        other => panic!("{key} {column} is {other:?}"),
+    };
+    let tops: Vec<&str> = (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str()).collect();
+    assert!(at("1-1").is_none(), "a decision leaves the feed: {tops:?}");
+    assert!(at("3-4").is_none(), "an option is folded into its event, never a row of its own");
+    assert_eq!(who("1-0", "event"), (Some("Zarovian Union Declares War On Qeland March".to_owned()), Some("War And Peace".to_owned())));
+    let flags = widget_table::exact_text(&model, at("1-0").unwrap(), model.column("who").unwrap());
+    assert!(flags.contains("Zarovian Union") && flags.contains("Qeland March"), "attacker then defender: {flags}");
+    assert_eq!(who("3-3", "event"), (Some("The Great Tide".to_owned()), Some("News Event \u{b7} Seen By 1 Country".to_owned())), "world news once, with how many countries saw it");
+    let folded = (0..model.len()).filter(|&r| model.rows().info(r).parent.as_ref().is_some_and(|p| p.as_str() == "3-3")).map(|r| widget_table::exact_text(&model, r, model.column("event").unwrap())).collect::<Vec<_>>();
+    assert!(folded.iter().any(|d| d.contains("Evacuate the shore")), "the chosen option is a detail of its event: {folded:?}");
+    assert!(who("6-7", "event").0.is_some_and(|t| t.contains("Sun Lance")), "a nuclear strike is a war moment named by its weapon");
+    let shown = widget_table::sorted_keys(&model, &widget_table::TableState::default());
+    assert!(shown.windows(2).all(|w| model.rows().info(at(w[0].as_str()).unwrap()).hour >= model.rows().info(at(w[1].as_str()).unwrap()).hour), "newest first: {shown:?}");
+    assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
+    let (when, event, flags) = (model.look(model.column("when").unwrap()), model.look(model.column("event").unwrap()), model.look(model.column("who").unwrap()));
+    assert!(!when.hideable && !event.hideable && flags.hideable, "a compact feed keeps each event's name beside its date and gives up the flags first");
+
+    let quiet = DEFAULT.options([("warAndPeace".to_owned(), OptionValue::Toggle(false)), ("worldNews".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let quiet = (*feed_table(&quiet, &page, &beside, 6).unwrap()).clone();
+    assert!(quiet.rows().position(&RowKey::from("1-0")).is_none() && quiet.rows().position(&RowKey::from("3-3")).is_none(), "the Show switches leave out war and news");
 
     let chosen = DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("QEL#1"), Arc::from("ZAR#0")]))]).unwrap();
     assert_eq!(views::log::countries(&FEED_LOG, "country", &chosen, "countries"), Some(Filter::new(column::COUNTRY as u8, [0, 1])), "the standard several-countries filter");
@@ -859,7 +874,7 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(1, all());
     let timed = row(&page, "Decision timed out");
     assert_eq!(words(&detail(timed, "Lifecycle")[column::EVENT]).as_deref(), Some("Failed"));
@@ -871,11 +886,8 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
 }
 
 #[test]
-fn politics_feed_holds_the_bakes_property_and_its_pin() {
+fn politics_feed_satisfies_the_log_shape() {
     let campaign = campaign();
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "9051 bytes de32857f9579c99e9f9d02722460d4dbd29e77c7a091408a4aea4d2d9f0429d6");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
 }

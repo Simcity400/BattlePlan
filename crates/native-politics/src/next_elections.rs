@@ -85,10 +85,10 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
         Column::new(PAINT.key, PAINT.label),
         Column::new(ART.key, ART.label),
         Column::new(TAG.key, TAG.label),
-        Column::new("term", "Term served").format(Format::Progress),
-        Column::new("days", "Days until").format(Format::Integer),
+        Column::new("term", "Term Served").format(Format::Progress),
+        Column::new("days", "Days Until").format(Format::Integer),
         Column::new("next", "Election"),
-        Column::new("interval", "Election interval"),
+        Column::new("interval", "Election Interval"),
     ]);
     for i in 0..source.len() {
         let last = value_at(source, i, last_col);
@@ -113,7 +113,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
 pub static DEFAULT: View = View {
     kind: "next-elections",
     view: "default",
-    title: "Next elections",
+    title: "Next Elections",
     group: "Politics",
     label: "Table",
     family: Family::Table,

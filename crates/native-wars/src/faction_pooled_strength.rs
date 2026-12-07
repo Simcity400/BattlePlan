@@ -157,7 +157,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         _ => {}
     }
     if rows.is_empty() {
-        return Err(spec.empty.to_owned());
+        return no_pool(hour, spec.label, spec.empty);
     }
     let whole = header.as_ref().and_then(Value::measured);
     let summary = match spec.wanted {
@@ -218,7 +218,7 @@ fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'
 pub static MANPOWER_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "manpower",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Manpower",
     family: Family::Bars,
@@ -231,7 +231,7 @@ pub static MANPOWER_VIEW: View = View {
 pub static RESOURCES_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "resources",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Resources",
     family: Family::Bars,

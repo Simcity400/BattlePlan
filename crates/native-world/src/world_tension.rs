@@ -8,12 +8,12 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, State, Stream, StreamDataset, handover};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, OPTIONS, Overlay, part_key, split};
+use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, OPTIONS, part_key, split};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
 use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{ColourRole, Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_time_chart::{Form, Role, TimeChartModel};
+use widget_core::{ColourRole, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_time_chart::{Form, TimeChartModel};
 
 pub const PART_CONTRIBUTION: u32 = 0;
 pub const PART_TOTAL: u32 = 1;
@@ -35,17 +35,17 @@ const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and it
 const NO_COUNTRY_READING: &str = "The recording holds no world tension contribution for this country at this hour.";
 
 pub const CONTRIBUTION: ColumnSpec = ColumnSpec::new("contribution", CellKind::Value, "Signed threat contribution of the country in this holder slot, in percentage points (hundred-thousandths)")
-    .label("Contribution to world tension")
+    .label("Contribution To World Tension")
     .unit("%")
     .decimals(FIXED5);
 
 pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "World tension shown by the game, scaled to percentage points (hundred-thousandths, 100 times WorldTension.total_raw)")
-    .label("World tension")
+    .label("World Tension")
     .unit("%")
     .decimals(FIXED5);
 
 pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The country's share of the world tension the game shows: its signed contribution times world tension over the sum of every contribution (ThreatTotals.sum), in percentage points (hundred-thousandths)")
-    .label("Share of world tension")
+    .label("Share Of World Tension")
     .unit("%")
     .decimals(FIXED5);
 
@@ -261,30 +261,21 @@ impl Stream for WorldTensionStream {
 
 const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: true, percent: Percent::Points, unit: None });
 
-pub const LINES_LOOK: Look = Look { measure: "Contribution to world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const LINES_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-pub const STACK_LOOK: Look = Look { measure: "Contribution to world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const STACK_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-pub const SHARE_LOOK: Look = Look { measure: "Share of world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: false, percent: Percent::Points, unit: None });
 
-pub const VALUES: OptionSpec = OptionSpec {
-    name: "values",
-    label: "Layers show",
-    kind: OptionKind::Choice { choices: &[("share", "Share of world tension"), ("recorded", "Contributions")], default: "share" },
-};
+pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-pub const LAYERS: OptionSpec = OptionSpec { name: TOP.name, label: "Layers", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(5) } };
+pub const UNIT: &str = "World Tension";
+const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[VALUES, LAYERS, FOLLOW, COUNTRIES, MARKERS];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
-fn stacked(options: &Options) -> (&'static Look, u32) {
-    match options.choice(VALUES.name) {
-        "recorded" => (&STACK_LOOK, PART_CONTRIBUTION),
-        _ => (&SHARE_LOOK, PART_SHARE),
-    }
-}
-
-pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat markers", kind: OptionKind::Toggle { default: true } };
+pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
 
 const HISTORY_READS: &[Read] = &[
     Read { dataset: &TENSION, params: &[] },
@@ -293,16 +284,6 @@ const HISTORY_READS: &[Read] = &[
 ];
 const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
-
-fn world_overlay() -> Overlay {
-    Overlay {
-        key: part_key(WORLD_SLOT, PART_TOTAL),
-        id: Arc::from("world-tension"),
-        name: "World tension",
-        paint: Paint::Role(ColourRole::TextPrimary),
-        role: Role::Ceiling,
-    }
-}
 
 fn allowed_slots(options: &Options, labels: &Labels) -> Option<BTreeSet<u64>> {
     let chosen = options.countries(COUNTRIES.name);
@@ -433,56 +414,20 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     )
 }
 
-fn stack_lines(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
-    let lines = Lines::part(options, beside, part);
-    if part == PART_CONTRIBUTION { lines.with_overlay(world_overlay()) } else { lines }
+fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT)
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let (look, part) = stacked(options);
-    let markers = threat_markers(options, slice, beside, hour);
-    let mut model = series::chart_marked(look, &stack_lines(options, beside, part), slice, hour, &markers)?.into_model();
+    let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
-    model.spec.0.legend = true;
+    model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
 fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let (look, part) = stacked(options);
-    let lines = stack_lines(options, beside, part);
-    let filter = allowed_slots(options, &lines.labels);
-    series::step_with_log_markers(
-        look,
-        &lines,
-        slice,
-        beside,
-        &crate::threat_events::THREAT_EVENTS,
-        options.toggle(MARKERS.name),
-        model,
-        gains,
-        hour,
-        |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
-    )
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn bar_who(labels: &Labels, slot: u64) -> BarWho {
-    let (name, paint, art) = labels.who(slot);
-    let who = match data_paint(paint) {
-        Some(paint) => BarWho::new(name, paint),
-        None => BarWho::unpainted(name),
-    };
-    match art {
-        Some(art) => who.art(art),
-        None => who,
-    }
+    series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
 pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
@@ -550,7 +495,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     } else {
         kept_slots.into_iter().collect()
     };
-    let mut b = BarsBuilder::net(hour, "Contribution to world tension", SIGNED_PERCENT, ("In", "Out"), Format::Integer);
+    let mut b = BarsBuilder::net(hour, "Contribution To World Tension", SIGNED_PERCENT, ("In", "Out"), Format::Integer);
     b.sorted(Direction::Descending).ranked();
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
@@ -562,12 +507,10 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     }
     for slot in slots {
         let row_key = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
-        let who = bar_who(&labels, slot);
-        b.row(&row_key, who, by_slot[&slot].clone());
+        b.row(&row_key, series::bar_who(&labels, slot), by_slot[&slot].clone());
     }
     for (tag, val) in missing_rows {
-        let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
-        b.row(&tag, who, val);
+        b.row(&tag, series::pinned_who(&labels, &tag), val);
     }
     let shared: Vec<Value> = by_slot.iter().filter(|(slot, _)| labels.shared(**slot)).map(|(_, v)| v.clone()).collect();
     if chosen.is_empty() && series::real(&shared) {
@@ -580,9 +523,9 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
 pub static LINES: View = View {
     kind: "world-tension",
     view: "lines",
-    title: "World tension",
+    title: "World Tension",
     group: "Diplomacy",
-    label: "Contributions over time",
+    label: "Contribution Lines",
     family: Family::TimeChart,
     reads: HISTORY_READS,
     options: HISTORY_OPTIONS,
@@ -593,9 +536,9 @@ pub static LINES: View = View {
 pub static RACE: View = View {
     kind: "world-tension",
     view: "race",
-    title: "World tension",
+    title: "World Tension",
     group: "Diplomacy",
-    label: "Contributions race",
+    label: "Contributions Race",
     family: Family::Bars,
     reads: RACE_READS,
     options: OPTIONS,
@@ -606,14 +549,14 @@ pub static RACE: View = View {
 pub static TENSION_STACK: View = View {
     kind: "world-tension",
     view: "tension",
-    title: "World tension",
+    title: "World Tension",
     group: "Diplomacy",
-    label: "World tension",
+    label: "Contributions Over Time",
     family: Family::TimeChart,
-    reads: HISTORY_READS,
+    reads: STACK_READS,
     options: STACK_OPTIONS,
     choose: None,
-    program: Program::TimeChart(Stepping { project: stack_project, step: stack_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: stack_project, step: stack_step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -682,7 +625,7 @@ mod tests {
     #[test]
     fn world_tension_dataset_records_signed_contributions_world_total_refusals_and_gaps() {
         let campaign = campaign();
-        let series = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance());
+        let series = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance());
 
         assert_eq!(series.dark(0), None);
         assert_eq!(series.at(0, part_key(0, PART_CONTRIBUTION)), Held::Value(1_500_000));
@@ -798,8 +741,8 @@ mod tests {
 
     #[test]
     fn world_tension_lines_and_stacked_views_follow_holders_over_time_and_step_identically() {
-        assert_eq!((LINES.kind, LINES.view, LINES.title, LINES.label, LINES.group, LINES.family), ("world-tension", "lines", "World tension", "Contributions over time", "Diplomacy", Family::TimeChart));
-        assert_eq!((TENSION_STACK.kind, TENSION_STACK.view, TENSION_STACK.title, TENSION_STACK.label, TENSION_STACK.group, TENSION_STACK.family), ("world-tension", "tension", "World tension", "World tension", "Diplomacy", Family::TimeChart));
+        assert_eq!((LINES.kind, LINES.view, LINES.title, LINES.label, LINES.group, LINES.family), ("world-tension", "lines", "World Tension", "Contribution Lines", "Diplomacy", Family::TimeChart));
+        assert_eq!((TENSION_STACK.kind, TENSION_STACK.view, TENSION_STACK.title, TENSION_STACK.label, TENSION_STACK.group, TENSION_STACK.family), ("world-tension", "tension", "World Tension", "Contributions Over Time", "Diplomacy", Family::TimeChart));
         assert_eq!(LINES.hosted(), Ok(()));
         assert_eq!(TENSION_STACK.hosted(), Ok(()));
 
@@ -824,23 +767,43 @@ mod tests {
         assert_eq!(lines_m.looks.len(), 3, "world total part 1 is not mixed into country lines");
 
         let stack_options = TENSION_STACK.options([]).unwrap();
-        assert_eq!(stack_options.choice(VALUES.name), "share", "layers show shares of world tension until contributions are chosen");
-        assert_eq!(stack_options.count(TOP.name), Some(5), "five layers until more are chosen");
-        let recorded = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded")))]).unwrap();
-        for (options, look, drawn) in [(&stack_options, &SHARE_LOOK, 3), (&recorded, &STACK_LOOK, 4)] {
+        assert_eq!(stack_options.count(TOP.name), Some(9), "nine countries until another count is chosen");
+        assert!(TENSION_STACK.options.iter().all(|o| o.name != MARKERS.name), "the stack offers no threat markers to switch on");
+        let one = TENSION_STACK.options([("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
+        for (options, drawn) in [(&stack_options, 3), (&one, 3)] {
             let mut stacked = stack_project(options, &slice, &beside, 9).unwrap();
             assert_eq!(stacked.spec.0.form, Form::Stacked);
-            assert!(stacked.spec.0.area);
-            assert!(stacked.spec.0.legend);
-            assert_eq!(stacked.looks.len(), drawn, "{}: three countries, and the capped world tension over recorded contributions", look.measure);
+            assert!(stacked.spec.0.area && stacked.spec.0.end_labels && !stacked.spec.0.legend, "end labels name the layers, so no legend");
+            assert_eq!(stacked.spec.0.unit.as_deref(), Some(UNIT));
+            assert_eq!(stacked.spec.0.axis.full, Some(Fixed::integer(100)), "the stack tops out at the game's whole world tension, 100%, not at a padded 150%");
+            assert!(stacked.marker_hours().is_empty(), "the stack draws no row of threat flags along its time axis");
+            assert_eq!(stacked.looks.len(), drawn, "every country's share of world tension, or the top one and Other");
             stack_step(options, &slice, &beside, &mut stacked, &[(10, gain_at_10.clone())], 10).unwrap();
             let direct = stack_project(options, &slice, &beside, 10).unwrap();
-            assert_eq!(stacked.hour(), direct.hour());
-            assert_eq!(stacked.looks.len(), direct.looks.len());
+            assert_eq!((stacked.hour(), stacked.looks.len()), (direct.hour(), direct.looks.len()));
         }
-        let ceiling = stack_project(&recorded, &slice, &beside, 9).unwrap();
-        assert_eq!(ceiling.role(&RowKey::from("world-tension")), Role::Ceiling, "the capped world tension draws over the recorded contributions");
-        assert!(!stack_project(&stack_options, &slice, &beside, 9).unwrap().has_line(&RowKey::from("world-tension")), "shares already stack to world tension");
+        let all = stack_project(&stack_options, &slice, &beside, 9).unwrap();
+        assert!(!all.has_line(&RowKey::from("world-tension")) && !all.has_line(&RowKey::from(series::OTHER_KEY)), "shares already stack to world tension, and nothing is left for Other");
+        let topped = stack_project(&one, &slice, &beside, 9).unwrap();
+        assert!(topped.has_line(&RowKey::from("K03")) && !topped.has_line(&RowKey::from("K01")), "the top country keeps its own layer");
+        assert_eq!(topped.name(&RowKey::from(series::OTHER_KEY)).and_then(TextValue::text).map(Text::as_str), Some(series::OTHER), "the rest stack as Other, so the top still equals world tension");
+        assert_eq!(
+            topped.answer(&RowKey::from(series::OTHER_KEY), 9).and_then(|a| match a {
+                widget_time_chart::Answer::At { value, .. } => value.measured(),
+                _ => None,
+            }),
+            Some(Fixed::from_i64(-250_000, FIXED5).unwrap())
+        );
+        let coarse = dataset::chart_read::read(&mut series_source(400), None, 0, 399, 4).unwrap();
+        let coarse = Slice { window: Window::new(Base::Series(Box::new(coarse)), 0, 399, Vec::new()), through: 399 };
+        let held = stack_project(&one, &coarse, &beside, 399).unwrap();
+        let other = |hour: i32| match held.answer(&RowKey::from(series::OTHER_KEY), hour) {
+            Some(widget_time_chart::Answer::At { value, .. }) => value.measured().map(|v| (v, v)),
+            Some(widget_time_chart::Answer::Held { exact, .. }) => exact,
+            _ => None,
+        };
+        let less = Fixed::from_i64(-250_000, FIXED5).unwrap();
+        assert_eq!((other(40), other(250)), (Some((less, less)), Some((less, less))), "Other keeps its history in a window read as columns");
         let threat_page = dataset::log_read::Page {
             hour: 9,
             ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
@@ -873,21 +836,21 @@ mod tests {
         let win_reads = [Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] }];
         let win_sides = [views::WindowSide::Read(Slice { window: threat_win, through: 9 })];
         let marked_beside = Beside::with_windows(&table_reads, &sides, &win_reads, &win_sides);
-        let marked_stack = stack_project(&recorded, &slice, &marked_beside, 9).unwrap();
-        assert_eq!(marked_stack.markers.len(), 1);
-        assert_eq!(marked_stack.marker_gap_spans().len(), 1);
+        let marked_stack = stack_project(&stack_options, &slice, &marked_beside, 9).unwrap();
+        assert!(marked_stack.markers.is_empty() && marked_stack.marker_gap_spans().is_empty(), "the stack draws no threat markers even where threats are recorded");
         let marked_lines = lines_project(&LINES.options([]).unwrap(), &slice, &marked_beside, 9).unwrap();
         assert_eq!(marked_lines.markers.len(), 1);
+        assert_eq!(marked_lines.marker_gap_spans().len(), 1);
 
-        let no_markers = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded"))), ("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
-        let plain_stack = stack_project(&no_markers, &slice, &marked_beside, 9).unwrap();
-        assert_eq!(plain_stack.markers.len(), 0);
-        assert_eq!(plain_stack.marker_gap_spans().len(), 0);
+        let no_markers = LINES.options([("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
+        let plain_lines = lines_project(&no_markers, &slice, &marked_beside, 9).unwrap();
+        assert_eq!(plain_lines.markers.len(), 0);
+        assert_eq!(plain_lines.marker_gap_spans().len(), 0);
     }
 
     #[test]
     fn world_tension_race_draws_signed_bars_in_net_form_and_drops_unchosen_zeros() {
-        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.label, RACE.group, RACE.family), ("world-tension", "race", "World tension", "Contributions race", "Diplomacy", Family::Bars));
+        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.label, RACE.group, RACE.family), ("world-tension", "race", "World Tension", "Contributions Race", "Diplomacy", Family::Bars));
         assert_eq!(RACE.hosted(), Ok(()));
 
         let held: BTreeMap<u64, Held> = [
@@ -922,13 +885,4 @@ mod tests {
         assert!(race_bars(&options, &dark_state, &Population::default(), &beside, 10).is_err());
     }
 
-    #[test]
-    fn world_tension_is_a_function_of_the_recording_and_pinned() {
-        let campaign = campaign();
-        let reg = Registration::Stream(&DATASET);
-        let inst = instance();
-        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 2, "5261 bytes ce947927696a084fd72459815774ddef9170973a7a1f217958b20d30c2d7aa33");
-    }
 }

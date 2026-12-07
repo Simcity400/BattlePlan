@@ -68,7 +68,7 @@ pub struct LicenceReply {
 
 pub fn licences(reply: &LicenceReply) -> Result<Valid<FlowModel>, Refusal> {
     let mut b = FlowBuilder::centred(reply.hour, "Licences", Format::Integer);
-    b.headers("Licensed from", "Licensed to").others("other country", "other countries").joiner(" licenses to ").none("No production licences at this date.");
+    b.headers("Licensed From", "Licensed To").others("other country", "other countries").joiner(" licenses to ").none("No production licences at this date.");
     let centre = format!("slot:{}", reply.subject);
     b.node(&centre, Side::Centre, country(reply.subject)).country(text(TAGS[reply.subject]));
     for &(e, n) in &reply.from {
@@ -207,6 +207,11 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         views: None,
         time: Some(TimeChip::Live { playing }),
         editing: false,
+        measure: None,
+        busy: false,
+        window: None,
+        back: None,
+        exported: None,
     }
 }
 

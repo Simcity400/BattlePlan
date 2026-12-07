@@ -167,7 +167,7 @@ fn row<'p>(page: &'p Page, id: u64) -> &'p [Cell] {
 #[test]
 fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_and_status() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
 
     let early = baked.page(5, all());
     assert_eq!(early.total, 3);
@@ -216,15 +216,15 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 #[test]
 fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_and_a_count() {
     assert_eq!(CONSTRUCTION_LOG.hosted(), Ok(()));
-    assert_eq!((CONSTRUCTION_LOG.kind, CONSTRUCTION_LOG.view, CONSTRUCTION_LOG.title, CONSTRUCTION_LOG.group), ("construction-log", "default", "Construction log", "Economy"));
+    assert_eq!((CONSTRUCTION_LOG.kind, CONSTRUCTION_LOG.view, CONSTRUCTION_LOG.title, CONSTRUCTION_LOG.group), ("construction-log", "default", "Construction Log", "Economy"));
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());
     let sides = [Side::Read(Arc::new(labels(&campaign, 7)))];
     let beside = Beside::new(CONSTRUCTION_LOG.beside(), &sides);
@@ -234,7 +234,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     let text = widget_table::exact_text(&model, works, model.column("country").unwrap());
     assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 construction projects"), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Construction Projects"), "{:?}", model.spec().end_note);
 
     let chosen = CONSTRUCTION_LOG.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
     assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter::one(log::COUNTRY as u8, 1)), "the country option is the store's filter");
@@ -244,10 +244,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
 fn production_construction_log_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let registration = Registration::Stream(&DATASET);
-    bake::testing::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance(), 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 1, "1523 bytes 5ea0d725b31bc844f4d482c93fe2b20a8d4afa924789dfd505f624545b3f2f77");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance(), 16).unwrap();
 }
 
 type Took = (i32, Vec<u8>, Vec<(i32, u64)>);

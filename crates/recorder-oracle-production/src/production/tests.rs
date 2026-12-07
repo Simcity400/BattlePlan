@@ -2652,3 +2652,81 @@ fn recorded_category_families_must_be_present_and_match_the_installed_executable
     assert!(!withheld.limitations.is_empty());
     assert!(withheld.compared_tables.is_empty(), "an uncertified recording is not counted as compared");
 }
+
+#[test]
+fn conversion_sources_must_be_designs_the_game_converts_from() {
+    use replay_data::rows::{ConversionSource, OutputPurpose, ProductionLineConversionRow};
+    let saved = production::parse(
+        &parser::parse(
+            br#"equipments={
+        carrier={id={id=9 type=70} creator=MAK origin=MAK is_frame=no max_version=0}
+        hull_heavy={id={id=3 type=70} creator=OTH origin=OTH is_frame=no max_version=0}
+        hull_heavy={id={id=4 type=70} creator=MAK origin=MAK is_frame=no max_version=0}
+        tank={id={id=5 type=70} creator=OTH origin=OTH is_frame=no max_version=0}
+        tank={id={id=10 type=70} creator=MAK origin=MAK obsolete=yes is_frame=no max_version=0}
+        tank={id={id=12 type=70} creator=OTH origin=OTH is_frame=no max_version=0 parent_id={id=10 type=70}}
+        tank={id={id=11 type=70} creator=MAK origin=MAK is_frame=no max_version=0 parent_id={id=10 type=70}}
+    }
+    countries={MAK={production={
+        military_lines={id={id=1 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=9 type=70} requested_factories=0 is_converting=yes}
+        military_lines={id={id=2 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=11 type=70} requested_factories=0 is_converting=yes}
+        military_lines={id={id=3 type=56} cost=0 priority=0 amount=1 equipment_variant_index={id=10 type=70} requested_factories=0 is_converting=yes}
+    }}}"#,
+        )
+        .unwrap()
+        .items,
+    )
+    .unwrap();
+    let (equipment, _) = content_reader_key_names::equipment::fixture::load(&[(
+        "common/units/equipment/conversion.txt",
+        "equipments = { hull_heavy = {} carrier = { can_convert_from = { hull_heavy } } tank = {} }",
+    )]);
+    let variant = |id: u64| (id << 32) | 70;
+    let line = |id: u64| (id << 32) | 56;
+    let run = |sources: &[(u64, u64, i32)]| {
+        let mut frame = output_frame(124, true, &[], &[]);
+        *frame.tables[TableId::ProductionLineOutput.index()] =
+            TableView::Complete(TableRows::ProductionLineOutput(
+                sources
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, &(handle, _, _))| ProductionLineOutputRow {
+                        line: line(handle),
+                        ordinal: ordinal as u32,
+                        purpose: Recorded::Value(OutputPurpose::Converted.raw()),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+        *frame.tables[TableId::ProductionLineConversions.index()] =
+            TableView::Complete(TableRows::ProductionLineConversions(
+                sources
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, &(handle, source, latest_hour))| ProductionLineConversionRow {
+                        line: line(handle),
+                        ordinal: ordinal as u32,
+                        source: variant(source),
+                        state: ConversionSource::Design.raw(),
+                        latest_hour,
+                    })
+                    .collect(),
+            ));
+        let mut report = Report::default();
+        compare_conversions(&frame, &saved, &equipment, &mut report).unwrap();
+        report
+    };
+    let report = run(&[(1, 5, 100), (1, 3, 120), (2, 10, 124)]);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["ProductionLineConversions"], 2);
+    assert_eq!(run(&[(1, 5, 124)]).differences.len(), 1);
+    assert_eq!(run(&[(1, 4, 124)]).differences.len(), 1, "a current design of the converting country");
+    assert_eq!(run(&[(1, 7, 124)]).differences.len(), 1, "a source the save does not hold");
+    assert_eq!(run(&[(2, 11, 124)]).differences.len(), 2, "a design is never its own source, nor a current design of its maker");
+    let family = run(&[(3, 12, 124)]);
+    assert!(family.differences.is_empty(), "{:?}", family.differences);
+    assert!(family.limitations.keys().any(|why| why.contains("conversion-family flag")));
+    let tied = run(&[(1, 3, 124), (1, 5, 124)]);
+    assert!(tied.differences.is_empty(), "{:?}", tied.differences);
+    assert!(tied.limitations.keys().any(|why| why.contains("same hour")));
+}

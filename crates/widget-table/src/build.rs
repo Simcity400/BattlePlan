@@ -27,8 +27,6 @@ pub mod kind {
     #[derive(Clone, Copy, Debug)]
     pub struct WinRate;
     #[derive(Clone, Copy, Debug)]
-    pub struct Stock;
-    #[derive(Clone, Copy, Debug)]
     pub struct Status;
     #[derive(Clone, Copy, Debug)]
     pub struct Action;
@@ -157,6 +155,16 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn optional(mut self) -> Self {
+        self.look().optional = true;
+        self
+    }
+
+    pub fn short(mut self, label: &str) -> Self {
+        self.look().short = Some(label.into());
+        self
+    }
+
     pub fn unsortable(mut self) -> Self {
         self.look().sortable = false;
         self
@@ -243,6 +251,13 @@ impl<K> ColumnMut<'_, K> {
     pub fn absent_as(self, value: Value) -> Self {
         let i = self.col.index();
         self.b.absent[i] = Some(value);
+        self
+    }
+}
+
+impl ColumnMut<'_, kind::Flags> {
+    pub fn led(mut self) -> Self {
+        self.look().led = true;
         self
     }
 }
@@ -341,10 +356,6 @@ impl RowMut<'_> {
 
     pub fn win_rate(self, col: Col<kind::WinRate>, won: Value, lost: Value) -> Self {
         self.put(col.index(), TableCell::WinRate(Box::new(WinRate::new(won, lost))))
-    }
-
-    pub fn stock(self, col: Col<kind::Stock>, stock: Stock) -> Self {
-        self.put(col.index(), TableCell::Stock(Box::new(stock)))
     }
 
     pub fn status(self, col: Col<kind::Status>, status: Status) -> Self {
@@ -549,10 +560,6 @@ impl TableBuilder {
         self.column(key, label, Format::Integer, Kind::WinRate)
     }
 
-    pub fn stock(&mut self, key: &str, label: &str, format: Format, form: StockForm) -> ColumnMut<'_, kind::Stock> {
-        self.column(key, label, format, Kind::Stock(form))
-    }
-
     pub fn status(&mut self, key: &str, label: &str) -> ColumnMut<'_, kind::Status> {
         self.column(key, label, Format::Integer, Kind::Status)
     }
@@ -712,6 +719,20 @@ impl TableBuilder {
         self
     }
 
+    pub fn counted(&mut self, total: u64, one: &str, many: &str) -> &mut Self {
+        self.end_note(&format!("{total} {}", if total == 1 { one } else { many }))
+    }
+
+    pub fn noun(&mut self, one: &str, many: &str) -> &mut Self {
+        self.spec.noun = Some((one.into(), many.into()));
+        self
+    }
+
+    pub fn foot_unit(&mut self, unit: &str) -> &mut Self {
+        self.spec.foot_unit = Some(unit.into());
+        self
+    }
+
     pub fn title(&mut self, title: &str) -> &mut Self {
         self.spec.title = Some(title.into());
         self
@@ -798,7 +819,6 @@ pub(crate) fn declared(look: &Look, cell: TableCell) -> TableCell {
             TableCell::Figure(Box::new(Figure { value: value(f.value), of: f.of.map(value), ..f }))
         }
         TableCell::WinRate(w) => TableCell::WinRate(Box::new(WinRate::new(value(w.won), value(w.lost)))),
-        TableCell::Stock(s) => TableCell::Stock(Box::new(Stock { produced: value(s.produced), need: value(s.need), balance: value(s.balance), ..*s })),
         TableCell::Pair(p) => TableCell::Pair(Box::new(PairCell { a: value(p.a), b: value(p.b), split: p.split })),
         TableCell::Hour(v) => TableCell::Hour(value(v)),
         TableCell::Text(t, note) => TableCell::Text(text(t), note),
@@ -824,7 +844,6 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
         Kind::Icons => TableCell::Icons(Icons::Absent(v)),
         Kind::Date => TableCell::Hour(v),
         Kind::WinRate => TableCell::WinRate(Box::new(WinRate::new(v.clone(), v))),
-        Kind::Stock(_) => TableCell::Stock(Box::new(Stock { produced: v.clone(), need: v.clone(), balance: v, share: None, ai: false })),
         Kind::Status => TableCell::Status(Box::new(Status { word: text(), mark: StatusMark::Dot, tone: Tone::Muted })),
         Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::from([]) })),
         Kind::Action | Kind::Mark => TableCell::Blank,

@@ -16,7 +16,7 @@ fn a_debug_dump_loads_and_renders_on_the_main_thread_stack() {
         "the dump fixture uses the synthetic game's executable"
     );
     let path = fixture.join("recording.battleplan");
-    let replay = replay::campaign::Replay::open(fs::read(&path).unwrap()).unwrap();
+    let replay = replay::campaign::recorded::Recorded::open_path(&path).unwrap();
     let block = replay.index.first().expect("the dump fixture records an hour");
     let scratch = content_reader_layers::test_support::Stack::new("debug-dump-stack");
     let scratch_dir = scratch.base();

@@ -17,7 +17,7 @@ use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::NoArt;
 
-use app_shell::missing::{DASH, DATA_MISSING, RECORDING_GAP};
+use app_shell::missing::{DASH, NOT_RECORDED, RECORDING_GAP};
 
 fn shown() -> Shown {
     Shown { recording: RecordingId("syn-research-campaign".into()), revision: "r1".into(), branch: 1 }
@@ -234,8 +234,10 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     assert_eq!(bench.windows.get(id).map(|held| held.data.clone()), Some(LoadState::Asked));
 
     bench.windows.loaded(id, Ok(Data::Slot(Box::new(full_slot_detail()), Box::new(Err(Missing::Refused("effects".into()))))));
-    assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium")]);
+    assert!(bench.windows.wanted_art().is_empty(), "nothing is asked for before the window is drawn");
     bench.sync();
+    let tile = (bench.tokens.space.get(scene_style::SpaceRole::Xxxl) + bench.tokens.space.get(scene_style::SpaceRole::Lg)).round() as u32;
+    assert_eq!(bench.windows.wanted_art(), vec![(Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium"), [tile, tile])], "the drawn tile asks for its art at its device size");
     bench.renderer.prepare(bench.gpu.device(), bench.gpu.queue());
 
     let census = bench.windows.census();
@@ -249,8 +251,8 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     assert!(text_bag.iter().any(|s| s.contains("Royal Optic Academy")), "shows modifier source: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Prism Breakthrough Bonus")), "shows applied bonus: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Optics Research Grant")), "shows country grant: {text_bag:?}");
-    let effects = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
-    assert_eq!(text_bag.get(effects + 1).map(String::as_str), Some(DATA_MISSING), "technology effects are refused by name and show Data missing: {text_bag:?}");
+    let effects = text_bag.iter().position(|s| s == "Technology Effects").expect("the effects section is shown");
+    assert_eq!(text_bag.get(effects + 1).map(String::as_str), Some(NOT_RECORDED), "technology effects are refused by name and show not recorded: {text_bag:?}");
 }
 
 #[test]
@@ -279,9 +281,9 @@ fn a_slot_window_shows_its_technologys_effects_and_each_link_opens_a_window_kept
     bench.sync();
     let access = bench.windows.access(&bench.details, 1.0);
     let text_bag = bag(&access[0]);
-    let at = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
+    let at = text_bag.iter().position(|s| s == "Technology Effects").expect("the effects section is shown");
     assert_eq!(text_bag.get(at + 1).map(String::as_str), Some("Unlocks equipment:"), "the technology's effects follow their heading: {text_bag:?}");
-    assert!(!text_bag[at..].iter().any(|s| s == DATA_MISSING), "effects read from the recording are shown, not refused: {text_bag:?}");
+    assert!(!text_bag[at..].iter().any(|s| s == NOT_RECORDED), "effects read from the recording are shown, not refused: {text_bag:?}");
     let links: Vec<_> = access[0].nodes.iter().filter(|node| node.role == egui::accesskit::Role::Link).collect();
     assert_eq!(links.iter().map(|node| (node.name.as_str(), node.value.as_deref(), node.actionable)).collect::<Vec<_>>(), [("Equipment", Some("Zed Gun"), true), ("Technology", Some("Zed Lens"), true)]);
     assert!(text_bag.iter().any(|s| s == projects::WITHHELD), "withheld clauses are counted: {text_bag:?}");
@@ -329,15 +331,15 @@ fn older_recording_with_absent_operands_shows_a_dash_never_zero_and_no_reason() 
 
     let access = bench.windows.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
-    for row in ["Remaining", "Daily rate", "Saved credit"] {
+    for row in ["Remaining", "Daily Rate", "Saved Credit"] {
         let node = nodes.iter().find(|n| n.name == row).unwrap_or_else(|| panic!("{row} row"));
         assert_eq!(node.value.as_deref(), Some(DASH), "a missing {row} is a dash, never zero and never a reason");
     }
     let text_bag = bag(&access[0]);
-    assert!(!text_bag.iter().any(|s| s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded")), "no sentence explains a missing value: {text_bag:?}");
-    for section in ["Speed modifiers", "Applied bonuses", "Country research grants"] {
+    assert!(!text_bag.iter().any(|s| s != NOT_RECORDED && (s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded"))), "no sentence explains a missing value: {text_bag:?}");
+    for section in ["Speed Modifiers", "Applied Bonuses", "Country Research Grants"] {
         let at = text_bag.iter().position(|s| s == section).unwrap_or_else(|| panic!("{section} section"));
-        assert_eq!(text_bag.get(at + 1).map(String::as_str), Some(DATA_MISSING), "{section} with nothing recorded says Data missing once");
+        assert_eq!(text_bag.get(at + 1).map(String::as_str), Some(NOT_RECORDED), "{section} with nothing recorded says not recorded once");
     }
 }
 
@@ -373,15 +375,15 @@ fn doctrine_window_renders_steps_thresholds_and_shows_a_dash_where_mastery_is_mi
         ]),
     };
     bench.windows.loaded(id, Ok(Data::Doctrine(Box::new(full))));
-    assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_sub_flank")]);
     bench.sync();
+    assert_eq!(bench.windows.wanted_art().into_iter().map(|(handle, _)| handle).collect::<Vec<_>>(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_sub_flank")]);
 
     let access = bench.windows.access(&bench.details, 1.0);
     assert_eq!(access[0].title, "Flank Drill");
     let shown = bag(&access[0]);
     assert!(shown.iter().any(|s| s.contains("125 / 250")), "shows mastery over ceiling: {shown:?}");
     let rewards = shown.iter().position(|s| s == "Rewards").expect("the rewards section is shown");
-    assert_eq!(shown.get(rewards + 1).map(String::as_str), Some(DATA_MISSING), "reward descriptions are refused by name and show Data missing: {shown:?}");
+    assert_eq!(shown.get(rewards + 1).map(String::as_str), Some(NOT_RECORDED), "reward descriptions are refused by name and show not recorded: {shown:?}");
 
     let missing_id = bench.open(DOCTRINE, "KQA#0/f/0/t/1", 12);
     let _ = followed(&mut bench);
@@ -438,7 +440,7 @@ fn a_refused_read_says_data_missing_once_and_a_gap_names_its_dates() {
     let access = bench.windows.access(&bench.details, 1.0);
     let shown = |id| bag(access.iter().find(|w| w.id == id).expect("window"));
     let refused_bag = shown(refused);
-    assert_eq!(refused_bag.iter().filter(|s| *s == DATA_MISSING).count(), 1, "a refused window says Data missing once: {refused_bag:?}");
+    assert_eq!(refused_bag.iter().filter(|s| *s == NOT_RECORDED).count(), 1, "a refused window says not recorded once: {refused_bag:?}");
     assert!(!refused_bag.iter().any(|s| s.contains("failed to read")), "the refusal's reason is not shown: {refused_bag:?}");
     let gap_bag = shown(gapped);
     let gap = format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(24), widget_core::date::format_date_time(47));

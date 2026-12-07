@@ -53,7 +53,6 @@ fn ready_map_app() -> (App, Token, u64) {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };
@@ -100,11 +99,11 @@ fn remade(effects: &[AppEffect]) -> Token {
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_art = BTreeMap::new();
-    let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
+    let text = scene_text::TextSystem::bundled_only();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -116,10 +115,10 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         spots: &[],
         tooltips: &[],
         tooltip_art: &empty_art,
-        country_flags: &empty_flags,
         row_choices: None,
         cells: None,
         unavailable: &empty_unavailable,
+        map_still: None,
         header: None,
         diagnostics: None,
         draft_refused: &draft_refused,
@@ -128,14 +127,17 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         map_access: None,
         icon_menu: None,
         fonts: None,
+        inks: &[],
         pointer: None,
         details: &[],
         aircraft: None,
-        prepared: None,
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        text: &text,
+        brand: None,
+        maximised: false,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -559,7 +561,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
     use app_state::document::SaveEvent;
     use app_state::map_settings::{MapChange, MapScope, Switch};
     let (mut app, _, _) = ready_map_app();
-    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Graphics)));
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map)));
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
     let shadows = click_label(&chrome, "Shadows");
@@ -659,7 +661,6 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };
@@ -749,6 +750,6 @@ fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_w
         assert!(kept.len() == drawn.len() && first.is_none(), "the kept frame draws what a full pass draws at that hour ({entries} entries, {added} pages added): {} against {} triangles, first difference {first:?}: {:?} against {:?}", kept.len(), drawn.len(), first.and_then(|at| kept.get(at)), first.and_then(|at| drawn.get(at)));
     }
     assert!(playhead.windows(2).all(|pair| pair[0] == pair[1]), "the same work at 5 and 500 library entries and with 11 more pages: {playhead:?}");
-    assert!(full[2].tessellated > full[0].tessellated, "a full pass grows with the pages listed, the playhead frame does not: {full:?}");
+    assert_eq!(full[2].tessellated, full[0].tessellated, "the sidebar is drawn as marks, so not even a full pass grows with the pages listed: {full:?}");
     assert!(playhead[0].shaped <= 2 && playhead[0].tessellated < full[0].tessellated / 10, "{playhead:?} against a full pass {full:?}");
 }

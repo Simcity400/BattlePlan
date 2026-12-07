@@ -1,75 +1,7 @@
 # 1397. Dashboard value states
 
-The one value type every dashboard family renders (known, zero, not recorded, not applicable, partial, pending), and how missing and not-applicable readings are kept apart in dashboard contracts.
+The dashboard distinguishes a known value, including a real zero, from a reading that was not recorded and a calculation that does not apply. A missing input carries its reason. A ratio with recorded inputs and a zero denominator does not apply. A state the game itself holds is read as that state, never as a missing reading: an order the game holds no deployment province for, a division whose maximum training the game holds at zero, and a template the game holds obsolete with no date are not applicable, each with the game's state as its reason.
 
-## One value contract for every dashboard family
+## Shown decimals truncate as the game's fixed-point text does
 
-Every dashboard family renders values through a single discriminated union with six states: `known`, `zero`, `notRecorded` (carrying a non-empty reason), `notApplicable` (carrying a non-empty reason), `partial` (carrying the measured value and a non-empty reason), and `pending` (carrying a non-empty reason while an identity name is still being resolved; never encoded as `notRecorded`). Bare `null`, `undefined`, `NaN`, non-finite numbers, blank or whitespace-only scalar strings, and empty reasons are rejected by the TypeScript type and by a named runtime error (`InvalidFamilyValueError`) at the boundary where wire answers, live cells, or exact replies enter a family. Unread or unrecorded fields always emit `notRecorded`, never `notApplicable` (`notApplicable` is reserved for values that genuinely do not apply to the row).
-
-Two adapters own conversion into this type: `valueFromWireCell` / `valueFromNamedAnswer` / `wireFloat` / `wireWhole` map followed wire cell states (`Value`, `Missing`, `Unrecorded`, `NoRow` and whole-answer `notRecorded`) while preserving exact `bigint` magnitudes and reasons; `valueFromNullable` and `valueFromRawBigInt` convert exact reply fields using the widget's explicit declaration of whether `null` means `notRecorded` or `notApplicable` and why.
-
-Sorting treats `notRecorded` and `notApplicable` as last in both ascending and descending order. Measured values (`known`, `zero`, `partial`) compare by exact value (numeric or exact `bigint` without precision loss, or collated text) and break ties deterministically by primary display name A–Z (`Intl.Collator` with numeric order) and then stable row key, never by input array index.
-
-One shared presentation specification renders every state identically in DOM (`components/ValueState`) and on Canvas (`drawValueCanvas`), both reading `--hatch` and `--hatch-edge`: a known zero always draws `0` in foreground text (never `None`, never blank, never a dash); `notRecorded` draws a hatched swatch and muted `Not recorded` label; `notApplicable` draws a muted em-dash with no hatching; `partial` draws the value with a hatched tab and muted `partial` label; `pending` draws muted `Loading…` with no hatching. Screen-reader text carries full spoken reasons (`Not recorded: <reason>`, `Not applicable: <reason>`, `<value>, partial: <reason>`, `Loading: <reason>`), while audit rows carry canonical type-tagged scalars (`str`, decimal `int` unifying `bigint` and integral finite `number` including `1e21`, and non-integral `num`), unrounded state, exact magnitude, `atLeast`, and reason (`canonicalAuditValue` and `canonicalAuditData`).
-
-[Value contract](../../ui/src/families/value.ts) · [Value formatting](../../ui/src/families/valueFormat.ts) · [Canonical audit](../../ui/src/families/audit.ts) · [DOM value](../../ui/src/components/ValueState.tsx) · [Canvas value](../../ui/src/families/valueCanvas.ts)
-
-## Missing and not-applicable readings in dashboard contracts
-
-### Context
-
-BattlePlan distinguishes three outcomes for every dashboard reading:
-
-1. A known value, including a real zero.
-2. Not recorded, with a reason the user can read.
-3. Not applicable, where all inputs were recorded and the derived quantity has no meaningful value (for example, a share or ratio with a zero denominator).
-
-`market-ledger` previously defaulted unrecorded `kind`, `ordinal`, `agreement`, and `variant` cells to sentinel values (`255`, `0`, `0000000000000000`, `"0"`) and collapsed unrecorded party cells to `LogCell::Missing`. In `ui/src/charts/table`, a hidden column's tooltip entry was formatted as a dash for an absent value without consulting the live values' missing reason.
-
-In `construction-log`, unrecorded project classification fields (`kind`, `output_alone`, `repair_levels`) previously fell back to `Building`, `Census`, or `false`, and unrecorded `built`/`repaired` counters defaulted to `0`.
-In `land-battles`, an absent end kind, end hour, `province`, or side roster previously defaulted to `0`, the settlement hour, or empty lists, and manpower loss rendering required both sides to be known together.
-Declared computed measures in `dashboard-declare` (`supply-health` shares `noSupplyShare`, `strainedShare`, `inSupplyShare`; `autonomy` `progress`; and `fuel-consumers` `receivedShare`) previously returned `Option<i64>` (`None`) for both a zero denominator and an unrecorded input, making "nothing to divide" and "not recorded" indistinguishable across exact states, follow, and scoreboards.
-
-In `naval-battles`, absent provinces previously defaulted to `0`, moving battles kept only the initial province, unread participant hours with a carried historical peak reported `0` ships, and on complete participant snapshots a missing owner hid the ship count (or a missing ship hid the owner).
-In `lend-lease-history`, ended agreements previously reconstructed fields with `unwrap_or_default()`, turning unrecorded numeric and fuel columns into `0`, passing `0` as an unrecorded `receiver` into tag lookup, and returning empty pools alongside only an aggregate `whole` boolean.
-
-### Decision
-
-Keep the recording format unchanged and express missing and not-applicable states directly in the existing contracts:
-
-- **Market ledger (`market-ledger`)**:
-  - Use the existing `LogCell::NotRecorded` variant for unrecorded `kind`, `contract`, `seller`, `buyer`, and `variant` cells, and emit a specific refusal-missing message when `kind == 34` has an unrecorded `ordinal`.
-  - Mode-unknown `kind == 34` rows use neutral wording and disable contract/agreement navigation when `kind`, `contract`, or delivery mode is unknown.
-- **Table layout (`ui/src/charts/table`)**:
-  - Preserve each column's `missing` reason formatter even when the column is hidden, so hidden-column lookups never lose their missing-value reason.
-- **Construction log (`construction-log`)**:
-  - Add `Unknown` variants to `ProjectKind` and `ProjectSource`, emit per-hour `builtUnread` / `repairedUnread` spans on `ConstructionProject` within each window (closing before truncated omissions so truncated hours keep `main`'s behavior, and extending to the window's end only on non-truncated disappearance without a resolving counter read).
-  - Keep every witnessed value when an unrelated column is unread: retain witnessed factories and remaining levels when only `END` is unread, inspect recorded rise lists when a counter first becomes readable after an unread step, preserve witnessed `source`/`kind`/`censusRead` within a window using the same latest-witnessed rule as `joinProject`, and evaluate count availability from counter evidence while displaying source uncertainty separately.
-  - Keep `repair` as `None` when `repair_levels` is unrecorded, and reconcile incoming `carried: true` counts against prior windows in `joinProject` by adding only the unseen positive delta (`levels.count - prior[side]`).
-  - Cross-window unread counter carry is tracked in issue #285 (item 12); truncated-hour semantics remain in issue #286.
-- **Naval battles (`naval-battles-tail`)**
-  - The log retains witnessed countries in a truncated roster. Incomplete side counts, unrecorded costs and missing places carry the shared missing mark. Census and result gaps retain their hours.
-- **Land battles (`land-battles-tail`, `land-battle-course`)**
-  - A result-only battle carries the province on the result and appears when the recording first supplies it. The course distinguishes an unknown end kind, an unknown end hour and an unknown winner.
-  - Each side retains its recorded losses independently. An unavailable comparison uses the shared hatched bar. Unknown country attribution appears in the filtered log's warning or dated membership gap.
-- **Computed measures (`replay-columnar`, `dashboard-declare`, `dashboard-query`, `dashboard-follow`)**:
-  - `summary::Source::Computed` returns `Computed::{Value(i64), NotApplicable(&'static str), Unrecorded}` via `Source::read`, while `Source::value` keeps returning `Option<i64>` so on-disk summary pieces are unaffected. Every computed measure reads all required operands before declaring `NotApplicable`, so an unrecorded numerator or operand never masks as `NotApplicable`.
-  - On the columnar follow wire (`dashboard-follow/src/evaluate.rs`), `Computed::NotApplicable(reason)` maps to `State::Missing` with `table.explain(reason)`, while `Computed::Unrecorded` maps to `State::Unrecorded`.
-  - On exact per-hour state reads (`Line::states` via `replay_lanes::lanes::at_each_with_status`, reading the settled `TableReader::status()` for each asked hour), add an optional `notApplicable?: boolean` flag on `SeriesState` (`true` for `NotApplicable` on complete hours, `false` for unrecorded on complete hours, absent on truncated/non-complete hours so truncated hours stay identical to `main`).
-  - Scoreboards (`series/board.rs`) read `Source::read` on complete hours and surface the `NotApplicable` reason directly.
-  - Summaries, tiles, and group lines remain identical to `main` (tracked in issue #285 item 14 for the time chart family); occupation means/detail and ranking/older-summary computed-column edges remain in issue #285; truncated-hour semantics remain in issue #286.
-- **Lend-lease ended agreements (`lend-lease-history`)**:
-  - Decode each ended agreement's fields individually (`EndedRow` / `EndedLeaseTerms` / `EndedLease`) without `unwrap_or_default()`, rejecting trailing bytes in pool decoders (`Decoder::finish`) and distinguishing unrecorded pools from corrupt pools.
-  - Known values serialize as bare values identical byte-for-byte to `main`; missing values serialize as `null` paired with an optional sibling `<field>Missing: string` reason emitted only when missing (including `giverMissing` and `receiverMissing` naming any recorded country ID whose tag could not be resolved).
-  - `validateLeaseHistory` accepts both current replies and older hosts' replies unchanged (where `giver`/`receiver` may be `null` without a sibling reason).
-  - Ended-agreement lifetime evidence (`endedBy`, paging), standing partial agreements, and holder-filter distinctions remain identical to `main` and are tracked in issue #285 (items 15–20) to be rebuilt on issue #286's unified status function.
-
-### Consequences
-
-- No recording-format, collector, or recorder changes are required; older recordings remain compatible while exposing honest missing and not-applicable states.
-- Market ledger rows display a missing party or amount as text carrying its own state and reason, instead of fabricated zeroes or bare dashes. A hidden column's tooltip entry shows and speaks the reason itself.
-- For construction log rows, a rise from 1 to 2 at the first read of a new window now displays 2 instead of `main`'s 1 because `joinProject` no longer discards incoming `carried: true` counts.
-- `ConstructionLogWidget` paints live level counts through `LiveText` (and factories through `LiveFactories`) alongside separate source-uncertainty text when `source === 'unknown'`, and `projectTooltip` formats count rows through `builtLabel`.
-- The land battle log and drill render missing provinces, endings, rosters, and per-side losses without fabricating zeroes, hiding recorded winners, extending drill curves past settlement, or querying province `0`.
-- `AutonomyWidget` passes the not-applicable reason to `formatProgress` only when `line.notApplicable.has(hour)` is true (keeping `"Not recorded"` on truncated hours and older hosts), and `FuelBranchesWidget` formats tooltip rows as `'No share'` vs `'Not recorded'` with `detail: missing` from `keyedSeriesData`.
-- `LendLeaseAgreementsWidget` and `agreementsData.ts` render missing ended-agreement fields through `ValueState` (and `Table`'s `missingText` for missing Delivered and Lost cells), preserve recorded `activeSince = 0` and `lastDelivery`, keep `main`'s row keys, visibility gate, and country filtering, and accept older hosts' history replies unchanged.
+The game writes a fixed5 figure as text through `format_fixed5`, which keeps the requested decimals and drops the rest toward zero, so 474.84 at no decimals reads 474. Its localisation values (`$VALUE|N$`) use the same writer for fixed5, while float, double and Q15 values go through a rounding floating format. Recorded figures are fixed5, so the shared formatter truncates toward zero too. Where a game screen rounds a fixed5 figure before showing it, as the trade screen does with `Fixed5RoundToInteger`, the dataset holds the rounded figure and the formatter shows it unchanged.

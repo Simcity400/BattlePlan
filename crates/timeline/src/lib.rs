@@ -1,23 +1,34 @@
-mod cache;
 mod codec;
-mod cursor;
-mod error;
-mod file;
-mod format;
-mod image;
-mod key;
-mod stream;
-mod sys;
-#[cfg(test)]
-mod testing;
-mod view;
-mod writer;
 
-pub use cache::{Cache, Eviction, OldFormats};
 pub use codec::{Codec, CodecError, RouteMismatch, check_routes};
-pub use cursor::{Cursor, Frontier, Position, Quality, ReadStats};
-pub use error::Error;
-pub use format::{FORMAT_VERSION, KEYFRAME_EVERY, Span};
-pub use key::{CacheKey, ViewKey};
-pub use stream::{StreamCursor, StreamWriter};
-pub use writer::{Writer, WriterStats};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    first: i32,
+    last: i32,
+}
+
+impl Span {
+    pub fn new(first: i32, last: i32) -> Option<Self> {
+        (first <= last).then_some(Self { first, last })
+    }
+
+    pub fn first(self) -> i32 {
+        self.first
+    }
+
+    pub fn last(self) -> i32 {
+        self.last
+    }
+
+    pub fn contains(self, hour: i32) -> bool {
+        (self.first..=self.last).contains(&hour)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    Exact,
+    Coarse,
+    Beyond,
+}

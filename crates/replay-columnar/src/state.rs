@@ -1448,29 +1448,6 @@ impl Slots {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn insert(&mut self, keys: &Keys, key: u128, slot: u32) -> io::Result<()> {
-        if slot == EMPTY {
-            self.max_slot = true;
-            return Ok(());
-        }
-        self.reserve(keys, 1)?;
-        let mask = self.buckets.len() - 1;
-        let mut at = tag(key) as usize & mask;
-        loop {
-            let held = self.buckets[at];
-            if held == EMPTY {
-                self.put(at, slot)?;
-                self.len += 1;
-                return Ok(());
-            }
-            if keys.get(held as usize) == Some(key) {
-                return self.put(at, slot);
-            }
-            at = (at + 1) & mask;
-        }
-    }
-
     pub(crate) fn remove(&mut self, keys: &Keys, key: u128, slot: u32) -> io::Result<()> {
         if slot == EMPTY {
             self.max_slot = false;

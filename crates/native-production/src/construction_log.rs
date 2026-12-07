@@ -22,7 +22,7 @@ pub static LOG: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the project was created, else the hour the recording first read it").label("Date"),
         ColumnSpec::new("building", CellKind::Text, "The building the project builds or repairs, from the recording's own building definitions and localisation").label("Building"),
-        ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions; none when the building is drawn from the queue's building strip, which the recording's definitions do not name").label("Building icon"),
+        ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions; none when the building is drawn from the queue's building strip, which the recording's definitions do not name").label("Building Icon"),
         ColumnSpec::new("country", CellKind::Value, "The holder slot of the country whose queue holds the project, at the hour it was first seen: the column a view filters on").label("Country").indexed(),
         ColumnSpec::new("place", CellKind::Text, "The state the project builds in, or the states a railway runs between, named from the recording's own state definitions and localisation").label("Place"),
         ColumnSpec::new("levels", CellKind::Text, "Levels built or repaired out of the levels the project holds, from the recording's counted rises; a range where some completions were not seen, and a plus where earlier work is not known").label("Levels"),

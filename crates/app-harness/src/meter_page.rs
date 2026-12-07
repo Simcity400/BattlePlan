@@ -124,7 +124,7 @@ pub struct Subjects {
 }
 
 pub fn autonomy(hour: i32, rows: &[Subjects]) -> Result<Valid<MeterModel>, Refusal> {
-    let mut b = MeterBuilder::new(hour, "Within level", percent());
+    let mut b = MeterBuilder::new(hour, "Within Level", percent());
     b.ends().max_label("Next level");
     for r in rows {
         let value = r.autonomy_thousandths.map_or_else(|| Value::NotRecorded(reason("The subject's autonomy is not recorded at this hour")), fraction);
@@ -208,7 +208,7 @@ fn ciphers(hour: i32) -> Vec<Cipher> {
 }
 
 fn lower_bounds(hour: i32) -> Result<Valid<MeterModel>, Refusal> {
-    let mut b = MeterBuilder::new(hour, "Within level", percent());
+    let mut b = MeterBuilder::new(hour, "Within Level", percent());
     for (i, e) in [0usize, 2, 6].into_iter().enumerate() {
         let v = (wave(e, hour, 400.0) % 900) + 50;
         let value = if i == 1 { Value::known(Fixed::new(i128::from(v), 3).expect("fraction")) } else { Value::partial(Fixed::new(i128::from(v), 3).expect("fraction"), reason("Three days of this subject's autonomy were not read."), Bound::AtLeast) };
@@ -220,7 +220,7 @@ fn lower_bounds(hour: i32) -> Result<Valid<MeterModel>, Refusal> {
 }
 
 fn missing(hour: i32) -> Result<Valid<MeterModel>, Refusal> {
-    let mut b = MeterBuilder::new(hour, "Within level", percent());
+    let mut b = MeterBuilder::new(hour, "Within Level", percent());
     b.meter(TAGS[1], flag(1), fraction(wave(1, hour, 300.0) % 900), whole());
     b.meter(TAGS[4], flag(4), Value::NotRecorded(reason("The subject's autonomy is not recorded at this hour")), whole());
     b.meter(TAGS[8], flag(8), Value::NotApplicable(reason("The subject is no longer bound to an overlord.")), whole());
@@ -257,6 +257,11 @@ pub fn frame(kind: MeterKind, playing: bool) -> FrameContent {
         views: None,
         time: Some(TimeChip::Live { playing }),
         editing: false,
+        measure: None,
+        busy: false,
+        window: None,
+        back: None,
+        exported: None,
     }
 }
 

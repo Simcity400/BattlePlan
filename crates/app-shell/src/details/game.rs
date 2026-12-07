@@ -17,14 +17,13 @@ use viewer::embed::reader_frames::Frames;
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const FOLLOW: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const FOLLOWING: &str = "following playback";
 pub const PAUSED: &str = "held at its date";
 pub const READING: &str = crate::missing::BUSY;
-pub const WINDOW: &str = "Game window";
+pub const WINDOW: &str = "Game Window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
-pub const NOT_BAKED: &str = "The game window can’t be read until this campaign’s tables are built.";
 pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
 pub const LIST: &str = "List";
 pub const UNAVAILABLE: &str = "unavailable";
@@ -33,8 +32,6 @@ pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
 
 pub struct Reading<'a> {
     pub asked: &'a Asked,
-    pub store: Option<&'a Mutex<dashboard_engine::store::Store>>,
-    pub replay: Option<&'a replay::campaign::Replay>,
     pub frames: Option<&'a Arc<Frames>>,
 }
 
@@ -51,9 +48,9 @@ pub const AGENCY: &str = native_intelligence::agency_comparison::DETAIL;
 pub const ENDPOINTS: [&str; 3] = [DESIGNER, ORGANISATION, AGENCY];
 
 pub const KINDS: &[Kind] = &[
-    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
-    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military industrial organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
-    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
+    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
+    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
 ];
 
 fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -703,9 +700,9 @@ impl Games {
                 held.note = Some(crate::missing::BUSY.to_owned());
             }
             Err(GameWindowError::Refused(why)) => {
-                crate::missing::met("Game window", &why, Some(reply.hour));
+                crate::missing::met("Game Window", &why, Some(reply.hour));
                 held.shown = None;
-                held.note = Some(crate::missing::DATA_MISSING.to_owned());
+                held.note = Some(crate::missing::NOT_RECORDED.to_owned());
             }
             Err(why) => {
                 held.shown = None;
@@ -1111,10 +1108,7 @@ pub struct ArtKey {
 }
 
 pub struct Inputs {
-    pub path: PathBuf,
-    pub replay: Option<Arc<replay::campaign::Replay>>,
-    pub reading: Option<Arc<viewer::embed::on_reader::OnReader>>,
-    pub store: Option<Arc<Mutex<dashboard_engine::store::Store>>>,
+    pub reading: Arc<viewer::embed::on_reader::OnReader>,
     pub game: PathBuf,
     pub user: PathBuf,
     pub cache: PathBuf,
@@ -1130,42 +1124,14 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
         return Ok(Arc::clone(art));
     }
     let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
-    let replay = match (inputs.replay.clone(), &inputs.reading) {
-        (Some(replay), _) => replay,
-        (None, Some(on)) => {
-            let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-            let identity = &on.recorded().identity;
-            let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
-                identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
-            let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
-            let art = Arc::new(Art::resolve(
-                games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
-                &[],
-                &job.cancel,
-            )?);
-            *inputs.art.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, Arc::clone(&art)));
-            return Ok(art);
-        }
-        (None, None) => return Err(GameWindowError::Waiting(NO_READER.to_owned())),
-    };
-    let source = dashboard_base::Source::from_replay(
-        dashboard_base::SourceKey { source_id: job.asked.recording.clone(), revision: job.asked.revision.clone() },
-        inputs.path.clone(),
-        replay,
-        &job.cancel,
-    )
-    .map_err(|error| GameWindowError::failed(format!("Couldn’t open the recording for its game windows: {error}")))?;
-    let content = source.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-    let mods: Vec<content_reader_layers::content::visual::RecordedMod> = source
-        .replay_ref()
-        .identity
-        .mods
-        .iter()
-        .map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() })
-        .collect();
-    let language = dashboard_base::content::recorded_language(source.replay_ref());
+    let on = &inputs.reading;
+    let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
+    let identity = &on.recorded().identity;
+    let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
+        identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
+    let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
     let art = Arc::new(Art::resolve(
-        games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content, resolve, mods: &mods, language },
+        games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
         &[],
         &job.cancel,
     )?);
@@ -1179,7 +1145,7 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, store: inputs.store.as_deref(), replay: inputs.replay.as_deref(), frames: job.frames.as_ref() };
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1223,7 +1189,7 @@ mod tests {
         tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()), missing: Vec::new() });
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
-        assert_eq!(region_name(&close, "Equipment designer"), "Close Equipment designer");
+        assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
     }
 
     #[test]
@@ -1310,7 +1276,7 @@ mod tests {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
-        let reading = Reading { asked: &asked, store: None, replay: None, frames: None };
+        let reading = Reading { asked: &asked, frames: None };
         for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
@@ -1354,10 +1320,10 @@ mod tests {
         let unheld = Arc::new(unheld::Unheld::default());
         let _entered = unheld.enter();
         assert!(games.composed(reply(0, "Hour 10 is not recorded on this branch")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a refused window says its data is missing");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a refused window says its data is missing");
         assert_eq!(
             unheld.groups(),
-            [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game window".into(), Some(10))] }],
+            [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game Window".into(), Some(10))] }],
             "the refusal is named to the recording's details"
         );
         assert_eq!(games.get(id).unwrap().wanted(1.0), None, "a refused hour is not asked again");
@@ -1368,7 +1334,7 @@ mod tests {
         held.asked = Some((1, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert!(held.show_view("traits"));
         assert!(games.composed(reply(1, "a reply for the policy tab")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a reply for a replaced tab is rejected");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a reply for a replaced tab is rejected");
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
         assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
     }

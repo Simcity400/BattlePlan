@@ -17,9 +17,9 @@ pub enum SuperiorityState {
 impl SuperiorityState {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Friendly => "Air superiority",
+            Self::Friendly => "Air Superiority",
             Self::Contested => "Contested",
-            Self::Enemy => "Enemy superiority",
+            Self::Enemy => "Enemy Superiority",
         }
     }
 }
@@ -153,9 +153,9 @@ mod tests {
         assert_eq!(superiority_state(60_001, 39_999), Some(SuperiorityState::Friendly));
         assert_eq!(superiority_state(40_000, 60_000), Some(SuperiorityState::Contested));
         assert_eq!(superiority_state(39_999, 60_001), Some(SuperiorityState::Enemy));
-        assert_eq!(SuperiorityState::Friendly.label(), "Air superiority");
+        assert_eq!(SuperiorityState::Friendly.label(), "Air Superiority");
         assert_eq!(SuperiorityState::Contested.label(), "Contested");
-        assert_eq!(SuperiorityState::Enemy.label(), "Enemy superiority");
+        assert_eq!(SuperiorityState::Enemy.label(), "Enemy Superiority");
 
         let (close_lead, close_total) = view_lead_and_total(310_000, 290_000);
         let (wide_lead, wide_total) = view_lead_and_total(870_000, 130_000);

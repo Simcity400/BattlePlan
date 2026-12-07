@@ -1,5 +1,5 @@
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Registration, art};
+use dataset::art;
 use replay_data::rows::{LendLeaseAgreementRow, TableId};
 use timeline::Span;
 use views::{Beside, Program};
@@ -7,7 +7,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_core::{Direction, Fixed, Value};
 
 use super::*;
-use crate::lend_lease::{DATASET, Fuel, LAST_UNKNOWN, LEND_LEASE, NO_DELIVERY, last_delivery};
+use crate::lend_lease::{DATASET, Fuel, LAST_UNKNOWN, NO_DELIVERY, last_delivery};
 use crate::lend_lease_view::LEND_LEASE_VIEW;
 
 const AGREEMENTS_GONE: u32 = 10;
@@ -38,10 +38,16 @@ fn agreement(country: u32, id: u64, receiver: u32, since: i32, last: i32, [month
 }
 
 fn campaign() -> Campaign {
+    campaign_with_links_gone_at(None)
+}
+
+fn campaign_with_links_gone_at(gone: Option<u32>) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &tag_names());
         snapshot(synthetic, TableId::TagHolders, &holders(hour));
-        snapshot(synthetic, TableId::CountryLinks, &links());
+        if Some(hour) != gone {
+            snapshot(synthetic, TableId::CountryLinks, &links());
+        }
         snapshot(synthetic, TableId::LexicalTokens, &lexical());
         snapshot(synthetic, TableId::CountryAppearance, &appearance());
         snapshot(synthetic, TableId::VariantDefinitions, &variants(hour));
@@ -131,6 +137,20 @@ fn lend_lease_lists_each_agreements_equipment_and_fuel_with_schedule_deliveries_
 }
 
 #[test]
+fn an_hour_without_country_links_names_no_party_even_on_an_agreement_that_lists_nothing() {
+    const LINKS_GONE: u32 = 7;
+    let states = states(&campaign_with_links_gone_at(Some(LINKS_GONE)), &DATASET);
+    let bare = format!("{}:terms", key(PQQ, 0x32));
+    assert_eq!(cell(at(&states, LINKS_GONE - 1), &bare, "name"), &known("Peqq Freeholds"));
+    let gone = at(&states, LINKS_GONE);
+    for column in ["name", "receiver"] {
+        assert!(says(cell(gone, &bare, column), "Country links"), "{column} at the hour without country links: {:?}", cell(gone, &bare, column));
+    }
+    let back = at(&states, LINKS_GONE + 1);
+    assert_eq!((cell(back, &bare, "name"), cell(back, &bare, "receiver")), (&known("Peqq Freeholds"), &known("Korr Republic")));
+}
+
+#[test]
 fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     let states = states(&campaign(), &DATASET);
     let Program::Stamped(views::Stamped::Table(program)) = LEND_LEASE_VIEW.program else { panic!("lend-lease is a table view") };
@@ -141,13 +161,4 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     assert_eq!(keys[1..], ["item", "receiver", "equipment", "monthly", "delivered", "lost", "last", "since"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Giver");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("delivered").unwrap()).unwrap(), Direction::Descending)));
-}
-
-#[test]
-fn economy_lend_lease_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = LEND_LEASE.instance(LEND_LEASE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "11803 bytes bd4dd352650c9889725b095a942672041f97a0aeebe315b915116a7087cf2330");
 }

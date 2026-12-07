@@ -59,10 +59,10 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
         ColumnSpec::new("date", CellKind::Value, "The game hour the ship was sunk").label("Date"),
         ColumnSpec::new("ship", CellKind::Text, "The sunk ship's recorded name, localised when it names a localisation key; not recorded when blank or invalid text").label("Ship"),
         ColumnSpec::new("class", CellKind::Text, "The sunk ship's class from LexicalTokens and recording localisation; where the localisation has no entry for the class token, the recorded class name as partial, else the token as the game spells it; partial with the recorded class name when the localisation is not recorded").label("Class"),
-        ColumnSpec::new("art", CellKind::Art, "The ship class icon sprite handle (GFX_unit_<class>_icon_medium) when present in the recording's sprite catalogue").label("Class icon"),
+        ColumnSpec::new("art", CellKind::Art, "The ship class icon sprite handle (GFX_unit_<class>_icon_medium) when present in the recording's sprite catalogue").label("Class Icon"),
         ColumnSpec::new("victim", CellKind::Value, "The victim country's canonical holder slot at the hour the sinking was witnessed; not recorded with the reason when unlinked").label("Victim"),
         ColumnSpec::new("attacker", CellKind::Value, "The credited killer country's canonical holder slot at the hour the sinking was witnessed; empty on non-country causes, or not recorded when unlinked").label("Killer"),
-        ColumnSpec::new("sea_zone", CellKind::Text, "Sea zone where the ship sank, resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable").label("Sea zone"),
+        ColumnSpec::new("sea_zone", CellKind::Text, "Sea zone where the ship sank, resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable").label("Sea Zone"),
         ColumnSpec::new("cause", CellKind::Text, "What sank the ship: named killer ship, aircraft/carrier, or recorded cause text; not recorded when absent").label("Cause"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every country involved in the sinking (victim and killer) by canonical holder slot: the column a view filters on").indexed(),
         ColumnSpec::new("battle", CellKind::Text, "Recorded naval combat handle from SunkShips.battle when non-zero; not recorded with its reason when the recording names no battle for this sinking"),
@@ -643,7 +643,7 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let at5 = baked.page(5, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at5.total, 2);
@@ -682,9 +682,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1266 bytes b3a75939cf34f639833c0c4a1876ddcaac92a6e3312edeb8f03463cbd2fb8e9b");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

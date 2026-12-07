@@ -61,7 +61,6 @@ struct Inner {
     flag_folders: Option<(PathBuf, PathBuf)>,
     last_flags: BTreeMap<String, FlagImage>,
     exit: Coordinator,
-    jobs: Arc<crate::compress::Jobs>,
     tray: u64,
 }
 
@@ -165,8 +164,7 @@ impl Inner {
             return;
         }
         self.record_requested = false;
-        let notices = self.jobs.close();
-        self.exit.0.seal_with(notices);
+        self.exit.0.seal();
     }
 
     fn finishing(&self) -> bool {
@@ -219,10 +217,6 @@ impl Inner {
             self.closing_itself.insert(panel, self.prompts.issued());
         }
         dismissible
-    }
-
-    fn dismissal_failed(&mut self, panel: u64) {
-        self.closing_itself.remove(&panel);
     }
 
     fn prompt_seen(&mut self, panel: u64, prompt: u64) {
@@ -628,12 +622,6 @@ impl Recorder {
         self.update(app, Inner::exit);
     }
 
-    pub fn with(jobs: Arc<crate::compress::Jobs>) -> Self {
-        let recorder = Self::default();
-        recorder.lock().jobs = jobs;
-        recorder
-    }
-
     pub fn admit(&self, what: What) -> Result<Receipt<'static>, String> {
         self.lock().exit.0.admit(what).map_err(|error| match error.kind() {
             std::io::ErrorKind::Interrupted => QUITTING.to_owned(),
@@ -759,10 +747,6 @@ impl Recorder {
 
     pub fn dismiss(&self, panel: u64, revision: u64) -> bool {
         self.lock().dismiss(panel, revision)
-    }
-
-    pub fn dismissal_failed(&self, panel: u64) {
-        self.lock().dismissal_failed(panel);
     }
 
     pub fn panel_closed(&self, app: &Host, panel: u64, dismissed: bool) {
@@ -1293,12 +1277,6 @@ impl Recorder {
         if let Some(error) = &failure {
             eprintln!("Recording: {error}");
         }
-        let jobs = app.jobs();
-        for done in done {
-            if let SetAside::Saved(_, Some(path)) = done {
-                jobs.saved(path);
-            }
-        }
         self.update(app, |inner| {
             if let Some(waiting) = waiting {
                 inner.set_aside = waiting.to_vec();
@@ -1400,12 +1378,6 @@ impl Recorder {
                 snapshot.spool_bytes = None;
             });
             return ended;
-        }
-        let jobs = app.jobs();
-        for path in &outcome.replays {
-            if path.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".unsaved") {
-                jobs.saved(path);
-            }
         }
         let campaign = self.lock().snapshot.campaign.clone();
         let campaign_of = |path: &Path| {
@@ -2106,7 +2078,6 @@ mod tests {
         let judged = inner.publish(&Snapshot::default()).unwrap();
         assert!(!inner.panel_gone(1, false, true), "panel 1 closes on a click away");
         assert!(inner.dismiss(1, judged.revision), "its page’s own close arrives after its window went");
-        inner.dismissal_failed(2);
         let quit = inner.ask(session, true);
         let before = inner.snapshot.clone();
         inner.publish(&before);

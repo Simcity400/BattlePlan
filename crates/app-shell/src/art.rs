@@ -1,6 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use dashboard_base::catalogue::Catalogue;
@@ -12,12 +11,15 @@ use dashboard_base::world::country_flags::ShieldStyle;
 use content_reader_layers::content::{ResolvedContent, facts::Pack};
 use replay::campaign::recorded::Recorded;
 use dataset::art::EquipmentIcon;
-use scene_marks::ArtId;
-use widget_core::ArtAtlas;
+use scene_marks::{ArtId, ArtSize};
+use widget_core::{ArtAtlas, ArtLook};
 
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
-pub const FLAG_EDGE: u32 = 64;
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
+
+fn unplaced(error: scene_render::ArtError) -> String {
+    format!("The picture couldn’t be drawn: {error}.")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Set {
@@ -27,7 +29,7 @@ pub struct Set {
 }
 
 pub trait Loader: Send + Sync {
-    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable>;
+    fn flag(&self, handle: &str, size: ArtSize) -> Result<Image, Unavailable>;
 
     fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable>;
 
@@ -45,17 +47,34 @@ pub trait Loader: Send + Sync {
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
-pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
-    match dataset::art::parse(handle).map_err(unavailable)? {
-        dataset::art::Handle::Flag(_) => loader.flag(handle, FLAG_EDGE),
-        dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
-        dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
-        dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
-        dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
-        dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
-        dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
-        dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
-    }
+pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
+    let (_, inner) = dataset::art::stand_in(handle);
+    let drawn = match dataset::art::missing_reason(handle) {
+        Some(why) => Err(unavailable(why)),
+        None => match dataset::art::parse(inner).map_err(unavailable)? {
+            dataset::art::Handle::Flag(_) => return loader.flag(inner, size),
+            dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
+            dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
+            dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
+            dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
+            dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
+            dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
+            dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
+        },
+    };
+    let icon = drawn.or_else(|missing| {
+        dataset::art::placeholders(handle)
+            .into_iter()
+            .find_map(|sprite| loader.sprite(sprite, 0, ICON_EDGE).ok().map(|image| Image { fallback: Some(format!("{sprite} stands in: {}", missing.reason)), ..image }))
+            .ok_or(missing)
+    })?;
+    let natural = [icon.width, icon.height];
+    Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(contained(natural, size)) } else { icon })
+}
+
+fn contained([width, height]: ArtSize, [room_w, room_h]: ArtSize) -> ArtSize {
+    let scale = (f64::from(room_w) / f64::from(width.max(1))).min(f64::from(room_h) / f64::from(height.max(1)));
+    [((f64::from(width) * scale).round() as u32).max(1), ((f64::from(height) * scale).round() as u32).max(1)]
 }
 
 type Build = Box<dyn Fn() -> std::io::Result<Arc<Catalogue>> + Send + Sync>;
@@ -86,7 +105,7 @@ fn decode_png(name: String, bytes: &[u8]) -> Result<Image, Unavailable> {
     if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
         return Err(unavailable(format!("Rendered artwork {name} decoded as {:?} {:?}, not 8-bit RGBA", info.color_type, info.bit_depth)));
     }
-    Ok(Image { name, width: info.width, height: info.height, rgba })
+    Ok(Image { name, width: info.width, height: info.height, rgba, fallback: None })
 }
 
 fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
@@ -118,8 +137,8 @@ impl Installed {
 }
 
 impl Loader for Installed {
-    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
-        self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, edge)
+    fn flag(&self, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
+        self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, size)
     }
 
     fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable> {
@@ -179,7 +198,20 @@ impl Loader for Installed {
 
 pub enum Done {
     Read { token: u64, result: Result<Arc<dyn Loader>, String>, cpu_ns: u64 },
-    Loaded { token: u64, handle: Arc<str>, result: Result<Image, Unavailable>, cpu_ns: u64 },
+    Loaded { token: u64, handle: Arc<str>, size: ArtSize, result: Result<Image, Unavailable>, cpu_ns: u64 },
+}
+
+struct Held {
+    size: ArtSize,
+    id: ArtId,
+    pass: u64,
+    scale: u64,
+}
+
+struct Crowded {
+    size: ArtSize,
+    id: ArtId,
+    retry: bool,
 }
 
 #[derive(Default)]
@@ -189,20 +221,40 @@ pub struct Art {
     loader: Option<Arc<dyn Loader>>,
     reading: bool,
     unread: Option<String>,
-    sprites: HashMap<Arc<str>, (ArtId, bool)>,
-    asked: Vec<Arc<str>>,
+    sprites: HashMap<Arc<str>, Vec<Held>>,
+    missing: HashMap<Arc<str>, ArtId>,
+    crowded: HashMap<Arc<str>, Vec<Crowded>>,
+    blanks: HashSet<ArtId>,
+    looks: HashMap<ArtId, ArtLook>,
+    asked: HashSet<(Arc<str>, ArtSize)>,
+    retired: Vec<ArtId>,
+    free: Vec<ArtId>,
+    scale: Option<f32>,
+    scales: u64,
+    pass: u64,
+    swept: u64,
     next: u32,
     revision: u64,
     pub loaded: u64,
     pub placeholders: u64,
+    pub released: u64,
     pub cpu_ns: u64,
     pub reasons: BTreeMap<String, u64>,
+    pub fallbacks: BTreeMap<String, u64>,
     unregistered: Vec<(ArtId, String)>,
 }
 
 impl ArtAtlas for Art {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
-        self.sprites.get(handle).map(|(id, _)| *id)
+    fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId> {
+        if let Some(&id) = self.missing.get(handle) {
+            return Some(id);
+        }
+        let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
+        held.map(|held| held.id).or_else(|| self.crowded.get(handle)?.iter().find(|crowded| crowded.size == size).map(|crowded| crowded.id))
+    }
+
+    fn shown(&self, handle: &str) -> bool {
+        !self.missing.contains_key(handle) && self.sprites.contains_key(handle)
     }
 
     fn revision(&self) -> u64 {
@@ -210,30 +262,21 @@ impl ArtAtlas for Art {
     }
 
     fn placeholder(&self, sprite: ArtId) -> bool {
-        self.sprites.values().any(|(id, placeholder)| *id == sprite && *placeholder)
+        self.missing.values().any(|id| *id == sprite) || self.crowded.values().flatten().any(|crowded| crowded.id == sprite)
     }
-}
 
-pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
-    let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
-    let source = Arc::new(dashboard_base::stamps::span("art: recording source", || dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false))).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
-    read_from(source, game, user, cache)
+    fn look(&self, sprite: ArtId) -> Option<ArtLook> {
+        self.looks.get(&sprite).copied()
+    }
 }
 
 pub(crate) fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::products::ContentOptions {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
-    dashboard_base::products::ContentOptions { options, allow_unverified: true, presentation: Default::default() }
+    dashboard_base::products::ContentOptions { options, allow_unverified: true }
 }
 
 fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {
     Arc::new(Installed { pack, flags, build, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() })
-}
-
-pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
-    let content = options(game, user, cache);
-    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &content.options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-    let pack = source.facts().ok();
-    Ok(installed(pack, flags, Box::new(move || dashboard_base::catalogue::recorded_catalogue(&source, &content))))
 }
 
 fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
@@ -281,6 +324,28 @@ impl Art {
         self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none())
     }
 
+    pub fn held(&self) -> usize {
+        self.sprites.values().map(Vec::len).sum()
+    }
+
+    fn retire_blank(&mut self, id: ArtId) {
+        self.retired.push(id);
+    }
+
+    fn retire_crowded(&mut self) {
+        let ids: Vec<ArtId> = self.crowded.drain().flat_map(|(_, list)| list.into_iter().map(|crowded| crowded.id)).collect();
+        for id in ids {
+            self.retire_blank(id);
+        }
+    }
+
+    fn retire_all(&mut self) {
+        self.retired.extend(self.sprites.drain().flat_map(|(_, held)| held.into_iter().map(|held| held.id)));
+        self.retire_crowded();
+        self.asked.clear();
+        self.revision += 1;
+    }
+
     pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
         if self.set == set {
             return None;
@@ -289,27 +354,44 @@ impl Art {
         self.set = set.clone();
         self.loader = None;
         self.unread = None;
-        self.sprites.clear();
-        self.asked.clear();
-        self.revision += 1;
+        self.retire_all();
+        let missing: Vec<ArtId> = self.missing.drain().map(|(_, id)| id).collect();
+        for id in missing {
+            self.retire_blank(id);
+        }
         self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
         set.filter(|_| self.reading)
     }
 
-    pub fn wanted(&mut self, handles: Vec<Arc<str>>) -> Vec<Arc<str>> {
-        let fresh: Vec<Arc<str>> = handles.into_iter().filter(|handle| !self.sprites.contains_key(handle) && !self.asked.contains(handle)).collect();
+    pub fn rescale(&mut self, scale: f32) {
+        if self.scale.replace(scale).is_some_and(|was| was != scale) {
+            self.scales += 1;
+            self.retire_crowded();
+            self.revision += 1;
+        }
+    }
+
+    fn holds(&self, handle: &str, size: ArtSize) -> bool {
+        self.missing.contains_key(handle)
+            || self.sprites.get(handle).is_some_and(|list| list.iter().any(|held| held.size == size))
+            || self.crowded.get(handle).is_some_and(|list| list.iter().any(|crowded| crowded.size == size && !crowded.retry))
+    }
+
+    pub fn wanted(&mut self, wants: Vec<(Arc<str>, ArtSize)>) -> Vec<(Arc<str>, ArtSize)> {
+        self.pass += 1;
+        let mut fresh: Vec<(Arc<str>, ArtSize)> = Vec::new();
+        for want in wants {
+            if !self.holds(&want.0, want.1) && !self.asked.contains(&want) && !fresh.contains(&want) {
+                fresh.push(want);
+            }
+        }
         if fresh.is_empty() {
             return fresh;
         }
-        if self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none()) {
-            for handle in fresh {
-                self.placeholder(handle, NO_GAME_FOLDER.to_owned());
-            }
-            return Vec::new();
-        }
-        if let Some(why) = self.unread.clone() {
-            for handle in fresh {
-                self.placeholder(handle, why.clone());
+        let refused = if self.without_folders() { Some(NO_GAME_FOLDER.to_owned()) } else { self.unread.clone() };
+        if let Some(why) = refused {
+            for (handle, _) in fresh {
+                self.withhold(handle, why.clone());
             }
             return Vec::new();
         }
@@ -320,24 +402,124 @@ impl Art {
         fresh
     }
 
-    fn id(&mut self) -> ArtId {
-        let id = ArtId(self.next);
-        self.next += 1;
-        id
+    pub fn reserve(&mut self) -> ArtId {
+        self.id()
     }
 
-    fn placeholder(&mut self, handle: Arc<str>, reason: String) {
+    fn id(&mut self) -> ArtId {
+        self.free.pop().unwrap_or_else(|| {
+            let id = ArtId(self.next);
+            self.next += 1;
+            id
+        })
+    }
+
+    fn blank(&mut self, reason: String) -> ArtId {
         let id = self.id();
-        self.sprites.insert(handle, (id, true));
+        self.blanks.insert(id);
         self.unregistered.push((id, reason.clone()));
         self.placeholders += 1;
         *self.reasons.entry(reason).or_default() += 1;
         self.revision += 1;
+        id
+    }
+
+    fn withhold(&mut self, handle: Arc<str>, reason: String) {
+        if self.missing.contains_key(&handle) {
+            return;
+        }
+        if let Some(list) = self.crowded.remove(&handle) {
+            for crowded in list {
+                self.retire_blank(crowded.id);
+            }
+        }
+        let id = self.blank(reason);
+        self.missing.insert(handle, id);
+    }
+
+    fn crowd(&mut self, handle: Arc<str>, size: ArtSize, reason: String) {
+        if let Some(crowded) = self.crowded.get_mut(&handle).and_then(|list| list.iter_mut().find(|crowded| crowded.size == size)) {
+            crowded.retry = false;
+            return;
+        }
+        let id = self.blank(reason);
+        self.crowded.entry(handle).or_default().push(Crowded { size, id, retry: false });
+    }
+
+    fn settle(&mut self, handle: Arc<str>, size: ArtSize, placed: Result<ArtId, scene_render::ArtError>) {
+        match placed {
+            Ok(id) => {
+                if let Some(list) = self.crowded.get_mut(&handle)
+                    && let Some(at) = list.iter().position(|crowded| crowded.size == size)
+                {
+                    let crowded = list.remove(at);
+                    if list.is_empty() {
+                        self.crowded.remove(&handle);
+                    }
+                    self.retire_blank(crowded.id);
+                }
+                let scales = self.scales;
+                let list = self.sprites.entry(handle).or_default();
+                let stale: Vec<ArtId> = list.iter().filter(|held| held.scale < scales).map(|held| held.id).collect();
+                list.retain(|held| held.scale == scales);
+                list.push(Held { size, id, pass: self.pass, scale: scales });
+                self.retired.extend(stale);
+                self.loaded += 1;
+                self.revision += 1;
+            }
+            Err(error @ scene_render::ArtError::AtlasFull) => self.crowd(handle, size, unplaced(error)),
+            Err(error) => self.withhold(handle, unplaced(error)),
+        }
     }
 
     pub fn register(&mut self, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue) {
         for (id, reason) in self.unregistered.drain(..) {
             let _ = renderer.set_art(queue, id, &reason, 0, 0, &[]);
+        }
+    }
+
+    fn release(&mut self, renderer: &mut scene_render::Renderer, candidates: &[ArtId]) {
+        let released: HashSet<ArtId> = renderer.release_art(candidates).into_iter().collect();
+        self.freed(released);
+    }
+
+    fn freed(&mut self, released: HashSet<ArtId>) {
+        if released.is_empty() {
+            return;
+        }
+        self.retired.retain(|id| !released.contains(id));
+        let before = self.held();
+        for list in self.sprites.values_mut() {
+            list.retain(|held| !released.contains(&held.id));
+        }
+        self.sprites.retain(|_, list| !list.is_empty());
+        if self.held() != before {
+            self.revision += 1;
+        }
+        let mut pictures = false;
+        for id in &released {
+            self.looks.remove(id);
+            pictures |= !self.blanks.remove(id);
+        }
+        if pictures && !self.crowded.is_empty() {
+            for crowded in self.crowded.values_mut().flatten() {
+                crowded.retry = true;
+            }
+            self.revision += 1;
+        }
+        self.released += released.len() as u64;
+        self.free.extend(released);
+    }
+
+    fn place(&mut self, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue, id: ArtId, image: &Image) -> Result<(), scene_render::ArtError> {
+        match renderer.set_art(queue, id, &image.name, image.width, image.height, &image.rgba) {
+            Err(scene_render::ArtError::AtlasFull) => {
+                let pass = self.pass;
+                let idle: Vec<ArtId> = self.retired.iter().copied().chain(self.sprites.values().flatten().filter(|held| held.pass < pass).map(|held| held.id)).collect();
+                self.release(renderer, &idle);
+                renderer.set_art(queue, id, &image.name, image.width, image.height, &image.rgba)
+            }
+            placed => placed,
         }
     }
 
@@ -358,22 +540,31 @@ impl Art {
                     }
                 }
             }
-            Done::Loaded { token, handle, result, cpu_ns } if token == self.token => {
+            Done::Loaded { token, handle, size, result, cpu_ns } if token == self.token => {
                 self.cpu_ns += cpu_ns;
-                self.asked.retain(|asked| *asked != handle);
-                match result {
-                    Ok(image) => {
-                        let id = self.id();
-                        match renderer.set_art(queue, id, &image.name, image.width, image.height, &image.rgba) {
-                            Ok(()) => {
-                                self.sprites.insert(handle, (id, false));
-                                self.loaded += 1;
-                                self.revision += 1;
+                if !self.retired.is_empty() && self.swept != self.pass {
+                    self.swept = self.pass;
+                    let retired = self.retired.clone();
+                    self.release(renderer, &retired);
+                }
+                if self.asked.remove(&(Arc::clone(&handle), size)) {
+                    match result {
+                        Ok(image) => {
+                            if let Some(note) = &image.fallback {
+                                *self.fallbacks.entry(note.clone()).or_default() += 1;
                             }
-                            Err(error) => self.placeholder(handle, error.to_string()),
+                            let id = self.id();
+                            let placed = self.place(renderer, queue, id, &image).map(|()| id);
+                            if let Some(look) = placed.is_ok().then(|| ArtLook::of([image.width, image.height], &image.rgba)).flatten() {
+                                self.looks.insert(id, look);
+                            }
+                            if placed.is_err() {
+                                self.free.extend(renderer.release_art(&[id]));
+                            }
+                            self.settle(handle, size, placed);
                         }
+                        Err(unavailable) => self.withhold(handle, unavailable.reason),
                     }
-                    Err(unavailable) => self.placeholder(handle, unavailable.reason),
                 }
                 None
             }
@@ -390,13 +581,19 @@ mod tests {
 
     struct Stub;
 
+    const SIZE: ArtSize = [20, 13];
+
     fn ok(name: String, pixel: [u8; 4]) -> Result<Image, Unavailable> {
-        Ok(Image { name, width: 1, height: 1, rgba: pixel.to_vec() })
+        Ok(Image { name, width: 2, height: 1, rgba: [pixel, pixel].concat(), fallback: None })
+    }
+
+    fn at(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
+        dispatch(loader, handle, [1, 1])
     }
 
     impl Loader for Stub {
-        fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
-            ok(format!("flag:{handle}:{edge}"), [1, 0, 0, 255])
+        fn flag(&self, handle: &str, [width, height]: ArtSize) -> Result<Image, Unavailable> {
+            ok(format!("flag:{handle}:{width}x{height}"), [1, 0, 0, 255])
         }
 
         fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable> {
@@ -439,37 +636,148 @@ mod tests {
     #[test]
     fn art_dispatch_routes_every_kind_and_refuses_bad_handles() {
         let flag = dataset::art::flag(["ZZA_zeal", "ZZA"], "ZZA");
-        assert_eq!(dispatch(&Stub, &flag.handle).unwrap().name, format!("flag:flag-chain/1/ZZA_zeal;ZZA:{FLAG_EDGE}"));
+        assert_eq!(dispatch(&Stub, &flag.handle, SIZE).unwrap().name, "flag:flag-chain/1/ZZA_zeal;ZZA:20x13", "a flag is asked for at the drawn size");
+
+        let fitted = dispatch(&Stub, &dataset::art::unit("zz_troopers", "TR").handle, [1, 1]).unwrap();
+        assert_eq!((fitted.width, fitted.height, fitted.rgba.as_slice()), (1, 1, &[4, 0, 0, 255][..]), "an icon larger than its box is resampled to the box");
+        let kept = dispatch(&Stub, &dataset::art::unit("zz_troopers", "TR").handle, SIZE).unwrap();
+        assert_eq!((kept.width, kept.height), (2, 1), "a smaller icon is left for the sampler to enlarge");
 
         let eq_sprite = dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_carbine"), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_sprite.handle).unwrap().name, format!("eq-sprite:GFX_zz_carbine:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &eq_sprite.handle, SIZE).unwrap().name, format!("eq-sprite:GFX_zz_carbine:{ICON_EDGE}"));
 
         let eq_path = dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.png"), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_path.handle).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &eq_path.handle, SIZE).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
 
         let eq_unresolved = dataset::art::equipment(EquipmentIcon::Unresolved("no zz carbine picture"), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_unresolved.handle).unwrap_err().reason, "no zz carbine picture");
+        let stood_in = dispatch(&Stub, &eq_unresolved.handle, SIZE).unwrap();
+        assert_eq!((stood_in.name, stood_in.fallback.as_deref()), (format!("sprite:{}:0:{ICON_EDGE}", dataset::art::FALLBACK), Some("GFX_default_fallback_texture stands in: no zz carbine picture")), "an equipment picture that is not resolved stands in with the game's generic placeholder");
 
         let template = dataset::art::template(121, Some("zz_troopers"), "TR");
-        assert_eq!(dispatch(&Stub, &template.handle).unwrap().name, format!("template:121:zz_troopers:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &template.handle, SIZE).unwrap().name, format!("template:121:zz_troopers:{ICON_EDGE}"));
 
         let unit = dataset::art::unit("zz_troopers", "TR");
-        assert_eq!(dispatch(&Stub, &unit.handle).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &unit.handle, SIZE).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
 
         let sprite = dataset::art::sprite_frame("GFX_zz_medal", 2, "medal");
-        assert_eq!(dispatch(&Stub, &sprite.handle).unwrap().name, format!("sprite:GFX_zz_medal:2:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &sprite.handle, SIZE).unwrap().name, format!("sprite:GFX_zz_medal:2:{ICON_EDGE}"));
 
         let portrait = dataset::art::portrait(1, "gfx/leaders/ZZA/zz_leader.png", "LD");
-        assert_eq!(dispatch(&Stub, &portrait.handle).unwrap().name, format!("portrait:1:gfx/leaders/ZZA/zz_leader.png:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &portrait.handle, SIZE).unwrap().name, format!("portrait:1:gfx/leaders/ZZA/zz_leader.png:{ICON_EDGE}"));
 
         let resource = dataset::art::resource("zz_ore", 1, "ore");
-        assert_eq!(dispatch(&Stub, &resource.handle).unwrap().name, format!("resource:zz_ore:1:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &resource.handle, SIZE).unwrap().name, format!("resource:zz_ore:1:{ICON_EDGE}"));
 
         let text_icon = dataset::art::text_icon("zz_quill_icon", "Quills");
-        assert_eq!(dispatch(&Stub, &text_icon.handle).unwrap().name, format!("text-icon:zz_quill_icon:{ICON_EDGE}"));
+        assert_eq!(dispatch(&Stub, &text_icon.handle, SIZE).unwrap().name, format!("text-icon:zz_quill_icon:{ICON_EDGE}"));
 
-        let bad = dispatch(&Stub, "bogus/1/nope").expect_err("unknown handle must become a named placeholder");
+        let bad = dispatch(&Stub, "bogus/1/nope", SIZE).expect_err("unknown handle must become a named placeholder");
         assert!(bad.reason.contains("bogus/1/nope"), "{}", bad.reason);
+    }
+
+    struct Sparse(&'static [&'static str]);
+
+    impl Loader for Sparse {
+        fn flag(&self, handle: &str, _: ArtSize) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{handle} is not drawn")))
+        }
+
+        fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable("the equipment picture is not drawn"))
+        }
+
+        fn unit(&self, unit: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{unit} is not drawn")))
+        }
+
+        fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
+            if self.0.contains(&name) { ok(format!("sprite:{name}:{frame}:{edge}"), [5, 0, 0, 255]) } else { Err(unavailable(format!("{name} is not declared"))) }
+        }
+
+        fn portrait(&self, _: u32, identity: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{identity} is not drawn")))
+        }
+
+        fn resource(&self, token: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{token} is not drawn")))
+        }
+
+        fn text_icon(&self, name: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{name} is not drawn")))
+        }
+
+        fn template(&self, custom: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("template {custom} is not drawn")))
+        }
+
+        fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{handle} is not drawn")))
+        }
+    }
+
+    #[test]
+    fn a_missing_picture_draws_the_games_placeholder_for_its_kind_then_the_generic_one_and_a_flag_none() {
+        use dataset::art::{FALLBACK, IDEA_UNKNOWN, PORTRAIT_UNKNOWN, UNIT_UNKNOWN};
+        let held = Sparse(&[IDEA_UNKNOWN, PORTRAIT_UNKNOWN, UNIT_UNKNOWN, FALLBACK, "GFX_zz_drawn"]);
+        let drawn = |loader: &dyn Loader, art: &widget_core::Art| dispatch(loader, &art.handle, SIZE).map(|image| (image.name, image.fallback));
+        let sprite = |name: &str| format!("sprite:{name}:0:{ICON_EDGE}");
+        let idea = dataset::art::standing_in(IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_zz_rain", "Rain"));
+        assert_eq!(drawn(&held, &dataset::art::standing_in(IDEA_UNKNOWN, dataset::art::sprite("GFX_zz_drawn", "D"))), Ok((sprite("GFX_zz_drawn"), None)), "a picture that is drawn needs no placeholder");
+        assert!(matches!(drawn(&held, &idea), Ok((name, Some(why))) if name == sprite(IDEA_UNKNOWN) && why.contains("GFX_idea_zz_rain")), "an idea without its picture draws the idea placeholder, noting why");
+        assert!(matches!(drawn(&held, &dataset::art::portrait(1, "gfx/leaders/zz_gone.dds", "LD")), Ok((name, Some(_))) if name == sprite(PORTRAIT_UNKNOWN)));
+        assert!(matches!(drawn(&held, &dataset::art::unit("zz_troopers", "TR")), Ok((name, Some(_))) if name == sprite(UNIT_UNKNOWN)));
+        assert!(matches!(drawn(&held, &dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_gone"), "eq")), Ok((name, Some(_))) if name == sprite(FALLBACK)), "art the game has no placeholder of its own for draws the generic one");
+        assert!(matches!(drawn(&Sparse(&[FALLBACK]), &idea), Ok((name, Some(_))) if name == sprite(FALLBACK)), "a recording without the idea placeholder falls to the generic one");
+        assert!(matches!(drawn(&Sparse(&[]), &idea), Err(why) if why.reason.contains("GFX_idea_zz_rain")), "without either placeholder the picture is not recorded, naming why");
+        assert!(drawn(&held, &dataset::art::flag(["ZZA"], "ZZA")).is_err(), "the game draws no placeholder for a flag");
+        let unread = dataset::art::unknown(IDEA_UNKNOWN, "Rain", "The idea's icon is unreadable");
+        assert!(matches!(drawn(&held, &unread), Ok((name, Some(why))) if name == sprite(IDEA_UNKNOWN) && why.contains("The idea's icon is unreadable")), "a picture that cannot be looked up draws its kind's placeholder, the reason kept for debug output");
+    }
+
+    #[test]
+    fn a_full_atlas_stands_in_at_its_size_until_space_is_released_and_a_new_scale_keeps_the_old_size_drawn() {
+        let flag = dataset::art::flag(["ZZA"], "ZZA").handle;
+        let other = dataset::art::flag(["ZZB"], "ZZB").handle;
+        let lost = dataset::art::flag(["ZZC"], "ZZC").handle;
+        let want = |handle: &Arc<str>, size: ArtSize| vec![(Arc::clone(handle), size)];
+        let arrive = |art: &mut Art, handle: &Arc<str>, size: ArtSize, placed: Result<ArtId, scene_render::ArtError>| {
+            art.asked.remove(&(Arc::clone(handle), size));
+            art.settle(Arc::clone(handle), size, placed);
+        };
+        let mut art = Art { loader: Some(Arc::new(Stub)), ..Art::default() };
+        art.rescale(1.0);
+
+        assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE));
+        arrive(&mut art, &flag, SIZE, Err(scene_render::ArtError::AtlasFull));
+        let standing = art.sprite(&flag, SIZE).expect("a placeholder stands in while the atlas is full");
+        assert!(art.placeholder(standing) && !art.shown(&flag));
+        assert_eq!(art.wanted(want(&flag, [32, 21])), want(&flag, [32, 21]), "a full atlas is not a content fact: the flag is still asked at other sizes");
+        assert!(art.wanted(want(&flag, SIZE)).is_empty(), "no retry before the renderer releases space");
+
+        arrive(&mut art, &other, SIZE, Ok(ArtId(90)));
+        art.freed(HashSet::from([ArtId(90)]));
+        assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE), "a released picture makes room, so the flag is asked again");
+        assert_eq!(art.sprite(&flag, SIZE), Some(standing), "the placeholder stays drawn while the retry is in flight");
+        arrive(&mut art, &flag, SIZE, Ok(ArtId(91)));
+        assert_eq!(art.sprite(&flag, SIZE), Some(ArtId(91)));
+        assert!(!art.placeholder(ArtId(91)) && art.shown(&flag) && art.retired.contains(&standing));
+
+        assert_eq!(art.wanted(want(&other, SIZE)), want(&other, SIZE));
+        arrive(&mut art, &other, SIZE, Err(scene_render::ArtError::AtlasFull));
+        art.freed(HashSet::from([standing]));
+        assert!(art.wanted(want(&other, SIZE)).is_empty(), "releasing a placeholder frees no atlas space, so nothing is retried");
+
+        art.withhold(Arc::clone(&lost), "zz flag unavailable".to_owned());
+        let unavailable = art.sprite(&lost, SIZE).expect("content that is missing has a placeholder");
+        assert_eq!(art.sprite(&lost, [32, 21]), Some(unavailable), "missing content is missing at every size");
+        assert!(art.wanted(want(&lost, [32, 21])).is_empty());
+
+        art.rescale(2.0);
+        assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(91)), "a new scale keeps the old size drawn until the new one arrives");
+        assert_eq!(art.wanted(want(&flag, [40, 26])), want(&flag, [40, 26]));
+        arrive(&mut art, &flag, [40, 26], Ok(ArtId(92)));
+        assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(92)));
+        assert!(art.retired.contains(&ArtId(91)), "the old size is released once the new one is drawn");
     }
 
     fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
@@ -499,6 +807,7 @@ mod tests {
             "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
             "  spriteType = { name = \"GFX_zz_quill_icon\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
             "  spriteType = { name = \"GFX_div_templ_7_large\" texturefile = \"gfx/interface/zz_equip.png\" }\n",
+            "  spriteType = { name = \"GFX_idea_unknown\" texturefile = \"gfx/interface/zz_replaced.png\" }\n",
             "}\n",
         );
         let gui = concat!(
@@ -529,7 +838,6 @@ mod tests {
             ("user/mod/zz_replacing.mod", descriptor.as_str()),
             ("user/dlc_load.json", r#"{"enabled_mods":["mod/zz_replacing.mod"],"disabled_dlcs":[]}"#),
         ];
-        let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root, &files);
         let native = dashboard_base::test_fixtures::native_recording_with_facts(&root, &files);
         let mut strip = Vec::new();
         {
@@ -552,49 +860,19 @@ mod tests {
         std::fs::write(root.join("gfx/interface/zz_resources.png"), strip).unwrap();
         std::fs::write(root.join("gfx/interface/zz_replaced.png"), png_1x1([1, 2, 3, 255])).unwrap();
 
-        let loader = read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &root.join("art-cache")).unwrap();
+        let recorded = Recorded::open_path(&native).unwrap();
+        let loader = read_native(&recorded, &root, &root.join("user"), &root.join("art-cache"));
 
-        let flag = dispatch(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
+        let flag = at(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
         assert_eq!((flag.width, flag.height, flag.rgba.as_slice()), (1, 1, &[10, 20, 30, 255][..]));
 
-        let replaced = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle).unwrap();
+        let replaced = at(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle).unwrap();
         assert_eq!(replaced.rgba, [5, 6, 7, 255], "the recorded mod stack's icon replaces the base game's");
 
-        let recorded = Recorded::open_path(&native).unwrap();
-        let on_reader = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
-        let kinds = [
-            dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle,
-            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle,
-            dataset::art::sprite("GFX_zz_sprite", "spr").handle,
-            dataset::art::sprite("GFX_zz_absent", "abs").handle,
-            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle,
-            dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_equip"), "eq").handle,
-            dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle,
-            dataset::art::unit("zz_troopers", "tr").handle,
-            dataset::art::unit("zz_absent", "abs").handle,
-            dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle,
-            dataset::art::portrait(0, "GFX_zz_portrait", "p").handle,
-            dataset::art::resource("zz_ore", 1, "ore").handle,
-            dataset::art::resource("zz_absent", 1, "abs").handle,
-            dataset::art::text_icon("zz_quill_icon", "q").handle,
-            dataset::art::text_icon("zz_absent_icon", "abs").handle,
-            dataset::art::template(7, Some("zz_troopers"), "tr").handle,
-            dataset::art::template(121, Some("zz_troopers"), "tr").handle,
-            dataset::art::template(121, Some("zz_absent"), "abs").handle,
-            dataset::art::template(121, None, "custom").handle,
-        ];
-        for handle in &kinds {
-            match (dispatch(&*loader, handle), dispatch(&*on_reader, handle)) {
-                (Ok(old), Ok(new)) => assert_eq!((new.name, new.width, new.height, new.rgba), (old.name, old.width, old.height, old.rgba), "{handle}: a new-format recording draws the art the old format draws"),
-                (Err(old), Err(new)) => assert_eq!(new.reason, old.reason, "{handle}: a new-format recording names the placeholder the old format names"),
-                (old, new) => panic!("{handle}: the old format gives {:?}, the new {:?}", old.map(|image| image.name), new.map(|image| image.name)),
-            }
-        }
-
-        let eq_path = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
+        let eq_path = at(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
         assert_eq!((eq_path.width, eq_path.height, eq_path.rgba.as_slice()), (1, 1, &[44, 55, 66, 255][..]));
 
-        let portrait_path = dispatch(&*loader, &dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle).unwrap();
+        let portrait_path = at(&*loader, &dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle).unwrap();
         assert_eq!((portrait_path.width, portrait_path.height, portrait_path.rgba.as_slice()), (1, 1, &[111, 122, 133, 255][..]));
 
         let has_dxc = std::env::current_exe()
@@ -602,7 +880,7 @@ mod tests {
             .and_then(|exe| exe.parent().map(|dir| dir.join(if cfg!(windows) { "dxcompiler.dll" } else { "libdxcompiler.so" }).is_file()))
             .unwrap_or(false);
         let check_shader_sprite = |handle: &str, expected_pixel: [u8; 4], expected_sprite: &str| {
-            let result = dispatch(&*loader, handle);
+            let result = at(&*loader, handle);
             if has_dxc {
                 let image = result.unwrap();
                 assert_eq!((image.width, image.height, image.rgba.as_slice()), (1, 1, expected_pixel.as_slice()));
@@ -618,26 +896,31 @@ mod tests {
         check_shader_sprite(&dataset::art::resource("zz_ore", 1, "ore").handle, [200, 150, 50, 255], "GFX_zz_resources");
 
         check_shader_sprite(&dataset::art::text_icon("zz_quill_icon", "q").handle, [11, 22, 33, 255], "GFX_zz_quill_icon");
-        let missing_text_icon = dispatch(&*loader, &dataset::art::text_icon("zz_absent_icon", "abs").handle).expect_err("an undeclared text icon becomes a named placeholder");
+        let missing_text_icon = at(&*loader, &dataset::art::text_icon("zz_absent_icon", "abs").handle).expect_err("an undeclared text icon becomes a named placeholder");
         assert!(missing_text_icon.reason.contains("zz_absent_icon"), "{}", missing_text_icon.reason);
 
-        let missing_sprite = dispatch(&*loader, &dataset::art::sprite("GFX_zz_absent", "abs").handle).expect_err("undeclared sprite becomes a placeholder");
+        if has_dxc {
+            let stood_in = at(&*loader, &dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zz_absent", "abs")).handle).unwrap();
+            assert_eq!(stood_in.rgba, [5, 6, 7, 255], "the idea placeholder is read through the recorded mod stack, so a mod's own placeholder is drawn");
+        }
+
+        let missing_sprite = at(&*loader, &dataset::art::sprite("GFX_zz_absent", "abs").handle).expect_err("undeclared sprite becomes a placeholder");
         assert!(missing_sprite.reason.contains("GFX_zz_absent"), "{}", missing_sprite.reason);
 
-        let missing_unit = dispatch(&*loader, &dataset::art::unit("zz_absent", "abs").handle).expect_err("undeclared unit becomes a placeholder");
+        let missing_unit = at(&*loader, &dataset::art::unit("zz_absent", "abs").handle).expect_err("undeclared unit becomes a placeholder");
         assert!(missing_unit.reason.contains("GFX_unit_zz_absent_icon_medium"), "{}", missing_unit.reason);
 
-        let missing_resource = dispatch(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
+        let missing_resource = at(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
         assert!(missing_resource.reason.contains("zz_absent"), "{}", missing_resource.reason);
 
         check_shader_sprite(&dataset::art::template(7, Some("zz_troopers"), "tr").handle, [44, 55, 66, 255], "GFX_div_templ_7_large");
         check_shader_sprite(&dataset::art::template(121, Some("zz_troopers"), "tr").handle, [77, 88, 99, 255], "GFX_unit_zz_troopers_icon_medium");
-        let no_template = dispatch(&*loader, &dataset::art::template(121, Some("zz_absent"), "abs").handle).expect_err("an undeclared custom icon over an undeclared unit is a named placeholder");
+        let no_template = at(&*loader, &dataset::art::template(121, Some("zz_absent"), "abs").handle).expect_err("an undeclared custom icon over an undeclared unit is a named placeholder");
         assert!(no_template.reason.contains("GFX_div_templ_121_large") && no_template.reason.contains("GFX_unit_zz_absent_icon_medium"), "{}", no_template.reason);
-        let no_unit = dispatch(&*loader, &dataset::art::template(121, None, "custom").handle).expect_err("an undeclared custom icon without a unit is a named placeholder");
+        let no_unit = at(&*loader, &dataset::art::template(121, None, "custom").handle).expect_err("an undeclared custom icon without a unit is a named placeholder");
         assert!(no_unit.reason.contains("GFX_div_templ_121_large") && no_unit.reason.contains("no priority unit"), "{}", no_unit.reason);
 
-        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle)
+        let unresolved_equipment = at(&*loader, &dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle)
             .expect_err("an unresolved equipment icon becomes a named placeholder");
         assert_eq!(unresolved_equipment.reason, "no zz equipment picture");
 

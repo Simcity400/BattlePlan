@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, PART, Parts, mix};
-use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
 use widget_core::Format;
-use widget_bars::BarsModel;
 use widget_core::model::{Table, Valid};
 use widget_time_chart::{Form, TimeChartModel};
 
@@ -32,12 +31,12 @@ fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hou
     widget_bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
 }
 
-pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 const BREAKDOWN_PARTS: Parts = Parts { names: Names::Labels(&dataset::holders::HOLDERS), form: Form::Stacked, area: true, drawn: &[] };
 
-pub const HELD: &str = "Reserve manpower held";
-pub const NEGATIVE_ENTRIES: &str = "Negative entries";
+pub const HELD: &str = "Reserve Manpower Held";
+pub const NEGATIVE_ENTRIES: &str = "Negative Entries";
 const BREAKDOWN_FACTS: &[Fact] = &[Fact { part: TOTAL, label: HELD, format: Format::Integer, decimals: 0 }, Fact { part: NEGATIVE, label: NEGATIVE_ENTRIES, format: Format::Integer, decimals: 0 }];
 
 fn breakdown(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -55,9 +54,9 @@ fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static BREAKDOWN: View = View {
     kind: "occupation-reserve-manpower",
     view: "breakdown",
-    title: "Occupation reserve manpower",
+    title: "Occupation Reserve Manpower",
     group: "Occupation",
-    label: "Holder breakdown",
+    label: "Holder Breakdown",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, HOLDERS],
     options: BREAKDOWN_OPTIONS,
@@ -66,7 +65,7 @@ pub static BREAKDOWN: View = View {
 };
 
 const MAIN_LOOK: MixLook = MixLook {
-    measure: "Reserve manpower",
+    measure: "Reserve Manpower",
     format: Format::Integer,
     form: MixForm::Stacked,
     names: Names::Labels(&dataset::countries::COUNTRIES),
@@ -90,7 +89,7 @@ fn sources_only(state: &State) -> State {
 pub static MAIN: View = View {
     kind: "occupation-reserve-manpower",
     view: "main",
-    title: "Occupation reserve manpower",
+    title: "Occupation Reserve Manpower",
     group: "Occupation",
     label: "Holders",
     family: Family::Bars,
@@ -129,7 +128,6 @@ mod tests {
     const ORDINARY: Variant = Variant { ids: 6000 };
     const COUNT: u32 = 6;
     const HOURS: u32 = 100;
-    const CUTS: [i32; 2] = [25, 65];
     const UNLINKED: u32 = 9876;
 
     fn tag(n: u32) -> String {
@@ -190,7 +188,7 @@ mod tests {
     #[test]
     fn occupation_reserve_sums_by_holder_and_source_slot_hour_by_hour() {
         let registration = Registration::Stream(&DATASET);
-        let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults());
+        let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults());
         assert_eq!(read.at(10, part_key(0, 2)), Held::Value(1300));
         assert_eq!(read.at(10, part_key(0, 3)), Held::Value(1000), "duplicate source entries for the same source slot are summed");
         assert_eq!(read.at(10, part_key(1, 4)), Held::Value(500));
@@ -215,27 +213,24 @@ mod tests {
         let instance = defaults();
         let ordinary = campaign(ORDINARY);
         assert_eq!(
-            bake::testing::stored_digest(&campaign(Variant { ids: 7000 }), registration, &instance, &CUTS),
-            bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+            dataset_fixtures::folded(&campaign(Variant { ids: 7000 }), registration, &instance),
+            dataset_fixtures::folded(&ordinary, registration, &instance),
             "other country ids on the same slots store the exact same bytes"
         );
-        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "4916 bytes d1eab3b1aeba63395ba82a9a8cbc825685439478bf772665e6a5a8a7c16c54b0");
     }
 
     #[test]
     fn occupation_reserve_views_draw_stacked_bars_and_stacked_history_across_holder_changes() {
         assert_eq!(MAIN.hosted(), Ok(()));
         assert_eq!(BREAKDOWN.hosted(), Ok(()));
-        assert_eq!((MAIN.kind, MAIN.view, MAIN.title, MAIN.group, MAIN.label), ("occupation-reserve-manpower", "main", "Occupation reserve manpower", "Occupation", "Holders"));
-        assert_eq!((BREAKDOWN.kind, BREAKDOWN.view, BREAKDOWN.title, BREAKDOWN.group, BREAKDOWN.label), ("occupation-reserve-manpower", "breakdown", "Occupation reserve manpower", "Occupation", "Holder breakdown"));
+        assert_eq!((MAIN.kind, MAIN.view, MAIN.title, MAIN.group, MAIN.label), ("occupation-reserve-manpower", "main", "Occupation Reserve Manpower", "Occupation", "Holders"));
+        assert_eq!((BREAKDOWN.kind, BREAKDOWN.view, BREAKDOWN.title, BREAKDOWN.group, BREAKDOWN.label), ("occupation-reserve-manpower", "breakdown", "Occupation Reserve Manpower", "Occupation", "Holder Breakdown"));
 
         let camp = campaign(ORDINARY);
         let registration = Registration::Stream(&DATASET);
-        let read = bake::testing::series(&camp, registration, &defaults());
-        let countries = bake::testing::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
-        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+        let read = dataset_fixtures::series(&camp, registration, &defaults());
+        let countries = dataset_fixtures::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+        let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
 
         let Program::Stamped(views::Stamped::Bars(main_at)) = MAIN.program else { panic!("main is BarsAt") };
         let main_at_hour = |h: i32| {

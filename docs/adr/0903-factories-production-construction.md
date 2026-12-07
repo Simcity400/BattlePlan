@@ -34,6 +34,60 @@ The logistics equipment observation keeps the daily stored stock, surplus or def
 
 [Economy rows](../../crates/replay-rows-economy/src/schema.rs)
 
+## Record what each conversion converts from and keep conversion and refit lines for the branch
+
+A conversion line holds an ordered list of conversion-source records, one per design in the country's stock that converts to the line's design, and draws stock from the first. The game skips a design that is current and was made by the converting country. It orders the rest by the source type's position in a `can_convert_from` list, refined by module matching. The credit hook reads that first record's source design for every Converted tick. Between the stock draw and the credit nothing can rebuild the list, so the read names the design the tick drew from. On a tick that completes nothing, it names the design the next completion will draw from. The source is part of the output tuple, so a change of source opens its own ordinal. `ProductionLineConversions` names each converted ordinal's source, a known "no equipment in stock", or why it was not read, with the hour of its latest tick. The read is made only on a build where the two functions whose code proves its offsets are located. On any other build the source is "not verified on this build" while the output itself is still recorded. Older formats withhold the table by name. Their conversions show "Converted From" as not recorded, one row per line.
+
+`production.conversions` and `naval.refit-history` fold from the branch's start, so a finished line still shows Design A → Design B. Their keys carry the type (`t<archetype token>`) and design (`v<variant>`) parts that `production.spending` uses. The drill-down's IC is the same `ProductionLineOutput.spent_raw` that the recorder sums into `ProductionTotals`, partitioned rather than recounted:
+- For a type, the conversion rows' IC adds up to the type's Converted part.
+- The refit lines' IC adds up to its Refit part.
+
+Where an observation began after the branch's start, a row's IC is at least its amount, with the date, as `production.spending` marks it. The game spends a refit line's IC on the line as a whole, not per ship. So a refit line with ships of several designs shows its IC on the line, and one row per source design with the ships read on it.
+
+## Group equipment by the production screen's categories, read from recorded content
+
+The production screen groups equipment by a fixed executable enum. Six of its values name equipment, in the game's order: `interface_category_land`, `_armor`, `_air`, `_capital_ships`, `_screen_ships` and `_other_ships`. That order and the same twelve values hold in every pinned build and the installed one, so the order lives in code, not in an executable table. Mods only assign these values, so a category outside the six is refused by name. A design's category follows the game's getters:
+- A capital-classified design (classifier bit 6) is a capital ship, whatever its type.
+- Otherwise it takes its type's `interface_category`.
+- A type with none that is not an archetype takes its archetype's.
+- A type with no category at all has none, shown as not applicable.
+
+The category comes from the recorded equipment files and the design's recorded type and classifier flags, so older recordings get it too, with no format change.
+
+Each category is named by the game's own filter heading, read from the recording's localisation:
+- `PRODUCTION_EQUIPMENT_FILTER`, `_ARMOR_`, `_AIR_`, `_CAPITAL_SHIPS_`, `_SCREEN_SHIPS_` and `_OTHER_SHIPS_FILTER`.
+- The production view pairs each heading with its category token.
+- Its icon is the screen's checkbox sprite, from the installed game, with the named placeholder when missing.
+
+"Military Factories" (infantry and artillery, armour, air) and "Dockyards" (the three ship categories) are app labels for the two kinds of production line, not game text.
+
+Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged. A form written before a resolved column existed reads with it: the reader appends each column its resolver names that the form's stored column list lacks, after the stored columns, so stored cells keep their places.
+
+`production.spending` type rows also carry `can-refit` and `can-convert`, display columns read the same way from the recorded equipment definitions: a type refits when it or its archetype has module slots, and converts when it or its archetype says `is_convertable = yes`, lists `can_convert_from`, or is listed in another type's `can_convert_from`. Dockyard Spending gives a type no Refits part when the recorded content says it cannot be refit, and Military Factory Spending gives one no Conversions part when it can be neither converted nor refit (land refit lines count as conversions there). A part the recording measures above zero stays, so recorded IC is never hidden, and a type whose answer is not recorded keeps its parts. The Count Refits or Count Conversions option is held, with its reason, while no type in the scope and drill level shown qualifies. The breakdown model carries which rows keep each option open, and the gear holds the option for the level being viewed.
+
+## Price lost equipment at each design's production cost, in the losses dataset
+
+Equipment Losses values what was lost in IC, whether or not the design was built during the recording: equipment held from the start, captured or received is priced too.
+
+A design built in the recording is priced at its average production cost so far: the IC every country spent on New Production of it (`ProductionTotals.spent`, purpose New) divided by the units that produced, from the branch's start to the hour. Refits and conversions are not production of a design, so they are left out.
+
+A design with no New Production in the recording is priced at its own build cost, `VariantStats.build_cost_ic`:
+- The game keeps one build cost per design, on the design, not per country. So a captured or foreign design is priced at the cost recorded for that design, whoever holds it.
+- The recorder reads it in the daily VariantStats pass, as fixed-point with five decimals.
+- It changes during a campaign: in a seven-year multiplayer recording one design in ten changed, by 8% at the median and up to half, most getting cheaper. The price is the first value the branch recorded, the closest the recording holds to what the design cost to make. It is kept across loads, so a later run's different value does not replace it.
+- Before the recording first holds the design's cost, its losses are not recorded.
+
+`production.losses` prices each row itself, in an `ic` column beside the units, so the app, `battleplan data read` and every export read one IC and no reader joins production itself. The losses fold keeps the per-design ledger from `ProductionTotals`, the table `production.produced-models` folds, and banks it across loads as it banks the losses.
+
+The price keeps what it is built from:
+- A design with neither New Production nor a recorded build cost has no price. Its losses are not recorded with that reason, and every part above them is at least its priced IC.
+- Losses that name no design (lend-lease without one, ships without one) are unpriced the same way.
+- Sunk convoys name no design. They are priced at the average New Production cost over every convoy design, or, with none produced, at the mean build cost of the convoy designs. A convoy design is one whose classifier carries the convoy bit (`cequipment_variant::CONVOY_CLASSIFIER_MASK`, kept as `dataset::variant_icons::CONVOY_FLAG`). They take the production category of those designs' equipment types from the recorded definitions; convoy designs in more than one category leave it unnamed with that reason.
+- Production with no recorded IC is left out of the average, and the price says so. So do inexact units, hours a load missed, and lines whose output or spending went unread from an hour on (`ProductionCoverage`).
+- An incomplete `ProductionTotals` leaves every price not recorded, with the table's reason, since whether the design was built is then unknown.
+
+A form written before `production.losses` carried `ic` (version 2) has no price; the widget says the recording's losses were written without their production cost. Version 3 priced only designs built in the recording; version 4 adds the build cost.
+
 ## Preserve production credit and settled fuel observations
 
 Production classifies applied credit by its actual recipient and keeps conversion distinct from new build and refit. An unknown purpose does not count as new production. Rocket totals retain signed fixed5 spending and whole deliveries independently of ready inventory and site removal. A variant-zero row is a scope witness, not a design to sum. World scope establishes owner coverage and local scope also covers unclassified designs. A design under country zero has an unknown producer. Preserve known subtotals separately from exactness; loss or overflow cannot restore exactness.
@@ -46,4 +100,4 @@ Design lineage, attribution, roles and bonuses are independent of the saved expl
 
 Fuel status includes raw quantities and native ring sums, which are independent of the observed awards. A prefilled ring or loaded countdown alone cannot prove a day of fuel production. Capture sums 24 consecutive native updates ending at the supplied read. Keep the source categories and receipt ordering, convert each update's own gain before summing quantities, and keep native fixed5 or Q15 as required by the lane. A consumer's receipt identity includes the native reference, owner, host and observed name or refusal. A country/base award does not identify a wing name. Each update belongs to the interval ending at its settled sample. The fresh native source witness maps to the ring slot when the countdown was one. The current day's sum omits that oracle-only witness and individual update details; older formats retain their update-by-update window. After a gap or reset establish the first authenticated update independently of country identity. A short interval or overflow leaves the day unavailable with its reason and keeps the status prefix, current demand and other countries usable.
 
-[Production inputs](../../crates/replay-rows-economy/src/economy_construction.rs) · [Fuel demand parts](../../crates/replay-rows-economy/src/fuel_demand.rs) · [Icon selection](../../crates/dashboard-base/src/products/equipment_icon.rs)
+[Production inputs](../../crates/replay-rows-economy/src/economy_construction.rs) · [Conversion sources](../../crates/engine-production/src/line_output_sites.rs) · [Production categories](../../crates/dataset/src/categories.rs) · [Conversions](../../crates/native-production/src/conversions.rs) · [Refit history](../../crates/native-naval/src/refit_history.rs) · [Fuel demand parts](../../crates/replay-rows-economy/src/fuel_demand.rs) · [Icon selection](../../crates/dashboard-base/src/products/equipment_icon.rs)

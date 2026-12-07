@@ -9,6 +9,7 @@ use crate::session::Role;
 pub const COLUMNS: u16 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
+pub const FOLLOW_OPTION: &str = "follow";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundCountry {
@@ -55,6 +56,7 @@ pub enum OptionValue {
     Count(Option<u32>),
     Number(Option<i64>),
     Country(Option<String>),
+    NoCountry,
     Countries(Vec<String>),
     Row(Option<String>),
     Rows(Vec<String>),
@@ -161,6 +163,8 @@ pub struct Placement {
     pub map: crate::map::MapToggles,
     #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
     pub table: Box<crate::table::TableChoices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,12 +263,6 @@ impl PresetEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PickerTarget {
-    View(ViewRef),
-    Preset(PresetId),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultPage {
     pub id: PageId,
@@ -294,9 +292,9 @@ pub enum Change {
     Settings(Placement),
 }
 
-pub const NEW_PAGE: &str = "New page";
+pub const NEW_PAGE: &str = "New Page";
 pub const DEFAULT_LAYOUT: &str = "Default";
-pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
+pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
 pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
 
@@ -354,11 +352,20 @@ impl OptionKind {
             (OptionKind::Count { min, max, .. }, OptionValue::Count(count)) => count.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Number { min, max }, OptionValue::Number(number)) => number.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Country, OptionValue::Country(country)) => country.as_ref().is_none_or(tag),
+            (OptionKind::Country, OptionValue::NoCountry) => true,
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
             (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
+    }
+}
+
+fn following(header: crate::country::Followed<'_>, player: Option<&str>) -> BoundCountry {
+    match header {
+        crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
+        crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
+        crate::country::Followed::Player => player.map_or(BoundCountry::Unset, |tag| BoundCountry::Following(tag.to_owned())),
     }
 }
 
@@ -394,26 +401,6 @@ impl Catalogue {
         self.place_preset(self.preset(id)?, placement_id, cell)
     }
 
-    pub fn matches_view_entry(&self, placement: &Placement, view: &ViewRef) -> bool {
-        if placement.view != *view {
-            return false;
-        }
-        let Some(entry) = self.view(view) else {
-            return false;
-        };
-        let fixed_keys: BTreeSet<&str> = self
-            .presets
-            .iter()
-            .filter(|preset| preset.view == *view)
-            .flat_map(|preset| preset.options.keys().map(String::as_str))
-            .collect();
-        entry
-            .options
-            .iter()
-            .filter(|option| fixed_keys.contains(option.name.as_str()))
-            .all(|option| placement.options.get(&option.name) == Some(&option.kind.default_value()))
-    }
-
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         let entry = self.view(view)?;
         let w = entry.size.w.clamp(1, COLUMNS);
@@ -422,6 +409,7 @@ impl Catalogue {
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
+            root: Vec::new(),
             cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
             title: None,
             zoom: 100,
@@ -468,7 +456,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (shown, value))| *shown && when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }
@@ -516,14 +504,7 @@ impl Catalogue {
         };
         let bound = match pinned {
             Some(tag) => BoundCountry::Pinned(tag),
-            None => match header {
-                crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
-                crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
-                crate::country::Followed::Player => match player {
-                    Some(tag) => BoundCountry::Following(tag.to_owned()),
-                    None => BoundCountry::Unset,
-                },
-            },
+            None => following(header, player),
         };
         Some(ResolvedCountry { option: option.name.clone(), bound })
     }
@@ -532,6 +513,19 @@ impl Catalogue {
         let mut options = placement.options.clone();
         if let Some(resolved) = self.resolve_country(placement, header, player) {
             options.insert(resolved.option, OptionValue::Country(resolved.bound.tag().map(str::to_owned)));
+        }
+        if let Some(entry) = self.view(&placement.view)
+            && entry.options.iter().any(|option| option.name == FOLLOW_OPTION && option.kind == OptionKind::Country)
+        {
+            let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
+                && matches!(placement.countries.group(), None | Some(Group::Top(_)));
+            let shown = match placement.options.get(FOLLOW_OPTION) {
+                Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+                Some(OptionValue::NoCountry) => None,
+                _ if ranked => following(header, player).tag().map(str::to_owned),
+                _ => None,
+            };
+            options.insert(FOLLOW_OPTION.to_owned(), OptionValue::Country(shown));
         }
         options
     }
@@ -677,9 +671,126 @@ impl PagesDocument {
     }
 }
 
+const BREAKDOWN_KINDS: &[&str] = &["casualties-breakdown", "equipment-losses", "bombing-damage-breakdown", "construction-spending", "dockyard-spending", "military-factory-spending", "political-power-spending-breakdown"];
+const FORM_CHOSEN: &[&str] = &["casualties-breakdown", "bombing-damage-breakdown"];
+const DROPPED: &[&str] = &["form", "namesInRing", "factories"];
+
+fn breakdown_view(placement: &mut Placement) {
+    let chosen = match placement.options.get("form") {
+        Some(OptionValue::Choice(form)) if FORM_CHOSEN.contains(&placement.view.kind.as_str()) => Some(form.clone()),
+        _ => None,
+    };
+    match (chosen, placement.view.view.as_str()) {
+        (Some(form), _) if matches!(form.as_str(), "ring" | "parts" | "mosaic") => placement.view.view = form,
+        (_, "default") => placement.view.view = "ring".to_owned(),
+        _ => {}
+    }
+}
+
+impl PagesDocument {
+    fn breakdowns(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            match placement.view.kind.as_str() {
+                "territory-breakdown" => {
+                    placement.view = ViewRef { kind: "territory".to_owned(), view: "share".to_owned() };
+                }
+                "production-spending" => {
+                    let dockyards = matches!(placement.options.get("factories"), Some(OptionValue::Choice(f)) if f == "dockyards");
+                    placement.view.kind = if dockyards { "dockyard-spending" } else { "military-factory-spending" }.to_owned();
+                    breakdown_view(placement);
+                    if !dockyards && placement.view.view != "months" {
+                        placement.options.insert("scope".to_owned(), OptionValue::Choice("all".to_owned()));
+                    }
+                }
+                kind if BREAKDOWN_KINDS.contains(&kind) => breakdown_view(placement),
+                _ => continue,
+            }
+            let breakdown = placement.view.view != "months";
+            if breakdown {
+                placement.time = match placement.time {
+                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                    TimeMode::Campaign => TimeMode::Follow,
+                    kept => kept,
+                };
+            }
+            if placement.view.kind == "military-factory-spending" && breakdown
+                && let Some(OptionValue::Choice(equipment)) = placement.options.remove("equipment")
+            {
+                placement.options.insert("scope".to_owned(), OptionValue::Choice(equipment));
+            }
+            if placement.options.contains_key("refits") || matches!(placement.view.kind.as_str(), "military-factory-spending" | "dockyard-spending") && breakdown {
+                placement.options.insert("refits".to_owned(), OptionValue::Toggle(true));
+            }
+            if !breakdown {
+                placement.options.remove("refits");
+            }
+            for dropped in DROPPED {
+                placement.options.remove(*dropped);
+            }
+        }
+    }
+}
+
+const HEAT_LANES: &[(&str, &str)] = &[("air-superiority", "timeline"), ("air-superiority", "timeline-sides"), ("naval-supremacy", "timeline"), ("convoy-health", "default"), ("weather-by-region", "default")];
+const HEAT_DROPPED: &[&str] = &["top", "modifier", "playback", "days"];
+
+impl PagesDocument {
+    fn heat_lanes(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if placement.view.kind == "weather-by-region" && placement.view.view == "modifiers" {
+                placement.view.view = "default".to_owned();
+            }
+            if HEAT_LANES.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
+                for dropped in HEAT_DROPPED {
+                    placement.options.remove(*dropped);
+                }
+            }
+        }
+    }
+}
+
+impl PagesDocument {
+    fn produced(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
+            if let Some(measure) = placement.options.remove("measure") {
+                placement.options.insert("period".to_owned(), measure);
+            }
+            if let Some(OptionValue::Rows(types)) = placement.options.remove("equipment")
+                && let [token] = types.as_slice()
+                && placement.root.is_empty()
+            {
+                placement.root = vec![format!("token:{token}")];
+            }
+            let units = matches!(placement.options.get("count"), Some(OptionValue::Choice(c)) if c == "units") || !placement.options.contains_key("count");
+            let count = if units && !placement.root.is_empty() { "units" } else { "ic" };
+            placement.options.insert("count".to_owned(), OptionValue::Choice(count.to_owned()));
+            if placement.options.remove("refits").is_some() {
+                placement.options.insert("conversions".to_owned(), OptionValue::Toggle(true));
+            }
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 10;
+    const OLDEST: u32 = 7;
+
+    fn upgraded(mut self, from: u32) -> Self {
+        if from < 8 {
+            self.breakdowns();
+        }
+        if from < 9 {
+            self.heat_lanes();
+        }
+        if from < 10 {
+            self.produced();
+        }
+        self
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));

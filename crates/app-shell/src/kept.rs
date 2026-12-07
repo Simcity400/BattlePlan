@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::accesskit::{Node, NodeId, TreeUpdate};
 use egui::epaint::ClippedShape;
-use egui::{ClippedPrimitive, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Shape, TextFormat};
+use egui::{ClippedPrimitive, Color32, CornerRadius, FontId, Pos2, Rect, Shape, TextFormat};
 use playback_clock::{Extent, Sample};
 use widget_core::date::{format_date, format_date_time, format_time, game_date};
 
@@ -96,7 +96,6 @@ pub enum Piece {
 
 pub struct Drawn {
     pub shapes: Vec<Shape>,
-    pub texts: Vec<(FontId, String)>,
     pub node: Option<(egui::Id, Patch)>,
 }
 
@@ -157,12 +156,10 @@ impl Piece {
                     Some(time) => format!("{}: {label} {time}", date.label),
                     None => format!("{}: {label}", date.label),
                 };
-                let mut texts = vec![(date.date.font_id.clone(), label.clone())];
                 let mut shapes = Vec::new();
                 let center_y = date.rect.center().y;
                 let (date_max, hour) = match time {
                     Some(time) => {
-                        texts.push((date.hour_font.clone(), time.clone()));
                         let hour = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(time, date.hour_font.clone(), date.hour_ink));
                         let hour_x = (date.right - hour.size().x).max(date.x + date.min_slot);
                         ((hour_x - date.x - date.gap).max(date.min_width), Some((hour_x, hour)))
@@ -180,7 +177,7 @@ impl Piece {
                     let height = hour.size().y;
                     galley(egui::pos2(hour_x, center_y - f32::midpoint(height, 0.0)), hour, date.hour_ink, &mut shapes);
                 }
-                Drawn { shapes, texts, node: Some((date.node, Patch::Label(accessible))) }
+                Drawn { shapes, node: Some((date.node, Patch::Label(accessible))) }
             }
             Piece::Fill(fill) => {
                 let position = fill.travel.position(now);
@@ -190,7 +187,7 @@ impl Piece {
                 } else {
                     Vec::new()
                 };
-                Drawn { shapes, texts: Vec::new(), node: Some((fill.node, Patch::Slider { position, value: slider_text(now.hour, &fill.marks) })) }
+                Drawn { shapes, node: Some((fill.node, Patch::Slider { position, value: slider_text(now.hour, &fill.marks) })) }
             }
             Piece::Knob(knob) => {
                 let center = egui::pos2(knob.travel.x_of(knob.travel.position(now)), knob.center_y);
@@ -201,7 +198,7 @@ impl Piece {
                 }
                 shapes.push(knob.shadow.as_shape(Rect::from_center_size(center, egui::Vec2::splat(knob.diameter)), knob.round).into());
                 shapes.push(Shape::Circle(egui::epaint::CircleShape::filled(center, radius, knob.ink)));
-                Drawn { shapes, texts: Vec::new(), node: None }
+                Drawn { shapes, node: None }
             }
         }
     }
@@ -319,13 +316,12 @@ struct Header {
     flag: Option<Result<egui::TextureId, String>>,
     campaign_flag: Option<egui::TextureId>,
     shield: Option<crate::shield_flag::Shield>,
-    flag_reasons: BTreeMap<Arc<str>, String>,
     list: Arc<[crate::header::Country]>,
 }
 
 impl Header {
     fn of(header: &HeaderShown) -> Self {
-        let HeaderShown { role, chosen, player, gone, pending, error, flag, campaign_flag, shield, flag_reasons, list } = header;
+        let HeaderShown { role, chosen, player, gone, pending, error, flag, campaign_flag, shield, list } = header;
         Header {
             role: *role,
             chosen: chosen.clone(),
@@ -336,7 +332,6 @@ impl Header {
             flag: flag.clone(),
             campaign_flag: *campaign_flag,
             shield: *shield,
-            flag_reasons: flag_reasons.clone(),
             list: Arc::clone(list),
         }
     }
@@ -351,7 +346,6 @@ impl Header {
             && self.flag == header.flag
             && self.campaign_flag == header.campaign_flag
             && self.shield == header.shield
-            && self.flag_reasons == header.flag_reasons
             && (Arc::ptr_eq(&self.list, &header.list) || self.list == header.list)
     }
 }
@@ -376,13 +370,11 @@ pub struct Inputs {
     map_tile: Option<Rect>,
     grid_height: f32,
     spots: Vec<crate::arrange::Spot>,
-    tooltip_art: BTreeMap<Arc<str>, egui::TextureId>,
-    country_flags: BTreeMap<Arc<str>, egui::TextureId>,
+    tooltip_art: crate::components::ArtTextures,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     header: Option<Header>,
     pointer: Option<Pos2>,
     announcement: Option<String>,
-    prepared: Option<f32>,
     recording: Option<usize>,
     export: (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>, Option<String>),
 }
@@ -400,28 +392,31 @@ impl Inputs {
             spots: _,
             tooltips,
             tooltip_art: _,
-            country_flags: _,
             row_choices,
             cells,
             unavailable: _,
+            map_still: _,
             header: _,
             diagnostics: _,
             draft_refused: _,
             detail,
             icon_menu,
             fonts: _,
+            inks,
             pointer: _,
             announcement: _,
             map_access,
             details,
             aircraft: _,
-            prepared: _,
             recording: _,
             export: _,
             map_inputs: _,
             encoders: _,
+            text: _,
+            brand: _,
+            maximised: _,
         } = shown;
-        app.location() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty()
+        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && inks.is_empty()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -436,12 +431,10 @@ impl Inputs {
             grid_height: shown.grid_height,
             spots: shown.spots.to_vec(),
             tooltip_art: shown.tooltip_art.clone(),
-            country_flags: shown.country_flags.clone(),
             unavailable: shown.unavailable.clone(),
             header: shown.header.map(Header::of),
             pointer: shown.pointer,
             announcement: shown.announcement.map(str::to_owned),
-            prepared: shown.prepared,
             recording: shown.recording.map(|reader| std::ptr::from_ref(reader) as usize),
             export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
         }
@@ -458,7 +451,6 @@ impl Inputs {
             && self.grid_height == shown.grid_height
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
             && self.tooltip_art == *shown.tooltip_art
-            && self.country_flags == *shown.country_flags
             && self.unavailable == *shown.unavailable
             && match (&self.header, shown.header) {
                 (Some(kept), Some(header)) => kept.same(header),
@@ -467,7 +459,6 @@ impl Inputs {
             }
             && self.pointer == shown.pointer
             && self.announcement.as_deref() == shown.announcement
-            && self.prepared == shown.prepared
             && self.recording == shown.recording.map(|reader| std::ptr::from_ref(reader) as usize)
             && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
     }
@@ -481,10 +472,17 @@ pub struct KeptPiece {
     pub node: Option<(egui::Id, Patch)>,
 }
 
-pub type Glyph = (u32, u32, FontFamily, char);
+pub type Glyph = [u16; 2];
 
-pub fn glyphs(pixels_per_point: f32, texts: &[(FontId, String)]) -> impl Iterator<Item = Glyph> + '_ {
-    texts.iter().flat_map(move |(font, text)| text.chars().map(move |at| (pixels_per_point.to_bits(), font.size.to_bits(), font.family.clone(), at)))
+pub fn texts(shapes: &[Shape]) -> impl Iterator<Item = &egui::Galley> {
+    shapes.iter().filter_map(|shape| match shape {
+        Shape::Text(text) => Some(&*text.galley),
+        _ => None,
+    })
+}
+
+pub fn glyphs(shapes: &[Shape]) -> impl Iterator<Item = Glyph> + '_ {
+    texts(shapes).flat_map(|galley| galley.rows.iter().flat_map(|row| row.row.glyphs.iter())).filter(|glyph| !glyph.uv_rect.is_nothing()).map(|glyph| glyph.uv_rect.min)
 }
 
 pub struct Kept {
@@ -498,6 +496,7 @@ pub struct Kept {
     pub cursor: egui::CursorIcon,
     pub typing: Option<app_state::input::Field>,
     pub central: Rect,
+    pub scroll: f32,
     pub due: Option<f64>,
     pub quiet: bool,
 }
@@ -614,5 +613,25 @@ impl Mirror {
             stack.extend(node.children().iter().rev().map(|child| (*child, depth + 1)));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glyph_the_atlas_takes_in_a_kept_frame_is_unknown_though_its_character_was_drawn_before() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let font = FontId::proportional(13.0);
+        let drawn = |text: &str| vec![Shape::galley(Pos2::ZERO, ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)), Color32::WHITE)];
+        let mut seen = Seen::default();
+        seen.learn(glyphs(&drawn("1 Jun 1940")));
+        assert!(seen.knows(glyphs(&drawn("1 Jun 1940"))), "the same date again draws only glyphs the atlas has sent");
+        let atlas = ctx.fonts(|fonts| fonts.image());
+        let later = drawn("11 Jun 1940");
+        assert!(ctx.fonts(|fonts| fonts.image()) != atlas, "the same characters further along take new subpixel glyphs into the atlas");
+        assert!(!seen.knows(glyphs(&later)), "a kept frame would draw them before the atlas holding them is sent, so they are not known");
     }
 }

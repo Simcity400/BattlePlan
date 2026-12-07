@@ -52,27 +52,27 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn fit_label(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
-        self.fit_label_or(text, None, role, max_width)
-    }
-
-    pub fn fit_label_or(&self, text: &str, alt: Option<&str>, role: TypeRole, max_width: f32) -> ShapedText {
         let style = self.ty(role);
         if text.is_empty() || max_width <= 0.0 {
             return self.text.shape("", &style, Some(0.0));
         }
-        if let Some(tag) = alt.filter(|t| !t.is_empty())
-            && self.text.width(text, &style) > max_width
-        {
-            return self.text.shape(tag, &style, Some(max_width));
-        }
         self.text.shape(text, &style, Some(max_width))
     }
 
-    pub fn fit_group_label(&self, text: &str, alt: Option<&str>, use_alt: bool, role: TypeRole, max_width: f32) -> ShapedText {
-        if use_alt && let Some(tag) = alt.filter(|t| !t.is_empty()) {
-            return self.fit_label(tag, role, max_width);
+    pub fn fit_words(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
+        let style = self.ty(role);
+        let whole = |s: &str| Some(self.text.shape(s, &style, None)).filter(|t| !s.is_empty() && t.width <= max_width);
+        if let Some(t) = whole(text) {
+            return Some(t);
         }
-        self.fit_label_or(text, alt, role, max_width)
+        let words = |end: usize| text[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
+        let ends: Vec<usize> = text.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).filter(|&i| !words(i).is_empty()).collect();
+        let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", words(end)), &style) <= max_width);
+        fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", words(ends[n]))))
+    }
+
+    pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
     }
 
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
@@ -80,7 +80,7 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         if max_lines == 1 {
-            return vec![self.fit_label(text, role, max_width)];
+            return self.fit_words(text, role, max_width).into_iter().collect();
         }
         let style = self.ty(role);
         let mut lines = Vec::new();
@@ -106,7 +106,7 @@ impl<'a> Ctx<'a> {
                 candidate.push(' ');
                 candidate.push_str(word);
                 if self.text.width(&candidate, &style) > max_width {
-                    lines.push(self.text.shape(&current, &style, Some(max_width)));
+                    lines.extend(self.fit_words(&current, role, max_width));
                     current.clear();
                     current.push_str(word);
                     if lines.len() + 1 == max_lines {
@@ -122,7 +122,7 @@ impl<'a> Ctx<'a> {
             }
         }
         if !current.is_empty() {
-            lines.push(self.text.shape(&current, &style, Some(max_width)));
+            lines.extend(self.fit_words(&current, role, max_width));
         }
         lines
     }
@@ -183,5 +183,6 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let f = srgb(fill);
-    if scene_style::contrast_ratio(srgb(light), f) >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
+    let on_light = scene_style::contrast_ratio(srgb(light), f);
+    if on_light >= scene_style::mark_floor() || on_light >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
 }

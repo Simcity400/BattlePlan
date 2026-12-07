@@ -3,7 +3,7 @@ use std::hash::Hash;
 use scene_marks::{BandStyle, ClipId, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{focus_ring, legend};
 use widget_core::states::{Nothing, nothing};
 
@@ -18,15 +18,36 @@ pub fn content_key() -> Key {
     Key::of(("flow", "content"))
 }
 
-pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
+pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within: Option<Key>, cx: &Ctx<'_>) {
+    let eased = |out: &mut Out<T>, eased: Option<Eased>, draw: &mut dyn FnMut(&mut Out<T>)| match eased {
+        Some(e) => {
+            out.eased(e);
+            draw(out);
+            out.b.select_slot(e.within);
+        }
+        None => draw(out),
+    };
+    let mut follow = None;
     for (n, m) in marks.iter().enumerate() {
         let k = key.child(n);
+        let ease = within.filter(|_| follow.is_none());
         match m {
-            Mark::Rect { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
-            Mark::Band { x, edges, curvature, ink } => out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature)),
+            Mark::Rect { rect, radius, ink } => eased(out, ease.map(|w| Eased::rect(k.child("eased"), w, *rect)), &mut |out| out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius))),
+            Mark::Band { x, edges, curvature, ink } => eased(out, ease.map(|w| Eased::band(k.child("eased"), w, *edges)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature))),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
+            Mark::Follow(Some(at)) => {
+                if let Some(w) = within {
+                    out.eased(Eased::shift(k.child("eased"), w, *at));
+                    follow = Some(w);
+                }
+            }
+            Mark::Follow(None) => {
+                if let Some(w) = follow.take() {
+                    out.b.select_slot(w);
+                }
+            }
             Mark::Shown { .. } => {}
         }
     }
@@ -44,7 +65,7 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
     }
     if let Some((marks, stamp)) = &l.fixed.headers {
         let key = Key::of(("flow", "headers"));
-        out.group(key, *stamp, |out| draw(out, key.child("marks"), marks, cx));
+        out.group(key, *stamp, |out| draw(out, key.child("marks"), marks, None, cx));
     }
     let view = Rect::new(l.body.x0, l.content_top, l.body.x1, l.content_top + l.viewport);
     let clip = out.b.clip(view);
@@ -57,7 +78,7 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
             if let Some(area) = p.area {
                 out.area(p.target.clone(), area);
             }
-            out.owned(p.target.clone(), Reach::EXACT, |out| draw(out, p.group.child("marks"), &p.marks, cx));
+            out.owned(p.target.clone(), Reach::EXACT, |out| draw(out, p.group.child("marks"), &p.marks, Some(content_key()), cx));
             if let Some(ring) = p.ring {
                 focus_ring(out, p.group.child("ring"), ring, cx);
             }

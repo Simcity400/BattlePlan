@@ -9,13 +9,10 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use engine_reference_values::modifier_keys;
 use replay_data::rows::{RegionCombatWeather, TableId};
-use views::lanes::{self, LanesLook, Tiles};
-use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
-use widget_core::model::{Cell, Column, RowKey, Valid};
+use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
-use widget_heat::{LanesModel, Scale};
 
-use crate::weather::{REGIONS, WEATHER, region_name};
+use crate::weather::{REGIONS, WEATHER, no_region, region_name};
 
 pub const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
@@ -41,7 +38,7 @@ pub static WEATHER_MODIFIERS: Descriptor = Descriptor {
     title: "Weather modifiers by strategic region",
     shape: Shape::Table,
     key: "One row per strategic region in WeatherRegions and weather modifier, keyed #<(modifier << 32) | region id> (modifier 0 air detection, 1 naval detection, 2 air attack, 3 air defence, 4 army attack, 5 breakthrough, 6 army speed, 7 army attack speed), with the region's localised name; its companion series has the same keys and holds the modifier in hundred-thousandths",
-    columns: &[dataset::NAME, dataset::PAINT, dataset::ART, MODIFIER],
+    columns: &[crate::weather::REGION_NAME, crate::weather::UNUSED_PAINT, crate::weather::UNUSED_ART, MODIFIER],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -160,6 +157,10 @@ impl RegionModifiers {
 
     fn update_region(&mut self, regions: &In<'_>, slot: u32, key: u128) {
         let region = key as u32;
+        if no_region(region, &self.definitions) {
+            self.remove_region(region);
+            return;
+        }
         let name = match self.region_names.get(&region) {
             Some(name) => name.clone(),
             None => {
@@ -364,58 +365,3 @@ impl Fold for ModifierNames {
 fn percent() -> Format {
     Format::Number(NumberFormat::new(3).signed().percent(Percent::Points))
 }
-
-fn scale() -> Scale {
-    Scale::diverging(percent()).around(Fixed::ZERO)
-}
-
-pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: 3, names: &WEATHER_MODIFIERS };
-
-pub static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose a modifier", find: "Find a modifier", unset: Unset::Choose };
-pub const MODIFIER_OPTION: OptionSpec = OptionSpec { name: "modifier", label: "Modifier", kind: OptionKind::Row(&MODIFIER_CHOICES) };
-
-const READS: &[Read] = &[
-    Read { dataset: &WEATHER_MODIFIERS, params: &[] },
-    Read { dataset: &WEATHER_MODIFIERS, params: &[] },
-    Read { dataset: &WEATHER, params: &[] },
-    Read { dataset: &MODIFIER_NAMES, params: &[] },
-];
-const OPTIONS: &[OptionSpec] = &[MODIFIER_OPTION, REGIONS, views::chart::follow(true), views::chart::days(7)];
-
-fn chosen(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
-    let picked = views::choices::one(options, beside, &MODIFIER_OPTION)?;
-    let modifier = picked.key.parse::<u32>().map_err(|_| format!("Unknown weather modifier {:?}", picked.key))?;
-    let regions: Vec<u32> = options.rows(REGIONS.name).iter().filter_map(|key| key.strip_prefix('#').unwrap_or(key).parse::<u32>().ok()).collect();
-    let regions = if regions.is_empty() {
-        match beside.of(&WEATHER) {
-            Some(views::Side::Read(state)) if state.missing.is_none() => state.table.rows().iter().filter_map(|row| row.key.as_str().strip_prefix('#')?.parse::<u32>().ok()).collect(),
-            Some(views::Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned()),
-            Some(views::Side::Without(why)) => return Err(why.to_string()),
-            None => return Err("This view reads no strategic regions (world.weather), so it cannot list them.".to_owned()),
-        }
-    } else {
-        regions
-    };
-    Ok(regions.into_iter().map(|region| modifier_key(modifier, region)).collect())
-}
-
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
-    lanes::lanes(&LOOK, beside, slice, hour, &chosen(options, beside)?)
-}
-
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    lanes::step_beside(&LOOK, beside, slice, model, gains, hour, &chosen(options, beside)?)
-}
-
-pub static MODIFIERS_VIEW: View = View {
-    kind: "weather-by-region",
-    view: "modifiers",
-    title: "Weather by region",
-    group: "Air",
-    label: "Modifiers",
-    family: Family::HeatLanes,
-    reads: READS,
-    options: OPTIONS,
-    choose: None,
-    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
-};

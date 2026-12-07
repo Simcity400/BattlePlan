@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
@@ -38,21 +39,25 @@ pub const PERIOD_PARAM: ParamSpec = ParamSpec {
     name: "period",
     choices: &["running", "month"],
     default: "running",
-    meaning: "Whether to count cumulative naval losses since counting began (running) or losses within the current calendar month (month)",
+    meaning: "Whether to count cumulative naval losses since counting began in the branch, across loads (running), or losses within the current calendar month (month)",
 };
 
 pub fn part(attribution: u8, kind: u8) -> u32 {
     u32::from(attribution) * 3 + u32::from(kind)
 }
 
-pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("ships and convoys");
-pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk by").unit("ships and convoys");
-pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family();
-pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family();
+pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("Ships And Convoys");
+pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk By").unit("Ships And Convoys");
+pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family().words(part_words);
+pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family().words(part_words);
+
+fn part_words(key: &str) -> Option<String> {
+    COLUMN_KEYS.iter().find(|(column, _)| *column == key).map(|(_, label)| (*label).to_owned())
+}
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 1,
+    version: 2,
     title: "Naval losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
@@ -60,7 +65,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[PERIOD_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); countries with no naval loss rows are absent, never zero",
+    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); countries with no naval loss rows are absent, never zero. The recorder counts each run from zero; a carried join hands this fold the branch's totals so far and the running count adds the new run's to them, at least when the join missed hours; a month that began before a load counts only the losses since it, at least that many",
 };
 
 pub(crate) const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known", "lost_from"];
@@ -69,7 +74,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::NavalLossTotals, columns: &FIELDS, keyed: false }],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: true,
     open: |instance, facts| {
         let period = Period::from_param(instance.params.get(PERIOD_PARAM.name).unwrap_or(PERIOD_PARAM.default));
@@ -78,6 +83,8 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const ABSENT: &str = "NavalLossTotals holds no naval losses for this country at this hour";
+pub const MISSED_AT_LOAD: &str = "Sinkings in hours the recording missed at a load are not counted";
+pub const MONTH_BEFORE_LOAD: &str = "Losses this month before the last load are not counted";
 pub const NOT_COUNTING: &str = "Naval losses are not known at this hour: their tables were not read whole after the counting began.";
 pub const SHIPS_NOT_COUNTING: &str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began";
 pub const CONVOYS_NOT_COUNTING: &str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began";
@@ -86,7 +93,7 @@ pub const MONTH_OPENING_MISSING: &str = "The month's opening count was not recor
 pub const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
 pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country because the country has no recorded link or holder at this hour";
 
-const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk by"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
+const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk By"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
 const COLUMN_PARTS: [(u8, u8); 6] = [(LOST, BOTH), (SUNK_BY, BOTH), (LOST, SHIPS), (LOST, CONVOYS), (SUNK_BY, SHIPS), (SUNK_BY, CONVOYS)];
 
 fn columns() -> Vec<Column> {
@@ -245,6 +252,16 @@ pub(crate) struct LossTracker {
     month_bases: [MonthBase; 2],
     last_hour: Option<i32>,
     last_complete: bool,
+    bank: Banked<(u32, u32, u8), 3>,
+    pending_join: bool,
+    joined_at: Option<i32>,
+}
+
+fn with_note(note: Option<String>, more: Option<&str>) -> Option<String> {
+    match (note, more) {
+        (Some(note), Some(more)) => Some(format!("{note} {more}")),
+        (note, more) => note.or_else(|| more.map(str::to_owned)),
+    }
 }
 
 fn key_parts(key: u128) -> (u32, u32, u8, u8) {
@@ -264,6 +281,9 @@ impl LossTracker {
             month_bases: [MonthBase::default(), MonthBase::default()],
             last_hour: None,
             last_complete: false,
+            bank: Banked::default(),
+            pending_join: false,
+            joined_at: None,
         }
     }
 
@@ -275,10 +295,27 @@ impl LossTracker {
         self.entries.settle();
         self.month_bases[0].opening.settle();
         self.month_bases[1].opening.settle();
+        self.bank.settle();
     }
 
-    pub(crate) fn parts(first: u8) -> [u8; 3] {
-        [first, first + 1, first + 2]
+    pub(crate) fn parts(first: u8) -> [u8; 6] {
+        [first, first + 1, first + 2, first + 3, first + 4, first + 5]
+    }
+
+    fn mirror(&mut self) {
+        self.bank.fresh();
+        self.bank.hold_all(self.entries.iter().flat_map(|(&(slot, country), entries)| {
+            (0..2).flat_map(move |a| (0..2).filter_map(move |k| entries[a][k].map(|entry| ((slot, country, (a * 2 + k) as u8), [entry.total.unwrap_or(0), entry.unknown.unwrap_or(0), i64::from(entry.total.is_none())]))))
+        }));
+    }
+
+    pub(crate) fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.pending_join = true;
+    }
+
+    pub(crate) fn slots(&self) -> BTreeSet<u32> {
+        self.entries.keys().map(|&(slot, _)| slot).chain(self.bank.banked_keys().map(|&(slot, _, _)| slot)).collect()
     }
 
     pub(crate) fn put_scalars(&self, w: &mut Writer) {
@@ -299,6 +336,8 @@ impl LossTracker {
         }
         w.opt(&self.last_hour, put_i32);
         w.bool(self.last_complete);
+        w.bool(self.pending_join);
+        w.opt(&self.joined_at, put_i32);
     }
 
     pub(crate) fn take_scalars(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
@@ -314,29 +353,34 @@ impl LossTracker {
         }
         self.last_hour = r.opt(i32_of)?;
         self.last_complete = r.bool()?;
+        self.pending_join = r.bool()?;
+        self.joined_at = r.opt(i32_of)?;
         Ok(())
     }
 
     pub(crate) fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let [entries, ships, convoys] = Self::parts(first);
+        let [entries, ships, convoys, bank, ..] = Self::parts(first);
         self.entries.export(entries, out, put_entries)
             && self.month_bases[0].opening.export(ships, out, put_pair)
             && self.month_bases[1].opening.export(convoys, out, put_pair)
+            && self.bank.export(bank, out)
     }
 
     pub(crate) fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let [entries, ships, convoys] = Self::parts(first);
+        let [entries, ships, convoys, bank, ..] = Self::parts(first);
         self.entries.import(entries, records, entries_of)?;
         self.month_bases[0].opening.import(ships, records, pair_of)?;
-        self.month_bases[1].opening.import(convoys, records, pair_of)
+        self.month_bases[1].opening.import(convoys, records, pair_of)?;
+        self.bank.import(bank, records)
     }
 
     pub(crate) fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let [entries, ships, convoys] = Self::parts(first);
+        let [entries, ships, convoys, bank, ..] = Self::parts(first);
         let held = self.entries.changed(entries, out, put_entries);
         let ships = self.month_bases[0].opening.changed(ships, out, put_pair);
         let convoys = self.month_bases[1].opening.changed(convoys, out, put_pair);
-        held && ships && convoys
+        let bank = self.bank.changed(bank, out);
+        held && ships && convoys && bank
     }
 
     pub(crate) fn reset(&mut self) {
@@ -354,6 +398,9 @@ impl LossTracker {
     pub(crate) fn advance_month_before(&mut self, hour: i32, fresh: bool) -> MonthRoll {
         if fresh {
             self.reset();
+            if std::mem::take(&mut self.pending_join) {
+                self.joined_at = Some(hour);
+            }
         }
         if self.period != Period::Month {
             return MonthRoll::default();
@@ -421,6 +468,7 @@ impl LossTracker {
             self.entries.clear();
             self.runs = [None, None];
             self.stale = true;
+            self.bank.stale();
             false
         } else if table.whole || self.stale {
             self.entries.clear();
@@ -429,6 +477,7 @@ impl LossTracker {
                 self.put(table, Some(row), key);
             }
             self.stale = false;
+            self.mirror();
             true
         } else if !table.quiet() {
             for &(_, key) in table.deleted() {
@@ -437,6 +486,7 @@ impl LossTracker {
             for (row, key) in table.touched() {
                 self.put(table, Some(row), key);
             }
+            self.mirror();
             true
         } else {
             false
@@ -531,7 +581,12 @@ impl LossTracker {
                 if total < 0 {
                     return Count::Missing(NEGATIVE_TOTAL.to_owned());
                 }
-                Count::Known(total, partial_note(kind, lost_from, unknown_now))
+                let [before, unknown_before, lost] = self.bank.banked(&(holder.0, holder.1, (a * 2 + k) as u8)).copied().unwrap_or([0; 3]);
+                let Some(total) = total.checked_add(before).filter(|_| lost == 0) else {
+                    return Count::Missing(TOTAL_LOST.to_owned());
+                };
+                let note = partial_note(kind, lost_from, unknown_now.saturating_add(unknown_before));
+                Count::Known(total, with_note(note, self.bank.missed().then_some(MISSED_AT_LOAD)))
             }
             Period::Month => {
                 let base = month_opening(baseline, hour);
@@ -551,13 +606,17 @@ impl LossTracker {
                     return Count::Missing(NEGATIVE_TOTAL.to_owned());
                 }
                 let note = month_partial_note(kind, lost_from.map(i64::from), base, month_base.continuous_known, unknown_now, opening_unknown);
-                Count::Known(value, note)
+                let loaded = self.joined_at.is_some_and(|joined| month_start(hour) < joined);
+                Count::Known(value, with_note(note, loaded.then_some(MONTH_BEFORE_LOAD)))
             }
         }
     }
 
-    pub(crate) fn active(&self, holders: &Holders, slot: u32) -> Option<(u32, &Entries)> {
-        holders.holding().ids_of_slot(slot).find_map(|id| self.entries.get(&(slot, id)).map(|entries| (id, entries)))
+    pub(crate) fn active(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
+        let ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
+        ids.iter().find_map(|&id| self.entries.get(&(slot, id)).map(|entries| (id, *entries))).or_else(|| {
+            ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default()))
+        })
     }
 
     pub(crate) fn unplaced(&self, holders: &Holders) -> Population {
@@ -611,10 +670,10 @@ impl NavalLosses {
     }
 
     fn emit(&mut self, holders: &Holders, hour: i32) {
-        let slots: BTreeSet<u32> = self.tracker.entries.keys().map(|&(slot, _)| slot).chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
         let mut live: BTreeSet<u64> = BTreeSet::new();
         for slot in slots {
-            let row = self.tracker.active(holders, slot).map(|(id, entries)| (id, *entries)).zip(holders.country(slot).cloned());
+            let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 continue;
@@ -710,6 +769,10 @@ impl Fold for NavalLosses {
         self.refuse(why);
     }
 
+    fn joined(&mut self, missed: bool) {
+        self.tracker.joined(missed);
+    }
+
     fn series(&mut self) -> Option<&mut SeriesOut> {
         Some(&mut self.series)
     }
@@ -749,8 +812,8 @@ impl Fold for NavalLosses {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let [entries, ships, convoys] = LossTracker::parts(TRACKER);
-        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, entries, ships, convoys])?;
+        let tracker = LossTracker::parts(TRACKER);
+        handover::claimed(records, &[&[SCALARS, handover::SHOWN, handover::SERIES][..], &tracker[..]].concat())?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the naval losses' loose fields are not one record".to_owned());

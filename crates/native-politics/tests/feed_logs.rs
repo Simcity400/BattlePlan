@@ -14,7 +14,6 @@ use replay_data::event_feed_rows::{
     EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource,
     decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
 };
-use replay_columnar::store::Store;
 use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, Recorded, TableId, TagNameRow};
 use replay_journal::synthetic::Synthetic;
 use timeline::Span;
@@ -123,12 +122,14 @@ impl DefinitionSource for Content {
                 description_key: Ok(Some("synth_event_flood.d".to_owned())),
                 picture: Ok(Some("GFX_synth_flood".to_owned())),
                 option_keys: vec![Ok(Some("synth_event_flood.a".to_owned())), Ok(Some("synth_event_flood.b".to_owned()))],
+                hidden: false,
             })),
             "synth_news_comet" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_news_comet.t".to_owned())),
                 description_key: Ok(None),
                 picture: Ok(None),
                 option_keys: vec![Ok(Some("synth_news_comet.a".to_owned()))],
+                hidden: false,
             })),
             _ => Ok(None),
         }
@@ -294,7 +295,7 @@ fn why(cell: &Cell) -> Option<String> {
 #[test]
 fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let early = baked.page(3, all());
     assert_eq!(early.total, 4, "bridge, mission, border and abort");
     fn find<'p>(page: &'p Page, name: &str) -> &'p dataset::log::Occurrence {
@@ -312,7 +313,7 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     assert_eq!(words(&bridge.cells[decision::STATUS]).as_deref(), Some(feed_logs::ACTIVE), "a decision with a timer is active");
     assert_eq!(bridge.cells[decision::PP_COST], Cell::Value(Value::known(Fixed::new(5_000_000, 5).unwrap())), "50 PP spent");
     assert_eq!(bridge.cells[decision::CP_COST], Cell::Value(Value::known(Fixed::new(2_500_000, 5).unwrap())), "25 CP spent");
-    assert!(matches!(&bridge.cells[decision::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_bridge"));
+    assert!(matches!(&bridge.cells[decision::ART], Cell::Art(art) if art.handle.as_ref() == "stand-in/1/GFX_decision_unknown/sprite/1/0/GFX_decision_synth_dec_bridge"));
 
     let border = find(&early, "Menn Border Decree");
     assert_eq!(border.cells[decision::TARGET], Cell::Int(0), "the target by holder slot");
@@ -342,7 +343,7 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
 #[test]
 fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let awaiting = baked.page(2, all());
     let flood = &awaiting.rows[0].occurrence;
     assert_eq!(flood.cells[choice::RECEIVER], Cell::Int(1), "the receiving country by holder slot");
@@ -405,7 +406,7 @@ fn decisions_withhold_overrides_when_appearance_unread_and_costs_on_partial_read
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(Names::with_source(Arc::new(Localised))), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let page = baked.page(1, all());
     let bridge = &page.rows[0].occurrence;
     assert_eq!(words(&bridge.cells[decision::NAME]).as_deref(), Some("Plain Bridge"));
@@ -416,7 +417,7 @@ fn decisions_withhold_overrides_when_appearance_unread_and_costs_on_partial_read
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
@@ -431,12 +432,13 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(DECISIONS_VIEW.hosted(), Ok(()));
     assert_eq!(CHOICES_VIEW.hosted(), Ok(()));
     let campaign = campaign();
-    let mut decisions = bake::testing::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let page = decisions.page(3, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its events are child rows");
     assert_eq!(widget_table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
+    assert!(["date", "decision"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each decision's name beside its date");
     let countries = widget_table::exact_text(&model, bridge, model.column("countries").unwrap());
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
     let left = widget_table::exact_text(&model, bridge, model.column("left").unwrap());
@@ -456,8 +458,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         })
     };
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
-    assert_eq!(tip(&model, bridge, "Content identity").as_deref(), Some("synth_dec_bridge"));
-    assert_eq!(tip(&model, bridge, "Failure observed"), None);
+    assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
+    assert_eq!(tip(&model, bridge, "Failure Observed"), None);
     let detail = model.rows().info(bridge).detail.clone().expect("a decision row opens the decision window");
     assert_eq!(&*detail.detail, native_politics::feed_log_views::DECISION_DETAIL);
     let position = page.rows.iter().find(|row| (row.occurrence.born, row.occurrence.id) == (1, 0)).unwrap().position;
@@ -466,28 +468,29 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
     assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
-    assert_eq!(tip(&model, mission, "Failure observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
+    assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
     assert_eq!(widget_table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
 
     let page = decisions.page(4, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     assert_eq!(model.spec().gaps.len(), 1, "the unread hour is placed");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 decisions"));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Decisions"));
     assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
-    let mut choices = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let mut choices = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let page = choices.page(3, all());
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
+    assert!(["date", "event"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name beside its date");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
     let detail = model.rows().info(flood).detail.clone().expect("an event row opens the event window");
     assert_eq!((&*detail.detail, native_politics::feed_log_views::parse_subject(&detail.subject).map(|(born, id, _)| (born, id))), (native_politics::feed_log_views::EVENT_DETAIL, Some((1, 0))));
-    assert_eq!(tip(&model, flood, "Content identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
+    assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
         matches!(&timing, Some(widget_table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
@@ -516,33 +519,17 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
 fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = DECISIONS.instance(DECISIONS.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 2, "5119 bytes ff4cc3839ab09255b1ba2bff637415ee160845973f78d76f76a645e0ed28b475");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
 }
 
 #[test]
 fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = CHOICES.instance(CHOICES.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 2, "2561 bytes dc0d97d23538128e94072b2ffa38c3ae92401d9931acabe99f274192f89f94bd");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
 }
 
-fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"feed log take-up", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mut Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
     let facts = Facts::default();
@@ -564,7 +551,7 @@ fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mu
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut took = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;

@@ -223,7 +223,7 @@ fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Missing));
     let p = placed(&d.layout, "r");
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
-    assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Data missing") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
+    assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Not recorded") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
     let cx = kit.cx();
     assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
     assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "and draws no fill");
@@ -307,7 +307,7 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
     let b = compose(&m.rows, &cols, &m.spec.0, 1).printed();
     assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Exact));
-    assert!(b.spoken.contains("Data missing") && !b.spoken.contains("Autonomy is not recorded"), "{}", b.spoken);
+    assert!(b.spoken.contains("Not recorded") && !b.spoken.contains("Autonomy is not recorded"), "{}", b.spoken);
 }
 
 fn doctrine() -> MeterModel {
@@ -379,7 +379,7 @@ fn headings_are_not_navigable_and_activation_opens_the_detail() {
 }
 
 fn autonomy(rows: &[(&str, &str, Value)]) -> MeterModel {
-    let mut b = MeterBuilder::new(61_320_100, "Within level", Format::Number(NumberFormat::new(0).percent(widget_core::Percent::Fraction)));
+    let mut b = MeterBuilder::new(61_320_100, "Within Level", Format::Number(NumberFormat::new(0).percent(widget_core::Percent::Fraction)));
     b.ends().max_label("Next level");
     for (tag, name, v) in rows {
         b.meter(tag, Who::named(name).art(Art::new(format!("flag:{tag}"), *tag)), v.clone(), Value::known(Fixed::integer(1))).sub(text("Dominion"));
@@ -397,7 +397,7 @@ fn autonomy_keeps_the_product_order_and_lists_an_unread_subject_as_missing() {
     assert_eq!(placed(&d.layout, "RAJ").row.spoken.printed, "97%");
     assert_eq!(shown_as(&m, &d.layout, "SLO", "value"), Some(Shown::Missing), "an unread subject is listed and marked, not drawn as zero");
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("SLO"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Within level" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Autonomy is not recorded at this hour")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Within Level" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Autonomy is not recorded at this hour")), "{:?}", tip.rows);
 }
 
 fn ciphers() -> MeterModel {
@@ -428,7 +428,7 @@ fn cipher_pairs_name_both_sides_in_compact_rows() {
 struct NoSprites;
 
 impl ArtAtlas for NoSprites {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         None
     }
 }
@@ -537,7 +537,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
     let columns = Columns { height: kit.styles.card.meter_height, name: kit.styles.card.meter_name, ..Columns::fit(Presence::of(&m), widest, 360.0, &m.spec.0, &cx) };
     let row = place(&mut f, None, (40.0, 400.0), &columns, &m.spec.0, &cx);
     let mut out: Out<()> = Out::new();
-    crate::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, &cx);
+    crate::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, None, &cx);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.record_count() > 0);
@@ -1023,7 +1023,7 @@ fn pending_extent_stays_pending() {
     assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "r").row.spoken.spoken;
-    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::DATA_MISSING), "pending, said without its reason and never as missing: {said}");
+    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::NOT_RECORDED), "pending, said without its reason and never as missing: {said}");
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);

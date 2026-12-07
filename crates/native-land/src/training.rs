@@ -17,21 +17,21 @@ pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The 
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a training order's row; on a division's row, the key of the order it trains under");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On an order's row, its template's name; on a division's row, the division's own recorded or generated name from its template's name group, or else its place in the order marked partial with the reason").label("Division");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "On an order's row, its template's counter, drawn from the installed game; empty on a division's row");
-pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "On an order's row, the divisions training in parallel under it; not applicable on a division's row").label("Divisions").unit("divisions");
+pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "On an order's row, the divisions training in parallel under it; not applicable on a division's row").label("Divisions").unit("Divisions");
 pub const TRAINING: ColumnSpec = ColumnSpec::new("training", CellKind::Value, "On a division's row, its training as a share of its maximum, in percentage points, five decimals; not applicable on an order's row").label("Training").unit("%").decimals(5);
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Value, "On a division's row, held equipment capped at the template's need per archetype as a share of the template's total need, in percentage points, five decimals; not applicable on an order's row or when the template needs no equipment").label("Equipment").unit("%").decimals(5);
-pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower the division holds, the sum of its recorded available entries as the game adds them; on an order's row, the sum over its divisions").label("Manpower").unit("men");
-pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Manpower the division still needs, the sum of its recorded needed entries; on an order's row, the sum over its divisions").label("Manpower needed").unit("men");
+pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower the division holds, the sum of its recorded available entries as the game adds them; on an order's row, the sum over its divisions").label("Manpower").unit("Manpower");
+pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Manpower the division still needs, the sum of its recorded needed entries; on an order's row, the sum over its divisions").label("Manpower Needed").unit("Manpower");
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "On an order's row, its recorded deployment priority named through the recording's interface definitions and localisation; not applicable on a division's row").label("Priority");
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The order's place in its country's training queue, or the division's place in its order, as the game orders them").label("Order");
 
-pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial waves remaining");
+pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial Waves Remaining");
 pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an order's row, one when the order is recorded as closed, zero when it is not; not applicable on a division's row").label("Closed");
-pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government in exile");
+pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government In Exile");
 
-pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable on a division's row").label("Location");
-pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "On an equipment type's row under a division, the items of the type the division holds, five decimals; not recorded with the reason while the held equipment cannot be compared with the need; not applicable on an order's or a division's row").label("Held").unit("items").decimals(5);
-pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "On an equipment type's row under a division, the items of the type its template needs, five decimals; not applicable on an order's or a division's row").label("Need").unit("items").decimals(5);
+pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable when the game holds none for the order, and on a division's row").label("Location");
+pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "On an equipment type's row under a division, the items of the type the division holds, five decimals; not recorded with the reason while the held equipment cannot be compared with the need; not applicable on an order's or a division's row").label("Held").unit("Items").decimals(5);
+pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "On an equipment type's row under a division, the items of the type its template needs, five decimals; not applicable on an order's or a division's row").label("Need").unit("Items").decimals(5);
 pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE, LOCATION, HELD, NEED];
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
@@ -44,7 +44,7 @@ pub static TRAINING_QUEUE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded, priority while the recording's interface definitions do not name it. A division whose generated name cannot be resolved from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
+    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded (a maximum the game holds at zero is not applicable, not missing), priority while the recording's interface definitions do not name it. A division whose generated name cannot be resolved from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
 };
 
 const LINKS: usize = 2;
@@ -97,6 +97,8 @@ pub static DATASET: Dataset = Dataset {
 pub const UNPLACED: &str = "Some training orders are not listed: their country has no recorded link, or no slot holds it, at this hour";
 pub const SCRIPTED: &str = crate::division_name::SCRIPTED;
 const NO_MAXIMUM: &str = "Maximum training not recorded";
+pub const ZERO_MAXIMUM: &str = "The game holds this division's maximum training at zero at this hour";
+pub const NO_LOCATION: &str = "The game holds no deployment province for this order";
 const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
 const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";
 const ON_DIVISION: &str = "Shown on each division";
@@ -599,7 +601,10 @@ impl Training {
                                 Err(why) => Err(why.as_str()),
                             };
                             let name = division_name(custom, programmatic, group_ref, name_order, historical, ordinal, &self.definitions);
-                            let training = share(lines.number(self.line[3], row), lines.number(self.line[4], row).filter(|&max| max > 0), NO_MAXIMUM);
+                            let training = match lines.number(self.line[4], row) {
+                                Some(0) => Value::NotApplicable(reason(ZERO_MAXIMUM)),
+                                max => share(lines.number(self.line[3], row), max.filter(|&max| max > 0), NO_MAXIMUM),
+                            };
                             let needs = template_need.as_ref().expect("computed for members");
                             let held_now = self.held_of(at, line);
                             let equipment = Self::equipment_of(needs, &held_now);
@@ -682,7 +687,10 @@ impl Training {
                             Some(province) => self.locations.insert(order, province),
                             None => self.locations.remove(&order),
                         };
-                        let location = self.location_of(province, held.holding(), at);
+                        let location = match number(7) {
+                            Some(0) => TextValue::NotApplicable(reason(NO_LOCATION)),
+                            _ => self.location_of(province, held.holding(), at),
+                        };
                         let cells = vec![
                             tag,
                             Cell::Empty,

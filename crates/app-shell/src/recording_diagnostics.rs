@@ -4,7 +4,8 @@ use scene_style::TypeRole;
 use widget_core::date::format_date_time;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Size};
+use crate::components::{Kind, Size};
+use crate::menu::Menu;
 use crate::missing::RECORDING_GAP;
 
 pub const COMPLETE: &str = "Complete";
@@ -15,11 +16,11 @@ pub const COVERAGE: &str = "Coverage";
 pub const RECORDED_THROUGHOUT: &str = "Recorded throughout";
 pub const NO_RECORDED_GAPS: &str = "No recorded gaps";
 pub const NO_RECORDED_TIME: &str = "No recorded time";
-pub const GAME_VERSION: &str = "Game version";
+pub const GAME_VERSION: &str = "Game Version";
 pub const SHOWING: &str = "Showing";
-pub const EVENTS_INCOMPLETE: &str = "Events incomplete";
-pub const EVENT_LOSSES: &str = "Event losses";
-pub const GAME_VERSION_NOTES: &str = "Game version notes";
+pub const EVENTS_INCOMPLETE: &str = "Events Incomplete";
+pub const EVENT_LOSSES: &str = "Event Losses";
+pub const GAME_VERSION_NOTES: &str = "Game Version Notes";
 pub const SHOW: &str = "Show";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,16 +78,15 @@ pub fn build_notes(recording: &Recording) -> Vec<&str> {
     out
 }
 
-fn list(ui: &mut egui::Ui, kit: &Kit, label: &str, items: &[impl AsRef<str>]) {
-    let list = ui.vertical(|ui| {
-        for line in items {
-            let item = ui.label(kit.text(line.as_ref(), TypeRole::Label, kit.c.quiet_ink));
-            ui.ctx().accesskit_node_builder(item.id, |node| node.set_role(egui::accesskit::Role::ListItem));
-        }
-    });
-    ui.ctx().accesskit_node_builder(list.response.id, |node| {
-        node.set_role(egui::accesskit::Role::List);
-        node.set_label(label);
+fn list(m: &mut Menu<'_>, label: &str, items: &[impl AsRef<str>]) {
+    let c = m.kit.c;
+    let id = egui::Id::new(("diagnostics list", label.to_owned()));
+    m.named(id, egui::accesskit::Role::List, label, |m| {
+        m.column(0.0, |m| {
+            for line in items {
+                m.said(line.as_ref(), TypeRole::Label, c.quiet_ink, egui::accesskit::Role::ListItem);
+            }
+        });
     });
 }
 
@@ -174,59 +174,48 @@ pub fn notes(recording: &Recording) -> Vec<(&'static str, String)> {
     out
 }
 
-pub fn rows(ui: &mut egui::Ui, kit: &Kit, (role, recording, shown): (Role, &Recording, u64), mut row: impl FnMut(&mut egui::Ui, &str, &mut dyn FnMut(&mut egui::Ui)), acts: &mut Vec<Act>) {
-    let c = &kit.c;
+pub fn rows(m: &mut Menu<'_>, (role, recording, shown): (Role, &Recording, u64), mut row: impl FnMut(&mut Menu<'_>, &str, &mut dyn FnMut(&mut Menu<'_>)), acts: &mut Vec<Act>) {
+    let c = m.kit.c;
     let title = recording.path.file_stem().map_or_else(|| recording.name.clone(), |stem| stem.to_string_lossy().into_owned());
     let folder = recording.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
     let status = status(recording);
-    row(ui, "diagnostics.recording", &mut |ui| {
-        ui.horizontal(|ui| {
-            crate::settings_page::row_label(ui, kit, &title, Some(&format!("{} · {folder}", span(recording))));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(kit.text(&status, TypeRole::Data, c.quiet_ink));
-            });
+    row(m, "diagnostics.recording", &mut |m| {
+        m.row(c.menu_row_gap, |m| {
+            crate::settings_page::row_label(m, &title, Some(&format!("{} · {folder}", span(recording))));
+            m.filler();
+            m.text(&status, TypeRole::Data, c.quiet_ink);
         });
     });
     let (builds, lost) = (build_notes(recording), losses(recording));
     for (label, detail) in notes(recording) {
-        row(ui, "diagnostics.recording_note", &mut |ui| {
-            crate::settings_page::row_label(ui, kit, label, Some(&detail));
+        row(m, "diagnostics.recording_note", &mut |m| {
+            crate::settings_page::row_label(m, label, Some(&detail));
             match label {
-                GAME_VERSION if builds.len() > 1 => list(ui, kit, GAME_VERSION_NOTES, &builds),
-                EVENT_LOSSES => list(ui, kit, EVENT_LOSSES, &lost),
+                GAME_VERSION if builds.len() > 1 => list(m, GAME_VERSION_NOTES, &builds),
+                EVENT_LOSSES => list(m, EVENT_LOSSES, &lost),
                 _ => {}
             }
         });
     }
     for history in coverage(recording, shown) {
-        row(ui, "diagnostics.coverage", &mut |ui| {
-            ui.horizontal(|ui| {
-                crate::settings_page::row_label(ui, kit, &history.title, Some(&history.summary));
+        row(m, "diagnostics.coverage", &mut |m| {
+            m.row(c.menu_row_gap, |m| {
+                crate::settings_page::row_label(m, &history.title, Some(&history.summary));
+                m.filler();
                 if recording.branches.len() > 1 {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if history.shown {
-                            ui.label(kit.text(SHOWING, TypeRole::Label, c.quiet_ink));
-                        } else {
-                            let show = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, SHOW);
-                            show.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{SHOW} {}", history.title)));
-                            if show.clicked() {
-                                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(history.branch))));
-                            }
+                    if history.shown {
+                        m.text(SHOWING, TypeRole::Label, c.quiet_ink);
+                    } else {
+                        let show = m.button_as(egui::Id::new(("show branch", history.branch)), Kind::Quiet, Size::Small, None, SHOW, true);
+                        show.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{SHOW} {}", history.title)));
+                        if show.clicked() {
+                            acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(history.branch))));
                         }
-                    });
+                    }
                 }
             });
             if !history.gaps.is_empty() {
-                let list = ui.vertical(|ui| {
-                    for gap in &history.gaps {
-                        let item = ui.label(kit.text(gap, TypeRole::Label, c.quiet_ink));
-                        ui.ctx().accesskit_node_builder(item.id, |node| node.set_role(egui::accesskit::Role::ListItem));
-                    }
-                });
-                ui.ctx().accesskit_node_builder(list.response.id, |node| {
-                    node.set_role(egui::accesskit::Role::List);
-                    node.set_label(crate::chrome::RECORDING_GAPS);
-                });
+                list(m, crate::chrome::RECORDING_GAPS, &history.gaps);
             }
         });
     }
@@ -254,7 +243,7 @@ mod tests {
         let gapped = recording(vec![branch(1, true, None, (0, 2400), vec![(10, 19), (100, 129)]), branch(2, false, Some(50), (50, 400), Vec::new())], Vec::new());
         assert_eq!(status(&gapped), "2 gaps");
         let histories = coverage(&gapped, 2);
-        assert_eq!(histories.iter().map(|history| (history.title.as_str(), history.shown)).collect::<Vec<_>>(), [("Main history", false), (histories[1].title.as_str(), true)]);
+        assert_eq!(histories.iter().map(|history| (history.title.as_str(), history.shown)).collect::<Vec<_>>(), [("Main History", false), (histories[1].title.as_str(), true)]);
         assert!(histories[1].title.starts_with("Left behind "), "a history left behind by a load is named by where it was left: {histories:?}");
         assert!(histories[0].summary.starts_with("40 hours missing in 2 gaps · from "), "{histories:?}");
         assert_eq!(histories[0].gaps.len(), 2);

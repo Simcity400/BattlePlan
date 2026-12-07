@@ -26,7 +26,7 @@ const NO_SLOT: &str = "The cipher's country slot was not recorded";
 const READS: &[Read] = &[Read { dataset: &DECRYPTION, params: &[] }, LABELS];
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
-    label: "Country role",
+    label: "Country Role",
     kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
@@ -274,7 +274,7 @@ pub static MATRIX: View = View {
     view: "matrix",
     title: "Decryption",
     group: "Intelligence",
-    label: "Who reads whom",
+    label: "Who Reads Whom",
     family: Family::HeatMatrix,
     reads: READS,
     options: MATRIX_OPTIONS,

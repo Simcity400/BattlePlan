@@ -12,7 +12,13 @@ Lend-lease balance aggregates cumulative equipment and fuel history across raw i
 
 For ended-agreement details, read the agreement's terms and fuel totals at its last held read. Cache the ended rows once per run. A temporary unread interval followed by the same row does not terminate the agreement. Report incomplete schedule or delivery pools by name.
 
-[Market product](../../crates/dashboard-economy/src/products/economy/market.rs) · [Ledger](../../crates/dashboard-economy/src/products/economy/market/ledger.rs) · Ended agreements · [Balances](../../crates/dashboard-economy/src/products/economy/lend_lease_balance.rs)
+[Market](../../crates/native-economy/src/market.rs) · [Trade](../../crates/native-economy/src/trade.rs)
+
+## Measure trade flows in units delivered or IC paid
+
+A resource deal is struck in civilian factories. The game turns the deal's required factory count into an agreed amount: each factory buys one over the resource's `cic` cost, divided by the relation's trade cost factor and, for a subject trading with its overlord, the overlord's trade cost factor, plus the importer's per-factory trade bonus. Vanilla's `cic` of 0.125 makes this 8 units. Each day it delivers that amount scaled by convoy efficiency. Trade flows show either the daily amount actually delivered, in units, or what the importer gives up for it, in IC. Units are the default. They are the game's own trade quantity, the amount that reaches the importer's stockpile, and they need no input beyond the deal.
+
+IC uses the factories assigned to the deal, because the importer pays with these and loses their output, rather than those it requires. A civilian factory's daily output is `NProduction.BASE_FACTORY_SPEED`, raised toward `POWERED_FACTORY_SPEED` by the importer's power share times one plus its out-of-power impact modifier, clamped at zero. This uses the same blend as military factories. Both defines come from the recording's content, so a mod's speeds apply. The power share and modifier come from the importer's `CountryProductionModifiers` row at the hour. Factory output modifiers act only on military and naval lines. Construction speed modifiers scale progress on a particular building in a particular state, which a trade deal never names. Neither prices trade. Consumer goods reduce the number of free factories but leave each factory's output unchanged. A missing define, an importer without a modifier row, or unrecorded factories leaves the IC figure not recorded and names why. A deal with no assigned factories costs nothing.
 
 ## Convoy health reports only recorded evidence
 
@@ -22,14 +28,10 @@ The game multiplies the two fixed5 trade efficiency factors at a denominator of 
 
 Resolve strategic-region labels from recorded content, reporting an unnamed region by its reason. Resource tokens are keyed by native index and come from the timeline's last hour. An unspecified filter requests all recorded resources.
 
-[Convoy product](../../crates/dashboard-economy/src/products/convoys.rs) · [Convoy coverage tests](../../crates/dashboard-economy/src/products/convoys/tests.rs)
-
 ## Align resource bars with the recorded pools
 
-The balance reply supplies resource identities and presentation order. Fixed5 pool values and the delivered amount of each deal arrive in live cells keyed by native resource index or deal handle. Supply adds domestic production, receipts from subjects and imports. Demand takes project and line needs, transfers to the overlord and the export reserve. Net is what remains after projects less line need. Sort displayed pools by the requested balance key and use authored resource order to break ties and place resources without a row. A hide-empty request omits both unlisted resources and those with two empty bars.
+The balance reply supplies resource identities and presentation order. Fixed5 pool values and the delivered amount of each deal arrive in live cells keyed by native resource index or deal handle. The bars show what the game's trade screen shows (`CCountryTradeView`), never a figure of our own. Its six figures are Produced, Imported, Exported, Special Projects, Production and Net. The game rounds each one on its own from fixed5 to whole units, half away from zero (`Fixed5RoundToInteger`). Produced takes the resource's adjustment while the country's adjustments over every resource add up above zero, and Exported takes it while they add up below zero. Special Projects is the after-projects pool less the used pool. Net is the after-projects pool plus line demand, rounded as one figure (`GetRoundedCombinedResourceAmount`). In is Produced plus Imported and Out the other three, so In less Out can differ from Net by rounding, as it does on the game's own screen. The pools carry fractions the game never shows, so the dataset keeps only the whole figures. Sort displayed pools by the requested balance key and use authored resource order to break ties and place resources without a row. A hide-empty request omits both unlisted resources and those with two empty bars.
 
 Read the country's pools and the definitions and token spellings. Deals carry importer and exporter in columns, so use the run's owner index to read the relevant deal keys. Read every deal to select the country's when the index is unavailable. Resolve deal partners at the requested hour. The comparison scale asks for every recorded resource by its own index and uses the longest bar across the requested span. No country-wide key-lifetime scan is needed. Return unheld tag spans at reply level and model each resource's missing hours in that resource's result.
 
 The request-versus-panel fixture compares the same structural result and its live cells at each hour. Market purchase progress, resource values and fuel branch amounts can change while the structural panel reply stays the same.
-
-[Resource balance](../../crates/dashboard-economy/src/products/economy/resources.rs) · [Economy request and panel tests](../../crates/dashboard-economy/src/products/economy/tests.rs)

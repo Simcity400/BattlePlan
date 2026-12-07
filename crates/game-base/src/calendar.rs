@@ -110,6 +110,13 @@ pub fn month_abbreviation(month: u8) -> &'static str {
     month_name(month).get(..3).unwrap_or_default()
 }
 
+pub const MONTHS_PER_QUARTER: u8 = 3;
+
+pub fn year_months(year: i32) -> (i32, i32) {
+    let months = MONTH_LENGTHS.len() as i32;
+    (year * months, year * months + months - 1)
+}
+
 pub fn opens_quarter(month: u8) -> bool {
     matches!(month, 1 | 4 | 7 | 10)
 }

@@ -1,119 +1,93 @@
-use std::sync::Arc;
-
 use dataset::State;
-use views::breakdown::{self, Look, NAMES_IN_RING};
+use views::breakdown::{self, DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Comparison, Form};
+use widget_breakdown::{BreakdownModel, Form};
 use widget_core::model::Valid;
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_core::Value;
 
-use crate::power_spending::{GAINED, LOST_AT_CAP, POWER_SPENDING};
+use crate::power_spending::{LAST, POWER_SPENDING};
 
-pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, DECIMALS];
-const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, NAMES_IN_RING, DECIMALS];
-const READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }];
-const CHOOSE: &str = "Choose a country to see its political power spending.";
-const NONE: &str = "The recording holds no political power spending for";
-const LOOK: Look = Look::country("Spent", CHOOSE, NONE).unit("PP");
-
-fn whole_points(fixed: Fixed) -> i128 {
-    let scale = fixed.scale();
-    if scale == 0 {
-        return fixed.units();
-    }
-    let denom = 10_i128.pow(u32::from(scale));
-    let half = denom / 2;
-    if fixed.units() >= 0 {
-        (fixed.units().saturating_add(half)) / denom
-    } else {
-        (fixed.units().saturating_sub(half)) / denom
-    }
-}
-
-fn comparison_note(gained: &Value, lost: Option<&Value>) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let gained_reason = gained.reason().map(|r| r.as_str());
-    if let Some(why) = gained_reason {
-        parts.push(why.to_owned());
-    }
-    if gained.measured().is_some()
-        && let Some(lost_val) = lost
-        && let Some(fixed) = lost_val.measured()
-        && fixed.units() > 0
-    {
-        parts.push(format!("{} PP lost at the cap.", whole_points(fixed)));
-    }
-    if let Some(why) = lost.and_then(Value::reason).map(|r| r.as_str())
-        && Some(why) != gained_reason
-    {
-        parts.push(why.to_owned());
-    }
-    (!parts.is_empty()).then(|| parts.join(" "))
-}
-
-fn political_form(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let mut parts = breakdown::read(&LOOK, options, state)?;
-    let t = &state.table;
-    if let Some(row) = parts.whole_row
-        && let Some(gained) = t.column(GAINED.key).and_then(|c| t.cell(row, c).value())
-    {
-        let lost = t.column(LOST_AT_CAP.key).and_then(|c| t.cell(row, c).value());
-        let note = comparison_note(gained, lost);
-        parts.comparison = Some(Comparison { label: Arc::from("Gained"), value: gained.clone(), note: note.map(Arc::from) });
-    }
-    parts.format = Format::Number(NumberFormat::new(options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)));
-    breakdown::build_named(&LOOK, form, form != Form::Ring || options.toggle(NAMES_IN_RING.name), parts, hour)
-}
-
-fn political_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    political_form(Form::Ring, options, state, hour)
-}
-
-fn political_parts(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    political_form(Form::Parts, options, state, hour)
-}
-
-fn political_mosaic(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    political_form(Form::Mosaic, options, state, hour)
-}
-
-pub static DEFAULT: View = View {
-    kind: "political-power-spending-breakdown",
-    view: "default",
-    title: "Political power spending breakdown",
-    group: "Politics",
-    label: "Ring",
-    family: Family::Breakdown,
-    reads: READS,
-    options: RING_OPTIONS,
-    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Breakdown(political_ring)),
+pub const CURRENCY: OptionSpec = OptionSpec {
+    name: "currency",
+    label: views::MEASURE,
+    kind: OptionKind::Choice { choices: &[("political", "Political Power"), ("command", "Command Power")], default: "political" },
 };
 
-pub static PARTS: View = View {
+const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_BAR];
+const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_RING];
+const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS];
+const READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Option("currency"))] }];
+const CHOOSE: &str = "Choose a country to see its political power spending.";
+const NONE: &str = "The recording holds no political power spending for";
+const TITLE: &str = "Political Power Spending Breakdown";
+const POLITICAL: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("PP");
+const COMMAND: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("CP");
+pub const SINCE_LOAD: &str = "The Last Load";
+pub const SINCE_WHY: &str = "Power spending is counted from the last load; the recording does not carry it across loads yet.";
+const LAST_PAID: &str = "Last Paid";
+
+fn last_paid(state: &State, key: &str) -> Option<String> {
+    let t = &state.table;
+    let row = t.position(&widget_core::model::RowKey::from(key))?;
+    let hour = t.column(LAST.key).and_then(|c| t.cell(row, c).value()).and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok())?;
+    Some(format!("{LAST_PAID} {}", widget_core::date::format_day(hour)))
+}
+
+pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let command = options.choice(CURRENCY.name) == "command";
+    let look = if command { &COMMAND } else { &POLITICAL };
+    let currency = if command { "Command Power" } else { "Political Power" };
+    let mut parts = breakdown::read(look, options, state)?;
+    parts.format = breakdown::decimals(options, &DECIMALS);
+    parts.since = Some((SINCE_LOAD.to_owned(), SINCE_WHY.to_owned()));
+    let owner = parts.whole_row.and_then(|r| state.table.rows().get(r)).map(|r| r.key.as_str().to_owned()).unwrap_or_default();
+    let mut path: Vec<String> = Vec::new();
+    parts.walk_mut(|p, depth| {
+        path.truncate(depth);
+        path.push(p.key.clone());
+        if let Some(name) = p.who.name.text() {
+            p.title = Some(format!("{} \u{b7} {currency}", name.as_str()));
+        }
+        let key = if p.key.contains('/') { p.key.clone() } else { format!("{owner}/{}", path.join("/")) };
+        if let Some(paid) = last_paid(state, &key) {
+            p.note = Some(match p.note.take() {
+                Some(n) => format!("{n} {paid}."),
+                None => paid,
+            });
+        }
+    });
+    let basis = format!("{}:{}", options.country(COUNTRY.name).unwrap_or(""), options.choice(CURRENCY.name));
+    breakdown::build(look, &Setup { form, basis: &basis, hierarchy: "category" }, options, parts, hour)
+}
+
+fn parts(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political(Form::Parts, options, state, hour)
+}
+
+fn ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political(Form::Ring, options, state, hour)
+}
+
+fn mosaic(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political(Form::Mosaic, options, state, hour)
+}
+
+const BASE: View = View {
     kind: "political-power-spending-breakdown",
     view: "parts",
-    title: "Political power spending breakdown",
+    title: TITLE,
     group: "Politics",
     label: "Parts",
     family: Family::Breakdown,
     reads: READS,
-    options: OPTIONS,
+    options: PARTS_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Breakdown(political_parts)),
+    program: Program::Stamped(views::Stamped::Breakdown(parts)),
 };
 
-pub static MOSAIC: View = View {
-    kind: "political-power-spending-breakdown",
-    view: "mosaic",
-    title: "Political power spending breakdown",
-    group: "Politics",
-    label: "Mosaic",
-    family: Family::Breakdown,
-    reads: READS,
-    options: OPTIONS,
-    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Breakdown(political_mosaic)),
-};
+pub static PARTS: View = BASE;
+
+pub static RING: View = View { view: "ring", label: "Ring", options: RING_OPTIONS, program: Program::Stamped(views::Stamped::Breakdown(ring)), ..BASE };
+
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: MOSAIC_OPTIONS, program: Program::Stamped(views::Stamped::Breakdown(mosaic)), ..BASE };

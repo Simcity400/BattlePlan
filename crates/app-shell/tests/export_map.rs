@@ -62,7 +62,7 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     let folder = Folder(std::env::temp_dir().join(format!("bp-export-map-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("campaign.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
     let recorded = Arc::new(Recorded::open_path(&path).unwrap());
     let [branch] = recorded.reader().branches().branches.iter().map(|branch| branch.id).collect::<Vec<_>>()[..] else { panic!("the campaign is one history") };
     let ten = frame(0, 10, 0.0, vec![participant(&recorded, branch, 10, None, 0.0)]);
@@ -75,7 +75,7 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     let on = Arc::new(embed::on_reader::OnReader::new(Arc::clone(&recorded), recording::Choices::default(), branch).unwrap());
     let showing = Showing { recording: RecordingId("campaign".to_owned()), path, branch, revision: "rev".to_owned(), joins: Default::default() };
     let token = app_state::machine::Mint::default().next();
-    map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some((embed::on_reader::Held::Reader(on), "rev".to_owned())), &gpu.map, gpu.format, (&Folders { game: None, user: None }, &Default::default(), Host::default())).unwrap();
+    map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some((on, "rev".to_owned())), &gpu.map, gpu.format, (&Folders { game: None, user: None }, &Default::default(), Host::default())).unwrap();
 
     let half = frame(1, 10, 0.5, vec![participant(&recorded, branch, 10, Some(11), 0.5)]);
     let mut accepted = 0;

@@ -1,7 +1,7 @@
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
     GameWindowRender, GameWindowRequest, GameWindowScroll, GameWindowScrollControl,
-    GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, SETTLE_TICK, STEADY_TICK, Service, SharedInterface,
+    GameWindowTooltip, Made, Prepared, RenderParams, SETTLE_TICK, STEADY_TICK, Service, SharedInterface,
     Wanted, WindowCacheKey, blank, container_holder,
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
     equipment_designer::{
@@ -4585,7 +4585,6 @@ fn made(
     wanted: Wanted,
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
-        source,
         frames,
         content,
         layers,
@@ -4613,17 +4612,7 @@ fn made(
         GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id))
     })?;
 
-    let frame = match (frames, source) {
-        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, sub_view.required_tables())?,
-        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
-        (None, Some(source)) => service.frame_at(
-            source.replay_ref(),
-            &request,
-            admitted_gen,
-            branch_id,
-            sub_view.required_tables(),
-        )?,
-    };
+    let frame = service.frame_through(frames, &request, admitted_gen, branch_id, sub_view.required_tables())?;
 
     let org_row = witnessed_single_key::<tables::IndustrialOrganisations, _>(&frame, org_id, |row| {
         row.organisation

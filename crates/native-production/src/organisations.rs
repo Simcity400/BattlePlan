@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
@@ -17,14 +18,14 @@ pub const SIZE: ColumnSpec = ColumnSpec::new("size", CellKind::Value, "The indus
 pub const FUNDS: ColumnSpec = ColumnSpec::new("funds", CellKind::Value, "The industrial organisation's funds, truncated to whole units from hundred-thousandths (IndustrialOrganisationDetails.state.funds_raw)").label("Funds");
 pub const TRAITS: ColumnSpec = ColumnSpec::new("traits", CellKind::Value, "Count of unlocked traits (IndustrialOrganisationDetails.unlocked)").label("Traits");
 pub const POLICY: ColumnSpec = ColumnSpec::new("policy", CellKind::Text, "The selected policy's localised name from LexicalTokens and recorded localisation, or None when no policy is selected").label("Policy");
-pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "Unspent trait points (IndustrialOrganisationDetails.state.points)").label("Unspent points");
-pub const COOLDOWN: ColumnSpec = ColumnSpec::new("cooldown", CellKind::Value, "Whole days remaining before the policy may change again (IndustrialOrganisationDetails.state.cooldown_hour)").label("Cooldown").unit("days");
+pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "Unspent trait points (IndustrialOrganisationDetails.state.points)").label("Unspent Points");
+pub const COOLDOWN: ColumnSpec = ColumnSpec::new("cooldown", CellKind::Value, "Whole days remaining before the policy may change again (IndustrialOrganisationDetails.state.cooldown_hour)").label("Cooldown").unit("Days");
 
 const COLUMNS: [ColumnSpec; 8] = [NAME, ART, SIZE, FUNDS, TRAITS, POLICY, POINTS, COOLDOWN];
 
 pub static ORGANISATIONS: Descriptor = Descriptor {
     name: "production.organisations",
-    version: 1,
+    version: 2,
     title: "Industrial organisations",
     shape: Shape::Table,
     key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour",
@@ -137,6 +138,62 @@ impl OrgColumns {
 pub(crate) struct OrgIdentity {
     pub name: TextValue,
     pub art: Option<Art>,
+    pub art_key: NameKey,
+}
+
+const ORG_ART: u8 = 0;
+const NO_ORG_ART: u8 = 1;
+
+fn org_art_key(short: &str, explicit: Option<&str>, candidates: &[String]) -> NameKey {
+    let recorded = |text: &str| NameKey::Recorded(Arc::from(text));
+    NameKey::List(vec![NameKey::Code(ORG_ART), recorded(short), NameKey::List(explicit.map(recorded).into_iter().collect()), NameKey::List(candidates.iter().map(|c| recorded(c)).collect())])
+}
+
+pub(crate) fn no_org_art_key() -> NameKey {
+    NameKey::Code(NO_ORG_ART)
+}
+
+pub(crate) fn org_art_of_key(definitions: &Definitions, key: &NameKey) -> Option<Option<Art>> {
+    if *key == NameKey::Code(NO_ORG_ART) {
+        return Some(None);
+    }
+    let [NameKey::Code(ORG_ART), short, NameKey::List(explicit), NameKey::List(candidates)] = key.list() else { return None };
+    let short = short.text()?;
+    let explicit = match explicit.as_slice() {
+        [] => None,
+        [one] => Some(one.text()?),
+        _ => return None,
+    };
+    let candidates: Vec<String> = candidates.iter().map(|c| c.text().map(str::to_owned)).collect::<Option<_>>()?;
+    Some(org_art(definitions, short, explicit, &candidates))
+}
+
+fn org_art(definitions: &Definitions, short: &str, explicit: Option<&str>, candidates: &[String]) -> Option<Art> {
+    let mut art = None;
+    let mut definitions_err = false;
+    for candidate in candidates {
+        match definitions.sprite(candidate) {
+            Ok(Some(_)) => {
+                art = Some(dataset::art::sprite(candidate, short));
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                definitions_err = true;
+                break;
+            }
+        }
+    }
+    if art.is_none()
+        && definitions_err
+        && let Some(explicit) = explicit
+    {
+        art = Some(dataset::art::sprite(explicit, short));
+    }
+    match art {
+        Some(art) => Some(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, art)),
+        None => (!definitions_err).then(|| dataset::art::sprite(dataset::art::IDEA_UNKNOWN, short)),
+    }
 }
 
 pub(crate) fn organisation_identity(
@@ -189,28 +246,8 @@ pub(crate) fn organisation_identity(
         }
         candidates.push(format!("GFX_{spelled}"));
     }
-    let mut art = None;
-    let mut definitions_err = false;
-    for candidate in &candidates {
-        match definitions.sprite(candidate) {
-            Ok(Some(_)) => {
-                art = Some(dataset::art::sprite(candidate, short.as_str()));
-                break;
-            }
-            Ok(None) => {}
-            Err(_) => {
-                definitions_err = true;
-                break;
-            }
-        }
-    }
-    if art.is_none()
-        && definitions_err
-        && let Some(explicit) = icon_name
-    {
-        art = Some(dataset::art::sprite(explicit, short.as_str()));
-    }
-    OrgIdentity { name, art }
+    let art = org_art(definitions, &short, icon_name, &candidates);
+    OrgIdentity { name, art, art_key: org_art_key(&short, icon_name, &candidates) }
 }
 
 pub(crate) fn lookup_organisation(
@@ -226,10 +263,10 @@ pub(crate) fn lookup_organisation(
     id: u64,
 ) -> OrgIdentity {
     if !orgs.complete() {
-        return OrgIdentity { name: TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations))), art: None };
+        return OrgIdentity { name: TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations))), art: None, art_key: no_org_art_key() };
     }
     let Some(slot) = orgs.find(u128::from(id)) else {
-        return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None };
+        return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None, art_key: no_org_art_key() };
     };
     organisation_identity(names, definitions, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
 }

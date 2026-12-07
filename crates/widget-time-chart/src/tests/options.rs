@@ -73,15 +73,15 @@ proptest! {
 }
 
 #[test]
-fn a_log_axis_with_a_value_at_or_below_zero_stays_linear_says_why_and_drops_nothing() {
+fn a_log_axis_with_a_value_at_or_below_zero_leaves_it_a_gap_and_the_hover_still_reads_it() {
     let kit = Kit::new();
     let head = hour(1941, 9, 15);
     let m = with(&power(head), |s| s.log = true);
     let start = H1936 + 12;
     let d = draw(&kit, &m, None, &ChartState { hover: Some(start), ..ChartState::default() }, 800.0, 300.0);
-    assert_eq!(d.layout.scale, Scale::Linear, "a zero and a -10 are shown, so the axis stays linear");
-    assert!(d.layout.log_refused.is_some(), "and the chart says so");
-    assert!(y_ticks(&d.layout).contains(&0.0), "the linear axis keeps its zero: {:?}", y_ticks(&d.layout));
+    assert_eq!(d.layout.scale, Scale::Log, "values above zero are shown, so the axis stays log and a zero or a -10 leaves a gap");
+    assert!(d.layout.log_refused.is_none(), "so there is no refusal to say");
+    assert!(y_ticks(&d.layout).iter().all(|t| *t > 0.0), "the log axis has no tick at or below zero: {:?}", y_ticks(&d.layout));
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(start)).unwrap();
     assert!(matches!(&tip.rows[0].value, TipValue::Figure(t) if t.starts_with('0')), "the zero is read out, not dropped: {:?}", tip.rows[0].value);
 

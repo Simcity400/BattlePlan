@@ -12,7 +12,6 @@ Goal completion descriptions are a separate tooltip product. The `complete_effec
 
 Read history at the cost of changes to recorded rows. Join adjacent equal selections only within continuous coverage, starting a segment after an unread interval, history break or restarted recording run. Name each selection at the first hour of its run. Shared programs use their active project at that hour. Upgrade identity is the account, holder and group, and the account contributes only while explicitly a member. Minimum upgrades have one lane per group. Keep separate manpower lanes for repeated occurrences of a country, resolving its slot at each occurrence's start. The per-run lexical dictionary only grows, so its last hour can supply spellings. Cache a naming frame per hour and whether it needs scripted or program operands.
 
-[Faction state](../../crates/dashboard-wars/src/products/faction_state.rs) · [Details](../../crates/dashboard-wars/src/products/faction_state/details.rs) · [Goal names](../../crates/dashboard-wars/src/products/faction_state/goals.rs) · [Goal rewards](../../crates/dashboard-land/src/products/doctrine_mastery/rewards.rs) · [History](../../crates/dashboard-wars/src/products/faction_state/history.rs)
 
 ## Sum faction measures over recorded membership
 
@@ -22,7 +21,7 @@ For history, the default membership policy sums each country only during its rec
 
 The recorder's own per-hour faction rows give exact bin extrema for the default membership policy. Other policies read each member's chart once. Their member extrema sum to bounds for a multi-hour bin, since the members' peaks or lows may occur at different times.
 
-[Faction rosters and history](../../crates/dashboard-wars/src/products/factions.rs)
+[Faction history](../../crates/native-wars/src/faction_history.rs)
 
 ## Keep native faction theatre identity and ordering for playback
 
@@ -33,3 +32,9 @@ Authenticate the embedded manager against its faction before trusting the theatr
 Walk the theatre's native stride and keep hidden tags sorted by canonical slot. Inspect every header during sizing, and check list contents when copying that row. Test fixtures cover inline and heap names including unreadable heap terminators, an empty theatre list, an empty set of regions or countries and a split commander reference whose id word alone is zero.
 
 [Faction theatre reader](../../crates/engine-land-inputs/src/cfaction_theater_manager.rs)
+
+## Name member upgrades as the faction screen does
+
+A member account records each upgrade's group by the group's `upgrade_type`, so a group is found by its key or, failing that, by the one group declaring that type. An upgrade's own `name` overrides its group's, and an upgrade without one shows the name of the group that lists it.
+
+[Faction upgrades](../../crates/content-reader-politics/src/faction_upgrades.rs)

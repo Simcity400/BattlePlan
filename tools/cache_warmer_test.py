@@ -34,7 +34,7 @@ store: X:\\cache\\actions
 objects: 53984 (82.2 GiB); action results: 10731 (3.8 MiB)
 
 command                             state         hit   miss  unconsulted  bypass
-mbx clippy -p bake-app --all-targ…  live            0      0            0       0
+mbx clippy -p app-shell --all-targ…  live            0      0            0       0
 mbx test -p app-shell --lib --tes…  live           85      0           17       0
 mbx test -p widget-card --lib -- …  finished        0      1            2       0
 mbx check -p app-shell              abandoned     155      0            0       3
@@ -114,6 +114,7 @@ class Warmer(unittest.TestCase):
     def test_by_default_the_app_trees_type_check_test_targets_and_release_build_in_its_own_checkout_at_low_priority(self):
         sha = cache_warmer.enqueue(self.repo, "HEAD")
         self.assertEqual(self.step(), "done")
+        self.assertTrue((self.state.root.parent / "cargo-slots" / "gate").is_file())
         calls = self.calls()
         self.assertEqual([call["args"] for call in calls], [
             ["clippy", "-p", "app-shell", "-p", "low", "--all-targets", "--no-deps", "--keep-going"],
@@ -174,7 +175,7 @@ class Warmer(unittest.TestCase):
         self.assertNotIn("standing aside", cache_warmer.status(self.repo))
 
     def test_live_builds_are_the_rows_the_cache_shows_live(self):
-        self.assertEqual(cache_warmer.live_builds(TUI), ["mbx clippy -p bake-app --all-targ…", "mbx test -p app-shell --lib --tes…"])
+        self.assertEqual(cache_warmer.live_builds(TUI), ["mbx clippy -p app-shell --all-targ…", "mbx test -p app-shell --lib --tes…"])
         self.assertEqual(cache_warmer.live_builds(TUI.split("mbx clippy")[0]), [])
         with self.assertRaises(ValueError):
             cache_warmer.live_builds("error: cache directory not found")

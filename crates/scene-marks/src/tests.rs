@@ -91,8 +91,7 @@ fn expected(b: &Build) -> Vec<(Record, SlotRecord)> {
                     translate: [t.translate.x, t.translate.y],
                     scale: [t.scale.x, t.scale.y],
                     opacity: t.opacity,
-                    wave: [0.0, 0.0],
-                    phase: 0.0,
+                    ..SlotRecord::IDENTITY
                 }
             };
             out.push((Record { slot: 0, ..*r }, s));
@@ -115,6 +114,17 @@ proptest! {
         scene.reconcile(build(&a), Fades::NONE);
         shown.apply(&scene.patch());
         prop_assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&build(&a))));
+        let mut unseen = SceneBuilder::new();
+        unseen.rect(Key::of("unseen"), Rect::new(0.0, 0.0, 0.0, 0.0), &RectStyle::fill(Color::TRANSPARENT));
+        for next in [build(&b), SceneBuilder::new().finish(), unseen.finish()] {
+            let mut fresh = Scene::new();
+            fresh.reconcile(next, Fades::NONE);
+            let first = fresh.patch();
+            let (mut reused, mut blank) = (shown.clone(), Presented::default());
+            reused.apply(&first);
+            blank.apply(&first);
+            prop_assert_eq!(reused, blank);
+        }
         let b_build = build(&b);
         let want = expected(&b_build);
         scene.reconcile(b_build, Fades::NONE);
@@ -582,7 +592,8 @@ fn a_rank_glide_and_a_domain_change_are_slot_writes_only() {
     let p = scene.patch();
     assert!(p.records.is_empty() && p.order.is_empty());
     assert_eq!(p.slots.len(), 2);
-    assert!(p.bytes() < 128, "{}", p.bytes());
+    assert!(p.widget.is_some(), "the fraction is the widget's own state");
+    assert_eq!(p.bytes(), 2 * (8 + std::mem::size_of::<SlotRecord>()) + 8, "two slot records in their runs and the widget state, nothing else");
 }
 
 #[test]
@@ -3854,4 +3865,28 @@ fn reach_span_extends_only_its_axis_and_later_mark_wins_on_overlap() {
     assert_eq!(scene.hit(Point::new(30.0, 202.0)), Some(Key::of("first")), "span follows the slot transform");
     assert_eq!(scene.hit(Point::new(30.0, 102.0)), None);
     assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 200.0, 60.0, 230.0)));
+}
+
+#[test]
+fn inks_name_where_each_solid_colour_is_painted_through_slots_and_clips_and_skip_ramps() {
+    let (fill, line, other) = (Color::hex(0x3d8bf0), Color::hex(0xe0e4ea), Color::hex(0x101214));
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("moved"), Transform::translate(30.0, 40.0));
+    b.set_slot(s);
+    b.rect(Key::of("framed"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(fill).stroke(1.0, line));
+    b.set_slot(SlotId::NONE);
+    let clip = b.clip(Rect::new(0.0, 0.0, 15.0, 100.0));
+    b.set_clip(clip);
+    b.rect(Key::of("cut"), Rect::new(10.0, 0.0, 30.0, 10.0), &RectStyle::fill(other));
+    b.set_clip(ClipId::WIDGET);
+    b.rect(Key::of("unseen"), Rect::new(0.0, 60.0, 10.0, 70.0), &RectStyle::fill(Color::TRANSPARENT));
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    let inks = scene.inks();
+    let framed = inks.iter().find(|(_, colours)| colours.contains(&fill)).expect("the framed rect is listed");
+    assert_eq!(framed.0, Rect::new(30.0, 40.0, 50.0, 50.0), "bounds follow the slot's move");
+    assert!(framed.1.contains(&line), "a stroked rect names its stroke colour too");
+    let cut = inks.iter().find(|(_, colours)| colours.contains(&other)).expect("the clipped rect is listed");
+    assert_eq!(cut.0, Rect::new(10.0, 0.0, 15.0, 10.0), "bounds stop at the clip");
+    assert_eq!(inks.len(), 2, "a transparent mark paints nothing: {inks:?}");
 }

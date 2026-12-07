@@ -340,7 +340,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::Band { ink, .. } if *ink == grey())), "the missing edge is a neutral band from end to end");
     let at = inside(raj)[0];
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
-    assert!(raj.sem.spoken.contains("Data missing") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
+    assert!(raj.sem.spoken.contains("Not recorded") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));
@@ -435,7 +435,7 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
     assert_eq!(known_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()), unsure_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()));
     struct Missing;
     impl ArtAtlas for Missing {
-        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
             None
         }
     }
@@ -536,6 +536,31 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
     let others = lefts.iter().position(|k| *k == End::Others(Side::Left).id()).unwrap();
     assert_eq!(lefts.last().map(String::as_str), Some("C0003"), "{lefts:?}");
     assert!(others < lefts.len() - 1);
+}
+
+#[test]
+fn a_held_sender_outside_the_top_is_shown_after_it_and_one_inside_keeps_its_rank() {
+    let kit = Kit::new();
+    let top_ten_holding = |held: usize| {
+        let mut b = trade();
+        b.top(10);
+        b.node("USA", Side::Centre, Who::named("United States"));
+        for i in 0..15 {
+            let k = format!("C{i:04}");
+            let node = b.node(&k, Side::Left, Who::named(&k));
+            if i == held {
+                node.held();
+            }
+            b.edge(&k, "USA", known(100 - i as i64));
+        }
+        let d = draw(&kit, &b.build().unwrap().into_model(), 846.0, 900.0);
+        d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| (e.end.id(), e.members.len())).collect::<Vec<_>>()
+    };
+    let top: Vec<(String, usize)> = (0..10).map(|i| (format!("C{i:04}"), 1)).collect();
+    let others = End::Others(Side::Left).id();
+    assert_eq!(top_ten_holding(13), [top.clone(), vec![("C0013".to_owned(), 1), (others.clone(), 4)]].concat(), "the 14th is added after the top ten and leaves Others");
+    assert_eq!(top_ten_holding(11), [top.clone(), vec![("C0011".to_owned(), 1), (others.clone(), 4)]].concat(), "holding another moves the added sender");
+    assert_eq!(top_ten_holding(2), [top, vec![(others, 5)]].concat(), "a held sender in the top keeps its rank");
 }
 
 #[test]
@@ -1352,6 +1377,38 @@ fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
 }
 
 #[test]
+fn ribbons_and_bars_ease_on_the_shared_follower_and_each_label_follows_its_bar() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel((640.0, 260.0));
+    p.set_model(two_links(known(60), known(40), None), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(two_links(known(20), known(80), None), None);
+    p.rebuild(&cx, Fades::NONE);
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &tick);
+    let l = p.layout().unwrap();
+    let eased = &p.picture().eased;
+    let count = |ps: &[crate::Placed], f: fn(&Mark) -> bool| ps.iter().flat_map(|x| x.marks.iter()).filter(|m| f(m)).count();
+    let shapes = count(&l.links, |m| matches!(m, Mark::Band { .. })) + count(&l.nodes, |m| matches!(m, Mark::Rect { .. }));
+    assert_eq!(eased.iter().filter(|e| !e.shift).count(), shapes, "every ribbon and node bar is an eased mark");
+    assert_eq!(eased.iter().filter(|e| e.shift).count(), l.nodes.len(), "every node's label follows it");
+    let scene = p.scene();
+    let content = scene.transform(crate::marks::content_key()).unwrap();
+    let bar = bar_of(l, &node("B")).from;
+    let nudge = scene.draw_list().into_iter().find(|(r, _)| r.a == bar.to_array()).expect("B's bar is drawn").1.nudge;
+    let anchor = placed(l, &node("B")).marks.iter().find_map(|m| if let Mark::Follow(Some(at)) = m { Some(at.from) } else { None }).expect("B's label follows");
+    let key = eased.iter().find(|e| e.shift && e.to.from[1] == anchor.y).expect("B's label is eased").key;
+    let dy = scene.transform(key).unwrap().translate.y - content.translate.y;
+    let centre = f32::midpoint(nudge[1], nudge[3]);
+    assert!(centre.abs() > 0.5 && dy.abs() > 0.5 && dy.signum() == centre.signum(), "B moved, and its label trails with its bar instead of jumping ahead: bar {nudge:?}, label {dy}");
+    p.pose(&cx, &Clock { reduced: true, ..tick });
+    let dy = p.scene().transform(key).unwrap().translate.y - p.scene().transform(crate::marks::content_key()).unwrap().translate.y;
+    assert_eq!(dy, 0.0, "reduced motion puts the label where it is recorded at once");
+}
+
+#[test]
 fn a_gliding_flow_nodes_hatch_glides_with_its_bar() {
     let kit = Kit::new();
     let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);
@@ -1457,7 +1514,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
 }
 
 #[test]
-fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_accessible_name() {
+fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_with_full_accessible_name() {
     let kit = Kit::new();
     let cx = kit.cx();
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -1504,8 +1561,9 @@ fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_
             })
             .collect()
     };
-    assert!(texts_of2("l:ru").iter().any(|s| s == "RUS"), "left side uses tags consistently when one overflows: {:?}", texts_of2("l:ru"));
-    assert!(texts_of2("l:long").iter().any(|s| s == "DRC"), "overflowing left country draws tag, never ellipsis: {:?}", texts_of2("l:long"));
+    assert!(texts_of2("l:ru").iter().any(|s| s == "Russia"), "a country that fits keeps its name beside one that overflows: {:?}", texts_of2("l:ru"));
+    assert!(texts_of2("l:long").iter().any(|s| s.ends_with('\u{2026}') && long.starts_with(s.trim_end_matches('\u{2026}'))), "an overflowing country keeps the start of its name, never its tag: {:?}", texts_of2("l:long"));
+    assert!(!texts_of2("l:long").iter().any(|s| s == "DRC"), "a tag never stands in for a name: {:?}", texts_of2("l:long"));
     assert!(texts_of2("r:sa").iter().any(|s| s == "Saudi Arabia"), "fitting right side still keeps full country name: {:?}", texts_of2("r:sa"));
     assert_eq!(placed(l2, &node("l:long")).sem.name, long, "accessible name carries the full country name");
     let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();

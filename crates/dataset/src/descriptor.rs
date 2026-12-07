@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use widget_core::Scale;
+use widget_core::model::Column;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -26,7 +28,7 @@ pub enum Cadence {
     Daily,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct ColumnSpec {
     pub key: &'static str,
     pub label: &'static str,
@@ -37,11 +39,14 @@ pub struct ColumnSpec {
     pub decimals: u8,
     pub scale: Scale,
     pub indexed: bool,
+    pub words: Option<Words>,
 }
+
+pub type Words = fn(&str) -> Option<String>;
 
 impl ColumnSpec {
     pub const fn new(key: &'static str, kind: CellKind, meaning: &'static str) -> Self {
-        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, scale: Scale::ONE, indexed: false }
+        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, scale: Scale::ONE, indexed: false, words: None }
     }
 
     pub const fn decimals(self, decimals: u8) -> Self {
@@ -70,6 +75,14 @@ impl ColumnSpec {
 
     pub const fn indexed(self) -> Self {
         Self { indexed: true, ..self }
+    }
+
+    pub const fn words(self, words: Words) -> Self {
+        Self { words: Some(words), ..self }
+    }
+
+    pub fn worded(&self, key: &str) -> Option<Cow<'static, str>> {
+        if self.family { self.words.and_then(|words| words(key)).map(Cow::Owned) } else { Some(Cow::Borrowed(self.label)) }
     }
 
     pub fn matches(&self, key: &str) -> bool {
@@ -154,6 +167,18 @@ impl Descriptor {
 
     pub fn column(&self, key: &str) -> Option<&'static ColumnSpec> {
         self.columns.iter().find(|c| c.matches(key))
+    }
+
+    pub fn worded(&self, key: &str) -> Option<Cow<'static, str>> {
+        self.column(key).and_then(|spec| spec.worded(key))
+    }
+
+    pub fn word(&self, columns: &mut [Column]) {
+        for column in columns {
+            if let Some(label) = self.worded(&column.key) {
+                column.label = Arc::from(label);
+            }
+        }
     }
 
     pub fn instance(&'static self, params: Params) -> Instance {

@@ -14,18 +14,19 @@ use crate::focus::{self, FOCUS};
 use crate::idea_timelines::{self, Names};
 use crate::ideas::{self, IDEAS, NAMES};
 
-pub const READS: [views::Read; 5] = [
+pub const READS: [views::Read; 7] = [
     views::Read { dataset: &IDEAS, params: &[] },
     views::Read { dataset: &FACTION_HISTORY, params: &[] },
     views::Read { dataset: &NAMES, params: &[] },
     views::Read { dataset: &FOCUS, params: &[] },
     views::Read { dataset: &FACTION_NAMES, params: &[] },
+    views::Read { dataset: &crate::parties::PARTIES, params: &[] },
+    views::Read { dataset: &crate::government_changes::GOVERNMENT_CHANGES, params: &[] },
 ];
 
-pub const RULING_PARTY: &str = crate::ruling_party_view::GOVERNMENT_CHANGE;
 pub const ENEMY_CAPITULATION: &str = "Enemy capitulation markers: which countries were at war with the country is held only for the recording client's own wars (wars.participants), so no dataset gives every war's sides";
 pub const WARS: &str = "War started and capitulation markers: the event feed (politics.feed), which reads every war relation and capitulation, is not in this recording format, and wars.participants and wars.war-labels hold only the recording client's own wars";
-pub const REFUSED: [&str; 3] = [RULING_PARTY, ENEMY_CAPITULATION, WARS];
+pub const REFUSED: [&str; 2] = [ENEMY_CAPITULATION, WARS];
 
 pub const LAW_ADOPTED: &str = "Law adopted";
 pub const ADVISOR_APPOINTED: &str = "Advisor appointed";
@@ -261,6 +262,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         chosen.idea_markers(&runs, &Names::of(beside), first, hour, &mut out);
     }
     chosen.focus_markers(beside, first, hour, &mut out, &mut gaps);
+    out.extend(crate::ruling_party_view::markers(options, slice, beside, hour).markers);
     MarkerSet { markers: out, gaps }
 }
 
@@ -271,7 +273,8 @@ pub fn quiet(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &widg
     let runs_quiet = chosen.quiet_runs(beside, &IDEAS, idea_slot, base, hour) && chosen.quiet_runs(beside, &FACTION_HISTORY, faction_slot, base, hour);
     let held: BTreeSet<String> = model.markers.rows().map(|row| row.key.as_str()).filter(|key| key.starts_with("focus:")).map(str::to_owned).collect();
     let (now, focus_gaps) = chosen.focus_keys(beside, first, hour);
-    if !runs_quiet || now != held || focus_gaps > 0 {
+    let governed = model.markers.rows().filter(|row| row.key.as_str().starts_with("government:")).count();
+    if !runs_quiet || now != held || focus_gaps > 0 || crate::ruling_party_view::markers(options, slice, beside, hour).markers.len() != governed {
         return Err(RESTEPPED.to_owned());
     }
     Ok(())

@@ -22,8 +22,9 @@ pub static FOLDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: None,
     group: None,
-    choose: "Choose folders",
-    find: "Find a research folder",
+    choose: "Choose Folders",
+    find: "Find A Research Folder",
+    every: None,
     unset: Unset::Every,
 };
 
@@ -209,7 +210,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static DEFAULT: View = View {
     kind: "active-research",
     view: "default",
-    title: "Active research",
+    title: "Active Research",
     group: "Research",
     label: "Meters",
     family: Family::Meter,
@@ -236,13 +237,13 @@ mod tests {
         assert_eq!(DEFAULT.hosted(), Ok(()));
         let campaign = slots_campaign();
         let start = campaign.span.first();
-        let slots = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
-        let countries = bake::testing::states(
+        let slots = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
+        let countries = dataset_fixtures::states(
             &campaign,
             dataset::Registration::Chain(&dataset::countries::DATASET),
             &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
         );
-        let folders = bake::testing::states(&campaign, dataset::Registration::Chain(&FOLDERS_DATASET), &FOLDERS.instance(FOLDERS.defaults()));
+        let folders = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&FOLDERS_DATASET), &FOLDERS.instance(FOLDERS.defaults()));
 
         let project_with = |tag: Option<&str>, chosen: Vec<&str>, hour: i32| {
             let mut entries = Vec::new();

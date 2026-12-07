@@ -7,6 +7,7 @@ pub enum Shape {
     Spans,
     Points,
     Counts,
+    Series,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,9 @@ const fn walked(name: &'static str, shape: Shape, carry: Carry, why: &'static st
 pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 
+const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
+const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "can-refit", "can-convert"];
+
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
     decl("wars.casualty-pairs", Shape::Points, Carry::None, &[]),
@@ -37,30 +41,39 @@ pub const DECLS: &[Decl] = &[
     decl("wars.contributions", Shape::Points, Carry::None, &[]),
     decl("wars.faction-names", Shape::Log, Carry::None, &["faction-name"]),
     decl("wars.territory-transfers", Shape::Total, Carry::None, &[]),
-    decl("wars.war-labels", Shape::Log, Carry::Union, &["label"]),
+    decl("wars.war-labels", Shape::Log, Carry::None, &["label"]),
     decl("land.division-choices", Shape::Log, Carry::None, &["template", "level-name", "awards"]),
     decl("land.leader-choices", Shape::Log, Carry::None, &[]),
     decl("land.leader-career", Shape::Points, Carry::None, &["rank"]),
     decl("land.leader-commands", Shape::Spans, Carry::None, &[]),
     decl("land.leader-command-names", Shape::Log, Carry::Union, &[]),
     decl("land.service-record", Shape::Log, Carry::None, &["title", "place"]),
+    decl("land.losses-month-totals", Shape::Points, Carry::None, &[]),
+    decl("land.equipment-losses-months", Shape::Points, Carry::None, &[]),
     decl("intelligence.raids", Shape::Total, Carry::None, &[]),
+    decl("intelligence.decryption", Shape::Points, Carry::None, &[]),
     decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
-    decl("air.bombing", Shape::Total, Carry::Local, &[]),
-    decl("naval.losses", Shape::Points, Carry::Local, &[]),
-    decl("naval.sunk-classes", Shape::Total, Carry::Local, &[]),
+    decl("air.bombing", Shape::Total, Carry::None, &[]),
+    decl("naval.losses", Shape::Points, Carry::None, &[]),
+    decl("air.losses", Shape::Points, Carry::None, &[]),
+    decl("air.bombing-totals", Shape::Points, Carry::None, &[]),
+    decl("wars.scoreboard", Shape::Points, Carry::None, &[]),
+    decl("production.produced-types", Shape::Points, Carry::None, &["factory", "category", "category-key", "type-key"]),
+    decl("production.produced-models", Shape::Points, Carry::None, &["type-name", "factory", "category", "category-key", "type-key", "reworks"]),
+    decl("production.lines", Shape::Points, Carry::None, CATEGORY_DISPLAY),
+    decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
-    decl("politics.focus", Shape::Points, Carry::Local, &[]),
-    decl("politics.idea-names", Shape::Log, Carry::Local, &["category", "slot", "description"]),
-    decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),
+    decl("politics.focus", Shape::Points, Carry::None, &[]),
+    decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
+    decl("politics.active-ideas", Shape::Spans, Carry::None, &["category", "slot", "description"]),
     decl("politics.power-spending", Shape::Total, Carry::Local, &[]),
-    decl("production.losses", Shape::Total, Carry::Local, &[]),
-    decl("production.repairs", Shape::Total, Carry::Local, &[]),
+    decl("production.losses", Shape::Total, Carry::None, CATEGORY_DISPLAY),
+    decl("production.repairs", Shape::Total, Carry::None, CATEGORY_DISPLAY),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),
-    decl("wars.faction-rules", Shape::Spans, Carry::Local, &["subtitle"]),
+    decl("wars.faction-rules", Shape::Spans, Carry::None, &["subtitle"]),
     decl("wars.participants", Shape::Spans, Carry::None, &[]),
     decl("economy.market-ledger", Shape::Log, Carry::Concatenate, &["equipment"]),
     decl("intelligence.operations-log", Shape::Log, Carry::Concatenate, &["operation", "outcome"]),
@@ -76,9 +89,13 @@ pub const DECLS: &[Decl] = &[
     decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
+    decl("production.spending", Shape::Points, Carry::None, SPENDING_DISPLAY),
+    decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
-    decl("production.produced", Shape::Total, Carry::Local, &[]),
+    decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),
+    decl("production.produced", Shape::Total, Carry::None, &[]),
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
+    decl("politics.government-changes", Shape::Log, Carry::Local, &[]),
 ];
 
 pub const STREAMS: &[Decl] = &[
@@ -102,12 +119,66 @@ pub const STREAMS: &[Decl] = &[
     decl("land.division-log", Shape::Counts, Carry::Local, &[]),
 ];
 
+pub const CHAIN_SERIES: &[Decl] = &[
+    decl("land.army", Shape::Series, Carry::Local, &[]),
+    decl("world.factories", Shape::Series, Carry::Local, &[]),
+    decl("air.force-parts", Shape::Series, Carry::Local, &[]),
+    decl("air.superiority", Shape::Series, Carry::Local, &[]),
+    decl("air.superiority-sides", Shape::Series, Carry::Local, &[]),
+    decl("naval.convoys", Shape::Series, Carry::Local, &[]),
+    decl("naval.supremacy", Shape::Series, Carry::Local, &[]),
+    decl("politics.parties", Shape::Series, Carry::Local, &[]),
+    decl("politics.power-balance", Shape::Series, Carry::Local, &[]),
+    decl("production.stockpile", Shape::Series, Carry::Local, &[]),
+    decl("world.weather", Shape::Series, Carry::Local, &[]),
+    decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
+];
+
+pub const CARRIED_FROM: &[(&str, u32)] = &[
+    ("wars.casualty-totals", 2),
+    ("wars.casualty-pairs", 2),
+    ("wars.casualty-breakdown", 2),
+    ("land.leader-choices", 2),
+    ("land.leader-career", 3),
+    ("land.division-choices", 2),
+    ("naval.losses", 2),
+    ("naval.sunk-classes", 2),
+    ("production.repairs", 2),
+    ("production.losses", 2),
+    ("production.produced", 3),
+    ("air.bombing", 3),
+    ("air.losses", 3),
+    ("air.bombing-totals", 2),
+    ("wars.scoreboard", 3),
+    ("production.produced-types", 2),
+    ("production.produced-models", 2),
+    ("production.spending-months", 2),
+    ("production.lines", 4),
+    ("production.spending-month-totals", 2),
+];
+
+pub const VERSION: &str = "#v";
+
+pub const RESTARTED: &str = "Counts only since the last load";
+
+pub fn carried_from(name: &str) -> Option<u32> {
+    CARRIED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
+}
+
+pub fn version_form(name: &str, version: u32) -> String {
+    format!("{name}{VERSION}{version}")
+}
+
+pub fn version_of(title: &str, name: &str) -> Option<u32> {
+    title.strip_prefix(name)?.strip_prefix(VERSION)?.parse().ok()
+}
+
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
 }
 
 pub fn written() -> impl Iterator<Item = &'static Decl> {
-    DECLS.iter().chain(STREAMS)
+    DECLS.iter().chain(STREAMS).chain(CHAIN_SERIES)
 }
 
 pub fn written_of(name: &str) -> Option<&'static Decl> {

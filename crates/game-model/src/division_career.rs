@@ -55,7 +55,7 @@ pub fn experience_level_key(level: i32) -> String {
 
 pub fn unidentified_awards(total: i32, identified: u32) -> Option<u32> {
     let total = u32::try_from(total).ok()?;
-    (total > identified).then_some(total - identified)
+    (total > identified).then(|| total - identified)
 }
 
 pub fn history_division(key: u128) -> u64 {

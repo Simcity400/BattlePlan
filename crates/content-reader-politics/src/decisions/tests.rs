@@ -71,6 +71,7 @@ fn decision_projection_preserves_names_seed_and_highlight_inputs() {
     let mut database = Database::default();
     append(
         &mut database,
+        0,
         br#"@days = 5 category = {
         sample = { name = ALT fixed_random_seed = yes fixed_random_seed = invalid
             days_mission_timeout = @days fire_only_once = yes
@@ -127,7 +128,7 @@ fn decision_projection_preserves_names_seed_and_highlight_inputs() {
 fn tooltip_projection_preserves_targeted_modifier_boundaries_and_order() {
     content_reader_script::test_game::enter();
     let mut database = Database::default();
-    append(&mut database, b"category={sample={targeted_modifier={tag=BBB political_power_gain=0.1} targeted_modifier={tag=ROOT political_power_gain=0.2}}}",
+    append(&mut database, 0, b"category={sample={targeted_modifier={tag=BBB political_power_gain=0.1} targeted_modifier={tag=ROOT political_power_gain=0.2}}}",
         "synthetic/decisions.txt", &[b"category".to_vec()].into(), &KeyNames::default());
     let decision = database.decision(b"sample").unwrap().unwrap();
     assert_eq!(decision.targeted_modifier.len(), 2);
@@ -159,7 +160,7 @@ fn tooltip_projection_preserves_targeted_modifier_boundaries_and_order() {
 fn empty_highlight_target_retains_presence_without_refusing_membership_lookup() {
     content_reader_script::test_game::enter();
     let mut database = Database::default();
-    append(&mut database, br#"category = {
+    append(&mut database, 0, br#"category = {
         empty = { highlight_states = { highlight_state_targets = {} } }
         trigger = { highlight_states = { highlight_states_trigger = {} } }
         unported = { highlight_states = { highlight_state_targets = { country = ROOT state_target = FROM } } }
@@ -190,6 +191,7 @@ fn decision_icons_use_triggered_text_occurrence_and_unknown_rules() {
     let mut database = Database::default();
     append(
         &mut database,
+        0,
         br#"category={
         single={icon={text=ONLY trigger={always=no}}}
         many={icon={text=FIRST trigger={always=no}} icon={text=SECOND trigger={always=yes}}}
@@ -247,9 +249,30 @@ fn unread_content_never_certifies_a_complete_decision_roster() {
 fn roster_target_markers_use_native_case_insensitive_keyword_comparison() {
     content_reader_script::test_game::enter();
     let mut database = Database::default();
-    append(&mut database,br#"category={plain={cost=0} country={TaRgEt_TrIgGeR={always=yes}} state={StAtE_TaRgEt=yes}}"#,
+    append(&mut database, 0, br#"category={plain={cost=0} country={TaRgEt_TrIgGeR={always=yes}} state={StAtE_TaRgEt=yes}}"#,
         "synthetic/target-markers.txt",&[b"category".to_vec()].into(),&KeyNames::default());
     assert!(!database.decision(b"plain").unwrap().unwrap().targeted);
     assert!(database.decision(b"country").unwrap().unwrap().targeted);
     assert!(database.decision(b"state").unwrap().unwrap().targeted);
+}
+
+#[test]
+fn an_unsettled_field_withholds_its_decision_and_the_rest_of_its_file_only() {
+    content_reader_script::test_game::enter();
+    let mut database = Database::default();
+    let categories = [b"category".to_vec()].into();
+    let names = KeyNames::unknown();
+    append(&mut database, 0, b"category={early={cost=5}}", "a.txt", &categories, &names);
+    let cut = b"category={before={cost=1}\ncut={available={always=yes}\ncomplete_effect={if={limit={unported_block={always=yes}}}}}\nlater={cost=2}}";
+    append(&mut database, 1, cut, "b.txt", &categories, &names);
+    append(&mut database, 2, b"category={elsewhere={cost=3} LATER={cost=4} early={cost=6}}", "c.txt", &categories, &names);
+    assert_eq!(database.decision(b"before").unwrap().unwrap().cost, b"1", "what the file read before the cut stands");
+    assert_eq!(database.decision(b"elsewhere").unwrap().unwrap().cost, b"3", "another file reads in full");
+    assert_eq!(database.decision(b"early").unwrap().unwrap().cost, b"5", "an earlier definition still wins");
+    for withheld in [b"cut".as_slice(), b"later", b"Later"] {
+        let why = database.decision(withheld).unwrap_err();
+        assert!(why.contains("b.txt is read only up to line 3") && why.contains("unported_block"), "{why}");
+    }
+    assert!(database.decision(b"missing").unwrap().is_none(), "a token the unread text never names is absent, not unknown");
+    assert!(database.roster().is_err(), "the roster is not complete");
 }

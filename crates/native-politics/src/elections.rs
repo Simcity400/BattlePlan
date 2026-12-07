@@ -25,18 +25,18 @@ pub static ELECTIONS: Descriptor = Descriptor {
             CellKind::Value,
             "The game hour of the country's last election; not recorded when the last election date needs the cache or eligibility is not recorded",
         )
-        .label("Last election")
-        .unit("hour"),
+        .label("Last Election")
+        .unit("Hour"),
         ColumnSpec::new(
             "next",
             CellKind::Value,
             "The game hour of the country's next election, from last election plus interval or the recorded election cache",
         )
         .label("Election")
-        .unit("hour"),
+        .unit("Hour"),
         ColumnSpec::new("interval", CellKind::Value, "Months between the country's elections, as the recording holds them; not recorded where the interval was not read")
-            .label("Election interval")
-            .unit("month"),
+            .label("Election Interval")
+            .unit("Month"),
     ],
     cadence: Cadence::Hourly,
     content: true,

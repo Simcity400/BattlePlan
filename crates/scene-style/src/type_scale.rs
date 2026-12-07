@@ -8,11 +8,12 @@ pub enum TypeFamily {
     Display,
     Tables,
     Diagnostics,
+    Figures,
 }
 
 impl TypeFamily {
-    pub const COUNT: usize = 4;
-    pub const ALL: [TypeFamily; Self::COUNT] = [TypeFamily::Interface, TypeFamily::Display, TypeFamily::Tables, TypeFamily::Diagnostics];
+    pub const COUNT: usize = 5;
+    pub const ALL: [TypeFamily; Self::COUNT] = [TypeFamily::Interface, TypeFamily::Display, TypeFamily::Tables, TypeFamily::Diagnostics, TypeFamily::Figures];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -77,15 +78,16 @@ impl Typography {
         match family {
             TypeFamily::Display => self.display,
             TypeFamily::Diagnostics => self.diagnostics,
-            TypeFamily::Interface | TypeFamily::Tables => self.interface,
+            TypeFamily::Interface | TypeFamily::Tables | TypeFamily::Figures => self.interface,
         }
     }
 
     pub(crate) fn apply(&self, scale: &TypeScale) -> TypeScale {
         let mut out = *scale;
         for role in TypeRole::ALL {
-            let family = TypeFamily::of(role);
-            *out.slot(role) = scale.get(role).in_family(family).scaled(self.factor(family));
+            let spec = scale.get(role);
+            let family = if spec.tabular && TypeFamily::of(role) == TypeFamily::Interface { TypeFamily::Figures } else { TypeFamily::of(role) };
+            *out.slot(role) = spec.in_family(family).scaled(self.factor(family));
         }
         out
     }
@@ -112,6 +114,20 @@ impl TypeScale {
             TypeRole::Label => &mut self.label,
             TypeRole::LabelStrong => &mut self.label_strong,
             TypeRole::Micro => &mut self.micro,
+            TypeRole::ShellBrand => &mut self.shell_brand,
+            TypeRole::ShellCampaign => &mut self.shell_campaign,
+            TypeRole::ShellCaption => &mut self.shell_caption,
+            TypeRole::ShellNav => &mut self.shell_nav,
+            TypeRole::ShellNavCurrent => &mut self.shell_nav_current,
+            TypeRole::ShellNavChild => &mut self.shell_nav_child,
+            TypeRole::ShellNavChildCurrent => &mut self.shell_nav_child_current,
+            TypeRole::ShellPill => &mut self.shell_pill,
+            TypeRole::ShellChip => &mut self.shell_chip,
+            TypeRole::ShellSpeed => &mut self.shell_speed,
+            TypeRole::ShellTick => &mut self.shell_tick,
+            TypeRole::ShellTickMajor => &mut self.shell_tick_major,
+            TypeRole::ShellDay => &mut self.shell_day,
+            TypeRole::ShellYear => &mut self.shell_year,
         }
     }
 }

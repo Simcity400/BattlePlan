@@ -33,10 +33,15 @@ fn content() -> FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
-        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")) }),
-        views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
+        views: Some(ViewSwitch { icon: crate::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
+        measure: None,
+        busy: false,
+        window: None,
+        back: None,
+        exported: None,
     }
 }
 
@@ -45,7 +50,7 @@ fn subject() -> Subject {
 }
 
 #[test]
-fn the_header_collapses_in_its_five_stages_as_it_narrows() {
+fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let c = content();
@@ -68,43 +73,123 @@ fn the_header_collapses_in_its_five_stages_as_it_narrows() {
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&4));
-    let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
+    assert_eq!(stages.last(), Some(&frame::TIME_FOLDED));
+    let tight = frame::layout(&c, 240.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "stage 4 compacts every control and tightens gaps without hiding them");
-    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "stage 4 tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "stage 4 tightens right padding to 4");
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
+    assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
+    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
+    assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
+    assert_eq!((tiny.folded, tiny.icon), (vec![FrameControl::ViewMenu, FrameControl::Time], None), "and the widget icon goes");
 }
 
 #[test]
-fn the_view_switch_is_segments_for_two_or_three_views_a_menu_for_four_or_a_narrow_header_and_absent_for_one() {
+fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_before_folding_them_into_the_gear() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
-    let switch = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| matches!(p.control, FrameControl::View(_) | FrameControl::ViewMenu));
-    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"]] {
-        let placed = switch(&with(choices), 900.0).expect("a switch for more than one view");
-        assert!(matches!(&placed.look, frame::Look::Segments(segs) if segs.len() == choices.len()), "{} views are segments: {placed:?}", choices.len());
+    let c = FrameContent { title: "Military Production Spending".into(), measure: Some("Fielded Manpower".into()), ..content() };
+    let mut seen = Vec::new();
+    for w in (120..=1000).rev().step_by(10) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        let measure = l.measure.as_ref().map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
+        let view = l.controls.iter().find(|p| p.control == FrameControl::ViewMenu).map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
+        let (_, title) = l.title.as_ref().expect("a title");
+        if let Some(frame::Look::Chip { text: Some(t), .. }) = l.measure.as_ref().map(|p| &p.look) {
+            assert!(!t.truncated, "at {w} px the measure is named in full or shown as its icon, never cut");
+        }
+        if let Some(frame::Look::Chip { text: None, glyph, chevron, .. }) = l.measure.as_ref().map(|p| &p.look) {
+            assert!(glyph.is_some() && *chevron, "at {w} px a compact measure is an icon and a chevron");
+        }
+        if title.truncated {
+            assert!(measure.is_none() && view.is_none(), "at {w} px the title is cut only once the measure and view are in the gear");
+        }
+        if view != Some(true) {
+            assert_ne!(measure, Some(true), "at {w} px the measure compacts before the view does");
+        }
+        if view.is_none() {
+            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
+        }
+        assert_eq!(l.folded.contains(&FrameControl::Measure), measure.is_none(), "at {w} px the gear offers the measure exactly when the header folded it");
+        assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
+        seen.push((measure, view));
     }
-    let four = switch(&with(&["Race", "Lines", "Mix", "Table"]), 900.0).expect("a switch for four views");
-    assert_eq!(four.control, FrameControl::ViewMenu, "four views are one trigger opening a menu, however wide the header");
-    assert_eq!(four.name, "Army size view: Lines", "the trigger is named for the switch and the current view");
-    let three = with(&["Race", "Lines", "Mix"]);
-    let segments = switch(&three, 900.0).unwrap().rect.width();
-    let narrow = (360..900).rev().map(|w| w as f32).find(|w| switch(&three, *w).is_some_and(|p| p.control == FrameControl::ViewMenu)).expect("a narrow header folds the segments into the trigger");
-    let room = frame::layout(&three, narrow + 1.0, 300.0, true, &cx);
-    assert!(room.controls.iter().any(|p| matches!(p.control, FrameControl::View(_))), "the fold happens at the measured width where the segments stop fitting, {segments} px of segments");
-    assert!(switch(&with(&["Race"]), 900.0).is_none(), "a single view draws no switch");
-    let l = frame::layout(&three, 900.0, 300.0, true, &cx);
-    let mut out: Out<()> = Out::new();
-    frame::marks(&three, &l, None, true, &cx, &mut out);
-    let (build, _) = out.finish();
-    let mut scene = Scene::new();
-    scene.reconcile(build, Fades::NONE);
-    let nodes = scene.semantics();
-    let group = nodes.iter().position(|n| n.role == Role::Group && n.name == "Army size view").expect("the segments are one group named for the switch");
-    let members: Vec<(&str, bool)> = nodes.iter().filter(|n| n.parent.is_some_and(|p| p.0 as usize == group)).map(|n| (n.name.as_str(), n.value.as_ref().is_some_and(|v| v.spoken == "selected"))).collect();
-    assert_eq!(members, [("Race", false), ("Lines", true), ("Mix", false)], "each view is a button in the group, the current one selected");
+    for want in [(Some(true), Some(true)), (Some(false), Some(true)), (Some(false), Some(false)), (None, Some(false)), (None, None)] {
+        assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
+    }
+    let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
+    assert!(matches!(compact.measure.as_ref().map(|p| &p.look), Some(frame::Look::Chip { text: None, glyph: Some(_), .. })), "a short title at 340 px keeps its measure as icon and chevron");
+    assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
+}
+
+#[test]
+fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_and_absent_for_one() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: crate::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
+    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
+        for width in [900.0, 420.0, 380.0] {
+            let placed = views(&with(choices), width);
+            assert_eq!(placed.len(), 1, "{} views at {width} px are one chip", choices.len());
+            assert!(matches!(&placed[0].look, frame::Look::Chip { chevron: true, .. }), "the chip opens the view menu: {:?}", placed[0]);
+            assert_eq!(placed[0].name, "Army size view: Lines", "the chip is named for the switch and the current view");
+            let narrow = width < k.styles.frame.compact_width;
+            assert_eq!(
+                matches!(&placed[0].look, frame::Look::Chip { text: None, glyph: Some((_, crate::Icon::ChartLine)), .. }),
+                narrow,
+                "below the compact width the chip is the view's icon alone, above it the view's name: {width} px {:?}",
+                placed[0].look
+            );
+        }
+    }
+    assert!(views(&with(&["Race"]), 900.0).is_empty(), "a single view draws no switch");
+}
+
+#[test]
+fn below_the_compact_width_every_header_chip_is_an_icon() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let held = FrameContent { time: Some(TimeChip::Held { hour: 24 * 365 * 4 }), ..content() };
+    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
+    for c in [content(), held, absent] {
+        let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
+        assert!(wide.controls.iter().any(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. })), "wide, the chips are named");
+        let l = frame::layout(&c, 380.0, 300.0, true, &cx);
+        for p in l.controls.iter().filter(|p| p.control != FrameControl::Menu) {
+            assert!(matches!(&p.look, frame::Look::Chip { text: None, .. }), "{:?} at 380 px is an icon alone: {:?}", p.control, p.look);
+            assert!(matches!(&p.look, frame::Look::Chip { flag: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. } | frame::Look::Chip { glyph: Some(_), .. }), "{:?} still shows an icon", p.control);
+        }
+    }
+}
+
+struct Withheld;
+
+impl crate::art::ArtAtlas for Withheld {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        (handle == "flag:WHD").then_some(scene_marks::ArtId(1))
+    }
+
+    fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
+        sprite == scene_marks::ArtId(1)
+    }
+}
+
+#[test]
+fn a_compact_country_chip_whose_flag_is_missing_keeps_the_country_name() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0).with_art(&Withheld);
+    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None }), ..content() };
+    let country = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Country).expect("a country chip").look;
+    let flagged = chip(Art::new("flag:ARV", "ARV"));
+    let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&flagged, *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");
+    assert!(matches!(country(&flagged, compacted), frame::Look::Chip { text: None, flag: Some(_), .. }), "with its flag, or while it loads, a compact chip is the flag alone");
+    for unflagged in [chip(Art::missing("ARV", "No flag is recorded")), chip(Art::new("flag:WHD", "WHD"))] {
+        assert!(matches!(country(&unflagged, compacted), frame::Look::Chip { text: Some(_), flag: None, .. }), "without its flag, a compact chip still names the country, never a bare placeholder");
+        assert!(matches!(country(&unflagged, 380.0), frame::Look::Chip { text: None, flag: None, glyph: Some((_, crate::Icon::Flag)), .. }), "as an icon, a chip without its flag is the flag glyph");
+        assert!(matches!(country(&unflagged, 900.0), frame::Look::Chip { text: Some(_), flag: Some(_), .. }), "in full, the missing flag keeps its named placeholder beside the name");
+    }
 }
 
 #[test]
@@ -125,23 +210,19 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     let c = content();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, true, &cx, &mut out);
+    frame::marks(&c, &l, None, true, false, &cx, &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
     let nodes = scene.semantics();
     let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
-    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Race", "Mix"] {
+    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
     for p in &l.controls {
         let at = p.rect.centre();
         let got = scene.hit(at).and_then(|key| picture.target(key));
-        let want = match p.control {
-            FrameControl::View(_) => matches!(got, Some(Target::Frame(FrameControl::View(_)))),
-            c => got == Some(Target::Frame(c)),
-        };
-        assert!(want, "{:?} at {at:?} hit {got:?}", p.control);
+        assert_eq!(got, Some(Target::Frame(p.control)), "{:?} at {at:?}", p.control);
     }
 }
 
@@ -179,7 +260,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec!["Data missing".to_owned(), "Change time".to_owned()], "{body:?}");
+        assert_eq!(spoken, vec!["Not recorded".to_owned(), "Change Time".to_owned()], "{body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
@@ -187,7 +268,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
     assert_eq!(spoken.len(), 2, "{spoken:?}");
     assert!(spoken[0].starts_with("This time is outside the recording. The recording covers "), "an error the user acts on keeps its plain sentence: {spoken:?}");
-    assert_eq!(spoken[1], "Change time");
+    assert_eq!(spoken[1], "Change Time");
     assert_eq!(targets, vec![Target::Action(Action::ChangeTime)]);
     assert!(!hatched, "a time outside the recording is never a hatched box");
 
@@ -594,7 +675,7 @@ impl<const D: u8> Family for Mutant<D> {
             out.area(4, Rect::new(20.0, 0.0, 30.0, 100.0));
         }
         if !Self::broken(l, Defect::LostRows) {
-            out.want_art(&std::sync::Arc::from("flag:mutant"));
+            out.want_art(&std::sync::Arc::from("flag:mutant"), [20, 13]);
         }
     }
 
@@ -813,6 +894,480 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
     assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
 }
 
+#[test]
+fn glided_stack_labels_never_overlap_while_they_trade_places() {
+    use crate::project::{Domain, Stack, StackItem};
+    use scene_marks::Key;
+    let k = kit();
+    let axis = AxisKey(Key::of("y"));
+    let (a, b) = (Key::of("a"), Key::of("b"));
+    let build = |at_a: f32, at_b: f32| {
+        let mut out: Out<()> = Out::new();
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item(a, at_a), item(b, at_b)] });
+        out.b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let at = |scene: &Scene, key| scene.transform(key).unwrap().translate.y;
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (marks, picture) = build(20.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    pose.apply(&picture, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!((at(&scene, a), at(&scene, b)), (20.0, 32.0), "a still frame moves the colliding labels apart");
+    let (marks, picture) = build(80.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    for frame in 0..180 {
+        pose.apply(&picture, &clock, &k.tokens, &mut scene);
+        let (y_a, y_b) = (at(&scene, a), at(&scene, b));
+        assert!((y_a - y_b).abs() >= 12.0 - 1e-3, "frame {frame}: the labels overlap as they trade places, at {y_a} and {y_b}");
+    }
+    assert_eq!((at(&scene, a), at(&scene, b)), (80.0, 30.0), "each label settles exactly at its own line");
+    assert!(!pose.apply(&picture, &clock, &k.tokens, &mut scene), "labels within half a pixel of their places rest there, rather than creeping closer every frame");
+}
+
+#[test]
+fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
+    use crate::out::Ranked;
+    use crate::pose::{cue_opacity, jumped, seconds};
+    use scene_marks::{Color, Key, RectStyle};
+    let k = kit();
+    let cue = k.tokens.followers.rank_cue;
+    let (show, fade, quick) = (seconds(cue.show_ms), seconds(cue.fade_ms), seconds(cue.jump_ms));
+    let hours = i32::try_from(cue.jump_hour_count).expect("a jump is a few days");
+    assert!(!jumped(Some(10), Some(10 + hours), cue.jump_hour_count) && jumped(Some(10), Some(11 + hours), cue.jump_hour_count));
+    assert!(jumped(Some(500), Some(10), cue.jump_hour_count) && !jumped(None, Some(10), cue.jump_hour_count), "a seek back is a jump; a first reading is not");
+    assert_eq!([cue_opacity(0.0, show, fade), cue_opacity(fade, show, fade), cue_opacity(show, show, fade), cue_opacity(show + fade, show, fade)], [0.0, 1.0, 1.0, 0.0]);
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |hour: i32, places: &[(&'static str, u32)], below: bool| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        let slide = below.then(|| places.len() as f32 * 20.0);
+        for &(name, place) in places {
+            let key = row(name);
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            for slot in [slots.plate, slots.up, slots.down] {
+                out.b.set_slot(slot);
+                out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+            }
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let shown = |scene: &mut Scene, pose: &mut Pose, hour: i32, places: &[(&'static str, u32)], clock: &Clock, fades: Fades| {
+        let (b, p) = rows(hour, places, true);
+        scene.reconcile(b, fades);
+        pose.apply(&p, clock, &k.tokens, scene);
+        p
+    };
+    let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
+    let opacity = |scene: &Scene, key: Key| scene.transform(key).map_or(0.0, |t| t.opacity);
+    let names = ["a", "b", "c", "d"];
+
+    shown(&mut scene, &mut pose, 10, &[("a", 0), ("b", 1), ("c", 2), ("d", 3)], &Clock::still(0.0), Fades::NONE);
+    assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the first ranking shown cues nothing");
+
+    let order = [("a", 2), ("b", 0), ("c", 3), ("d", 1)];
+    let reversed = shown(&mut scene, &mut pose, 11, &order, &tick, Fades::NONE);
+    assert_eq!(pose.cue(row("b")).map(|c| c.up), Some(true), "b rose");
+    assert_eq!(pose.cue(row("a")).map(|c| c.up), Some(false), "a fell");
+    for _ in 0..4 {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
+    }
+    let early = names.map(|name| y(&scene, name));
+    assert!(early.iter().zip([0.0, 20.0, 40.0, 60.0]).all(|(now, from)| (now - from).abs() > 0.0), "all four rows set off together, none waits for another: {early:?}");
+    let mut piled = 0;
+    let mut lifted = 0;
+    for _ in 0..120 {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
+        let at = names.map(|name| y(&scene, name));
+        for (i, (name, place)) in order.into_iter().enumerate() {
+            assert_eq!(opacity(&scene, row(name)), 1.0, "{name} itself is never faded");
+            let (from, to) = (i as f32 * 20.0, place as f32 * 20.0);
+            assert!(at[i] >= from.min(to) - 0.5 && at[i] <= from.max(to) + 0.5, "{name} moves only between where it was and its place: {}", at[i]);
+            let in_front = order.iter().enumerate().any(|(j, &(_, other))| j != i && (at[i] - at[j]).abs() < 19.5 && place < other);
+            assert_eq!(opacity(&scene, row(name).child("plate")), if in_front { 1.0 } else { 0.0 }, "{name} lifts on its plate exactly while it crosses a row bound for a worse place");
+            lifted += usize::from(in_front);
+        }
+        let mut sorted = at;
+        sorted.sort_by(f32::total_cmp);
+        piled += usize::from(sorted.windows(3).any(|w| w[2] - w[0] < 2.0));
+    }
+    assert_eq!(piled, 0, "every row moves at once toward its own place: two rows crossing pass each other, but rows never collapse onto one place");
+    assert!(order.iter().all(|&(name, place)| (y(&scene, name) - place as f32 * 20.0).abs() < 1.0), "and all land on their places");
+    assert!(lifted > 0 && names.iter().all(|&name| opacity(&scene, row(name).child("plate")) == 0.0), "crossing rows lifted, and every plate is down once they land");
+    assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
+    let mut held = 0.0;
+    while held < show + fade + tick.dt {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
+        held += tick.dt;
+    }
+    assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the cue fades out after its time");
+
+    let fades = Fades { enter: 0.0, exit: 1.0 };
+    let joined = [("b", 0), ("d", 1), ("a", 2), ("e", 3)];
+    shown(&mut scene, &mut pose, 12, &joined, &tick, fades);
+    assert!(y(&scene, "e") > 60.0 && y(&scene, "e") <= 80.0, "a row joining the ranking starts just below the list, not from the bottom of the widget: {}", y(&scene, "e"));
+    assert_eq!(pose.cue(row("e")), None, "a row joining is not cued");
+    let leaving = y(&scene, "c");
+    let mut faded = 1.0_f32;
+    for _ in 0..30 {
+        shown(&mut scene, &mut pose, 12, &joined, &tick, fades);
+        let now = opacity(&scene, row("c"));
+        assert!(now <= faded, "a row leaving fades as it slides out: {now} after {faded}");
+        faded = now;
+    }
+    assert!(faded < 1.0, "the leaving row has faded");
+    assert!(y(&scene, "c") > leaving && y(&scene, "c") <= 80.0 + 0.5, "a row leaving slides down to just below the list, no further: {} after {leaving}", y(&scene, "c"));
+    assert!((y(&scene, "e") - 60.0).abs() < 1.0, "the joining row glided up into its place");
+
+    let still = shown(&mut scene, &mut pose, 12, &joined, &Clock::still(0.0), Fades::NONE);
+    pose.apply(&still, &Clock::still(0.0), &k.tokens, &mut scene);
+    let jumped_to = shown(&mut scene, &mut pose, 13 + hours, &[("d", 0), ("b", 1), ("a", 2), ("e", 3)], &tick, Fades::NONE);
+    assert_eq!((pose.cue(row("d")), pose.cue(row("b"))), (None, None), "a jump changes places without a cue");
+    let mut settled = 0.0;
+    while settled < quick + tick.dt {
+        pose.apply(&jumped_to, &tick, &k.tokens, &mut scene);
+        settled += tick.dt;
+    }
+    assert!((y(&scene, "b") - 20.0).abs() < 1.0 && (y(&scene, "d") - 0.0).abs() < 1.0, "after a jump the rows settle within the jump time: {} {}", y(&scene, "b"), y(&scene, "d"));
+
+    let (b, p) = rows(14 + hours, &[("d", 0), ("b", 1), ("a", 2), ("e", 3), ("f", 4)], false);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    assert_eq!(y(&scene, "f"), 80.0, "in a list too long to show whole, a row scrolled into view does not slide in");
+}
+
+#[test]
+fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
+    use crate::out::Ranked;
+    use scene_marks::Key;
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |a_first: bool| {
+        let mut out: Out<()> = Out::new();
+        out.clock(10);
+        for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
+            let key = row(name);
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = rows(true);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
+    let (mut run, mut longest, mut apart) = (0, 0, 0);
+    let (mut last, mut heading) = (y(&scene, "a"), 0.0_f32);
+    for frame in 0..240 {
+        let (b, p) = rows(frame % 2 == 1);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let now = y(&scene, "a");
+        let step = now - last;
+        if step.abs() > 1e-3 {
+            if heading != 0.0 && step.signum() != heading {
+                assert!(last.abs() < 1.0 || (last - 20.0).abs() < 1.0, "a row finishes its pass before it turns back, never meeting the other halfway and returning: turned at {last}");
+            }
+            heading = step.signum();
+        }
+        last = now;
+        let gap = (y(&scene, "a") - y(&scene, "b")).abs();
+        run = if gap < 10.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+        apart += usize::from(gap >= 15.0);
+    }
+    assert!(longest <= 20, "rows whose order flips every frame pass each other quickly, never sitting on top of each other: {longest} frames together");
+    assert!(apart >= 100, "between passes they sit near their own places: {apart} of 240 frames apart");
+}
+
+#[test]
+fn a_bar_eases_its_drawn_length_while_its_reading_and_axis_hold_the_recorded_value() {
+    use crate::pose::seconds;
+    let k = kit();
+    let key = scene_marks::Key::of("bar");
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let build = |value: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target: 100.0, data: Tween::from(value) });
+        out.moving(Moving { key, x: 10.0, y: 0.0, offset: 0.0, glide: false, axis: Some((axis, 1.0)), opacity: 1.0 });
+        out.length(key, Tween::from(value));
+        out.b.rect(key.child("rect"), Rect::new(0.0, 0.0, value, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let drawn = |scene: &Scene, value: f32| scene.transform(key).unwrap().scale.x * value;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(40.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, 40.0) - 80.0).abs() < 0.01, "at rest the bar is drawn at its value: 40 of 100 over 200 px");
+    let (b, p) = build(90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let first = drawn(&scene, 90.0);
+    assert!(first > 80.0 && first < 180.0, "the next frame draws the bar part of the way to 90: {first} px");
+    assert_eq!(p.lengths[0].length.at(0.0), 90.0, "the reading itself still says 90; only the drawing trails");
+    let settle = seconds(k.tokens.followers.bar_follower.settle_ms);
+    let mut t = tick.dt;
+    while t < settle + tick.dt {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        t += tick.dt;
+    }
+    assert!((drawn(&scene, 90.0) - 180.0).abs() < 2.0, "within the settle time the bar has caught up to within 2% of its step: {}", drawn(&scene, 90.0));
+    let (b, p) = build(30.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let eased = pose.length(key).unwrap();
+    assert!(eased > 30.0, "a falling bar eases down too: {eased}");
+    assert!(pose.shown(axis).unwrap() >= eased, "the axis never cuts an eased bar short: shown {:?}, bar {eased}", pose.shown(axis));
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, 30.0) - 60.0).abs() < 0.01, "a seek or pause draws the recorded length at once");
+}
+
+#[test]
+fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shrink_at_once() {
+    let k = kit();
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let (lead, other) = (scene_marks::Key::of("lead"), scene_marks::Key::of("other"));
+    let build = |top: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target: top, data: Tween::from(top) });
+        for (key, value) in [(lead, top), (other, 50.0)] {
+            out.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: Some((axis, 1.0)), opacity: 1.0 });
+            out.length(key, Tween::from(value));
+            out.b.rect(key.child("rect"), Rect::new(0.0, 0.0, value, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let drawn = |scene: &Scene, key, value: f32| scene.transform(key).unwrap().scale.x * value;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(100.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, other, 50.0) - 100.0).abs() < 0.01, "at rest 50 of 100 fills half the span");
+    let (b, p) = build(200.0);
+    scene.reconcile(b, Fades::NONE);
+    let mut least = f32::INFINITY;
+    for _ in 0..90 {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let (o, l) = (drawn(&scene, other, 50.0), drawn(&scene, lead, 200.0));
+        assert!((l - 200.0).abs() < 0.01, "the leading bar fills the fitted axis every frame, never wobbling short of it: {l}");
+        least = least.min(o);
+    }
+    let first = {
+        let (b, p) = build(100.0);
+        let (mut scene, mut pose) = (Scene::new(), Pose::new());
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let (b, p) = build(200.0);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        drawn(&scene, other, 50.0)
+    };
+    assert!(first > 75.0, "one frame after the leader doubles, the other bar is still near its old length, not halved at once: {first} px of 100");
+    assert!((least - 50.0).abs() < 1.0, "it settles on its new share: {least}");
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, other, 50.0) - 50.0).abs() < 0.01, "a seek draws the recorded scale at once");
+}
+
+#[test]
+fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_snaps_on_seek_and_reduced_motion() {
+    use crate::out::Eased;
+    use crate::pose::seconds;
+    let k = kit();
+    let (row, bar, cell) = (scene_marks::Key::of("row"), scene_marks::Key::of("bar"), scene_marks::Key::of("cell"));
+    let (label, wedge) = (scene_marks::Key::of("label"), scene_marks::Key::of("wedge"));
+    let build = |y: f32, x1: f32, t: f32| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        let rect = Tween::from(Rect::new(10.0, 2.0, x1, 8.0));
+        out.eased(Eased::rect(bar, row, rect));
+        out.b.rect(bar.child("rect"), rect, &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::shade(cell, row, Tween::from(t)));
+        out.b.rect(cell.child("rect"), Rect::new(0.0, 0.0, 5.0, 5.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::shift(label, row, Tween::from(Point::new(x1, 5.0))));
+        out.b.rect(label.child("rect"), Rect::new(x1, 0.0, x1 + 4.0, 4.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::flip(wedge, row, Point::new(3.0, 20.0), if t > 0.5 { -1.0 } else { 1.0 }));
+        out.b.rect(wedge.child("rect"), Rect::new(1.0, 16.0, 6.0, 20.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let ride = |scene: &Scene, key: scene_marks::Key| {
+        let (t, r) = (scene.transform(key).unwrap(), scene.transform(row).unwrap());
+        (t.translate.x - r.translate.x, t.translate.y - r.translate.y, t.scale.y)
+    };
+    let drawn_at = |scene: &Scene, x0: f32| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == x0).expect("the mark is drawn").1;
+    let slot = |scene: &Scene, _: scene_marks::Key| drawn_at(scene, 10.0);
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(0.0, 50.0, 0.2);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "at rest the mark is drawn as recorded");
+    assert_eq!((ride(&scene, label), ride(&scene, wedge)), ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)), "at rest a following mark and an upright wedge are drawn as recorded");
+    let (b, p) = build(40.0, 150.0, 0.8);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let s = slot(&scene, bar);
+    assert!(s.nudge[2] < 0.0 && s.nudge[2] > -100.0, "the far edge starts on its way from 50 to 150: nudged by {}", s.nudge[2]);
+    assert_eq!((s.nudge[0], s.nudge[1], s.nudge[3]), (0.0, 0.0, 0.0), "edges that did not change stay put");
+    assert_eq!(scene.transform(bar), scene.transform(row), "it rides its row's glide");
+    let shade = drawn_at(&scene, 0.0).shade;
+    assert!(shade < 0.0 && shade > -0.6, "the shade eases from 0.2 toward 0.8: nudged by {shade}");
+    let (dx, dy, _) = ride(&scene, label);
+    assert!((dx - s.nudge[2]).abs() < 1e-3 && dy == 0.0, "a label drawn at the bar's new end is shifted back exactly as far as the bar's end trails: {dx} and {}", s.nudge[2]);
+    let (_, ty, sy) = ride(&scene, wedge);
+    assert!(sy > -1.0 && sy < 1.0 && (ty - 20.0 * (1.0 - sy)).abs() < 1e-3, "a wedge turning down passes through its centre line rather than flipping in one frame: scale {sy}");
+    let settle = seconds(k.tokens.followers.bar_follower.settle_ms);
+    let mut t = tick.dt;
+    while t < settle + tick.dt {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        t += tick.dt;
+    }
+    assert!(slot(&scene, bar).nudge[2].abs() < 2.0, "within the settle time it has caught up: {}", slot(&scene, bar).nudge[2]);
+    let (b, p) = build(40.0, 60.0, 0.1);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock { reduced: true, ..tick }, &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "reduced motion draws the recorded shape at once");
+    assert_eq!((ride(&scene, label), ride(&scene, wedge)), ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)), "and the following label and the wedge with it");
+    let (b, p) = build(40.0, 120.0, 0.9);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "a seek draws the recorded shape at once");
+}
+
+#[test]
+fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
+    use scene_marks::Color;
+    let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
+    let (light, dark) = (Color::rgba(255, 255, 255, 245), Color::rgba(24, 24, 27, 224));
+    let mid = Color::rgba(0x4a, 0x9a, 0x4a, 255);
+    let (on_light, on_dark) = (scene_style::contrast_ratio(srgb(light), srgb(mid)), scene_style::contrast_ratio(srgb(dark), srgb(mid)));
+    assert!(on_light >= scene_style::mark_floor() && on_dark > on_light, "a mid-tone fill where dark ink wins by contrast yet light ink still clears 3:1: {on_light} and {on_dark}");
+    assert_eq!(crate::ctx::readable_on(mid, light, dark), light, "so every bar in a row of mid-tone fills keeps the same light ink");
+    assert_eq!(crate::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "below the floor the stronger ink wins");
+}
+
+#[test]
+fn axis_tick_labels_never_overlap_while_the_axis_eases() {
+    use crate::out::{TickLabel, Ticks};
+    let labels: Vec<TickLabel> = (0..=8).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 250_000.0, width: 60.0 }).collect();
+    let ticks = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, reach: 0.0, labels, opacity: 1.0 };
+    for shown in [1_000_000.0_f32, 1_100_000.0, 1_400_000.0, 2_000_000.0, 3_000_000.0, 6_000_000.0] {
+        let scale = 500.0 / shown;
+        let placed: Vec<(f32, f32)> = ticks.placed(scale, shown).into_iter().zip(&ticks.labels).filter_map(|(left, l)| left.map(|x| (x, x + l.width))).collect();
+        assert!(!placed.is_empty(), "the zero label always fits");
+        for w in placed.windows(2) {
+            assert!(w[1].0 >= w[0].1 + ticks.gap - 0.5, "at {shown} shown, labels {:?} and {:?} overlap", w[0], w[1]);
+        }
+        assert!(placed.iter().all(|&(l, r)| l >= 100.0 - 0.5 && r <= 600.0 + 0.5), "labels stay within the axis: {placed:?}");
+    }
+}
+
+#[test]
+fn the_last_tick_label_sits_centred_on_its_tick_when_the_axis_has_reach_past_its_end() {
+    use crate::out::{TickLabel, Ticks};
+    let labels: Vec<TickLabel> = (0..=3).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 1_000_000.0, width: 20.0 }).collect();
+    let tight = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, reach: 0.0, labels, opacity: 1.0 };
+    let roomy = Ticks { reach: 40.0, ..tight.clone() };
+    let (shown, scale) = (3_000_000.0_f32, 300.0 / 3_000_000.0);
+    let last = |t: &Ticks| t.placed(scale, shown)[3].expect("the last label is placed");
+    assert_eq!(last(&tight), 380.0, "with no reach the last label is pushed left off its tick");
+    assert_eq!(last(&roomy), 390.0, "with reach into the value gutter it is centred on its tick at 400");
+}
+
+#[test]
+fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_changes() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let first = crate::date::first_hour_of_month(1936, 1).expect("1 Jan 1936");
+    let slots: Vec<crate::date::DateSlots> = (0..crate::date::DAYS_PER_YEAR * 24).step_by(7).filter_map(|h| crate::states::stamp_slots(first + h, &cx)).collect();
+    assert!(slots.len() > 1000);
+    let width = slots[0].width;
+    assert!(slots.iter().all(|s| (s.width - width).abs() < 0.01), "one width for every date and hour, sized for the widest");
+    let x_of = |s: &crate::date::DateSlots, part: crate::date::Part| s.parts.iter().find(|p| p.part == part).map(|p| p.x);
+    for part in [crate::date::Part::Month, crate::date::Part::Year, crate::date::Part::Time] {
+        let x = x_of(&slots[0], part);
+        assert!(slots.iter().all(|s| x_of(s, part) == x), "{part:?} starts at the same place for every date");
+    }
+    let day_end = |s: &crate::date::DateSlots| {
+        let day = s.parts.iter().find(|p| p.part == crate::date::Part::Day).unwrap();
+        day.x + cx.shape(&day.text, crate::states::STAMP_ROLE, None).width
+    };
+    assert!(slots.iter().all(|s| (day_end(s) - day_end(&slots[0])).abs() < 0.01), "the day is right-aligned in its slot");
+    let wide = crate::date::date_slots(first, true, true, 4.0, |_, t| t.chars().count() as f32 * 8.0).unwrap();
+    assert_eq!(wide.width, 2.0 * 8.0 + 4.0 + 3.0 * 8.0 + 4.0 + 4.0 * 8.0 + 4.0 + 7.0 * 8.0, "day, month, year and '· 23:00' slots, each a gap apart");
+}
+
+#[test]
+fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
+    use crate::pose::seconds;
+    use crate::states::{HeldLook, held_look};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let f = &k.styles.frame;
+    let (spin, dim) = (seconds(f.held_badge_delay_ms), seconds(f.held_dim_ms));
+    assert_eq!(held_look(spin * 0.9, false, f), HeldLook { spinner: false, dimmed: false }, "a brief hold looks like nothing happened");
+    assert_eq!(held_look(spin, false, f), HeldLook { spinner: true, dimmed: false }, "after about half a second the chip spins");
+    assert_eq!(held_look(dim, false, f), HeldLook { spinner: true, dimmed: true }, "paused, it dims after about two seconds");
+    assert_eq!(held_look(dim * 10.0, true, f), HeldLook { spinner: true, dimmed: false }, "it never dims during playback");
+
+    let body = scene_marks::Key::of("body");
+    let time = |panel: &Panel<Dot>| panel.semantics().into_iter().map(|node| node.name).find(|name| name.starts_with("Army size: time, ")).unwrap_or_default();
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    panel.set_model(unit(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour: 5 }), ..content() });
+    panel.set_body(Body::Held { since: 5 });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live", "a held widget keeps its Live chip");
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0);
+    let paused = Clock { dt: spin, fraction: 0.0, interval: f32::INFINITY, playing: false, reduced: false, reset: false };
+    panel.pose(&cx, &paused);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "the Live chip spins");
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0, "not dimmed yet");
+    let arcs = |panel: &Panel<Dot>| panel.scene().draw_list().into_iter().map(|(record, _)| record).filter(|record| record.kind == scene_marks::record::kind::SECTOR).collect::<Vec<_>>();
+    let turning = arcs(&panel).into_iter().find(|arc| arc.b[3] > 0.0).expect("the spinner turns");
+    let shape = |arc: &scene_marks::record::Record| (arc.a, [arc.b[0], arc.b[1], arc.b[2]], arc.color);
+    panel.pose(&cx, &Clock { dt: 0.0, reduced: true, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    let still = arcs(&panel);
+    assert!(still.iter().all(|arc| arc.b[3] == 0.0) && still.iter().any(|arc| shape(arc) == shape(&turning)), "under reduced motion the spinner is drawn still, where it starts: {still:?}");
+    panel.pose(&cx, &Clock { dt: 0.0, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(arcs(&panel).iter().any(|arc| arc.b[3] == turning.b[3] && shape(arc) == shape(&turning)), "and turns again when motion is back");
+    panel.pose(&cx, &Clock { dt: dim - spin, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, f.held_opacity, "paused and held for two seconds, the picture dims");
+    panel.pose(&cx, &Clock { playing: true, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0, "playback never dims");
+    panel.set_body(Body::Picture);
+    panel.set_frame(content());
+    panel.pose(&cx, &paused);
+    panel.set_body(Body::Held { since: 6 });
+    panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour: 6 }), ..content() });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live", "a new hold starts again");
+}
+
 type Declare = fn(&mut Out<u8>);
 
 fn declarations() -> Vec<(&'static str, Declare)> {
@@ -833,11 +1388,25 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
         }),
         ("stack", |out| {
-            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None }] });
         }),
-        ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
+        ("layered", |out| {
+            out.layered([(Key::of("m"), 2.0)]);
+        }),
+        ("want_art", |out| out.want_art(&Arc::from("flag:1"), [20, 13])),
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
+        ("ranked", |out| {
+            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down") });
+        }),
+        ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
+        ("eased", |out| {
+            out.eased(crate::out::Eased::rect(Key::of("eased"), Key::of("m"), Tween::new(Rect::new(0.0, 0.0, 10.0, 5.0), Rect::new(0.0, 0.0, 20.0, 5.0))));
+        }),
+        ("ticks", |out| {
+            let labels = vec![crate::out::TickLabel { key: Key::of("tick"), at: 25.0, width: 20.0 }];
+            out.ticks(crate::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels, opacity: 1.0 }, 4.0, 50.0);
+        }),
     ]
 }
 
@@ -890,7 +1459,13 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.domains, b.domains, "domain");
     assert_eq!(a.projections, b.projections, "project");
     assert_eq!(a.stacks, b.stacks, "stack");
+    assert_eq!(a.painted, b.painted, "layered");
     assert_eq!(a.wants, b.wants, "want_art, wake_after");
+    assert_eq!(a.ranked, b.ranked, "ranked");
+    assert_eq!(a.lengths, b.lengths, "length");
+    assert_eq!(a.eased, b.eased, "eased");
+    assert_eq!(a.ticks, b.ticks, "ticks");
+    assert_eq!(a.hour, b.hour, "clock");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();
@@ -900,7 +1475,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let (mut pk, mut pf) = (Pose::new(), Pose::new());
     pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
     pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
-    for key in ["m", "p", "series", "label"] {
+    for key in ["m", "p", "series", "label", "tick", "eased"] {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
     assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
@@ -1003,7 +1578,7 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     c.title = "Army size of every country in the whole wide campaign".into();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, true, &cx, &mut out);
+    frame::marks(&c, &l, None, true, false, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     let nodes = scene.semantics();
@@ -1014,21 +1589,41 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     assert!(spoken("Arvenia"), "the country selection is in the tree");
     let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&content(), &l, None, true, &cx, &mut out);
+    frame::marks(&content(), &l, None, true, false, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
 }
 
 #[test]
-fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
+fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut c = content();
     c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
     let l = frame::layout(&c, 180.0, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
-    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+    assert!(matches!(&chip.look, frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+}
+
+#[test]
+fn the_reading_chip_sets_its_date_in_fixed_slots_so_nothing_moves_sideways_as_the_date_changes() {
+    use game_base::calendar::{GameDate, engine_hour};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let chip = |month: u8, day: u8| {
+        let mut c = content();
+        c.time = Some(TimeChip::Reading { hour: engine_hour(GameDate { year: 1941, month, day, hour: 1 }).unwrap(), spinner: false });
+        frame::layout(&c, 900.0, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Time).expect("time chip")
+    };
+    let chips = [chip(1, 1), chip(5, 31), chip(9, 30), chip(11, 8)];
+    assert!(chips.iter().all(|p| p.rect == chips[0].rect), "the chip keeps one place and width for every date: {:?}", chips.iter().map(|p| p.rect).collect::<Vec<_>>());
+    let slots = |p: &frame::Placed| match &p.look {
+        frame::Look::Chip { text: Some(lead), date: Some(d), .. } => (lead.width, d.parts.iter().skip(1).map(|(_, x)| *x).collect::<Vec<f32>>(), d.width),
+        other => panic!("the reading chip carries a slotted date: {other:?}"),
+    };
+    assert!(chips.iter().all(|p| slots(p) == slots(&chips[0])), "the month and year start at the same place for every date");
+    assert!(chips[0].name.contains("Reading \u{b7} 1 Jan 1941"), "the chip still names its date in full: {}", chips[0].name);
 }
 
 #[test]
@@ -1387,7 +1982,7 @@ fn a_dropped_group_leaves_no_declaration_behind() {
     out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
         out.moving(Moving { key: row, x: 20.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
-        out.want_art(&std::sync::Arc::from("flag:dropped"));
+        out.want_art(&std::sync::Arc::from("flag:dropped"), [20, 13]);
         out.axis(Axis { key: axis, span: 200.0, target: 500.0, data: Tween::from(400.0) });
         out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     });
@@ -1407,10 +2002,10 @@ fn a_duplicate_group_key_neither_replaces_nor_relands_the_first_capture() {
     let mut scene = Scene::new();
     for step in 0..3 {
         out.begin();
-        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first")));
-        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second")));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first"), [20, 13]));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second"), [20, 13]));
         scene.reconcile_from(&mut out.b, Fades::NONE);
-        let art: Vec<&str> = out.picture().wants.art.iter().map(|a| &**a).collect();
+        let art: Vec<&str> = out.picture().wants.art.iter().map(|(a, _)| &**a).collect();
         assert_eq!(art, vec!["flag:first"], "step {step}");
     }
 }
@@ -1568,6 +2163,68 @@ impl Family for Stacked {
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
         one_reading("stacked")
     }
+}
+
+struct Gliding;
+
+impl Family for Gliding {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, out: &mut Out<u8>) {
+        use crate::project::{Domain, Stack, StackItem};
+        let axis = AxisKey(scene_marks::Key::of("y"));
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item] });
+    }
+
+    fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn hover(_: &()) {}
+
+    fn hovered(_: &(), _: ()) {}
+
+    fn rest(_: &(), _: &Rect, _: &(), _: &Rest<u8>) {}
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("gliding")
+    }
+}
+
+#[test]
+fn a_pose_that_takes_no_time_never_rests_the_panel_so_the_next_frame_still_glides() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Gliding> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let label = |p: &Panel<Gliding>| p.scene().transform(scene_marks::Key::of("label")).unwrap().translate.y;
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(label(&p), 20.0);
+    let frame = |dt: f32| Clock { dt, fraction: 1.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &frame(0.0));
+    assert_eq!(label(&p), 20.0, "a pose that takes no time moves nothing");
+    p.pose(&cx, &frame(1.0 / 30.0));
+    assert!(label(&p) > 20.0, "the frame's own time still glides the label toward its line: {}", label(&p));
 }
 
 #[test]
@@ -2045,12 +2702,12 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
 
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::ChooseCountry)]);
     let semantics = panel.semantics();
-    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose country").expect("Choose country button");
+    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose Country").expect("Choose country button");
     assert_eq!(panel.activate(&cx, choose.key), vec![Intent::State(Action::ChooseCountry)]);
     let country = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size: choose countries").expect("header country control");
     assert_eq!(panel.activate(&cx, country.key), vec![Intent::Control(FrameControl::Country)]);
-    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Mix").expect("second view button");
-    assert_eq!(panel.activate(&cx, view.key), vec![Intent::SetView(1)]);
+    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size view: Race").expect("header view chip");
+    assert_eq!(panel.activate(&cx, view.key), vec![Intent::Control(FrameControl::ViewMenu)]);
 
     let failure = Failure { reason: Some("table missing".into()), detail: "missing unit".into() };
     panel.set_body(Body::Failed { failure, retry: Retry::Stream });
@@ -2149,4 +2806,64 @@ fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     let compact_chip = compact.controls.iter().find(|p| p.control == FrameControl::Time).expect("compact time chip");
     assert_eq!(compact_chip.rect.width(), cx.styles.frame.control_height);
     assert_eq!(compact_chip.rect.height(), cx.styles.frame.control_height);
+}
+
+#[test]
+fn chart_labels_fit_whole_words_keep_the_name_cut_after_a_word_or_are_dropped_never_cut_mid_word_or_tagged() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let role = scene_style::TypeRole::Body;
+    let width = |s: &str| cx.shape(s, role, None).width;
+    let fit = |text: &str, room: f32| cx.fit_words(text, role, room).map(|t| t.width);
+    let name = "Second Brazilian Republic";
+    assert_eq!(fit(name, width(name)), Some(width(name)), "a name that fits is drawn whole");
+    assert_eq!(fit(name, width("Second Brazilian\u{2026}") + 1.0), Some(width("Second Brazilian\u{2026}")), "a name that does not fit is cut after its last whole word");
+    assert_eq!(fit(name, width("Second\u{2026}")), Some(width("Second\u{2026}")), "a name keeps its first whole word before it would ever become its tag");
+    assert_eq!(fit(name, width("Second\u{2026}") - 1.0), None, "with no whole word room it is dropped, never shown as Sec\u{2026} or its tag");
+    assert_eq!(fit("Communism", width("Communism") - 1.0), None, "a single word that does not fit is dropped, never shown as Comm\u{2026}");
+    assert!(cx.fit_words(name, role, width("Second Brazilian\u{2026}") + 1.0).is_some_and(|t| !t.truncated), "the cut is the drawn text, not the shaper's ellipsis");
+}
+
+#[test]
+fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
+    use scene_marks::motion::Decimal;
+    let two = crate::Format::Number(crate::NumberFormat::new(2));
+    let at = |units: &[i128], scale: u8| units.iter().map(|&u| Decimal { units: u, scale }).collect::<Vec<_>>();
+    assert_eq!(crate::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
+    let mixed = crate::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
+    assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
+}
+
+#[test]
+fn a_drilled_header_puts_back_in_the_icon_slot_takes_the_drilled_title_and_keeps_every_chip() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let drill = crate::frame::Drill { title: Some("Heavy Tank Spending".into()), suffix: String::new(), parent: Some("Land Spending".into()), path: vec!["Land".into(), "Heavy Tank".into()] };
+    let c = FrameContent { measure: Some("All".into()), back: Some(drill.clone()), ..content() };
+    let plain = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    assert!(l.icon.is_none() && l.back.is_some_and(|b| plain.icon.is_some_and(|i| (b.centre().x - i.centre().x).abs() < 1.0)), "the back button takes the icon's slot");
+    assert_eq!(l.title.as_ref().map(|(x, _)| *x), plain.title.as_ref().map(|(x, _)| *x), "so the header gains no width");
+    let controls: Vec<FrameControl> = l.controls.iter().map(|p| p.control).collect();
+    assert_eq!(controls, [FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "country, view, time and gear all stay");
+    assert!(l.measure.is_some(), "the measure stays");
+    assert_eq!((drill.back("Army size"), drill.path("Army size")), ("Back To Land Spending".to_owned(), "Army size \u{203a} Land \u{203a} Heavy Tank".to_owned()));
+    let narrow = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let country = narrow.controls.iter().find(|p| p.control == FrameControl::Country).expect("country");
+    assert!(matches!(&country.look, frame::Look::Chip { text: None, flag: Some(_), .. }), "below 680 px a drilled header shows the country by its flag");
+}
+
+#[test]
+fn an_exported_header_draws_no_controls_and_only_the_parts_the_export_keeps() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let shown = |title: bool, country: bool| frame::layout(&FrameContent { exported: Some(crate::Exported { title, country }), ..content() }, 900.0, 300.0, true, &cx);
+    let both = shown(true, true);
+    assert_eq!(both.controls.iter().map(|p| p.control).collect::<Vec<_>>(), [FrameControl::Country], "no back, chips or gear: the country alone, right-aligned");
+    assert!(both.icon.is_some() && both.title.is_some() && both.measure.is_none());
+    assert!(matches!(&both.controls[0].look, frame::Look::Chip { chevron: false, .. }), "the country is named, not a menu");
+    let none = shown(false, false);
+    assert!(none.title.is_none() && none.controls.is_empty() && none.icon.is_none(), "with Title and Country off there is no header");
+    assert!(none.body.y0 < both.body.y0, "and the body takes its room");
+    assert!(shown(true, false).controls.is_empty());
 }

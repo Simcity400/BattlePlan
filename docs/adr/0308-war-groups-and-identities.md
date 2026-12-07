@@ -12,7 +12,6 @@ Log pages and counts use the same declared facets. Supported country scopes filt
 
 Intel networks display the game's recorded daily coverage and strength summaries from one country toward another. Those cached values may lag state data. The reply keeps the recorded operands, projects the daily values through live cells, and distinguishes an absent network with complete summaries from an unavailable summary.
 
-[Groups](../../crates/dashboard-world/src/products/groups.rs) · [Identity](../../crates/dashboard-world/src/products/identities.rs) · [Land ownership](../../crates/dashboard-world/src/products/land_owners.rs) · [Logs](../../crates/dashboard-politics/src/products/logs.rs) · [Product registry](../../crates/dashboard/src/products/mod.rs) · [Intel coverage](../../crates/dashboard-intelligence/src/products/intel_coverage.rs)
 
 ## Infer war group continuity from dated observations
 
@@ -26,4 +25,4 @@ Resolve goal, token, state and country naming values from the run histories at t
 
 Participation combines directional contributions and same-side deliveries at the selected hour, resolving countries through that hour's tags and links. Values use signed fixed5 decimal strings. Tests separate a relation's key order from group-side order, and vary a first goal, its token and an owner name at different hours to tie naming to recorded history.
 
-[Group evaluation](../../crates/dashboard-wars/src/products/wars/native.rs) · [Continuity walk](../../crates/dashboard-wars/src/products/wars/walk.rs) · [Names](../../crates/dashboard-wars/src/products/wars/naming.rs) · [Participation](../../crates/dashboard-wars/src/products/wars/participation.rs) · [Fixtures](../../crates/dashboard-wars/src/products/wars/tests.rs)
+[War histories](../../crates/native-wars/src/war_histories.rs)

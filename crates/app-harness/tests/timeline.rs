@@ -33,10 +33,7 @@ fn shot(gpu: &Gpu, text: &Arc<TextSystem>, kind: TimelineKind, mode: Mode, scale
     let styles = FamilyStyles::at(s);
     let size = ((SIZE.0 * scale).round(), (SIZE.1 * scale).round());
     let mut off = Offscreen::new(gpu, (size.0 as u32, size.1 as u32), RendererOptions::default(), text.clone());
-    let l = look(&tokens);
-    off.renderer.set_backdrop(l.backdrop);
-    off.renderer.set_tier(l.tier);
-    off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
+    look(&tokens).dress(&mut off.renderer);
     for (id, w, h, px) in flags(&styles, &tokens) {
         off.renderer.set_art(&gpu.queue, id, &format!("flag {}", id.0), w, h, &px).expect("the flag uploads");
     }

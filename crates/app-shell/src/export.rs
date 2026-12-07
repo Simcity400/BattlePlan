@@ -12,7 +12,7 @@ use app_state::settings::{ExportBackend, Settings};
 use dashboard_engine::live::Generation;
 use dashboard_engine::{Live, Question, Reply};
 use scene_marks::Rect;
-use scene_render::{BackdropSpec, GlassTier, Renderer, RendererOptions};
+use scene_render::{GlassTier, Renderer, RendererOptions};
 use scene_style::{ColourRole, FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Readiness, Waiting};
@@ -38,7 +38,6 @@ pub const CANCELLED: &str = "The export was cancelled";
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
 pub const NO_PAGE: &str = "The page to export is not among the pages";
 pub const NO_PLACEMENT: &str = "The widget to export is not on its page";
-pub const NOT_NATIVE: &str = "Export reads only recordings of the current format";
 pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
@@ -99,6 +98,7 @@ pub struct Inputs {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
+    pub backdrop: Option<scene_render::BackdropImage>,
 }
 
 pub fn backend(settings: &Settings) -> (BackendChoice, Option<PathBuf>) {
@@ -130,6 +130,7 @@ pub struct Chosen<'a> {
     pub profile: ValidationProfile,
     pub folders: app_state::settings::Folders,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
+    pub backdrop: Option<&'a crate::theme_file::Pixels>,
 }
 
 impl Inputs {
@@ -162,6 +163,7 @@ impl Inputs {
             game: chosen.folders.game.clone(),
             user: chosen.folders.user.clone(),
             map: chosen.map.clone(),
+            backdrop: crate::style::backdrop_image(&app_state::look::chosen(chosen.settings), chosen.mode, chosen.backdrop),
         })
     }
 }
@@ -208,7 +210,7 @@ pub fn presented<'f, 'g>(
         };
         effective_options.insert(placement.id, effective);
         let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
-        let chip = |label: String, art| Some(widget_core::CountryChip { label, art });
+        let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None });
         let country = match catalogue.resolve_country(placement, followed(placement), player).map(|resolved| resolved.bound) {
             Some(app_state::layout::BoundCountry::Following(tag)) => {
                 let (name, art, present) = lookup(&tag);
@@ -233,10 +235,15 @@ pub fn presented<'f, 'g>(
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
                 views: crate::catalogue::switch(&placement.view, display_title),
+                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
+                window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,
                 editing,
                 time_static,
                 table: Some(crate::table_choices::saved(&placement.table)),
+                exported: None,
+                root: placement.root.clone(),
+                drill: Vec::new(),
             },
         );
     }
@@ -253,7 +260,7 @@ fn placed(rect: app_state::layout::Rect, scale: f32, left: f32) -> Rect {
 }
 
 pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let config = inputs.job.config;
     let size = [config.width, config.height];
     if let Some(why) = app_state::export::size_refusal(size[0], size[1]) {
@@ -309,9 +316,22 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let followed = move |_: &Placement| follow.followed();
     let memberships = inputs.placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
     let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
-    let (effective_options, presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let header = widget_core::Exported { title: config.header.title, country: config.header.country };
+    let drill = match (&job.target, &job.framed.drill) {
+        (Target::Widget(..), Some(drill)) => drill.path.clone(),
+        _ => Vec::new(),
+    };
+    for presentation in presentations.values_mut() {
+        presentation.exported = Some(header);
+        presentation.drill.clone_from(&drill);
+    }
     let (rects, scale) = match &job.target {
-        Target::Widget(..) => (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32))).collect(), 1.0),
+        Target::Widget(..) => {
+            let tokens = scene_style::Tokens::resolve(&inputs.theme, scene_style::Scale::ONE);
+            let band = if config.date_stamp { widget_core::states::date_stamp_band(&tokens, &tokens.styles()) } else { 0.0 };
+            (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, (size[1] as f32 - band).max(0.0)))).collect(), 1.0)
+        }
         _ => {
             let arrangement = app_state::layout::arranged(&inputs.placements, size[0], inputs.grid);
             let scale = match config.framing {
@@ -335,7 +355,6 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         extent: job.extent,
         revision: 0,
         compared: Vec::new(),
-        native: true,
     };
     Drawing::Page { content: Box::new(content), rects, scale }
 }
@@ -350,7 +369,7 @@ fn time(mode: TimeMode) -> ParticipantTime {
 }
 
 pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let branch = recipe.inputs.job.branch;
     let line = native.reader().line(branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: recipe.inputs.job.recording.0.clone(), offset: 0 }];
@@ -376,7 +395,7 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
 }
 
 pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::schedule::ScheduleSummary, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let line = native.reader().line(job.branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", job.branch))?;
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: job.recording.0.clone(), offset: 0 }];
     let participants = vec![ParticipantBinding { placement: MAP, label: String::new(), tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time: ParticipantTime::Follow }];
@@ -575,19 +594,31 @@ struct Page {
     live: Arc<Live>,
     target: RenderTarget,
     layout: DrawLayout,
+    header: app_state::export::Header,
+}
+
+pub fn withheld(header: &app_state::export::Header) -> Vec<&'static str> {
+    [(!header.path).then_some(widget_core::frame::FOOT_PATH), (!header.total).then_some(widget_core::frame::FOOT_TOTAL)].into_iter().flatten().collect()
+}
+
+pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, backdrop: Option<scene_render::BackdropImage>) -> Result<Renderer, String> {
+    let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::shell::unstarted(&error))?;
+    renderer.set_backdrop(crate::style::backdrop(tokens, backdrop));
+    renderer.set_faces(&tokens.lens);
+    renderer.set_tier(GlassTier::Full);
+    crate::shell::load_ramps(&mut renderer, tokens);
+    Ok(renderer)
 }
 
 impl Page {
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {
-        let native = run.reader.native().ok_or(NOT_NATIVE)?;
+        let native = run.reader.native();
         let live = native.live(run.recipe.inputs.job.branch)?;
         let scale = Scale::new(scale).map_err(|_| "The export's scale is not usable")?;
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
-        let styles = FamilyStyles::at(scale);
+        let styles = tokens.styles();
         let device = run.device;
-        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| error.to_string())?;
-        renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
-        renderer.set_tier(GlassTier::Full);
+        let mut renderer = page_renderer(device, &run.text, &tokens, run.recipe.inputs.backdrop.clone())?;
         let page = ExactPage::of(content, rects, &mut renderer)?;
         let mut art = Art::default();
         let installed = run.art.as_ref().map(|_| PathBuf::new());
@@ -598,7 +629,7 @@ impl Page {
         }
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        Ok(Page { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout })
+        Ok(Page { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout, header: run.recipe.inputs.job.config.header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -622,13 +653,13 @@ impl Page {
         let handles = self.art.wanted(self.page.wanted_art());
         self.art.register(&mut self.renderer, queue);
         let any = !handles.is_empty() || self.art.placeholders != before;
-        for handle in handles {
+        for (handle, size) in handles {
             let result = match &self.loader {
-                Some(loader) => crate::art::dispatch(&**loader, &handle),
+                Some(loader) => crate::art::dispatch(&**loader, &handle, size),
                 None => Err(dashboard_base::flags::Unavailable { reason: crate::art::NO_GAME_FOLDER.to_owned() }),
             };
             let token = self.art.token();
-            self.art.reply(ArtDone::Loaded { token, handle, result, cpu_ns: 0 }, &mut self.renderer, queue);
+            self.art.reply(ArtDone::Loaded { token, handle, size, result, cpu_ns: 0 }, &mut self.renderer, queue);
         }
         any
     }
@@ -642,7 +673,8 @@ impl Page {
         let mut last: Vec<Waiting> = Vec::new();
         loop {
             control.check()?;
-            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1).with_art(&self.art);
+            let withheld = withheld(&self.header);
+            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1).with_art(&self.art).withholding(&withheld);
             match self.page.ready(&frame.key, &cx, &mut self.renderer) {
                 Readiness::Ready(_) => return Ok(()),
                 Readiness::Failed(failed) => return Err(Stopped::failed(failed.iter().map(|failed| failed.name.clone()).collect::<Vec<_>>().join("; "))),
@@ -726,7 +758,7 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let plan = plan(run.recipe, run.reader).map_err(Stopped::failed)?;
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
-    watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.from, phase: Phase::Preparing });
+    watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     let mut painter = Painter::new(run).map_err(Stopped::failed)?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
@@ -897,7 +929,7 @@ impl Setup for Machine {
     }
 
     fn art(&mut self, reader: &crate::io::Reader, settings: &Settings, cache: &Path) -> Option<Arc<dyn Loader>> {
-        let native = reader.native()?;
+        let native = reader.native();
         let (game, user) = (settings.folders.game.as_deref()?, settings.folders.user.as_deref()?);
         Some(crate::art::read_native(native.recorded(), game, user, cache))
     }
@@ -927,10 +959,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
             config.output = Output::Video;
             config.from = from;
             config.to = to;
-            config.fps = match fps {
-                30 => app_state::export::Fps::Thirty,
-                _ => app_state::export::Fps::Sixty,
-            };
+            config.fps = app_state::export::Fps::of(fps).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?;
             config.hours_per_second = speed.unwrap_or(if to - from > 2_400 { 72.0 } else { 24.0 });
             config.skip_gaps = !linear;
             config.cut_card_seconds = cut_seconds;
@@ -938,7 +967,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport };
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, drill: None };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
@@ -955,7 +984,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let documents = crate::io::Documents::under(&config);
     let settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
-    let (recording, reader) = crate::io::admit(&args.recording, &cache, &args.joins)?;
+    let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
     let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();
@@ -974,8 +1003,10 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
         map,
+        backdrop: None,
     };
     let inputs = Inputs::of(&job, &chosen)?;
+    let mode = chosen.mode;
     let recipe_fps = match args.media {
         crate::args::Media::Video { fps, .. } => Some(fps),
         crate::args::Media::Picture { .. } => None,
@@ -990,6 +1021,17 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let published = Published::default();
     published.set(crate::publish::Protection::of(vec![args.recording.clone()], &settings.folders, &app_state::settings::Folders::default()));
     let device = setup.device()?;
+    let theme = app_state::look::chosen(&settings);
+    let unshown = match &theme.style.backdrop {
+        app_state::settings::Backdrop::Image(name) => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
+            Ok(pixels) => {
+                recipe.inputs.backdrop = crate::style::backdrop_image(&theme, mode, Some(&pixels));
+                None
+            }
+            Err(why) => Some(why),
+        },
+        _ => None,
+    };
     let worker = match recipe.media {
         Media::Video { .. } => setup.worker(),
         Media::Picture { .. } => None,
@@ -998,5 +1040,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let art = setup.art(&reader, &settings, &cache);
     let control = Control::default();
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control: &control, work: Work { job: 1, generation: 1 } };
-    run(&job_run, watch).map_err(|stopped| stopped.why())
+    let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
+    finished.warnings.extend(unshown);
+    Ok(finished)
 }

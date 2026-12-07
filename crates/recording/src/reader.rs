@@ -258,6 +258,10 @@ impl Reader {
         self.inner.work.load()
     }
 
+    pub fn run(&self, id: RunId) -> Option<&RunInfo> {
+        self.inner.run(id)
+    }
+
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
         if id == crate::NONE_REASON {
             return Some(crate::NONE_TEXT);

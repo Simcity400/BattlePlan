@@ -1,3 +1,4 @@
+use crate::settings::ThemeEvent;
 use std::path::PathBuf;
 
 use proptest::collection::vec;
@@ -27,7 +28,7 @@ pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 2
 pub fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -69,7 +70,7 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
     app.step(AppEvent::Playback(PlaybackEvent::Play));
     app.step(AppEvent::Tick(1.0));
     let playing = app.sample().unwrap();
-    for location in [Location::Analytics, Location::Settings(crate::app::Section::Diagnostics), Location::Map] {
+    for location in [Location::Analytics, Location::Settings(crate::app::Section::About), Location::Map] {
         app.step(AppEvent::Go(location));
         assert_eq!(app.sample(), Some(playing), "changing what is on screen never moves, stops or forks the clock");
     }
@@ -267,18 +268,9 @@ fn checks(effects: &[AppEffect]) -> Vec<(Role, Token, Vec<PathBuf>)> {
         .collect()
 }
 
-fn bake_paths(effects: &[AppEffect]) -> Vec<(String, PathBuf)> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            AppEffect::Bake(crate::bake::BakeEffect::Spawn { order, .. }) => Some((order.chain.revision.clone(), order.path.clone())),
-            _ => None,
-        })
-        .collect()
-}
 
 #[test]
-fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
+fn refreshing_two_revisions_keeps_each_reader_on_its_own_file() {
     let mut app = start();
     let older = revision_at(&mut app, "/recordings/backup/one.battleplan", "old", 50);
     let newer = revision_at(&mut app, "/recordings/one.battleplan", "new", 150);
@@ -293,9 +285,6 @@ fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
     }
     assert_eq!(app.campaigns().slot(older).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/backup/one.battleplan")));
     assert_eq!(app.campaigns().slot(newer).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/one.battleplan")));
-    let baked = [(older, "old"), (newer, "new")].map(|(role, revision)| bake_paths(&app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()));
-    assert_eq!(baked[0], vec![("old".to_owned(), PathBuf::from("/recordings/backup/one.battleplan"))]);
-    assert_eq!(baked[1], vec![("new".to_owned(), PathBuf::from("/recordings/one.battleplan"))], "each bake order names its own revision's file");
     let effects = listed(&mut app, &["/recordings/one.battleplan"]);
     assert!(checks(&effects).iter().all(|(role, _, paths)| *role != older || *paths == [PathBuf::from("/recordings/backup/one.battleplan")]), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
 }
@@ -384,7 +373,16 @@ fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
     app.step(AppEvent::Width(700));
     assert_eq!(app.arrangement().columns, 6);
     assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.narrow());
+    let before = app.pages().placements().len();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied(), "Add Widget opens the catalogue from a narrow, stacked page");
+    let view = app.pages().catalogue().views[0].view.clone();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Add(view))).applied());
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied());
+    assert_eq!(app.pages().placements().len(), before + 1, "and what it adds is kept");
     app.step(AppEvent::Width(1400));
+    assert!(!app.narrow());
     assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
     app.step(AppEvent::Width(500));
     let id = app.pages().placements()[0].id;
@@ -553,8 +551,9 @@ fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_takes_the_
     assert_eq!(app.map_place(), Some(MapSurface::Battle));
     assert_eq!(app.map_shows(widget), Shows::Plate { at: MapSurface::Battle }, "the tile names where the map is");
     assert_eq!(app.step(AppEvent::MapBorrowed(true)), Outcome::Ignored(Ignored::Unchanged));
-    assert!(destroyed(&app.step(AppEvent::Go(Location::Settings(crate::app::Section::Diagnostics))).effects(), MapSurface::Battle), "a borrow holds the map only while its window is on screen");
-    assert!(created(&app.step(AppEvent::Go(Location::Analytics)).effects(), MapSurface::Battle).is_some());
+    let over = app.step(AppEvent::Go(Location::Settings(crate::app::Section::About))).effects();
+    assert!(!any_destroyed(&over) && app.map_place() == Some(MapSurface::Battle), "Settings opens over the page, so the battle window keeps the map under it: {over:?}");
+    assert!(!any_created(&app.step(AppEvent::Go(Location::Analytics)).effects()));
     let returned = app.step(AppEvent::MapBorrowed(false)).effects();
     assert!(!any_destroyed(&returned), "the map goes back to the tile when the battle window lets it go: {returned:?}");
     assert_eq!(app.map_place(), Some(widget));
@@ -644,18 +643,19 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
 #[test]
 fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_changes_something() {
     use crate::notice::{restored, NoticeEvent, Unreadable, Version};
-    let newer = r#"{"version":7,"document":{"whatever":true}}"#;
-    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(newer).map_err(|e| e.to_string()), || serde_json::from_str(newer).map_err(|e| e.to_string()));
-    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(7)), "the shell tells a newer file from a damaged one by its version alone");
+    let next = <crate::layout::PagesDocument as crate::document::Document>::VERSION + 1;
+    let newer = format!(r#"{{"version":{next},"document":{{"whatever":true}}}}"#);
+    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(&newer).map_err(|e| e.to_string()), || serde_json::from_str(&newer).map_err(|e| e.to_string()));
+    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(next)), "the shell tells a newer file from a damaged one by its version alone");
     let broken = r#"{"version":1,"document":{"appearance":3}}"#;
     let settings = restored::<Settings>(serde_json::from_str::<Version>(broken).map_err(|e| e.to_string()), || serde_json::from_str(broken).map_err(|e| e.to_string()));
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
-    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    assert_eq!(app.notices().shown()[0].text, format!("Couldn’t restore your saved pages and layouts: the file is version {next}, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something."));
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
@@ -697,9 +697,10 @@ fn an_imported_theme_opens_as_a_draft_and_cannot_take_a_built_in_name() {
     use crate::settings::{Theme, ThemeEvent};
     let mut app = start();
     let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "dusk.json".into() }))).effects()[..] else { panic!() };
-    let theme = Theme { id: "dusk".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() };
+    let theme = Theme { id: "dusk".into(), name: "battleplan".into(), ..crate::look::built_in_theme(crate::look::reference()) };
+    app.step(AppEvent::Go(Location::Settings(crate::app::Section::Appearance)));
     app.step(AppEvent::Files(FilesEvent::Imported { token, theme }));
-    assert_eq!((app.theme().kind(), app.location()), ("editing", Location::Settings(crate::app::Section::Appearance)));
+    assert_eq!((app.theme().kind(), app.location()), ("editing", app.back()), "an imported theme opens in the editor over the app, and Settings closes");
     assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Save)), Outcome::refuse(crate::settings::built_in("battleplan")));
     assert_eq!(app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "b.json".into() }))), Outcome::refuse(crate::app::FINISH_THEME));
 }
@@ -714,8 +715,14 @@ fn a_stored_backdrop_image_becomes_the_backdrop_and_a_failed_store_is_named() {
     assert_eq!(failure(&job), "Couldn’t keep that image.");
     let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
     let effects = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() })).effects();
-    assert!(matches!(&effects[..], [AppEffect::Settings(SaveEffect::Write { .. })]), "{effects:?}");
-    assert_eq!(app.settings().value().appearance.backdrop.kind, crate::settings::BackdropKind::Image("img-1".into()));
+    assert!(effects.is_empty(), "with no theme open the image is kept but not used: {effects:?}");
+    assert!(matches!(app.files().state(), crate::files::Files::Failed { why, .. } if why == crate::files::NO_THEME_OPEN));
+    app.step(AppEvent::Files(FilesEvent::Dismiss));
+    let draft = crate::look::built_in_theme(crate::look::built_in("lagoon").unwrap());
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Light }));
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
+    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(crate::settings::Backdrop::Image("img-1".into())), "the image becomes the edited theme's backdrop");
 }
 
 #[test]
@@ -761,7 +768,11 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
-    super::bake::place_saved(&mut app, &leave);
+    for effect in leave {
+        if let AppEffect::Notes(SaveEffect::Write { token, .. }) = effect {
+            app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+        }
+    }
     assert_eq!(app.prompt().unwrap().title, "Cancel video export and close?");
     assert_eq!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects(), [AppEffect::Export(ExportEffect::Cancel { token }), AppEffect::Exit]);
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
@@ -859,7 +870,7 @@ const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\ga
 pub fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
     let mut settings = Settings::default();
     settings.folders = folders;
-    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths, grid: GRID })
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths, grid: GRID })
 }
 
 pub fn checked(app: &mut App, effects: Vec<AppEffect>) -> Vec<AppEffect> {
@@ -915,13 +926,13 @@ fn a_saved_folder_set_aside_at_start_is_named_unused_and_kept() {
     let mut settings = Settings::default();
     settings.folders = saved.clone();
     let set_aside = Folders { recordings: saved.recordings.clone(), ..Folders::default() };
-    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders::default(), set_aside, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders::default(), set_aside, paths: PathSyntax::Unix, grid: GRID });
     assert!(effects.is_empty(), "nothing is read from the set-aside folder: {effects:?}");
     assert_eq!(app.in_use(), Folders { recordings: None, ..saved.clone() });
     assert_eq!(app.folders().recordings, None);
     assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE) && notice.text.contains("recordings folder /home")), "{:?}", app.notices().shown());
     let mut next = app.settings().value().clone();
-    next.appearance.contrast = 90.0;
+    next.typography.size = 18;
     let written = app.step(AppEvent::Settings(next)).effects();
     assert!(written.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { document, .. }) if document.0.folders == saved)), "another change writes the saved folder as it was: {written:?}");
     let mut next = app.settings().value().clone();
@@ -938,12 +949,12 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     let session = Folders { game: None, user: Some(PathBuf::from("/session/user")), recordings: Some(PathBuf::from("/session/recordings")) };
     let mut settings = Settings::default();
     settings.folders = saved.clone();
-    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { folder, .. })] if folder.as_path() == std::path::Path::new("/session/recordings")), "the session's folder is the one read: {effects:?}");
     assert_eq!(app.folders(), Folders { game: saved.game.clone(), user: session.user.clone(), recordings: session.recordings.clone() });
     assert_eq!(app.settings().value().folders, saved, "the saved folders are the document's own");
     let mut next = app.settings().value().clone();
-    next.appearance.contrast = 90.0;
+    next.typography.size = 18;
     next.folders.recordings = Some(PathBuf::from("/chosen/recordings"));
     let stepped = app.step(AppEvent::Settings(next)).effects();
     if let Some(token) = app.settings().awaiting().first() {
@@ -956,7 +967,7 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands, so the library is not read again: {effects:?}");
     assert_eq!(app.folders().recordings, session.recordings);
     assert_eq!(app.snapshot().settings.session, session);
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     assert!(effects.is_empty(), "a session folder that is not a full path here is never read: {effects:?}");
     assert_eq!(app.folders(), Folders::default());
     assert!(app.notices().about(&crate::notice::About::Refusal("settings".into())).is_some());
@@ -1039,8 +1050,7 @@ fn failed_layout_retry_writes_the_current_draft() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Done)).effects());
     assert_eq!(app.pages().kind(), "viewing", "the save is in the document at once");
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
     let snapshot = app.snapshot();
@@ -1096,8 +1106,8 @@ fn restart_cannot_discard_edits_made_after_confirmation() {
     let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
     app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
     assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
-    let draft = Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
-    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
+    let draft = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Dark })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
     assert_eq!(app.theme().kind(), "closed");
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
@@ -1170,7 +1180,7 @@ fn scripted_edits_obey_the_same_checks() {
     reading.reads = Reads::Role(Role(9));
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
     let mut next = app.settings().value().clone();
-    next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() });
+    next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), ..crate::look::built_in_theme(crate::look::reference()) });
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
 }
 
@@ -1179,9 +1189,9 @@ fn an_import_cannot_succeed_without_delivering_its_theme() {
     use crate::files::{FilesEffect, FilesEvent, Job};
     use crate::settings::{Theme, ThemeEvent};
     let mut app = start();
-    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), ..crate::look::built_in_theme(crate::look::reference()) };
     let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
-    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a"), half: crate::settings::Half::Dark })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
     assert!(app.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
     assert!(matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == "b"), "the imported theme is delivered: {:?}", app.theme());
 }
@@ -1191,16 +1201,16 @@ fn a_retried_layout_write_that_lands_leaves_the_saved_layout_on_disk() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let draft = app.pages().placements().to_vec();
     let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
     let second = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(second)));
-    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"));
-    assert_eq!(app.pages().document().shown().layout().name, "X");
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("renaming-page", "saved"));
+    assert_eq!(app.pages().document().shown().layout().placements, draft, "the new page holds the draft");
     assert_eq!(app.layouts().value(), app.pages().document());
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))), Outcome::Ignored(Ignored::NotNow), "there is no panel left to type into");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Done)), Outcome::Ignored(Ignored::NotNow), "there is no draft left to save");
 }
 
 #[test]
@@ -1292,7 +1302,7 @@ fn a_reply_that_writes_while_a_restart_waits_is_kept_and_the_install_waits_for_i
     use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
     let mut app = start();
     downloaded(&mut app);
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a file job is in flight, so the install waits");
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
     let effects = stored.clone().effects();
@@ -1336,11 +1346,10 @@ fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::ResetWidget(id));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("Copy".into())));
     let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
-    assert_eq!(app.pages().document().shown().layout().name, "Copy");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(app.pages().document().shown().label, crate::layout::NEW_PAGE);
     assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
@@ -1351,10 +1360,10 @@ fn a_retried_import_cannot_deliver_its_theme_into_nowhere() {
     use crate::files::{FilesEffect, FilesEvent, Job};
     use crate::settings::{Theme, ThemeEvent};
     let mut app = start();
-    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), ..crate::look::built_in_theme(crate::look::reference()) };
     let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
-    assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })).applied());
+    assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a"), half: crate::settings::Half::Dark })).applied());
     assert_eq!(app.step(AppEvent::Files(FilesEvent::Retry)), Outcome::refuse(crate::app::FINISH_THEME), "a retried import meets the same start check");
 }
 
@@ -1363,10 +1372,10 @@ fn a_theme_delivered_while_another_is_edited_is_named_in_a_notice() {
     use crate::files::{FilesEffect, FilesEvent, Job};
     use crate::settings::{Theme, ThemeEvent};
     let mut app = start();
-    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), ..crate::look::built_in_theme(crate::look::reference()) };
     let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
-    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") }));
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a"), half: crate::settings::Half::Dark }));
     let mut sneaked = app.clone();
     sneaked.editing(crate::settings::ThemeEditor::Closed);
     let [AppEffect::Files(FilesEffect::Import { token, .. })] = sneaked.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
@@ -1439,8 +1448,7 @@ fn leave_save_preserves_both_pages() {
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let land = app.pages().placements().to_vec();
     let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
     app.step(AppEvent::Leave(Leave::Close));
     effects.extend(app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
@@ -1448,7 +1456,7 @@ fn leave_save_preserves_both_pages() {
     assert!(after.contains(&AppEffect::Exit), "{after:?}");
     let document = app.pages().document();
     assert_eq!(document.page(&crate::layout::PageId("overview".into())).unwrap().layout().placements, overview, "the Overview draft is saved");
-    assert_eq!(document.page(&crate::layout::PageId("land".into())).unwrap().layout().name, "X", "and so is X");
+    assert_eq!(document.shown().layout().placements, land, "and so is the page saved from Land's draft");
     assert_eq!(disk.as_ref(), Some(document), "the last write that landed holds both");
 }
 
@@ -1457,15 +1465,14 @@ fn discard_requires_confirmation_to_revoke_a_save() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let draft = app.pages().placements().to_vec();
     let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
     effects.extend(app.step(AppEvent::Pages(PagesEvent::Discard)).effects());
     let (after, disk) = landed(&mut app, effects, None);
     let (_, disk) = landed(&mut app, after, disk);
     app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(app.pages().document().shown().layout().name, "X", "nothing revoked the save before the user confirmed");
-    assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().name.as_str()), Some("X"));
+    assert_eq!(app.pages().document().shown().layout().placements, draft, "nothing revoked the save before the user confirmed");
+    assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().placements.clone()), Some(draft));
 }
 
 #[test]
@@ -1475,7 +1482,7 @@ fn discarding_failed_notes_does_not_discard_a_later_setting() {
     let notes = app.step(AppEvent::Note(crate::session::NoteEdit::Rename(crate::session::RecordingId("r".into()), "Plan Z".into()))).effects();
     let Some(token) = notes.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{notes:?}") };
     app.step(AppEvent::NotesWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
-    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     app.step(AppEvent::Leaving(LeavingEvent::Discard));
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "img-1".into() })).effects();
@@ -1489,7 +1496,7 @@ fn discarding_failed_notes_does_not_discard_a_later_setting() {
 fn failed_export_reasks_before_exit() {
     use crate::files::{FilesEffect, FilesEvent, Job};
     let mut app = start();
-    let theme = crate::settings::Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    let theme = crate::settings::Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
     let [AppEffect::Files(FilesEffect::Export { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ExportTheme { theme, to: "/themes/dusk.json".into() }))).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     let failed = app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "The folder is gone.".into() })).effects();
@@ -1548,17 +1555,18 @@ fn reset_pages_invalidates_widget_undo() {
 #[test]
 fn late_image_copy_preserves_newer_backdrop_choice() {
     use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
-    use crate::settings::BackdropKind;
+    use crate::settings::{Backdrop, Half};
     let mut app = start();
-    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Solid);
+    let draft = crate::look::built_in_theme(crate::look::reference());
+    assert_eq!(draft.style.backdrop, Backdrop::Solid);
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: draft.clone(), half: Half::Dark }));
     let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
-    let mut next = app.settings().value().clone();
-    next.appearance.backdrop.kind = BackdropKind::Ambient;
-    let [AppEffect::Settings(SaveEffect::Write { token, .. })] = app.step(AppEvent::Settings(next)).effects()[..] else { panic!() };
-    app.step(AppEvent::SettingsWrite(SaveEvent::Written(token)));
+    let mut next = draft;
+    next.style.backdrop = Backdrop::Ambient;
+    app.step(AppEvent::Theme(ThemeEvent::Edit(next)));
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "sky".into() }));
     assert!(stored.applied(), "{stored:?}");
-    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Ambient, "the backdrop chosen after asking for the copy wins");
+    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(Backdrop::Ambient), "the backdrop chosen after asking for the copy wins");
     assert!(app.notices().shown().iter().any(|notice| notice.text.contains("“sky”")), "the stored image is named: {:?}", app.notices());
 }
 
@@ -1588,7 +1596,6 @@ fn restoring_a_backup_at_the_old_path_cannot_feed_the_open_revision() {
     assert_eq!((*r, paths), (role, &vec![one.clone(), archived.clone()]), "the slot's own path first, then every other file of the campaign");
     let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: archived.clone() })).effects();
     assert!(matches!(&effects[..], [AppEffect::Campaign(_, CampaignEffect::Repoint { path, .. })] if *path == archived), "the restored file at the old path is another revision, so the reader follows the archived one: {effects:?}");
-    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()), vec![("archived".to_owned(), archived.clone())], "the bake is given the file that holds its revision");
 
     let mut app = start();
     let role = revision_at(&mut app, "/recordings/one.battleplan", "archived", 150);
@@ -1596,7 +1603,6 @@ fn restoring_a_backup_at_the_old_path_cannot_feed_the_open_revision() {
     let [(_, token, _)] = checks(&effects)[..] else { panic!("{effects:?}") };
     assert!(app.step(AppEvent::Campaign(role, CampaignEvent::NotRepointed { token, why: "No file holds this revision.".into() })).applied());
     assert_eq!(app.notices().about(&crate::notice::About::Fact(format!("moved {}", role.0))).map(|notice| notice.text.as_str()), Some("No file holds this revision."), "the user is told by name");
-    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()), Vec::new(), "no bake is given a file that holds another revision");
     assert_eq!(app.campaigns().holding(&one), None, "the restored file is a different recording");
     let (opened, _) = opening(&app.step(AppEvent::Load(one)).effects());
     assert_ne!(opened, role, "and opens as one, beside the reader that keeps what it read");
@@ -1654,7 +1660,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let id = app.pages().placements().iter().find(|placement| placement.view == score("race")).expect("the score widget is placed").id;
     let set = |app: &mut App, change: Change| {
         let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, change))).effects());
@@ -1708,16 +1714,16 @@ fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its
     use crate::layout::{Catalogue, Cell, Is, OptionEntry, OptionKind, OptionValue, PagesDocument, Size, TimeKind, ViewEntry, ViewRef, When, COUNTRY_OPTION};
     let losses = ViewRef { kind: "losses".into(), view: "race".into() };
     let kind = OptionEntry { name: "kind".into(), label: "Count".into(), kind: OptionKind::Choice { choices: vec!["ships".into(), "convoys".into(), "both".into()], default: "both".into() }, single_country: false, when: None };
-    let split = OptionEntry { name: "split".into(), label: "Split bars by kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
+    let split = OptionEntry { name: "split".into(), label: "Split Bars By Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
     let names = OptionEntry { name: "names".into(), label: "Names in bars".into(), kind: OptionKind::Toggle { default: true }, single_country: false, when: Some(When { option: "split".into(), is: Is::Toggle(true) }) };
     let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["ships".into(), "convoys".into()]) }) };
-    let entry = ViewEntry { view: losses.clone(), title: "Naval losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
+    let entry = ViewEntry { view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry.clone());
     catalogue.pages[0].views.push((losses.clone(), Cell { x: 0, y: 8, w: 4, h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let id = app.pages().placements().iter().find(|placement| placement.view == losses).expect("the losses widget is placed").id;
     let set = |app: &mut App, change: Change| {
         let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, change))).effects());
@@ -1755,7 +1761,7 @@ fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its
 fn start_with(notes: crate::session::CampaignNotes) -> (App, Vec<AppEffect>) {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Read(notes), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID })
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Read(notes), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID })
 }
 
 fn notes_written(effects: &[AppEffect]) -> Option<crate::session::CampaignNotes> {
@@ -2011,8 +2017,8 @@ fn the_one_map_moves_between_the_map_page_tiles_the_battle_window_and_the_pop_ou
     assert_eq!(app.map_place(), Some(MapSurface::Widget(second)));
     assert_eq!(made_and_dropped(&all), (1, 0), "every move kept the one map: {all:?}");
     assert_eq!(app.map().kind(), "ready");
-    let away = app.step(AppEvent::Go(Location::Settings(crate::app::Section::Folders))).effects();
-    assert_eq!(made_and_dropped(&away), (0, 1), "with no map place on screen the map is released");
+    let over = app.step(AppEvent::Go(Location::Settings(crate::app::Section::Folders))).effects();
+    assert_eq!((made_and_dropped(&over), app.map_place()), ((0, 0), Some(MapSurface::Widget(second))), "Settings opens over the page, so the tile keeps the map under it");
 }
 
 #[test]
@@ -2098,7 +2104,7 @@ fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_a
         let mut settings = Settings::default();
         settings.folders.recordings = Some(PathBuf::from("/recordings"));
         let at = launch.recording.clone();
-        let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: Some(launch), session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
+        let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: Some(launch), session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
         let (role, token) = opening(&effects);
         let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&at, 2) })).effects();
         let kept = opened.iter().find_map(|effect| match effect {

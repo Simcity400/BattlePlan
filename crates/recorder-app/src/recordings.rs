@@ -38,8 +38,6 @@ pub struct Saved {
     pub last_hour: Option<i32>,
     pub bytes: u64,
     pub flag: Option<FlagImage>,
-    pub level: Option<i32>,
-    pub job: Option<crate::compress::Job>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +90,7 @@ impl Default for Library {
 
 #[derive(Default)]
 struct Cache {
-    spans: HashMap<PathBuf, (u64, Option<SystemTime>, Span, Option<i32>)>,
+    spans: HashMap<PathBuf, (u64, Option<SystemTime>, Span)>,
     sessions: HashMap<PathBuf, (Option<(SystemTime, u64)>, Vec<WaitingCampaign>)>,
     folders: HashMap<PathBuf, (Listing, recording_files::Found)>,
 }
@@ -616,15 +614,14 @@ impl Library {
                 continue;
             };
             let version = (metadata.len(), metadata.modified().ok());
-            let (span, level) = match cache.spans.get(&path) {
-                Some((bytes, time, span, level)) if (*bytes, *time) == version => (*span, *level),
+            let span = match cache.spans.get(&path) {
+                Some((bytes, time, span)) if (*bytes, *time) == version => *span,
                 _ => {
                     let span = Recorded::open_path(&path).ok().and_then(|recorded| recorded.hour_span());
-                    let level = replay_files::recompress::level_of(&path).ok().flatten();
                     cache
                         .spans
-                        .insert(path.clone(), (version.0, version.1, span, level));
-                    (span, level)
+                        .insert(path.clone(), (version.0, version.1, span));
+                    span
                 }
             };
             let campaign = path.parent().and_then(|folder| {
@@ -644,8 +641,6 @@ impl Library {
                     last_hour: span.map(|(_, last)| last),
                     bytes: metadata.len(),
                     flag: campaign.as_deref().and_then(flag),
-                    level,
-                    job: None,
                 },
             ));
         }
@@ -675,16 +670,6 @@ fn hidden(entry: &fs::DirEntry) -> bool {
 fn recording_folder(entry: &fs::DirEntry) -> bool {
     let name = entry.file_name();
     name != "sessions" && !name.to_string_lossy().starts_with('.') && !hidden(entry)
-}
-
-pub(crate) fn recording_folders(root: &Path) -> Vec<PathBuf> {
-    let mut folders = vec![root.to_path_buf()];
-    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && recording_folder(&entry) {
-            folders.push(entry.path());
-        }
-    }
-    folders
 }
 
 fn recordings_in(folder: &Path, files: &mut Vec<PathBuf>) -> Option<std::io::Error> {

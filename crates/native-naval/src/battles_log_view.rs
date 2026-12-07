@@ -46,11 +46,11 @@ fn side_tips(label: &str, who: Option<TextValue>, side: &SideCells<'_>) -> Vec<T
     if show_convoys {
         out.push(TipLine::value("Convoys", convoys, Format::Integer).indent());
     }
-    out.push(TipLine::value("Ships sunk", value(side.sunk), Format::Integer).indent());
+    out.push(TipLine::value("Ships Sunk", value(side.sunk), Format::Integer).indent());
     if show_convoys {
         out.push(TipLine::value("Convoys sunk", convoys_sunk, Format::Integer).indent());
     }
-    out.push(TipLine::value("IC lost", value(side.ic), Format::Number(NumberFormat::new(1))).indent());
+    out.push(TipLine::value("IC Lost", value(side.ic), Format::Number(NumberFormat::new(1))).indent());
     out
 }
 const MISSING_CELL: &str = "The naval battles log holds no reading here";
@@ -169,8 +169,8 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let kind = t.mark("kind", "Type").id();
     let countries = t.flags("countries", "Countries").id();
     let battle = t.text("battle", "Battle").id();
-    let ships_sunk = t.pair("ships_sunk", "Ships sunk", Format::Integer, ("Atk", "Def")).id();
-    let ic_lost = t.pair("ic_lost", "IC lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
+    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).id();
+    let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
     let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
@@ -239,9 +239,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
         }
     }
 
-    let noun = if page.total == 1 { "battle" } else { "battles" };
-    let note = format!("{} {noun}", page.total);
-    t.end_note(&note);
+    t.counted(page.total, "Battle", "Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -252,7 +250,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
 pub static NAVAL_BATTLES: View = View {
     kind: "naval-battles",
     view: "default",
-    title: "Naval battles",
+    title: "Naval Battles",
     group: "Navy",
     label: "Log",
     family: Family::Table,
@@ -348,7 +346,7 @@ mod tests {
         let options = NAVAL_BATTLES.options([]).unwrap();
         let model = battles_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
-        assert_eq!(model.spec().end_note.as_deref(), Some("1 battle"));
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Battle"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
@@ -356,7 +354,7 @@ mod tests {
         assert!(matches!(model.rows().cell(0, kind_col), widget_table::TableCell::Mark(widget_table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
         let tips = &model.rows().info(0).tips;
         let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
-        assert_eq!(labels, ["Attacker", "Ships", "Ships sunk", "IC lost", "Defender", "Ships", "Ships sunk", "IC lost"], "each side's readings, convoys left out where a side had none");
+        assert_eq!(labels, ["Attacker", "Ships", "Ships Sunk", "IC Lost", "Defender", "Ships", "Ships Sunk", "IC Lost"], "each side's readings, convoys left out where a side had none");
         assert!(matches!(&tips[0].figure, widget_table::TipFigure::Text(TextValue::Known(name)) if name.as_str() == "Aldenmark"));
         assert_eq!(tips[1].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(2)), Format::Integer));
         assert_eq!(tips[6].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(1)), Format::Integer));

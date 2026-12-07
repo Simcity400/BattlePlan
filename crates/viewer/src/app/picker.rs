@@ -990,8 +990,7 @@ mod tests {
         let folders = platform::Folders::under(&root, &root);
         let mut host = Store::open_in(&folders);
         let mut store = Store::open_in(&folders);
-        let replay = crate::playback::tests::fixture();
-        let campaign = dashboard_core::map_settings::campaign_key(&replay);
+        let campaign = dashboard_core::map_settings::campaign_key(b"campaign");
         let widget = dashboard_core::map_settings::widget_key(&campaign, "another-map");
         let mut viewer = viewer();
         assert!(!viewer.dashboard_map);

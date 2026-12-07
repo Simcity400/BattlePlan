@@ -48,6 +48,7 @@ UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
 LEG_SLACK = 240
 GROUP_CACHE = "group-"
+DRAFT_SKIPS = {"rust-test", "rust-linux"}
 SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll") if sys.platform == "win32" else ("libdxcompiler.so",)
 LINUX_SHADER_COMPILER = (
     "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/linux_dxc_2026_07_29.x86_x64.tar.gz",
@@ -804,6 +805,14 @@ def not_run_here(log_text):
     return [line.strip() for line in log_text.splitlines() if line.startswith("not run here: ")]
 
 
+def scheduled_command(command):
+    if not os.environ.get("GITHUB_ACTIONS") and "cargo" in command:
+        index = command.index("cargo")
+        if len(command) > index + 1 and command[index + 1] in {"build", "test", "clippy", "run", "rustc", "nextest"}:
+            return [*command[:index], sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[index + 1:]]
+    return command
+
+
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder."""
 
@@ -818,7 +827,7 @@ class Runner:
             out.write(f"$ {' '.join(command)}\n".encode())
             out.flush()
             try:
-                return subprocess.run(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
+                return subprocess.run(scheduled_command(command), cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
             except OSError as error:
                 out.write(f"could not start: {error}\n".encode())
                 return 127
@@ -1061,6 +1070,9 @@ def changes(args):
     table = committed_weights()
     load_weights({}, table)
     matrix = matrix_legs(ctx.pipeline, decisions, ctx.crates, table)
+    if args.draft:
+        matrix = [leg for leg in matrix if not set(leg["jobs"].split()) & DRAFT_SKIPS]
+        print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review")
     for leg in matrix:
         print(f"leg {leg['name']}: {leg['jobs']}")
     print(f"legs: {len(matrix) or 'none'}")
@@ -1251,7 +1263,7 @@ def warm(name, target, github_output=None):
             names = sorted(platform_crates(crates, pipeline.platforms[job.platform]) if job.platform else crates)
             command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             with tempfile.TemporaryFile() as messages:
-                code = subprocess.run([*command, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+                code = subprocess.run([*scheduled_command(command), "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
                                       stdin=subprocess.DEVNULL).returncode
                 messages.seek(0)
                 live |= live_units(messages.read().decode("utf-8", errors="replace"))
@@ -1333,6 +1345,7 @@ def main(argv=None):
     gating.add_argument("--github-output", metavar="FILE")
     gating.add_argument("--exact-base", action="store_true", help="compare with the base itself, not the merge base")
     gating.add_argument("--everything", action="store_true", help="run every job across everything it covers, whatever changed")
+    gating.add_argument("--draft", action="store_true", help="a draft pull request: plan every job but the test suites, which run once it is ready for review")
     grouped = commands.add_parser("job", help="run one leg's jobs, as the workflow does")
     grouped.add_argument("--tier", default="check")
     grouped.add_argument("--group", required=True)

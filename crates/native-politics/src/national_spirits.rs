@@ -90,7 +90,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 pub static DEFAULT: View = View {
     kind: "national-spirits",
     view: "default",
-    title: "National spirits",
+    title: "National Spirits",
     group: "Politics",
     label: "Cards",
     family: Family::Card,

@@ -282,7 +282,7 @@ impl Tally {
                     }
                     if let Some(x) = v.exact().or_else(|| v.measured().filter(|_| !below)) {
                         let key = match scale.ramp {
-                            Ramp::Sequential => x,
+                            Ramp::Sequential | Ramp::Status => x,
                             Ramp::Diverging => x.checked_sub(scale.midpoint).and_then(Fixed::abs).unwrap_or(x),
                         };
                         bump(&mut self.measured, key, add);
@@ -305,8 +305,8 @@ impl Tally {
         let mid = Value::known(scale.midpoint);
         let (low, high) = match (scale.range, scale.ramp, extreme) {
             (Range::Fixed { low, high }, ..) => (Value::known(low), Value::known(high)),
-            (Range::Data, Ramp::Sequential, Some(x)) => (Value::Zero, x),
-            (Range::Data, Ramp::Sequential, None) => (Value::Zero, unknown()),
+            (Range::Data, Ramp::Sequential | Ramp::Status, Some(x)) => (Value::Zero, x),
+            (Range::Data, Ramp::Sequential | Ramp::Status, None) => (Value::Zero, unknown()),
             (Range::Data, Ramp::Diverging, Some(m)) => (mid.difference(&m).unwrap_or_else(|_| unknown()), Value::sum([&mid, &m]).unwrap_or_else(|_| unknown())),
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };

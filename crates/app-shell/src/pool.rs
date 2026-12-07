@@ -81,7 +81,7 @@ impl<D: Send + 'static> Pool<D> {
         let cpu: Arc<[AtomicU64]> = (0..threads.max(1)).map(|_| AtomicU64::new(0)).collect();
         for at in 0..threads.max(1) {
             let (queue, finished, wake, cpu, ringer) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu), ringer.clone());
-            spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).spawn(move || {
+            spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).stack_size(crate::window::FRAME_STACK).spawn(move || {
                 let mut trimmed = std::time::Instant::now();
                 loop {
                     let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
@@ -267,6 +267,17 @@ mod tests {
         assert_eq!(pool.in_flight(), 0, "and nothing is left waiting");
         pool.run(|| Ok(()), Err);
         assert_eq!(pool.wait_one(), Some(Ok(())), "the pool still works");
+    }
+
+    #[test]
+    fn a_job_gets_the_stack_a_frame_gets() {
+        fn deep(left: u32) -> u64 {
+            let room = std::hint::black_box([u8::try_from(left % 251).unwrap_or(0); 4096]);
+            if left == 0 { u64::from(room[0]) } else { deep(left - 1) + u64::from(room[4095]) }
+        }
+        let mut pool: super::Pool<u64> = super::Pool::new(1, std::sync::Arc::new(|| {})).unwrap();
+        pool.run(|| deep(4096), |_| u64::MAX);
+        assert!(pool.wait_one().is_some_and(|sum| sum < u64::MAX), "16 MiB of frames, as a map export preview needs, fits a worker's stack");
     }
 
     #[test]

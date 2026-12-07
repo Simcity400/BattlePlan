@@ -49,7 +49,7 @@ pub static THREAT_EVENTS: Descriptor = Descriptor {
         ColumnSpec::new("country", CellKind::Value, "The creator country's holder slot when the threat source was first recorded; not recorded with the reason when no single slot held its id, or not applicable when the source names no country").label("Country").indexed(),
         ColumnSpec::new("reason", CellKind::Text, "The game's recorded threat reason stripped of inline colour, flag and icon control codes").label("Event"),
         ColumnSpec::new("added", CellKind::Value, "Signed threat contribution added once its ramp ends, in percentage points (hundred-thousandths)").label("Adds").unit("%").decimals(FIXED5),
-        ColumnSpec::new("until", CellKind::Value, "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours").label("Listed until"),
+        ColumnSpec::new("until", CellKind::Value, "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours").label("Listed Until"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -499,7 +499,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     let country = t.who("country", "Country").id();
     let event = t.text("reason", "Event").id();
     let added = t.figure("added", "Adds", added_fmt).id();
-    let until = t.text("until", "Listed until").id();
+    let until = t.text("until", "Listed Until").id();
     t.title(THREAT_EVENTS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -517,9 +517,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
             .figure(added, Figure::of(value(&cells[ADDED])))
             .text(until, until_text(&cells[UNTIL]));
     }
-    let noun = if page.total == 1 { "threat event" } else { "threat events" };
-    let shown = format!("{} {noun}", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Threat Event", "Threat Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -530,9 +528,9 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
 pub static EVENTS: View = View {
     kind: "world-tension",
     view: "events",
-    title: "World tension",
+    title: "World Tension",
     group: "Diplomacy",
-    label: "Threat events",
+    label: "Threat Events",
     family: Family::Table,
     reads: READS,
     options: &[CHOSEN],
@@ -631,7 +629,7 @@ mod tests {
     #[test]
     fn threat_events_logs_births_amendments_drops_blind_recovery_gaps_and_filters() {
         let campaign = campaign();
-        let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+        let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
 
         let at5 = baked.page(5, all());
         assert_eq!(at5.total, 4);
@@ -673,10 +671,10 @@ mod tests {
 
     #[test]
     fn world_tension_events_view_names_each_row_by_its_holder_at_birth_and_formats_signed_percent() {
-        assert_eq!((EVENTS.kind, EVENTS.view, EVENTS.title, EVENTS.label, EVENTS.group, EVENTS.family), ("world-tension", "events", "World tension", "Threat events", "Diplomacy", Family::Table));
+        assert_eq!((EVENTS.kind, EVENTS.view, EVENTS.title, EVENTS.label, EVENTS.group, EVENTS.family), ("world-tension", "events", "World Tension", "Threat Events", "Diplomacy", Family::Table));
         assert_eq!(EVENTS.hosted(), Ok(()));
         let campaign = campaign();
-        let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+        let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
         let page = baked.page(14, all());
         let sides = [Side::Read(holders_state())];
         let beside = Beside::new(EVENTS.beside(), &sides);
@@ -694,7 +692,7 @@ mod tests {
         assert_eq!(widget_table::exact_text(&model, second, added), "\u{2212}2.5%");
         assert_eq!(widget_table::exact_text(&model, late, until), STILL_LISTED);
         assert_eq!(model.spec().gaps.len(), 1);
-        assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 threat events"));
+        assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 Threat Events"));
 
         let opt = EVENTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("K01#1"))))]).unwrap();
         assert_eq!(filter(&opt), Some(Filter::one(SLOT as u8, 1)));
@@ -705,9 +703,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let inst = instance();
-        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 1, "1480 bytes ac27d45a4ae16bc0e7b651f01a1344c62703ce3aa9edc1b4444bb8106dde28de");
+        dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
     }
 }

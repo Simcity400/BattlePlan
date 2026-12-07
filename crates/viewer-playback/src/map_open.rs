@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{Composer, HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -50,21 +50,12 @@ impl Asking for Combat {
 }
 
 pub fn for_document_at(document: &crate::document::Document, at: Option<At>, policy: OrdersPolicy) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(false, policy)
-}
-
-pub fn for_document_private(document: &crate::document::Document, at: Option<At>) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(true, OrdersPolicy::MayLag)
-}
-
-enum Source {
-    Replay(Arc<replay::campaign::Replay>),
-    Reader(Arc<crate::on_reader::OnReader>),
+    ForMap::of(document, at).made(policy)
 }
 
 pub struct ForMap {
     content: Arc<crate::document::Content>,
-    source: Source,
+    source: Arc<crate::on_reader::OnReader>,
     branch: replay_data::BranchId,
     hour: Hour,
     at: Option<At>,
@@ -75,10 +66,7 @@ impl ForMap {
     pub fn of(document: &crate::document::Document, at: Option<At>) -> Self {
         Self {
             content: Arc::clone(&document.content),
-            source: match document.playback.recording() {
-                crate::on_reader::Held::Replay(replay) => Source::Replay(Arc::clone(replay)),
-                crate::on_reader::Held::Reader(on) => Source::Reader(Arc::clone(on)),
-            },
+            source: Arc::clone(document.playback.recording()),
             branch: at.map_or_else(|| document.playback.branch(), |at| at.branch),
             hour: at.map_or_else(|| document.playback.hour(), |at| at.hour),
             at,
@@ -86,31 +74,9 @@ impl ForMap {
         }
     }
 
-    fn made(self, private: bool, policy: OrdersPolicy) -> io::Result<MapSide> {
+    fn made(self, policy: OrdersPolicy) -> io::Result<MapSide> {
         let Self { content: document, source, branch: recording, hour, at, weather } = self;
-        let replay = match source {
-            Source::Replay(replay) => replay,
-            Source::Reader(on) => return on_reader(&document, &on, weather, recording, hour, at, policy),
-        };
-        let units = units::of(&replay, recording)?;
-        let engaged = crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?;
-        let entry = if private {
-            open_private(units, settings(), Side::Map)?
-        } else {
-            open(units, settings())?
-        };
-        entry.set_capture(replay.capture_mode);
-        let layers = layers(&document, weather, RowsFrom::from(Arc::clone(&entry)), recording, Some(engaged), policy)?;
-        let anchored = entry.anchored();
-        let mut side = MapSide::with_orders_policy(Arc::clone(&entry), layers, View::default(), policy)?;
-        side.set_branch(recording);
-        side.set_sight(Arc::clone(&document));
-        side.set_overlay(Box::new(Overlay::new(Arc::clone(&document))));
-        if !anchored {
-            let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
-            entry.follow(position, playing, speed, std::time::Instant::now(), true);
-        }
-        Ok(side)
+        on_reader(&document, &source, weather, recording, hour, at, policy)
     }
 }
 
@@ -216,10 +182,10 @@ fn layers(
     }
 }
 
-pub fn open_document(document: &crate::document::Document, at: Option<At>, private: bool, policy: OrdersPolicy, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
+pub fn open_document(document: &crate::document::Document, at: Option<At>, policy: OrdersPolicy, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
     let made = ForMap::of(document, at);
     Opening::spawn(move || {
-        let result = made.made(private, policy);
+        let result = made.made(policy);
         wake();
         result
     })

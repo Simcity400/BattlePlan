@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use widget_core::date::format_hour_span;
-use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
@@ -14,14 +13,12 @@ use crate::scale::Category;
 use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
+pub const IDLE: &str = "No activity";
+pub const IDLE_MARK: &str = "—";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {
     Value::NotRecorded(Reason::new(UNCOVERED).expect("a fixed reason"))
-}
-
-pub fn unread_at(m: &LanesModel, hour: i32) -> Value {
-    gap_at(m, hour).map_or_else(unread, |r| Value::NotRecorded(r.clone()))
 }
 
 pub struct Part<'a> {
@@ -75,9 +72,28 @@ impl TileFacts<'_> {
     pub fn printed(&self) -> String {
         match &self.said {
             Said::Figure(f) => f.text().drawn.clone(),
-            Said::Category(_, label) => category_label(self, label),
-            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
+            Said::Category(Some(c), _) => c.printed().to_owned(),
+            Said::Category(None, label) => (*label).to_owned(),
+            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| p.category.map_or(p.label, |c| c.printed()).to_owned()).unwrap_or_default(),
         }
+    }
+
+    pub fn hidden(&self, hidden: &[std::sync::Arc<str>]) -> bool {
+        match &self.said {
+            Said::Category(Some(c), _) => widget_core::legend_toggle::is_hidden(hidden, &c.key),
+            Said::Parts(..) => self.lead(hidden).is_none_or(|(c, _)| c.is_some_and(|c| widget_core::legend_toggle::is_hidden(hidden, &c.key))),
+            _ => false,
+        }
+    }
+
+    pub fn lead(&self, hidden: &[std::sync::Arc<str>]) -> Option<(Option<&Category>, f32)> {
+        let Said::Parts(parts, _) = &self.said else { return None };
+        let shown = |p: &&Part<'_>| p.category.is_none_or(|c| !widget_core::legend_toggle::is_hidden(hidden, &c.key));
+        let mut shares: Vec<(&Part<'_>, f64)> = parts.iter().filter(shown).filter_map(|p| p.share.value().measured().map(|v| (p, v.approx_f64()))).collect();
+        shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let (top, first) = *shares.first()?;
+        let second = shares.get(1).map_or(0.0, |s| s.1);
+        Some((top.category, ((first - second) / first.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0) as f32))
     }
 
     pub fn spoken(&self) -> String {
@@ -264,12 +280,8 @@ pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
     gap_index(m, hour).map(|i| &m.spec.0.gaps[i].reason)
 }
 
-pub fn missing_at(m: &LanesModel, hour: i32) -> Reason {
-    gap_at(m, hour).cloned().unwrap_or_else(|| Reason::from(UNCOVERED))
-}
-
-pub fn missing_word(m: &LanesModel, hour: i32) -> &'static str {
-    if gap_at(m, hour).is_some() { RECORDING_GAP } else { DATA_MISSING }
+pub fn idle(v: &Value) -> bool {
+    matches!(v, Value::NotApplicable(_))
 }
 
 pub fn at_hour<'a>(m: &LanesModel, runs: &[&'a Run], hour: i32) -> Option<&'a Run> {
@@ -284,6 +296,8 @@ pub struct Census {
     pub span: Span,
     pub seen: Seen,
     pub levels: bool,
+    pub idle: bool,
+    pub first: Option<i32>,
 }
 
 pub fn census(m: &LanesModel, index: &Index) -> Census {
@@ -291,11 +305,16 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
     let mut seen = Seen::default();
     let mut values: Vec<&Value> = Vec::new();
     let mut levels = false;
+    let mut first: Option<i32> = None;
     for row in m.runs.rows() {
         let Some(run) = row.cells.first() else { continue };
+        let active = !matches!(&run.tile, Tile::Level(v) if idle(v));
+        if active {
+            first = Some(first.map_or(run.start, |f| f.min(run.start)));
+        }
         match &run.tile {
             Tile::Level(v) => {
-                levels = true;
+                levels |= v.measured().is_some();
                 seen.note(v);
                 values.push(v);
             }
@@ -307,6 +326,7 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
             Tile::Category(_) => {}
         }
     }
+    let mut idle_seen = seen.not_applicable;
     for (i, lane) in m.lanes.rows().iter().enumerate() {
         if is_section(m, i) {
             continue;
@@ -315,12 +335,13 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         for (.., why) in uncovered(m, &runs) {
             match why {
                 Some(_) => seen.gap = true,
-                None => seen.missing = true,
+                None => idle_seen = true,
             }
         }
-        if seen.missing && seen.gap {
+        if idle_seen && seen.gap {
             break;
         }
     }
-    Census { span: Span::of(&spec.scale, values), seen, levels }
+    let values: Vec<&Value> = values.into_iter().filter(|v| !idle(v)).collect();
+    Census { span: Span::of(&spec.scale, values), seen, levels, idle: idle_seen, first }
 }

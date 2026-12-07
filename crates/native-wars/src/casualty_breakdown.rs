@@ -7,18 +7,20 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::{Population, count, reason};
 use dataset::{COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Identities, Shape, Shown, State};
-use game_model::casualties::{Attribution, Identity, LabelEntry, Lifetime, NO_WAR, SEVERAL_WARS, disambiguate_labels};
+use game_model::casualties::{Identity, LabelEntry, Lifetime, disambiguate_labels};
+use game_model::war_overview::World;
 use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, Side, View};
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Form, Tint, Who};
+use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
+use widget_breakdown::{BreakdownModel, Detail, Form, Pair, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Table, Valid, Writer};
 use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total_identity, number_of, one_record, put_why, why_of};
 use crate::war_history::{KIND, LABEL, WAR_LABELS, WAR_ROW, Watch};
-use crate::war_view::{self, WarId};
+use crate::war_view::{self, WarId, key_of};
 use crate::contributions::WAR;
 
 pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
@@ -26,22 +28,22 @@ pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Personnel casualties taken by the owning country, broken down by war and attacking enemy",
 )
-.label("Casualties taken")
-.unit("casualties");
+.label("Casualties Taken")
+.unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAKEN_VALUE, COMPOSITION, LAST_HOUR];
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 1,
+    version: 6,
     title: "Casualties breakdown",
     shape: Shape::Table,
-    key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (WarId hour.number, ~war:several, ~war:none, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
+    key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row is partial (or while CasualtyTotals is incomplete) shows witnessed figures as partial; relations outside the recording client's war overview fall under Ungrouped casualties, and relations placed in multiple wars fall under Multiple wars",
+    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; a relation is placed in the recording client's war that holds it, otherwise in the war its owning country's own war overview holds it, which the game names only for the recording client, so that war's name is not recorded; a relation stays in the war it was placed in while that war still holds it, and one several wars take at once goes to the war whose oldest relation began first; an hour the war tables are not read keeps every placement, and a relation never placed falls under Not Recorded, naming the hours it was fought",
 };
 
 const LIFETIMES_INPUT: usize = war_view::FIRST_FREE;
@@ -70,9 +72,13 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(CasualtyBreakdownFold::new(facts), facts, &INPUTS),
 };
 
-pub const WAR_SEVERAL: &str = "~war:several";
-pub const WAR_NONE: &str = "~war:none";
 pub const WAR_UNREAD: &str = "~unread";
+pub const WAR_NOT_READ: &str = "~war:not-read";
+const WAR_BUCKET: &str = "~war:";
+pub const OWN_PREFIX: &str = "own:";
+pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
+const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
+const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
 const STATUS_NAME: &str = "Casualties status";
 pub const READ_IN_PART: &str = "The game's war casualty list was read only in part";
@@ -86,28 +92,45 @@ pub const CHOOSE: &str = "Choose a country to see the casualties it took.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum WarBucket {
-    War(WarId),
-    Several,
-    None,
+    Client(WarId),
+    Own(WarId),
+    NotRead,
     Unread,
 }
 
 impl WarBucket {
-    fn from_attribution(attr: Attribution<WarId>) -> Self {
-        match attr {
-            Attribution::One(war) => Self::War(war),
-            Attribution::Ambiguous => Self::Several,
-            Attribution::None => Self::None,
-        }
-    }
-
     fn key(&self) -> String {
         match self {
-            Self::War(id) => id.text(),
-            Self::Several => WAR_SEVERAL.to_owned(),
-            Self::None => WAR_NONE.to_owned(),
+            Self::Client(id) => id.text(),
+            Self::Own(id) => format!("{OWN_PREFIX}{}", id.text()),
+            Self::NotRead => WAR_NOT_READ.to_owned(),
             Self::Unread => WAR_UNREAD.to_owned(),
         }
+    }
+}
+
+type Candidates = Vec<(i32, WarBucket)>;
+
+fn place(previous: WarBucket, client: Option<&[(i32, WarBucket)]>, own: Option<&[(i32, WarBucket)]>) -> WarBucket {
+    let pick = |found: &[(i32, WarBucket)]| match found.iter().find(|&&(_, war)| war == previous) {
+        Some(_) => previous,
+        None => found.iter().min().map_or(previous, |&(_, war)| war),
+    };
+    match client {
+        Some(found) if !found.is_empty() => return pick(found),
+        None if matches!(previous, WarBucket::Client(_)) => return previous,
+        _ => {}
+    }
+    match own {
+        Some(found) if !found.is_empty() => pick(found),
+        _ => previous,
+    }
+}
+
+fn not_read(first: i32, last: Option<i32>) -> String {
+    match last {
+        Some(last) => format!("The war tables were not read while these relations were fought, from {} to {}", format_day(first), format_day(last)),
+        None => format!("The war tables were not read while these relations were fought, from {}", format_day(first)),
     }
 }
 
@@ -130,8 +153,9 @@ struct LifeState {
     living: bool,
     taken_a: Option<i64>,
     taken_b: Option<i64>,
+    first_hour: i32,
     last_hour: i32,
-    attribution: Attribution<WarId>,
+    placed: [WarBucket; 2],
     unwitnessed_now: bool,
 }
 
@@ -155,21 +179,24 @@ impl LifeState {
 impl StateKey for WarBucket {
     fn put(self, w: &mut Writer) {
         match self {
-            WarBucket::War(war) => {
+            WarBucket::Client(war) => {
                 w.u8(0);
                 war.put(w);
             }
-            WarBucket::Several => w.u8(1),
-            WarBucket::None => w.u8(2),
+            WarBucket::Own(war) => {
+                w.u8(1);
+                war.put(w);
+            }
+            WarBucket::NotRead => w.u8(2),
             WarBucket::Unread => w.u8(3),
         }
     }
 
     fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(match r.u8()? {
-            0 => WarBucket::War(WarId::take(r)?),
-            1 => WarBucket::Several,
-            2 => WarBucket::None,
+            0 => WarBucket::Client(WarId::take(r)?),
+            1 => WarBucket::Own(WarId::take(r)?),
+            2 => WarBucket::NotRead,
             3 => WarBucket::Unread,
             tag => return Err(CodecError::BadTag(tag)),
         })
@@ -236,15 +263,10 @@ fn put_life(state: &LifeState, w: &mut Writer) {
     w.bool(state.living);
     w.opt(&state.taken_a, |w, &taken| w.i64(taken));
     w.opt(&state.taken_b, |w, &taken| w.i64(taken));
+    w.i64(i64::from(state.first_hour));
     w.i64(i64::from(state.last_hour));
-    match state.attribution {
-        Attribution::One(war) => {
-            w.u8(0);
-            war.put(w);
-        }
-        Attribution::Ambiguous => w.u8(1),
-        Attribution::None => w.u8(2),
-    }
+    state.placed[0].put(w);
+    state.placed[1].put(w);
     w.bool(state.unwitnessed_now);
 }
 
@@ -252,20 +274,17 @@ fn life_of(r: &mut Reader<'_>) -> Result<LifeState, CodecError> {
     let living = r.bool()?;
     let taken_a = r.opt(|r| r.i64())?;
     let taken_b = r.opt(|r| r.i64())?;
-    let last_hour = hour_of(r)?;
-    let attribution = match r.u8()? {
-        0 => Attribution::One(WarId::take(r)?),
-        1 => Attribution::Ambiguous,
-        2 => Attribution::None,
-        tag => return Err(CodecError::BadTag(tag)),
-    };
-    Ok(LifeState { living, taken_a, taken_b, last_hour, attribution, unwitnessed_now: r.bool()? })
+    let (first_hour, last_hour) = (hour_of(r)?, hour_of(r)?);
+    let placed = [WarBucket::take(r)?, WarBucket::take(r)?];
+    Ok(LifeState { living, taken_a, taken_b, first_hour, last_hour, placed, unwitnessed_now: r.bool()? })
 }
 
 const FIELDS_PART: u8 = handover::OWN;
 const LIVES_PART: u8 = handover::OWN + 1;
 const WATCH_PART: u8 = handover::OWN + 2;
 const BOOK_PART: u8 = handover::OWN + 4;
+const PARTIAL_PART: u8 = handover::OWN + 9;
+const STATE: u8 = 2;
 
 pub fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -311,9 +330,9 @@ fn parts_cells(
 
 fn war_name(key: &str) -> TextValue {
     match key {
-        WAR_SEVERAL => known_text("Multiple wars"),
-        WAR_NONE => known_text("Ungrouped casualties"),
+        WAR_NOT_READ => known_text(NOT_READ_NAME),
         WAR_UNREAD => known_text("Unread war relations"),
+        own if own.starts_with(OWN_PREFIX) => TextValue::NotRecorded(reason(OWN_UNNAMED)),
         _ => TextValue::NotRecorded(reason(NO_WAR_LABEL)),
     }
 }
@@ -368,8 +387,10 @@ pub struct CasualtyBreakdownFold {
     life_cols: [usize; 2],
     partial_col: usize,
     lives: Kept<u128, LifeState>,
+    own: Option<HashMap<(u128, usize), Candidates>>,
     lives_hour: Option<i32>,
-    partial_ids: BTreeSet<Identity>,
+    partial_ids: Kept<Identity, ()>,
+    dark: bool,
     totals_refusal: Option<String>,
     truncated: Option<String>,
     emitted: BTreeSet<RowId>,
@@ -389,8 +410,10 @@ impl CasualtyBreakdownFold {
             life_cols: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
             partial_col: fold::column(TableId::CasualtyTotals, "partial"),
             lives: Kept::new(),
+            own: None,
             lives_hour: None,
-            partial_ids: BTreeSet::new(),
+            partial_ids: Kept::new(),
+            dark: false,
             totals_refusal: None,
             truncated: None,
             emitted: BTreeSet::new(),
@@ -405,20 +428,21 @@ impl CasualtyBreakdownFold {
         handover::bytes(|w| {
             put_why(&self.refused, w);
             w.opt(&self.lives_hour, |w, &hour| w.i64(i64::from(hour)));
+            w.u8(STATE);
+            w.bool(self.dark);
         })
     }
 
     fn reset_stretch(&mut self) {
-        self.lives.clear();
         self.book.close_open();
-        self.watch.gap();
-        self.partial_ids.clear();
+        self.own = None;
         self.totals_refusal = None;
         self.truncated = None;
         self.seen = u64::MAX;
     }
 
     fn refuse(&mut self, why: String) {
+        self.dark = true;
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -433,59 +457,134 @@ impl CasualtyBreakdownFold {
         let totals = at.input(TOTALS_INPUT);
         if !totals.complete() {
             let why = totals.refusal(TableId::CasualtyTotals);
-            let changed = self.totals_refusal.as_deref() != Some(why.as_str()) || !self.partial_ids.is_empty();
+            let changed = self.totals_refusal.as_deref() != Some(why.as_str());
             self.totals_refusal = Some(why);
-            self.partial_ids.clear();
             return changed;
         }
         let mut changed = self.totals_refusal.take().is_some();
-        if reload || totals.whole || totals.moved || changed {
-            let mut next = BTreeSet::new();
-            for (slot, key) in totals.rows() {
-                if totals.number(self.partial_col, slot).is_some_and(|p| p != 0) {
-                    next.insert(total_identity(key));
-                }
-            }
-            if next != self.partial_ids {
-                self.partial_ids = next;
-                changed = true;
-            }
+        let whole = reload || totals.whole || totals.moved || changed;
+        if !whole && totals.quiet() {
             return changed;
         }
-        if totals.quiet() {
-            return false;
-        }
-        for &(_, key) in totals.deleted() {
-            changed |= self.partial_ids.remove(&total_identity(key));
-        }
-        for (slot, key) in totals.touched() {
-            let id = total_identity(key);
+        let listed = if whole { totals.rows() } else { totals.touched() };
+        for (slot, key) in listed {
             if totals.number(self.partial_col, slot).is_some_and(|p| p != 0) {
-                changed |= self.partial_ids.insert(id);
-            } else {
-                changed |= self.partial_ids.remove(&id);
+                changed |= self.partial_ids.insert(total_identity(key), ()).is_none();
             }
         }
         changed
     }
 
-    fn attributions(&mut self, at: &Hour<'_>) -> HashMap<u128, Attribution<WarId>> {
-        let Ok(seen) = self.watch.hour(at) else {
-            return HashMap::new();
-        };
-        let mut by_key: HashMap<u128, Vec<WarId>> = HashMap::new();
+    fn client_wars(&mut self, at: &Hour<'_>) -> Option<HashMap<u128, Candidates>> {
+        let seen = self.watch.hour(at).ok()?;
+        let mut by_key: HashMap<u128, Candidates> = HashMap::new();
         for war in &seen.wars {
-            for &g in &war.groups {
-                for &(s1, i1, s2, i2, start) in &seen.groups[g].relations {
-                    let key = Lifetime::canonical((s1, i1), (s2, i2), start).key();
-                    by_key.entry(key).or_default().push(war.id);
+            let relations = || war.groups.iter().flat_map(|&g| seen.groups[g].relations.iter());
+            let oldest = relations().map(|relation| relation.4).min().unwrap_or(i32::MAX);
+            for &(s1, i1, s2, i2, start) in relations() {
+                let held = by_key.entry(Lifetime::canonical((s1, i1), (s2, i2), start).key()).or_default();
+                let candidate = (oldest, WarBucket::Client(war.id));
+                if !held.contains(&candidate) {
+                    held.push(candidate);
                 }
             }
         }
-        by_key.into_iter().map(|(key, wars)| (key, Attribution::from_wars(wars))).collect()
+        Some(by_key)
     }
 
-    fn update_lives(&mut self, at: &Hour<'_>, attributions: &HashMap<u128, Attribution<WarId>>, is_truncated: bool, reload: bool) -> bool {
+    fn own_wars(&self, world: &World, ids: &HashMap<u32, u32>, owners: &BTreeSet<u32>, hour: i32) -> HashMap<(u128, usize), Candidates> {
+        let mut open: HashMap<u32, BTreeMap<WarId, HashSet<u128>>> = HashMap::new();
+        for (&key, state) in self.lives.iter().filter(|(_, state)| state.living) {
+            let life = Lifetime::of(key);
+            for (side, end) in [life.a, life.b].into_iter().enumerate() {
+                if let WarBucket::Own(war) = state.placed[side] {
+                    open.entry(end.0).or_default().entry(war).or_default().insert(key);
+                }
+            }
+        }
+        let mut out: HashMap<(u128, usize), Candidates> = HashMap::new();
+        for &owner in owners {
+            let blobs: Vec<(i32, Vec<(u128, usize)>)> = world
+                .grouping(owner)
+                .blobs
+                .iter()
+                .map(|(_, pairs)| {
+                    let oldest = pairs.iter().map(|p| world.relations[p].start_hour).min().unwrap_or(i32::MAX);
+                    let mine = pairs
+                        .iter()
+                        .filter(|p| p.0 == owner || p.1 == owner)
+                        .map(|&p| {
+                            let (s1, i1, s2, i2, start) = key_of(world, ids, p);
+                            let life = Lifetime::canonical((s1, i1), (s2, i2), start);
+                            (life.key(), usize::from(life.a.0 != owner))
+                        })
+                        .collect();
+                    (oldest, mine)
+                })
+                .collect();
+            let held = open.remove(&owner).unwrap_or_default();
+            let mut overlaps: Vec<(usize, usize, WarId)> = Vec::new();
+            for (at, (_, mine)) in blobs.iter().enumerate() {
+                for (&war, keys) in &held {
+                    let shared = mine.iter().filter(|(key, _)| keys.contains(key)).count();
+                    if shared > 0 {
+                        overlaps.push((shared, at, war));
+                    }
+                }
+            }
+            overlaps.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            let mut wars: Vec<Option<WarId>> = vec![None; blobs.len()];
+            let mut taken: HashSet<WarId> = HashSet::new();
+            for (_, at, war) in overlaps {
+                if wars[at].is_none() && taken.insert(war) {
+                    wars[at] = Some(war);
+                }
+            }
+            let mut born = 0;
+            for (war, (oldest, mine)) in wars.into_iter().zip(blobs) {
+                let war = war.unwrap_or_else(|| {
+                    born += 1;
+                    WarId { first_hour: hour, number: born - 1 }
+                });
+                for side in mine {
+                    let held = out.entry(side).or_default();
+                    if !held.iter().any(|&(_, placed)| placed == WarBucket::Own(war)) {
+                        held.push((oldest, WarBucket::Own(war)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn update_own(&mut self, at: &Hour<'_>, dirty: bool) {
+        if !dirty && self.own.is_some() {
+            return;
+        }
+        let input = at.input(LIFETIMES_INPUT);
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
+        for (&key, _) in self.lives.iter().filter(|(_, state)| state.living) {
+            let life = Lifetime::of(key);
+            owners.extend([life.a.0, life.b.0]);
+        }
+        for (slot, key) in input.rows() {
+            if input.witnessed(slot) {
+                let life = Lifetime::of(key);
+                owners.extend([life.a.0, life.b.0]);
+            }
+        }
+        self.own = match self.watch.world(at) {
+            Ok((world, ids)) => Some(self.own_wars(&world, &ids, &owners, at.hour)),
+            Err(_) => None,
+        };
+    }
+
+    fn placed(&self, key: u128, previous: [WarBucket; 2], client: Option<&HashMap<u128, Candidates>>) -> [WarBucket; 2] {
+        let client = client.map(|wars| wars.get(&key).map_or(&[][..], Vec::as_slice));
+        [0, 1].map(|side| place(previous[side], client, self.own.as_ref().map(|wars| wars.get(&(key, side)).map_or(&[][..], Vec::as_slice))))
+    }
+
+    fn update_lives(&mut self, at: &Hour<'_>, client: Option<&HashMap<u128, Candidates>>, is_truncated: bool, reload: bool) -> bool {
         let input = at.input(LIFETIMES_INPUT);
         let mut changed = reload;
         let before = self.lives_hour;
@@ -498,10 +597,11 @@ impl CasualtyBreakdownFold {
                 }
                 present.insert(key, (input.number(self.life_cols[0], slot), input.number(self.life_cols[1], slot)));
             }
+            let lost = self.dark && !is_truncated;
             for (key, state) in living {
                 let next = if let Some(&(taken_a, taken_b)) = present.get(&key) {
-                    let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false };
+                    let placed = self.placed(key, state.placed, client);
+                    let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, placed, unwitnessed_now: false, ..state };
                     if state == next {
                         continue;
                     }
@@ -512,6 +612,12 @@ impl CasualtyBreakdownFold {
                     }
                     LifeState { unwitnessed_now: true, ..state }
                 } else {
+                    if lost {
+                        let ends = Lifetime::of(key);
+                        for id in [ends.a, ends.b] {
+                            self.partial_ids.insert(id, ());
+                        }
+                    }
                     LifeState { living: false, unwitnessed_now: false, ..state }
                 };
                 changed = true;
@@ -521,22 +627,26 @@ impl CasualtyBreakdownFold {
                 }
             }
             for (key, (taken_a, taken_b)) in present {
-                if !self.lives.contains_key(&key) {
-                    let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    self.lives.insert(key, LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false }.kept());
+                if self.lives.get(&key).is_none_or(|state| !state.living) {
+                    let placed = self.placed(key, [WarBucket::NotRead; 2], client);
+                    let state = LifeState { living: true, taken_a, taken_b, first_hour: at.hour, last_hour: at.hour, placed, unwitnessed_now: false };
+                    self.lives.insert(key, state.kept());
                     changed = true;
                 }
             }
         } else {
             for (key, state) in living {
-                let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                if state.attribution != attr || state.unwitnessed_now {
-                    self.lives.insert(key, LifeState { attribution: attr, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
+                let placed = self.placed(key, state.placed, client);
+                if state.placed != placed || state.unwitnessed_now {
+                    self.lives.insert(key, LifeState { placed, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
                     changed = true;
                 }
             }
         }
         self.lives_hour = Some(at.hour);
+        if !is_truncated {
+            self.dark = false;
+        }
         changed
     }
 
@@ -569,7 +679,7 @@ impl CasualtyBreakdownFold {
                 by_owner.entry(life.b).or_default().push((key, life.a, false, state));
             }
         }
-        for &id in &self.partial_ids {
+        for &id in self.partial_ids.keys() {
             if self.book.get(id).is_some() {
                 by_owner.entry(id).or_default();
             }
@@ -591,10 +701,11 @@ impl CasualtyBreakdownFold {
             let owner_paint = owner_cells[1].paint();
             let owner_art = owner_cells[2].art().cloned();
             let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
-            let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains(&owner_id).then_some(READ_IN_PART));
+            let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(READ_IN_PART));
 
             type PairAcc = (Result<i128, String>, Option<i32>, bool);
             let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
+            let mut fought: HashMap<WarBucket, (i32, Option<i32>)> = HashMap::new();
             for &(_, enemy_id, is_a, state) in &by_owner[&owner_id] {
                 let raw = if state.unwitnessed_now {
                     Err(self.truncated.clone().unwrap_or_else(|| COUNTER_NOT_RECORDED.to_owned()))
@@ -608,7 +719,10 @@ impl CasualtyBreakdownFold {
                 if matches!(raw, Ok(0)) && totals_issue.is_none() {
                     continue;
                 }
-                let bucket = WarBucket::from_attribution(state.attribution);
+                let bucket = state.placed[usize::from(!is_a)];
+                let last = (!state.living).then_some(state.last_hour);
+                let span = fought.entry(bucket).or_insert((state.first_hour, last));
+                *span = (span.0.min(state.first_hour), span.1.zip(last).map(|(a, b)| a.max(b)));
                 let enemies = wars.entry(bucket).or_default();
                 let entry = enemies.entry(enemy_id).or_insert((Ok(0), None, false));
                 match (&mut entry.0, raw) {
@@ -708,9 +822,9 @@ impl CasualtyBreakdownFold {
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
                 let war_comp = match bucket {
-                    WarBucket::War(_) | WarBucket::Unread => None,
-                    WarBucket::Several => Some(known_text(SEVERAL_WARS)),
-                    WarBucket::None => Some(known_text(NO_WAR)),
+                    WarBucket::Client(_) | WarBucket::Unread => None,
+                    WarBucket::Own(_) => Some(known_text(OWN_WAR)),
+                    WarBucket::NotRead => fought.get(bucket).map(|&(first, last)| known_text(&not_read(first, last))),
                 };
                 let war_name = war_name(&war_key);
                 let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, *bucket);
@@ -783,25 +897,30 @@ impl Fold for CasualtyBreakdownFold {
             if refusal.contains("read only in part") {
                 Some(refusal)
             } else {
-                self.watch.gap();
                 self.refuse(format!("War casualties were not recorded at this hour: {refusal}"));
                 return;
             }
         };
         if let Some(why) = holding.refused() {
-            self.watch.gap();
             self.refuse(why.to_owned());
             return;
         }
         let reload = lifetimes.whole || lifetimes.moved || recovering;
         let truncated_changed = self.truncated != truncated_now;
         self.truncated = truncated_now;
-        let attributions = self.attributions(at);
+        let client = self.client_wars(at);
+        let holders_moved = held.whole() || held.renamed() || holding.version() != self.seen;
+        let tables_moved = war_view::WORLD.iter().any(|&index| {
+            let input = at.input(index);
+            !input.complete() || !input.quiet()
+        });
+        let new_lives = lifetimes.touched().iter().any(|&(_, key)| self.lives.get(&key).is_none_or(|state| !state.living));
+        self.update_own(at, at.fresh || reload || holders_moved || tables_moved || new_lives);
         let mut changed = !book_dirty.is_empty() || truncated_changed || recovering;
         let is_truncated = self.truncated.is_some();
-        changed |= self.update_lives(at, &attributions, is_truncated, reload);
+        changed |= self.update_lives(at, client.as_ref(), is_truncated, reload);
         changed |= self.update_totals(at, reload);
-        changed |= held.whole() || held.renamed() || holding.version() != self.seen;
+        changed |= holders_moved;
         self.seen = holding.version();
         if recovering {
             self.shown.refuse(None);
@@ -823,6 +942,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.partial_ids.settle();
         self.keyed.settle();
         self.shown.take(out)
     }
@@ -833,6 +953,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.partial_ids.settle();
         self.keyed.settle();
         self.shown.settle()
 
@@ -856,22 +977,36 @@ impl Fold for CasualtyBreakdownFold {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out)
+            && self.lives.export(LIVES_PART, out, put_life)
+            && self.watch.export(WATCH_PART, out)
+            && self.book.export(BOOK_PART, out)
+            && self.partial_ids.export(PARTIAL_PART, out, |_, _| {})
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART, handover::KEYS];
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART, PARTIAL_PART, handover::KEYS];
         parts.extend(Watch::parts(WATCH_PART));
         parts.extend(IdentityBook::parts(BOOK_PART));
         handover::claimed(records, &parts)?;
-        let (refused, lives_hour) = one_record(records, FIELDS_PART, "casualty breakdown's fields", |r| Ok((why_of(r)?, r.opt(hour_of)?)))?;
+        let (refused, lives_hour, dark) = one_record(records, FIELDS_PART, "casualty breakdown's fields", |r| {
+            let held = (why_of(r)?, r.opt(hour_of)?);
+            match r.u8()? {
+                STATE => Ok((held.0, held.1, r.bool()?)),
+                tag => Err(CodecError::BadTag(tag)),
+            }
+        })
+        .map_err(|why| format!("{why}: the earlier session kept its casualties in an older form that did not carry them across a load"))?;
         self.refused = refused;
         self.lives_hour = lives_hour;
+        self.dark = dark;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.lives.import(LIVES_PART, records, life_of)?;
         self.watch.import(WATCH_PART, records)?;
         self.book.import(BOOK_PART, records)?;
+        self.partial_ids.import(PARTIAL_PART, records, |_| Ok(()))?;
         self.keyed.import(records)?;
         self.emitted = self.shown.ids().collect();
         Ok(())
@@ -883,8 +1018,9 @@ impl Fold for CasualtyBreakdownFold {
         let lives = self.lives.changed(LIVES_PART, out, put_life);
         let watch = self.watch.changed(WATCH_PART, out);
         let book = self.book.changed(BOOK_PART, out);
+        let partial = self.partial_ids.changed(PARTIAL_PART, out, |_, _| {});
         let keyed = self.keyed.changed(out);
-        scalars && shown && lives && watch && book && keyed
+        scalars && shown && lives && watch && book && partial && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {
@@ -896,20 +1032,20 @@ impl Fold for CasualtyBreakdownFold {
     }
 }
 
-pub const FORM: OptionSpec = OptionSpec {
-    name: "form",
-    label: "Layout",
-    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+pub const MEASURE: OptionSpec = OptionSpec {
+    name: "measure",
+    label: views::MEASURE,
+    kind: OptionKind::Choice { choices: &[("taken", "Casualties Taken"), ("dealt", "Casualties Dealt")], default: "taken" },
 };
 
-pub const NAMES_IN_RING: OptionSpec = OptionSpec {
-    name: "namesInRing",
-    label: "Names in ring",
-    kind: OptionKind::Toggle { default: true },
-};
+pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By", kind: OptionKind::Choice { choices: &[("war", "War"), ("enemy", "Enemy")], default: "war" } };
 
-const VIEW_OPTIONS: &[OptionSpec] = &[COUNTRY, FORM, NAMES_IN_RING];
-const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }];
+
+pub const TITLE: &str = "Casualties Breakdown";
+pub const CASUALTIES: &str = "Casualties";
+pub const TAKEN_FROM: &str = "Taken From";
+pub const DEALT_TO: &str = "Dealt To";
 
 fn cell_text<'t>(t: &'t Table, row: usize, col: usize) -> Option<&'t str> {
     t.cell(row, col).text().and_then(TextValue::text).map(|s| s.as_str())
@@ -1031,42 +1167,94 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
-fn project_breakdown(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    if let Some(why) = &state.missing {
-        return Err(why.to_string());
+fn enemies_name(children: &[ChildEntry], unnamed: &str) -> TextValue {
+    let named: Vec<&ChildEntry> = children.iter().take(2).collect();
+    let label = |child: &ChildEntry| child.name.text().map_or_else(|| child.key.clone(), |text| text.as_str().to_owned());
+    let text = match (named.as_slice(), children.len()) {
+        ([], _) => return TextValue::NotRecorded(reason(unnamed)),
+        ([one], _) => format!("War With {}", label(one)),
+        ([a, b], 2) => format!("War With {} And {}", label(a), label(b)),
+        ([a, b], 3) => format!("War With {}, {} And 1 Other", label(a), label(b)),
+        ([a, b], all) => format!("War With {}, {} And {} Others", label(a), label(b), all - 2),
+        _ => unreachable!("at most two enemies are named"),
+    };
+    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(unnamed)) };
+    let unsure = named.iter().find_map(|child| match &child.name {
+        TextValue::Known(_) => None,
+        TextValue::Partial { reason: why, .. } | TextValue::NotRecorded(why) => Some(why.clone()),
+        _ => None,
+    });
+    match unsure {
+        Some(why) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+        None => TextValue::Known(text),
     }
-    let tag = options.country(COUNTRY.name).ok_or(CHOOSE)?;
+}
+
+pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
+
+pub fn war_year(key: &str) -> Option<String> {
+    let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
+    let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
+    widget_core::date::date_parts(hour).map(|d| d.year)
+}
+
+fn named_text(t: &TextValue, fallback: &str) -> String {
+    t.text().map_or_else(|| fallback.to_owned(), |s| s.as_str().to_owned())
+}
+
+fn titled(name: &str) -> String {
+    format!("{name} {CASUALTIES}")
+}
+
+struct Pairs {
+    read: Option<crate::casualties_between::ReadPairs>,
+    me: Option<u64>,
+}
+
+impl Pairs {
+    fn of(beside: &Beside<'_>, tag: &str) -> Pairs {
+        let read = match beside.of(&crate::casualty_pairs::CASUALTY_PAIRS) {
+            Some(Side::Read(state)) => crate::casualties_between::read_pairs(state).ok(),
+            _ => None,
+        };
+        let me = read.as_ref().and_then(|r| crate::casualties_between::resolve_subject(&r.owners, tag).ok());
+        Pairs { read, me }
+    }
+
+    fn entity(&self, key: &str) -> Option<u64> {
+        let r = self.read.as_ref()?;
+        r.owners.values().find(|o| o.key.as_str() == key).or_else(|| r.owners.values().find(|o| matches_owner_key(o.key.as_str(), key))).map(|o| o.entity)
+    }
+
+    fn value(&self, from: u64, to: u64) -> Value {
+        self.read.as_ref().and_then(|r| r.pairs.get(&(from, to)).cloned()).unwrap_or(Value::Zero)
+    }
+
+    fn detail(&self, enemy: u64) -> Option<Detail> {
+        let me = self.me?;
+        Some(Detail::Pair(Pair { left: TAKEN_FROM.into(), right: DEALT_TO.into(), taken: self.value(enemy, me), dealt: self.value(me, enemy) }))
+    }
+}
+
+fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Result<Parts, String> {
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("wars.casualty-breakdown holds no {key} column"));
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key)?, col(PART.key)?, col(PARENT.key)?, col(NAME.key)?, col(VALUE)?, col(COMPOSITION.key)?);
     let (paint_col, art_col, last_col) = (t.column(PAINT.key), t.column(ART.key), t.column(LAST_HOUR.key));
-
-    let form = match options.choice(FORM.name) {
-        "parts" => Form::Parts,
-        "mosaic" => Form::Mosaic,
-        _ => Form::Ring,
-    };
-    let names_in_ring = options.toggle(NAMES_IN_RING.name);
-
     let Some((owner_key, whole_row)) = resolve_owner(t, owner_col, part_col, last_col, tag)? else {
         if let Some(status_row) = (0..t.len()).find(|&r| cell_text(t, r, owner_col) == Some(STATUS_OWNER) && cell_text(t, r, part_col).is_none()) {
             let whole = t.cell(status_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-            let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-            b.unit("casualties").names_in_ring(names_in_ring).whole(whole);
-            if let Some(note) = cell_text(t, status_row, comp_col) {
-                b.unsplit(note);
-            }
-            return b.build().map_err(|e| e.to_string());
+            let mut out = Parts::new(Format::Integer, whole);
+            out.unsplit = cell_text(t, status_row, comp_col).map(str::to_owned);
+            return Ok(out);
         }
-        let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-        b.unit("casualties").names_in_ring(names_in_ring).empty(&format!("{tag} took no casualties in a recorded war relation by this hour."));
-        return b.build().map_err(|e| e.to_string());
+        let mut out = Parts::new(Format::Integer, Value::Zero);
+        out.empty = Some(NO_CASUALTIES.to_owned());
+        return Ok(out);
     };
-
     let war_labels = read_war_labels(beside);
     let whole = t.cell(whole_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
     let unsplit = cell_text(t, whole_row, comp_col).map(str::to_owned);
-
     let mut war_rows: Vec<(String, usize)> = Vec::new();
     let mut children_by_war: HashMap<String, Vec<ChildEntry>> = HashMap::new();
     for row in 0..t.len() {
@@ -1087,57 +1275,41 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
             }
         }
     }
-
-    let mut parts: Vec<WarPart> = Vec::with_capacity(war_rows.len());
+    let mut wars: Vec<WarPart> = Vec::with_capacity(war_rows.len());
     for (war_key, row) in war_rows {
         let neutral = war_key.starts_with('~');
-        let name = if neutral {
+        let mut children = children_by_war.remove(&war_key).unwrap_or_default();
+        children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
+        let name = if war_key.starts_with(WAR_BUCKET) {
+            enemies_name(&children, NO_WAR_LABEL)
+        } else if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
+        } else if war_key.starts_with(OWN_PREFIX) {
+            enemies_name(&children, OWN_UNNAMED)
         } else {
-            match &war_labels {
-                Ok(map) => map.get(&war_key).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_WAR_LABEL))),
-                Err(why) => TextValue::NotRecorded(reason(why)),
-            }
+            let labelled = war_labels.as_ref().ok().and_then(|map| map.get(&war_key)).filter(|label| label.text().is_some()).cloned();
+            labelled.unwrap_or_else(|| enemies_name(&children, war_labels.as_ref().err().map_or(NO_WAR_LABEL, String::as_str)))
         };
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         let note = cell_text(t, row, comp_col).map(str::to_owned);
-        let mut children = children_by_war.remove(&war_key).unwrap_or_default();
-        children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
-        parts.push(WarPart { key: war_key, neutral, name, value, note, children });
+        wars.push(WarPart { key: war_key, neutral, name, value, note, children });
     }
-
-    parts.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
-
-    let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-    b.unit("casualties").names_in_ring(names_in_ring).whole(whole);
-    if let Some(why) = unsplit.as_deref() {
-        b.unsplit(why);
-    }
-    let mut colour_index = 0usize;
-    for war in parts {
-        let tint = if war.neutral {
-            Tint::Neutral
-        } else {
-            let tint = u8::try_from(colour_index).map_or(Tint::Neutral, Tint::Of);
-            colour_index += 1;
-            tint
-        };
-        let war_who = Who::unpainted(war.name);
-        let row = b.part(&war.key, war_who, war.value);
-        if let Some(note) = war.note.as_deref() {
-            row.note(note);
+    wars.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
+    let mut out = Parts::new(Format::Integer, whole);
+    out.unsplit = unsplit;
+    for war in wars {
+        let war_name = named_text(&war.name, &war.key);
+        let mut part = Part::new(war.key.clone(), Who::unpainted(war.name.clone()), war.value).title(titled(&war_name));
+        part.note = war.note;
+        if !war.neutral {
+            part.qualify = [war_year(&war.key), war.children.first().map(|c| named_text(&c.name, &c.key))].into_iter().flatten().collect();
         }
-        let base_labels: Vec<String> = war.children.iter().map(|c| c.name.text().map_or_else(|| c.key.clone(), |t| t.as_str().to_owned())).collect();
+        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, &c.key)).collect();
         let dates: Vec<Option<String>> = war.children.iter().map(|c| c.last_hour.map(format_day)).collect();
-        let entries: Vec<LabelEntry<'_>> = war
-            .children
-            .iter()
-            .enumerate()
-            .map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() })
-            .collect();
+        let entries: Vec<LabelEntry<'_>> = war.children.iter().enumerate().map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() }).collect();
         let labels = disambiguate_labels(&entries);
         for (child, label) in war.children.into_iter().zip(labels) {
-            let name = with_label(&child.name, label);
+            let name = with_label(&child.name, label.clone());
             let who = match child.paint {
                 Some(Paint::Role(_)) | None => Who::unpainted(name),
                 Some(paint) => Who::new(name, paint),
@@ -1146,24 +1318,100 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
                 Some(art) => who.art(art),
                 None => who,
             };
-            let crow = b.child(&war.key, &child.key, who, tint, child.value);
-            if let Some(note) = child.note.as_deref() {
-                crow.note(note);
+            if let Some(d) = pairs.entity(&child.key).and_then(|e| pairs.detail(e)) {
+                out.details.push((Some(widget_breakdown::child_key(&war.key, &child.key)), d));
             }
+            let mut enemy = Part::new(child.key, who, child.value).title(titled(&label));
+            enemy.note = child.note;
+            part.children.push(enemy);
         }
+        out.parts.push(part);
     }
-    b.build().map_err(|e| e.to_string())
+    Ok(out)
 }
 
-pub static DEFAULT: View = View {
+fn by_enemy(tag: &str, dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, String> {
+    let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned())?;
+    let me = pairs.me.ok_or_else(|| format!("No country holds {tag} at this hour"))?;
+    let mut parts = Vec::new();
+    for (&(from, to), value) in &read.pairs {
+        let enemy = match (dealt, from == me, to == me) {
+            (true, true, _) => to,
+            (false, _, true) => from,
+            _ => continue,
+        };
+        let Some(owner) = read.owners.get(&enemy) else { continue };
+        let name = named_text(&owner.name, &owner.tag);
+        let who = match owner.paint {
+            Some(Paint::Role(_)) | None => Who::unpainted(owner.name.clone()),
+            Some(p) => Who::new(owner.name.clone(), p),
+        };
+        let who = match &owner.art {
+            Some(a) => who.art(a.clone()),
+            None => who,
+        };
+        parts.push((owner.key.as_str().to_owned(), Part::new(owner.key.as_str(), who, value.clone()).title(titled(&name)), enemy));
+    }
+    let values: Vec<&Value> = parts.iter().map(|(_, p, _)| &p.value).collect();
+    let total = Value::sum(values).unwrap_or_else(|_| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
+    let mut out = Parts::new(Format::Integer, whole.unwrap_or(total));
+    for (key, part, enemy) in parts {
+        if let Some(d) = pairs.detail(enemy) {
+            out.details.push((Some(key), d));
+        }
+        out.parts.push(part);
+    }
+    if out.parts.is_empty() && out.whole.measured().is_some_and(|f| f.is_zero()) {
+        out.empty = Some(NO_CASUALTIES.to_owned());
+    }
+    Ok(out)
+}
+
+pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let tag = options.country(COUNTRY.name).ok_or(CHOOSE)?;
+    let dealt = options.choice(MEASURE.name) == "dealt";
+    let by_enemy_split = dealt || options.choice(SPLIT_BY.name) == "enemy";
+    let pairs = Pairs::of(beside, tag);
+    let parts = if by_enemy_split {
+        let whole = (!dealt).then(|| by_war(tag, state, beside, &pairs).ok().map(|p| p.whole)).flatten().filter(|w| w.measured().is_some());
+        by_enemy(tag, dealt, whole, &pairs)?
+    } else {
+        by_war(tag, state, beside, &pairs)?
+    };
+    let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).unit(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).unit(CASUALTIES) };
+    let basis = format!("{tag}:{}", options.choice(MEASURE.name));
+    let hierarchy = if by_enemy_split { "enemy" } else { "war" };
+    breakdown::build(&look, &Setup { form, basis: &basis, hierarchy }, options, parts, hour)
+}
+
+fn parts_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Parts, options, state, beside, hour)
+}
+
+fn ring_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Ring, options, state, beside, hour)
+}
+
+fn mosaic_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Mosaic, options, state, beside, hour)
+}
+
+const BASE: View = View {
     kind: "casualties-breakdown",
-    view: "default",
-    title: "Casualties breakdown",
+    view: "parts",
+    title: TITLE,
     group: "Army",
-    label: "Ring",
+    label: "Parts",
     family: Family::Breakdown,
     reads: VIEW_READS,
-    options: VIEW_OPTIONS,
+    options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_BAR],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Breakdown(project_breakdown),
+    program: Program::Breakdown(parts_form),
 };
+
+pub static PARTS: View = BASE;
+pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_RING], program: Program::Breakdown(ring_form), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY], program: Program::Breakdown(mosaic_form), ..BASE };

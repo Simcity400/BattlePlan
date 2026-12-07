@@ -17,7 +17,6 @@ use crate::service_record::{self, KIND_REMOVED, SERVICE_RECORD};
 use crate::template;
 
 pub const CHOOSE: &str = "Choose a division to see its service record.";
-pub const EMPTY: &str = "No service record entries recorded for this division.";
 const MISSING_CELL: &str = "The service record holds no reading here";
 const MISSING_SUMMARY: &str = "land.division-choices is missing a required column";
 
@@ -25,7 +24,7 @@ pub const SHOW_OPTION: OptionSpec = OptionSpec {
     name: "show",
     label: "Show",
     kind: OptionKind::Choice {
-        choices: &[("both", "Career and awards"), ("career", "Career"), ("awards", "Awards")],
+        choices: &[("both", "Career And Awards"), ("career", "Career"), ("awards", "Awards")],
         default: "both",
     },
 };
@@ -192,7 +191,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     if !serving {
         tips.push(TipLine::text("Removal", removed_text));
         if let Some(seen_hour) = last_seen {
-            tips.push(TipLine::text("Last seen", template::known(&format_day(seen_hour))));
+            tips.push(TipLine::text("Last Seen", template::known(&format_day(seen_hour))));
         }
     }
 
@@ -257,12 +256,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
             .text(place, text_of(&cells[service_record::PLACE]))
             .status(status, entry_status(&cells[service_record::STATUS]));
     }
-    let shown = if page.total == 0 {
-        EMPTY.to_owned()
-    } else {
-        format!("{} service record entries", page.total)
-    };
-    t.end_note(&shown);
+    t.counted(page.total, "Service Record Entry", "Service Record Entries");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty("No service record entries yet at this date.", None);
@@ -273,7 +267,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
 pub static DEFAULT: View = View {
     kind: "division-service-record",
     view: "default",
-    title: "Division service record",
+    title: "Division Service Record",
     group: "Army",
     label: "Log",
     family: Family::Table,

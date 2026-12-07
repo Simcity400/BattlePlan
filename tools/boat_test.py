@@ -1,0 +1,326 @@
+"""Exercise Boat argument validation and interrupted remote commands without a sandbox."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import boat as bt
+import boat_xwin as xwin
+
+
+class WindowsCommands(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def test_workspace_packages_including_windows_hooks_and_named_tests_can_take_a_sandbox(self):
+        for argv, reason in [
+            (["clippy", "-p", "no-such-package"], "no-such-package"),
+            (["test", "-p", "dataset", "--test", "bank"], "test name"),
+            (["test", "-p", "dataset", "--", "--skip", "bank"], "test name"),
+            (["build", "--release", "-p", "app-shell", "--workspace"], "--workspace"),
+        ]:
+            with self.subTest(argv=argv), self.assertRaisesRegex(bt.Refused, reason):
+                bt.arguments(argv, self.ROOT)
+        self.assertEqual(bt.arguments(["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], self.ROOT),
+                         ("test", ["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], None))
+        self.assertIsNone(bt.arguments(["build", "--release", "-p", "app-shell"], self.ROOT)[2])
+
+        for package in ("app-shell", "collector", "recorder"):
+            with self.subTest(package=package):
+                args = ["build", "--release", "-p", package, "--out", "artifacts"]
+                mode, cargo, out = bt.arguments(args, self.ROOT)
+                self.assertEqual((mode, out), ("build", Path("artifacts")))
+                self.assertEqual(cargo, args[:-2])
+
+    def test_windows_target_and_diagnostic_flags_precede_rustc_arguments(self):
+        command = xwin.cargo_command
+        target = ["--target", "x86_64-pc-windows-msvc"]
+        structured = ["--message-format=json-render-diagnostics"]
+        self.assertEqual(command("clippy", ["clippy", "-p", "collector", "--", "-Dwarnings"]),
+                         ["cargo", "xwin", "clippy", "-p", "collector", *target, "--", "-Dwarnings"])
+        self.assertEqual(command("artifacts", ["build", "--release", "--bin", "battleplan"]),
+                         ["cargo", "xwin", "build", "--release", "--bin", "battleplan", *target, *structured])
+        self.assertEqual(command("test", ["test", "-p", "dataset", "--", "bank"]),
+                         ["cargo", "xwin", "test", "-p", "dataset", "--no-run", *target, *structured])
+
+    def test_windows_artifacts_include_the_executable_dll_and_symbols(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / xwin.TARGET
+            release = target / "release"
+            release.mkdir(parents=True)
+            pdb = release / "battleplan.pdb"
+            pdb.touch()
+            exe, dll = release / "battleplan.exe", release / "collector.dll"
+            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "deps/foreign.dll",
+                                                                  release / "support.rlib", target.parent / "host.exe"]}
+            self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
+
+    def test_named_windows_test_runs_with_the_filter_and_local_package_directory(self):
+        source = {"id": {"name": "dataset", "version": "0.1.0", "manifest_path": str(self.ROOT / "crates/dataset/Cargo.toml")}}
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            exe = folder / "dataset-test.exe"
+            exe.touch()
+            event = {"reason": "compiler-artifact", "executable": str(exe), "package_id": "id",
+                     "profile": {"test": True}, "target": {"name": "dataset", "kind": ["lib"]}}
+            files, tests, bins = xwin.test_programs([event], source, self.ROOT)
+            self.assertEqual(files, [str(exe)])
+            filters = ["banked::day", "--exact"]
+            with mock.patch.object(bt, "run_program", side_effect=[(0, 1), (0, 0)]) as run:
+                delivered = {"tests": tests, "binaries": bins}
+                self.assertEqual(bt.run_tests(self.ROOT, folder, delivered, filters, True), 0)
+                self.assertEqual(bt.run_tests(self.ROOT, folder, delivered, filters, True), 1)
+                program, args, cwd, env = run.call_args.args
+                self.assertEqual((program, args, cwd, env["CARGO_MANIFEST_DIR"]),
+                                 (exe, filters, self.ROOT / "crates/dataset", str(cwd)))
+
+
+class Pool(unittest.TestCase):
+    def test_a_free_live_sandbox_saves_a_start_even_when_the_lanes_own_one_is_stopped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            (state / "lane.vm").write_text("stopped")
+            machines = [dict(id=key, name=group, state=value, type=size) for key, value, size in [
+                ("stopped", "stopped", "default"), ("held", "ready", "default"),
+                ("release", "ready", "large"), ("spare", "idle", "default"),
+            ]]
+            machines.append(dict(id="older", name=bt.pool_name(state, "older-image"), state="ready", type="default"))
+            with bt.hold_lock(state / "held.lock"), mock.patch.object(bt, "boat", side_effect=[
+                (None, [{"sandboxes": machines}]), (None, []),
+            ]) as command:
+                vm, lock = bt.select_vm(state, "lane", "default", set())
+                with lock:
+                    self.assertEqual(vm, "spare")
+                self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "extend"])
+
+
+TLS = '{"error":"could not reach the Boat API at https://boat.dev: error sending request for url (https://boat.dev/api/boat/sandboxes): client error (Connect): tls handshake eof","event":"error"}'
+NOT_READY = '{"code":"sandbox_not_ready","error":"Sandbox a is not ready (state: updating)","event":"error"}'
+LOST = '{"error":"could not reach the Boat API at https://boat.dev: error sending request for url (https://boat.dev/api/boat/sandboxes): connection closed before message completed","event":"error"}'
+
+def result(returncode=0, stdout=""):
+    return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+class Attach:
+    """A fake `boat exec --attach` process that prints the given JSON frames, then optionally raises."""
+
+    def __init__(self, frames, returncode, interrupt=False):
+        self.lines = [json.dumps(frame) + "\n" for frame in frames]
+        self.returncode, self.interrupt, self.killed = returncode, interrupt, False
+
+    @property
+    def stdout(self):
+        yield from self.lines
+        if self.interrupt:
+            raise KeyboardInterrupt
+
+    def poll(self):
+        return None if self.interrupt and not self.killed else self.returncode
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self):
+        return self.returncode
+
+class Transport(unittest.TestCase):
+    def setUp(self):
+        self.saved = {name: getattr(bt, name) for name in ("subprocess", "RETRY_SECONDS", "OUTCOME_SECONDS", "say")}
+        bt.RETRY_SECONDS = (0, 0, 0)
+        bt.OUTCOME_SECONDS = 0
+        self.runs = []
+        self.attaches = []
+        self.said = []
+        bt.say = self.said.append
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(bt, name, value)
+
+    def fake(self, results, attaches=()):
+        results, attaches = list(results), list(attaches)
+
+        def run(command, **_):
+            self.runs.append(command)
+            outcome = results.pop(0)
+            return outcome(command) if callable(outcome) else outcome
+
+        def popen(command, **_):
+            self.attaches.append(command)
+            return attaches.pop(0)
+
+        bt.subprocess = types.SimpleNamespace(run=run, Popen=popen, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, CREATE_NEW_PROCESS_GROUP=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
+
+    def transient(self, returncode, stdout, command):
+        return bt.transient(result(returncode, stdout), command in bt.IDEMPOTENT)
+
+    def test_only_calls_that_never_ran_or_repeat_safely_are_transient(self):
+        self.assertTrue(self.transient(1, TLS, "list"))
+        self.assertTrue(self.transient(bt.LAUNCH_FAILED, "", "resume"))
+        self.assertTrue(self.transient(-1073741502, "", "exec"))
+        self.assertTrue(self.transient(1, LOST, "info"))
+        self.assertTrue(self.transient(1, '{"event":"error","status":503}', "extend"))
+        self.assertTrue(self.transient(1, NOT_READY, "info"))
+        self.assertFalse(self.transient(1, NOT_READY, "resume"))
+        for command in ("new", "resume", "exec", "snapshot"):
+            self.assertFalse(self.transient(1, TLS, command), command)
+        self.assertFalse(self.transient(1, '{"code":"snapshot_not_found","event":"error","status":404}', "info"))
+
+    def test_never_repeats_a_create_whatever_it_reported(self):
+        for stdout in (TLS, '{"event":"created","id":"bx_1"}\n' + TLS, '{"event":"crea\n' + TLS):
+            self.runs.clear()
+            self.fake([result(1, stdout)])
+            outcome, _ = bt.boat("new", "--from", bt.SNAPSHOT, check=False)
+            self.assertEqual((outcome.returncode, len(self.runs)), (1, 1), stdout)
+
+    def test_retries_a_dropped_connection_then_succeeds(self):
+        self.fake([result(1, TLS), result(1, TLS), result(0, '{"sandboxes":[]}')])
+        outcome, events = bt.boat("list", "--all")
+        self.assertEqual((outcome.returncode, events, len(self.runs)), (0, [{"sandboxes": []}], 3))
+
+    def test_never_repeats_a_create_whose_reply_was_lost(self):
+        self.fake([result(1, LOST)])
+        with self.assertRaises(bt.Failure):
+            bt.boat("new", "--from", bt.SNAPSHOT)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_gives_up_after_the_last_wait(self):
+        self.fake([result(1, TLS)] * (len(bt.RETRY_SECONDS) + 1))
+        with self.assertRaises(bt.Failure):
+            bt.boat("info", "a")
+        self.assertEqual(len(self.runs), len(bt.RETRY_SECONDS) + 1)
+
+    def test_reattaching_after_a_drop_neither_repeats_nor_loses_output(self):
+        first = Attach([{"type": "attached"}, {"type": "stdout", "data": "one\n", "nextOffset": 4}, {"type": "stderr", "data": "\u00e9\n", "nextOffset": 3}], 1)
+        second = Attach([
+            {"type": "attached"},
+            {"type": "stdout", "data": "one\ntwo\n", "nextOffset": 8},
+            {"type": "stderr", "data": "\u00e9\nx\n", "nextOffset": 5},
+            {"type": "exit", "exitCode": 7, "signal": None, "status": "exited"},
+        ], 7)
+        self.fake([result(0, '{"pid":42,"processId":42}')], [first, second])
+        shown, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
+            self.assertEqual(bt.remote("a", "check", "t")[0], 7)
+        self.assertEqual((shown.getvalue(), errors.getvalue()), ("one\ntwo\n", "\u00e9\nx\n"))
+        self.assertIn("--detach", self.runs[0])
+        self.assertEqual([command[-1] for command in self.attaches], ["42", "42"])
+
+    def test_undecodable_output_is_kept_whole_and_never_cut(self):
+        lossy = {"type": "stdout", "data": "AB\ufffdCD\n", "nextOffset": 6}
+        exit = {"type": "exit", "exitCode": 0, "signal": None, "status": "exited"}
+        self.fake([result(0, '{"pid":1}')], [Attach([{"type": "attached"}, lossy, exit], 0)])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(bt.remote("a", "check", "t")[0], 0)
+        self.assertEqual(shown.getvalue(), "AB\ufffdCD\n")
+        first = Attach([{"type": "attached"}, {"type": "stdout", "data": "AB", "nextOffset": 2}], 1)
+        self.fake([result(0, '{"pid":2}')], [first, Attach([{"type": "attached"}, lossy, exit], 0)])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(bt.remote("a", "check", "t")[0], 0)
+        self.assertEqual(shown.getvalue(), "ABAB\ufffdCD\n")
+        self.assertTrue(any("repeat" in line for line in self.said))
+
+    def test_interrupting_stops_the_remote_job(self):
+        self.fake([result(0, '{"pid":42}'), result(0), result(0, '{"pid":42,"running":false}')], [Attach([{"type": "attached"}], None, interrupt=True)])
+        with self.assertRaises(KeyboardInterrupt):
+            bt.remote("a", "check", "t")
+        self.assertIn(["--kill", "42"], [command[-2:] for command in self.runs])
+        self.assertTrue(self.attaches and self.runs[-1][-2:] == ["--status", "42"])
+        self.assertFalse(any("may still be running" in line for line in self.said))
+
+    def test_a_stop_that_cannot_run_keeps_the_interrupt(self):
+        def unlaunchable(command):
+            raise OSError("insufficient system resources")
+
+        self.fake([result(0, '{"pid":42}'), unlaunchable], [Attach([{"type": "attached"}], None, interrupt=True)])
+        with self.assertRaises(KeyboardInterrupt):
+            bt.remote("a", "check", "t")
+        self.assertTrue(any("could not stop Boat job 42" in line for line in self.said))
+
+    def test_a_status_error_is_not_taken_as_stopped(self):
+        error = result(1, '{"event":"error","error":"could not reach the Boat API"}')
+        self.fake([result(0, '{"pid":42}'), result(0)] + [error] * 16, [Attach([{"type": "attached"}], None, interrupt=True)])
+        with self.assertRaises(KeyboardInterrupt):
+            bt.remote("a", "check", "t")
+        self.assertTrue(any("may still be running" in line for line in self.said))
+
+    def test_ctrl_c_while_the_job_starts_still_stops_it(self):
+        def started(command):
+            signal.raise_signal(signal.SIGINT)
+            return result(0, '{"pid":42}')
+
+        self.fake([started, result(0), result(0, '{"pid":42,"running":false}')])
+        with self.assertRaises(KeyboardInterrupt):
+            bt.remote("a", "check", "t")
+        self.assertEqual([command[-2:] for command in self.runs[1:]], [["--kill", "42"], ["--status", "42"]])
+        self.assertEqual(self.attaches, [])
+
+    def test_ctrl_c_is_kept_when_the_start_fails_or_names_no_job(self):
+        for reply in (result(1, '{"event":"error","error":"refused"}'), result(0, "{}")):
+            def started(command, reply=reply):
+                signal.raise_signal(signal.SIGINT)
+                return reply
+
+            self.runs.clear()
+            self.said.clear()
+            self.fake([started])
+            with self.assertRaises(KeyboardInterrupt):
+                bt.remote("a", "check", "t")
+            self.assertEqual(len(self.runs), 1)
+            self.assertTrue(any("interrupted while starting" in line for line in self.said))
+
+    def test_ctrl_c_is_kept_when_boat_exe_cannot_start(self):
+        def started(command):
+            signal.raise_signal(signal.SIGINT)
+            raise OSError("insufficient system resources")
+
+        self.fake([started])
+        with self.assertRaises(KeyboardInterrupt):
+            bt.remote("a", "check", "t")
+        self.assertTrue(any("interrupted while starting" in line for line in self.said))
+
+    def test_a_reconnect_within_one_pass_shows_the_whole_output(self):
+        frames = [{"type": "attached"}, {"type": "stdout", "data": "ab", "nextOffset": 2}, {"type": "attached", "stdoutOffset": 2, "stderrOffset": 0}, {"type": "stdout", "data": "cd", "nextOffset": 4}, {"type": "exit", "exitCode": 0}]
+        self.fake([result(0, '{"pid":6}')], [Attach(frames, 0)])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(bt.remote("a", "check", "t")[0], 0)
+        self.assertEqual(shown.getvalue(), "abcd")
+
+    def test_a_job_boat_loses_is_waited_for_and_its_outcome_read_from_the_vm(self):
+        lost = Attach([{"type": "attached"}, {"type": "exit", "exitCode": None, "signal": None, "status": "lost"}], 0)
+        starting = result(0, json.dumps({"exitCode": bt.NOT_STARTED, "stdout": "", "stderr": ""}))
+        running = result(0, json.dumps({"exitCode": bt.STILL_RUNNING, "stdout": "", "stderr": ""}))
+        done = result(0, json.dumps({"exitCode": 0, "stdout": json.dumps({"exit": 7}), "stderr": ""}))
+        self.fake([result(0, '{"pid":42}'), starting, running, done], [lost])
+        code, job = bt.remote("a", "build", "t")
+        self.assertEqual((code, self.runs[0][-1]), (7, job))
+        self.assertEqual(len(self.attaches), 1)
+        self.assertEqual([command[-2:] for command in self.runs[1:]], [["outcome", job]] * 3)
+
+    def test_a_job_that_never_starts_leaves_no_outcome(self):
+        starting = result(0, json.dumps({"exitCode": bt.NOT_STARTED, "stdout": "", "stderr": "The job has not started"}))
+        lost = Attach([{"type": "attached"}, {"type": "exit", "exitCode": None, "signal": None, "status": "lost"}], 0)
+        self.fake([result(0, '{"pid":42}')] + [starting] * (len(bt.RETRY_SECONDS) + 1), [lost])
+        with self.assertRaises(bt.Failure):
+            bt.remote("a", "check", "t")
+        self.assertEqual(len(self.runs), len(bt.RETRY_SECONDS) + 2)
+
+    def test_a_job_that_never_reports_an_exit_nor_leaves_an_outcome_fails_closed(self):
+        gone = result(0, json.dumps({"exitCode": 1, "stdout": "", "stderr": "The job ended without leaving its outcome"}))
+        self.fake([result(0, '{"pid":42}'), gone], [Attach([{"type": "attached"}], 1) for _ in range(len(bt.RETRY_SECONDS) + 1)])
+        with self.assertRaises(bt.Failure):
+            bt.remote("a", "check", "t")
+        self.assertEqual(len(self.attaches), len(bt.RETRY_SECONDS) + 1)
+        self.assertEqual(self.runs[-1][-2:], ["outcome", self.runs[0][-1]])
+
+if __name__ == "__main__":
+    unittest.main()

@@ -50,8 +50,8 @@ fn held_like(full: &TimeChartModel, shift: u32, edge_hour: i32) -> TimeChartMode
     b.build().unwrap().into_model()
 }
 
-fn daily(e: usize, h: i32) -> i64 {
-    1_000 + 100 * i64::try_from(e).unwrap() + 10 * i64::from(((h - H1936) / 24).rem_euclid(7))
+fn daily(e: usize, h: i32, end: i32) -> i64 {
+    1_000 + 100 * i64::try_from(e).unwrap() + 10 * i64::from(((h - end) / 24).rem_euclid(7))
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
@@ -74,7 +74,7 @@ fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
     };
     b.legend(true);
     for e in 0..lines {
-        b.line(&format!("C{e}"), who(&format!("Country {e}"), u8::try_from(e).unwrap())).readings((H1936..=end).step_by(24).map(|h| (h, known(daily(e, h)))));
+        b.line(&format!("C{e}"), who(&format!("Country {e}"), u8::try_from(e).unwrap())).readings((H1936..=end).step_by(24).map(|h| (h, known(daily(e, h, end)))));
     }
     let mut m = Valid::new(held_like(&b.build().unwrap().into_model(), 4, end)).unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "score".into(), loading_label: None, pinned: false };
@@ -91,7 +91,7 @@ fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
         let to = m.hour() + 24;
         let mut st = m.step(to).unwrap();
         for e in 0..lines {
-            st.reading_at(&format!("C{e}"), to, &known(daily(e, to)));
+            st.reading_at(&format!("C{e}"), to, &known(daily(e, to, end)));
         }
         m.apply(&st.finish().unwrap()).unwrap();
         let (calls, seams) = (text.calls.get(), crate::marks::SEAMS.with(Cell::get));

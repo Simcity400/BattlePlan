@@ -6,7 +6,7 @@ use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
 use scene_marks::{Color, Fades, Key, Point, Rect, RectStyle, Scene, SceneBuilder, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
+use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
 use viewer::battle as surface;
 
 use super::{Spec, land_battle, naval_battle};
@@ -27,23 +27,22 @@ pub const TAB: f32 = 72.0;
 pub const DAY: i32 = 24;
 pub const PLAY_SECONDS: f64 = 12.0;
 
-pub const LAND_TITLE: &str = "Land battle";
-pub const NAVAL_TITLE: &str = "Naval battle";
-pub const SINKING_TITLE: &str = "Ship sunk";
+pub const LAND_TITLE: &str = "Land Battle";
+pub const NAVAL_TITLE: &str = "Naval Battle";
+pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "The map is showing the battle in the window above. Raise this window to show it here.";
 pub const MAP_LENT: &str = "The map is showing a battle in its window.";
 pub const MAP_WAITS: &str = "The battle map waits for the campaign’s map to open.";
 pub const MAP_PLACE: &str = crate::missing::LOCATION_UNKNOWN;
-pub const BATTLE_TIME: &str = "Battle time";
+pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
-pub const CLOSE: &str = "Close battle viewer";
+pub const CLOSE: &str = "Close Battle Viewer";
 pub const BATTLE_TAB: &str = "Battle";
 pub const MAP_TAB: &str = "Map";
 pub const DETAILS_TAB: &str = land_battle::DETAILS_TAB;
-pub const BATTLE_WINDOW: &str = "Battle window";
-pub const NOT_BAKED: &str = "The battle can't be found until this campaign's tables are built.";
+pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
 pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
@@ -218,35 +217,26 @@ pub fn resolve_sinking(
     Ok(SinkingResolution { summary: Some(summary), linked, retryable: false })
 }
 
-pub enum Logs {
-    Store(std::sync::Arc<std::sync::Mutex<dashboard_engine::store::Store>>),
-    Live(std::sync::Arc<dashboard_engine::Live>),
-}
+pub type Logs = std::sync::Arc<dashboard_engine::Live>;
 
 pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
 
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
-    use dashboard_engine::store::Read as _;
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
     let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter };
     let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
-    let delivery = match logs {
-        Logs::Store(store) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(&instance, &request),
-        Logs::Live(live) => {
-            let wanted = dashboard_engine::Wanted::of([request.serial]);
-            live.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?
-        }
-    };
+    let wanted = dashboard_engine::Wanted::of([request.serial]);
+    let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
     match delivery.found {
         dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => match &slice.window.base {
             views::window::Base::Log(page) => Ok((**page).clone()),
             _ => Err(NOT_A_LOG.to_owned()),
         },
         dashboard_engine::Found::Reading { .. } => Err(NOT_A_LOG.to_owned()),
-        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(NOT_BAKED.to_owned()),
+        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
         dashboard_engine::Found::Gap(gap) => Err(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
+        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::NotShown(why) => Err(why),
     }
 }
 
@@ -690,7 +680,7 @@ impl Held {
             Link::Refused(why) => return Some(why.clone()),
             Link::Ready(selection) => selection,
         };
-        let Some(clock) = &self.clock else { return Some(crate::missing::DATA_MISSING.into()) };
+        let Some(clock) = &self.clock else { return Some(crate::missing::NOT_RECORDED.into()) };
         if self.reached {
             let ending = self.ending.as_ref()?;
             return Some(ending.detail.as_ref().map_or_else(|| ending.headline.clone(), |detail| format!("{} {detail}", ending.headline)));
@@ -701,7 +691,7 @@ impl Held {
         };
         match selection.battle_tab_refusal(hour) {
             Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
-            Some(_) => Some(crate::missing::DATA_MISSING.to_owned()),
+            Some(_) => Some(crate::missing::NOT_RECORDED.to_owned()),
             None => self.note.clone(),
         }
     }
@@ -1238,7 +1228,7 @@ fn hour_text(hour: i32, gaps: &[HourSpan]) -> String {
 }
 
 fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let held = look.held;
@@ -1374,7 +1364,7 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     }
     if unlinked_sinking {
-        let line = "Recorded sinking facts".to_owned();
+        let line = "Recorded Sinking Facts".to_owned();
         let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
         nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
@@ -1470,10 +1460,10 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(format!("bp-battle-logs-{}", std::process::id())));
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
-        let logs = Logs::Live(opened.native.live(branch).unwrap());
+        let logs = opened.native.live(branch).unwrap();
         for kind in [BattleKind::Land, BattleKind::Naval] {
             let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
             assert_eq!((page.hour, page.total, page.rows.len()), (10, 0, 0), "{kind:?}: the campaign records no battle");

@@ -8,6 +8,7 @@ pub mod research_view;
 pub mod slots;
 pub mod special_projects_history_view;
 pub mod special_projects_live_view;
+pub mod technologies_view;
 pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[
@@ -25,6 +26,7 @@ pub static DATASETS: &[dataset::Registration] = &[
 pub static VIEWS: &[&views::View] = &[
     &active_research_view::DEFAULT,
     &research_view::DEFAULT,
+    &technologies_view::TECHNOLOGIES_VIEW,
     &doctrine_mastery_view::DEFAULT,
     &special_projects_live_view::LIVE,
     &special_projects_history_view::HISTORY_VIEW,

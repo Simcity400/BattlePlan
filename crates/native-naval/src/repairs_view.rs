@@ -33,8 +33,8 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let mut b = TableBuilder::new(hour);
     let name = b.who("name", "Port").pinned().id();
     let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
-    let priority = b.figure("priority", "Repair priority", Format::Integer).absent(absent()).id();
-    let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).unit("repairing").id();
+    let priority = b.figure("priority", "Repair Priority", Format::Integer).absent(absent()).id();
+    let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).unit("Dockyards").id();
     b.sort(priority, Direction::Descending);
     if let Some(why) = withheld(population, "repair port") {
         b.warn(&why);
@@ -77,7 +77,7 @@ fn program(options: &Options, state: &State, population: &Population, _: &Beside
 pub static TABLE: View = View {
     kind: "dockyards-and-repairs",
     view: "default",
-    title: "Dockyards & repairs",
+    title: "Dockyards & Repairs",
     group: "Navy",
     label: "Table",
     family: Family::Table,

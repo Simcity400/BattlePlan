@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -69,28 +69,11 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
         Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        Progress::default()
-    }
 }
 
 fn race_page() -> Page {
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
-}
-
-#[test]
-fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests.remove(0);
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    engine.deliver(Delivery { request: first, found: Found::Nothing });
-    let again = engine.frame(&paused).requests;
-    assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
-    engine.deliver(Delivery { request: again[0].clone(), found: Found::Nothing });
-    assert!(engine.frame(&paused).requests.is_empty(), "the retry is once, not for ever");
 }
 
 fn factories(tags: &[&str]) -> Arc<State> {
@@ -110,7 +93,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 #[test]
 fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_recorded() {
     let kit = Kit::new();
-    let view = ::catalogue::view("factories", "country").unwrap();
+    let view = crate::tests::view("factories", "country");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let without = factories(&["AAA"]);
@@ -123,7 +106,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
 }
 
 #[test]
-fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
+fn item_5_a_seek_into_a_refusal_fades_the_old_rows_out_with_an_interactive_callers_fades() {
     let kit = Kit::new();
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let held = Arc::clone(&refused);
@@ -141,7 +124,14 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     fresh.read(&mut other, &c);
     fresh.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
     assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
-    assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "the old rows are still fading out over the refusal");
+    let clean = fresh.panel(0).scene().draw_list().len();
+    assert!(page.panel(0).scene().draw_list().len() > clean, "a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+    let mut waited = 0.0;
+    while waited <= kit.fades().exit + 1.0 / 60.0 {
+        page.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
+        waited += 1.0 / 60.0;
+    }
+    assert_eq!(page.panel(0).scene().draw_list().len(), clean, "once the fade has run the refusal stands alone");
 }
 
 #[test]
@@ -163,7 +153,7 @@ fn item_7_the_last_hour_of_a_branch_is_read_and_shown_as_current() {
 #[test]
 fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current() {
     let kit = Kit::new();
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     let placement = Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
     let mut page = Page::new(vec![placement], Span::new(0, 121).unwrap()).unwrap();
     let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) } };
@@ -179,14 +169,12 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
 #[test]
 fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     let mut engine = Engine::new();
-    let source = engine.source(army(), None);
+    engine.source(army(), None);
     let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests.remove(0);
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.remove(0);
     engine.deliver(Delivery { request: outside, found: Found::Outside });
     assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "unchanged progress keeps the delivered outside verdict beside the older held reading");
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert_eq!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.len(), 1, "a changed revision asks again, since no answer is final");
 }
 
 #[test]

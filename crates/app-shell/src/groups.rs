@@ -5,11 +5,10 @@ use app_state::layout::{Catalogue, Countries, Group, OptionKind, OptionValue, Pl
 use playback_clock::Extent;
 use recording_facts::memberships::{Counted, Memberships, Of, UNAVAILABLE};
 
-pub const OLD_FORMAT: &str = "This widget was saved showing only a group of countries, which the native app can’t apply to a recording in the older format, so it shows nothing rather than every country. Its saved settings are retained.";
-pub const HUMANS: &str = "Human players";
-pub const WAR: &str = "At war with a country";
-pub const AT_HOUR: &str = "At each hour";
-pub const EVER: &str = "Anyone ever";
+pub const HUMANS: &str = "Human Players";
+pub const WAR: &str = "At War With a Country";
+pub const AT_HOUR: &str = "At Each Hour";
+pub const EVER: &str = "Anyone Ever";
 pub const AT_HOUR_HINT: &str = "Members as they were at each moment";
 pub const EVER_HINT: &str = "Every country that had joined by the displayed hour";
 
@@ -106,11 +105,11 @@ mod tests {
     fn catalogue() -> Catalogue {
         let options = vec![
             OptionEntry { name: "countries".into(), label: "Countries".into(), kind: OptionKind::Countries, single_country: false, when: None },
-            OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) }, single_country: false, when: None },
+            OptionEntry { name: "top".into(), label: "Countries Shown".into(), kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) }, single_country: false, when: None },
         ];
         let view = ViewEntry {
             view: ViewRef { kind: "army-size".into(), view: "race".into() },
-            title: "Army size".into(),
+            title: "Army Size".into(),
             category: "Army".into(),
             min: Size { w: 2, h: 2 },
             size: Size { w: 4, h: 4 },

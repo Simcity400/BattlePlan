@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use app_state::Token;
@@ -10,15 +10,16 @@ use viewer::embed;
 pub const IN_POPOUT: &str = "In the pop-out window";
 pub const IN_BATTLE: &str = "In the battle window";
 pub const IN_TILE: &str = "In another tile";
-pub const BRING_BACK: &str = "Bring map back";
-pub const SHOW_HERE: &str = "Show map here";
-pub const POP_OUT: &str = "Pop out map";
-pub const CLOSE_POP_OUT: &str = "Close pop-out map";
-pub const NEXT_MONITOR: &str = "Move pop-out to next monitor";
-pub const RESTART: &str = "Restart map";
+pub const BRING_BACK: &str = "Bring Map Back";
+pub const LOADING_MAP: &str = "Loading Map";
+pub const SHOW_HERE: &str = "Show Map Here";
+pub const POP_OUT: &str = "Pop Out Map";
+pub const CLOSE_POP_OUT: &str = "Close Pop-out Map";
+pub const NEXT_MONITOR: &str = "Move Pop-out to Next Monitor";
+pub const RESTART: &str = "Restart Map";
 pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
 pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
-pub const POPOUT_TITLE: &str = "BattlePlan map";
+pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
@@ -70,35 +71,14 @@ pub struct Frame {
 
 pub struct Given {
     pub showing: app_state::map::Showing,
-    pieces: Pieces,
-}
-
-enum Pieces {
-    Replay(Arc<replay::campaign::Replay>),
-    Lines(Vec<(u64, Vec<(u64, i32, i32)>)>),
+    source: Weak<embed::on_reader::OnReader>,
 }
 
 impl Given {
-    fn of(showing: &app_state::map::Showing, held: &embed::on_reader::Held) -> Self {
-        let pieces = match held {
-            embed::on_reader::Held::Replay(replay) => Pieces::Replay(Arc::clone(replay)),
-            embed::on_reader::Held::Reader(on) => Pieces::Lines(
-                on.reader()
-                    .branches()
-                    .tips(on.choices())
-                    .iter()
-                    .filter_map(|branch| on.line(branch.id).map(|line| (branch.id, line.stretches.iter().map(|stretch| (u64::from(stretch.run.0), stretch.first, stretch.last)).collect())))
-                    .collect(),
-            ),
-        };
-        Self { showing: showing.clone(), pieces }
-    }
-
     pub fn pieces(&self, branch: u64) -> Vec<(u64, i32, i32)> {
-        match &self.pieces {
-            Pieces::Replay(replay) => replay.pieces(branch).iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect(),
-            Pieces::Lines(lines) => lines.iter().find(|(id, _)| *id == branch).map_or_else(Vec::new, |(_, pieces)| pieces.clone()),
-        }
+        let Some(source) = self.source.upgrade() else { return Vec::new() };
+        source.line(branch).into_iter().flat_map(|line| line.stretches.iter())
+            .map(|stretch| (u64::from(stretch.run.0), stretch.first, stretch.last)).collect()
     }
 }
 
@@ -119,12 +99,9 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (Arc<embed::on_reader::OnReader>, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
     let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.settings(settings.clone());
-    let setup = match held {
-        embed::on_reader::Held::Replay(replay) => setup.replay(replay, revision),
-        embed::on_reader::Held::Reader(on) => setup.reading(on, revision),
-    };
+    let setup = setup.reading(held, revision);
     let setup = match place {
         Some(place) => setup.camera(place.x, place.z, place.height),
         None => setup,
@@ -150,11 +127,11 @@ impl MapView {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, (folders, settings, host): (&Folders, &dashboard_core::protocol::ResolvedMapSettings, Host)) -> Result<(), String> {
+    pub fn create(&mut self, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(Arc<embed::on_reader::OnReader>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, (folders, settings, host): (&Folders, &dashboard_core::protocol::ResolvedMapSettings, Host)) -> Result<(), String> {
         self.drop_held();
         self.given = None;
         let (held, revision) = source.ok_or(NO_SELECTION)?;
-        self.given = Some(Given::of(showing, &held));
+        self.given = Some(Given { showing: showing.clone(), source: Arc::downgrade(&held) });
         let recording = &showing.recording;
         let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
         map.muted(host.muted);
@@ -429,7 +406,7 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(format!("bp-map-chosen-{}", std::process::id())));
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("chosen.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_sessions(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (5..16, 1), (40..51, 2)]);
+        dashboard_base::test_fixtures::fixture_loads(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (5..16, 1), (40..51, 2)]);
         let campaign = crate::native::campaign(&path).unwrap();
         let as_recorded = crate::native::Native::open(&path, campaign.clone(), &app_state::session::Joins::new()).unwrap();
         let joins = app_state::session::Joins::from([("2".to_owned(), "0".to_owned())]);
@@ -441,7 +418,7 @@ mod tests {
         let runs: Vec<u64> = on.reader().branches().runs.iter().map(|run| u64::from(run.id.0)).collect();
         assert_eq!(runs.iter().copied().filter(|&id| on.holds(id)).collect::<std::collections::BTreeSet<_>>(), offered, "the map holds exactly the app's histories");
         let showing = app_state::map::Showing { recording: campaign, path, branch: opened.recording.branches[0].id, revision: opened.recording.revision.clone(), joins };
-        let given = Given::of(&showing, &embed::on_reader::Held::Reader(Arc::clone(&on)));
+        let given = Given { showing, source: Arc::downgrade(&on) };
         for branch in &opened.recording.branches {
             assert_eq!(on.range(branch.id), Some((branch.extent.first, branch.extent.last)), "history {}: the map covers the hours the app lists", branch.id);
             let pieces = given.pieces(branch.id);

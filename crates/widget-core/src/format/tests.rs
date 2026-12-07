@@ -70,7 +70,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Data missing");
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
     assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "\u{2014}");
     assert_eq!(
         spoken(
@@ -212,7 +212,7 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     .unwrap();
     assert_eq!(
         (named.look, named.drawn.as_str(), named.spoken.as_str()),
-        (Look::NotRecorded, "\u{2014}", "Data missing"),
+        (Look::NotRecorded, "\u{2014}", "Not recorded"),
         "a named figure is a dash too; its name and reason go to the recording details"
     );
 
@@ -578,15 +578,16 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
     let share = Value::known(Ratio::new(1, 3).unwrap());
     let third = format_share_value(&share, &FormatOptions::default()).unwrap();
     assert_eq!(
-        (third.drawn.as_str(), third.exact.as_str()),
-        ("33%", "100/3%")
+        (third.drawn.as_str(), third.exact.as_str(), third.spoken.as_str()),
+        ("33%", "100/3%", "33%")
     );
+    let armour = Value::known(Ratio::new(41, 2774).unwrap());
+    assert_eq!(format_share_value(&armour, &FormatOptions::default()).unwrap().spoken, "1.4%");
     let half = Value::known(Ratio::new(1, 2).unwrap());
+    let eighth = Value::known(Ratio::new(1, 8).unwrap());
     assert_eq!(
-        format_share_value(&half, &FormatOptions::default())
-            .unwrap()
-            .exact,
-        "50%"
+        [&half, &eighth].map(|share| format_share_value(share, &FormatOptions::default()).unwrap()).map(|f| (f.exact, f.spoken)),
+        [("50%".to_owned(), "50%".to_owned()), ("12.5%".to_owned(), "12.5%".to_owned())]
     );
 
     let place = TextValue::from_option(Some("Brest"), reason("Name not localised"));

@@ -37,12 +37,24 @@ impl Family for Bars {
     }
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        if matches!(list.focus, Some(BarTarget::Head(_))) {
+            list.focus.clone_from(&state.list.focus);
+        }
+        let mut sort = state.sort;
         let mut intents = Vec::new();
         for e in events {
             match e {
+                ListEvent::Activate(BarTarget::Head(head)) => {
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort }, head);
+                }
+                ListEvent::Activate(BarTarget::Part(_, part)) if drill_of(model, &part).is_some() => {
+                    if let Some(into) = drill_of(model, &part) {
+                        intents.push(Intent::Drill(into.clone()));
+                    }
+                }
                 ListEvent::Activate(target) => {
-                    let row = target.row();
+                    let Some(row) = target.row() else { continue };
                     let Some(i) = model.rows.position(row) else { continue };
                     if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         let subject = match &target {
@@ -55,11 +67,19 @@ impl Family for Bars {
                     }
                 }
                 ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.as_ref().and_then(BarTarget::row).map(|k| k.0.clone()), hour: None });
                 }
             }
         }
-        (BarsState { list }, intents)
+        (BarsState { list, sort }, intents)
+    }
+
+    fn total(model: &BarsModel) -> Option<&widget_core::frame::Total> {
+        model.spec.0.total.as_ref()
+    }
+
+    fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {
+        model.spec.0.drill.as_ref()
     }
 
     fn hover(state: &BarsState) -> Option<BarTarget> {
@@ -81,7 +101,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)) }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -113,18 +133,27 @@ impl Family for Bars {
     }
 }
 
+fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::drill::Into> {
+    let drill = model.spec.0.drill.as_ref()?;
+    drill.part(part).or_else(|| part.strip_prefix(crate::model::col::PART).and_then(|key| drill.part(key)))
+}
+
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    if let BarTarget::Head(which) = target {
+        return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));
+    }
     let t = &model.rows;
     let c = &l.cols;
-    let i = t.position(target.row())?;
+    let key = target.row()?;
+    let i = t.position(key)?;
     if !matches!(cell(t, i, c.section), Cell::Empty) {
         return None;
     }
     let mut facts = facts::compose(t, c, &model.spec.0, i);
-    let placed = l.placed(target.row());
+    let placed = l.placed(key);
     facts.art = placed.and_then(|p| p.art.clone());
     facts.opp_art = placed.and_then(|p| p.opp_art.clone());
-    let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
+    let anchor = l.index_of(model, key).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
     let lit = |about: &facts::About| match (about, target) {
         (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,
@@ -136,7 +165,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .into_iter()
         .map(|(about, row)| {
             let row = match &about {
-                facts::About::Part(k) => match t.column(k).and_then(|c| t.columns()[c].paint) {
+                facts::About::Part(k) => match facts.part_paint(k) {
                     Some(paint) => row.swatch(paint),
                     None => row,
                 },

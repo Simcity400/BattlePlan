@@ -950,8 +950,7 @@ recorder detach [--out <directory>]
 recorder refresh [--out <directory>]
 recorder finalize <session-directory> [--out <directory>]
 recorder inspect <campaign.battleplan>
-recorder recompress <campaign.battleplan> --level N
-recorder commands <recording.battleplan|recording.h4col> [--branch <id>] [--events]
+recorder commands <recording.battleplan> [--branch <id>] [--events]
 recorder inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
 {}
@@ -1037,51 +1036,6 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
     Ok(options)
 }
 
-fn recompress(args: &[OsString]) -> Result<(), String> {
-    let (path, level) = match args {
-        [path, flag, level] if flag == "--level" => (path, level.to_str()),
-        [path, level] => (path, level.to_str().and_then(|level| level.strip_prefix("--level="))),
-        _ => return Err(usage()),
-    };
-    let level: i32 = level.and_then(|level| level.parse().ok()).ok_or_else(usage)?;
-    let path = Path::new(path);
-    let megabytes = |bytes: u64| bytes as f64 / (1 << 20) as f64;
-    let mut shown = None;
-    let outcome = replay_files::recompress::recompress_file(path, level, false, |progress| {
-        let percent = progress.units * 100 / progress.total.max(1);
-        if shown != Some(percent) {
-            shown = Some(percent);
-            eprintln!(
-                "units {} of {}, {:.1} MB read, {:.1} MB written",
-                progress.units,
-                progress.total,
-                megabytes(progress.read),
-                megabytes(progress.written)
-            );
-        }
-        true
-    });
-    match outcome {
-        Ok(replay_files::recompress::Outcome::Replaced { before, after, unflushed }) => {
-            println!(
-                "{}: compressed at level {level}, {:.1} MB to {:.1} MB",
-                path.display(),
-                megabytes(before),
-                megabytes(after)
-            );
-            match unflushed {
-                Some(error) => Err(format!("{}: the smaller file replaced the recording, but was not confirmed on disk: {error}", path.display())),
-                None => Ok(()),
-            }
-        }
-        Ok(replay_files::recompress::Outcome::AlreadyAt(level)) => {
-            println!("{}: at level {level} already; left as it is", path.display());
-            Ok(())
-        }
-        Err(kept) => Err(format!("{}: kept as it is: {kept}", path.display())),
-    }
-}
-
 pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     if args.first().is_some_and(|arg| replay_files::recording_files::is_recording(Path::new(arg))) {
         return crate::metrics::command(args);
@@ -1124,9 +1078,6 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     }
     if command == "derived" {
         return crate::derived::command(args);
-    }
-    if command == "recompress" {
-        return recompress(&args);
     }
     if command == "clock" {
         return crate::clock::command(args);

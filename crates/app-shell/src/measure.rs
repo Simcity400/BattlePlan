@@ -74,7 +74,7 @@ impl Census {
 pub const MAP: usize = usize::MAX;
 
 fn on_map(shell: &Shell) -> bool {
-    shell.app.location() == app_state::app::Location::Map
+    shell.app.page() == app_state::app::Location::Map
 }
 
 pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
@@ -82,7 +82,7 @@ pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
     let showing = if on_map(shell) {
         shell.map.showing().is_some_and(|showing| showing.recording == shown.id)
     } else {
-        shell.app.location() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
+        shell.app.page() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
     };
     showing.then(|| shell.app.sample()).flatten()
 }
@@ -140,7 +140,6 @@ pub struct Reading {
     pub app_ns: u64,
     pub frame_ns: u64,
     pub pool_ns: u64,
-    pub bake_ns: Option<u64>,
     pub machine: Option<(u64, u64)>,
 }
 
@@ -159,7 +158,6 @@ impl Reading {
             app_ns: platform::meter::process_cpu_ns(),
             frame_ns: platform::meter::thread_cpu_ns(),
             pool_ns: shell.pool_cpu_ns(),
-            bake_ns: shell.children.cpu_ns(),
             machine: imp::machine(),
         }
     }
@@ -172,10 +170,9 @@ impl Reading {
         let app = self.app_ns.saturating_sub(start.app_ns);
         let frame = self.frame_ns.saturating_sub(start.frame_ns);
         let pool = self.pool_ns.saturating_sub(start.pool_ns);
-        let bake = self.bake_ns.zip(start.bake_ns).map(|(now, then)| now.saturating_sub(then));
         let others = self.machine.zip(start.machine).and_then(|((busy, total), (busy0, total0))| {
             let total = total.saturating_sub(total0);
-            (total > 0).then(|| busy.saturating_sub(busy0).saturating_sub(app).saturating_sub(bake.unwrap_or(0)) as f64 / total as f64)
+            (total > 0).then(|| busy.saturating_sub(busy0).saturating_sub(app) as f64 / total as f64)
         });
         json!({
             "wallMs": self.wall_ms(start),
@@ -183,7 +180,6 @@ impl Reading {
             "frameThreadCpuMs": ms(frame),
             "poolCpuMs": ms(pool),
             "otherThreadsCpuMs": ms(app.saturating_sub(frame).saturating_sub(pool)),
-            "bakeCpuMs": bake.map(ms),
             "machineBusyOthers": others.map(|share| (share.clamp(0.0, 1.0) * 1000.0).round() / 1000.0),
         })
     }
@@ -559,7 +555,6 @@ pub struct PeakState {
     since: Option<Instant>,
     private: u64,
     working: u64,
-    children: u64,
     at_peak: Value,
 }
 
@@ -567,18 +562,15 @@ pub type Peak = std::rc::Rc<std::cell::RefCell<PeakState>>;
 
 pub fn sample_memory(peak: &Peak, shell: &Shell) {
     let now = platform::meter::memory();
-    let children = shell.children.memory();
     let mut state = peak.borrow_mut();
     let since = *state.since.get_or_insert_with(Instant::now);
     state.working = state.working.max(now.working_set);
-    state.children = state.children.max(children.0);
     if now.private > state.private {
         state.private = now.private;
         state.at_peak = json!({
             "ms": round(since.elapsed().as_secs_f64() * 1000.0),
             "appPrivateBytes": now.private,
             "workingSetBytes": now.working_set,
-            "childrenPrivateBytes": children.0,
             "allocatorCommittedBytes": engine_heap::committed(),
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
@@ -590,7 +582,6 @@ pub fn sample_memory(peak: &Peak, shell: &Shell) {
 fn memory(shell: &Shell, state: &PeakState) -> Value {
     let peak = (state.private, state.working);
     let now = platform::meter::memory();
-    let children = shell.children.memory();
     let renderer = shell.renderer_memory();
     json!({
         "privateBytes": now.private,
@@ -598,10 +589,8 @@ fn memory(shell: &Shell, state: &PeakState) -> Value {
         "peakPrivateBytes": peak.0.max(now.private),
         "peakWorkingSetBytes": peak.1.max(now.working_set),
         "processPeakPrivateBytes": now.peak_private,
-        "childrenPeakPrivateBytesInStep": state.children,
         "atPeak": state.at_peak,
         "owners": {
-            "processTree": { "appPrivateBytes": now.private, "childrenPrivateBytes": children.0, "childrenPeakPrivateBytes": children.1, "children": children.2 },
             "gpu": gpu_by_label(shell),
             "rendererGpuBytes": renderer.gpu.tracked_total(),
             "rendererCpuBytes": renderer.cpu.tracked_total(),
@@ -617,7 +606,7 @@ pub const NOT_NAMED: &[&str] = &[
     "the map's CPU owners: no typed census, only per-subsystem counters in viewer crates",
     "the reader's directory and block-cache bytes: no counters",
     "copies of the recording's facts and the art catalogue: not counted",
-    "widget models and bake store states: not sized",
+    "widget models: not sized",
 ];
 
 fn gpu_by_label(shell: &Shell) -> Value {
@@ -870,7 +859,7 @@ impl Session {
             let end = Reading::now(shell);
             let wall = end.at.duration_since(begun.at).as_secs_f64();
             let mut cpu = end.since(&begun);
-            for key in ["appCpuMs", "frameThreadCpuMs", "poolCpuMs", "otherThreadsCpuMs", "bakeCpuMs"] {
+            for key in ["appCpuMs", "frameThreadCpuMs", "poolCpuMs", "otherThreadsCpuMs"] {
                 cpu[key.replace("CpuMs", "CpuMsPerSecond")] = json!(cpu[key].as_f64().map(|ms| round(ms / wall)));
             }
             runs.push(json!({

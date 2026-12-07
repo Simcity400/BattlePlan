@@ -4,7 +4,6 @@
 /build_slots/
 /build_slots_check/
 node_modules/
-/ui/dist/
 /crates/recorder-app/gen/
 *.pdb
 *.obj
@@ -18,7 +17,6 @@ node_modules/
 
 /collector.json
 /viewer.json
-/ui/.env.local
 .env
 .env.*
 !.env.example
@@ -32,7 +30,6 @@ node_modules/
 /captures/
 /builds/
 /.t3/
-/ui/_harness*
 *.bak
 *.bak-*
 *.sqlite

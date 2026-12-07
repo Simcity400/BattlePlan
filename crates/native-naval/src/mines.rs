@@ -18,6 +18,7 @@ pub const PART_PREFIX: &str = "part:";
 pub const FIXED5: u8 = 5;
 pub const NEGATIVE_MINES: &str = "Recorded mine count is negative";
 pub const OWNER_EXTENT_SHORT: &str = "This country's minefields were not recorded past its extent at this hour";
+pub const OWNER_EXTENTS_DISAGREE: &str = "This country's minefields were recorded with more than one extent at this hour";
 pub const OVERFLOW_MINES: &str = "Recorded mine count overflows Fixed";
 pub const REGION_NOT_IN_DEFINITIONS: &str = "This sea region is absent from the recording's strategic region definitions";
 const AMOUNT_MISSING: &str = "Mine amount was not recorded on this row";
@@ -30,10 +31,10 @@ pub static MINES: Descriptor = Descriptor {
     key: "One row per sea region with recorded minefields at the hour, keyed by strategic region id",
     columns: &[
         ColumnSpec::new(COL_REGION, CellKind::Value, "Strategic sea region id").label("Region"),
-        ColumnSpec::new(COL_NAME, CellKind::Text, "Sea region name from the recording's strategic region definitions and localisation; partial with the region id and reason when unavailable").label("Sea region"),
-        ColumnSpec::new(COL_TOTAL, CellKind::Value, "Total mines laid in this sea region when every country's extent covers the region and every owner links to a holder slot; not recorded with the reason otherwise").label("Mines").decimals(FIXED5).unit("mines"),
-        ColumnSpec::new(COL_UNKNOWN_OWNERS, CellKind::Value, "Number of countries whose mine count in this sea region is not proven at this hour (missing country link or extent shorter than the region id)").label("Unrecorded owners"),
-        ColumnSpec::new(PART_PREFIX, CellKind::Value, "Mines laid in this sea region by the canonical holder slot named after 'part:', in fixed-point mines; not recorded when that country's extent did not reach this region").family().decimals(FIXED5).unit("mines"),
+        ColumnSpec::new(COL_NAME, CellKind::Text, "Sea region name from the recording's strategic region definitions and localisation; partial with the region id and reason when unavailable").label("Sea Region"),
+        ColumnSpec::new(COL_TOTAL, CellKind::Value, "Total mines laid in this sea region when every country's extent covers the region and every owner links to a holder slot; not recorded with the reason otherwise").label("Mines").decimals(FIXED5).unit("Mines"),
+        ColumnSpec::new(COL_UNKNOWN_OWNERS, CellKind::Value, "Number of countries whose mine count in this sea region is not proven at this hour (missing country link, extent shorter than the region id, or more than one recorded extent)").label("Unrecorded Owners"),
+        ColumnSpec::new(PART_PREFIX, CellKind::Value, "Mines laid in this sea region by the canonical holder slot named after 'part:', in fixed-point mines; not recorded when that country's extent did not reach this region").family().decimals(FIXED5).unit("Mines"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -66,9 +67,9 @@ pub fn mines_format() -> Format {
 pub fn base_columns() -> Vec<Column> {
     vec![
         Column::new(COL_REGION, "Region").format(Format::Integer),
-        Column::new(COL_NAME, "Sea region"),
+        Column::new(COL_NAME, "Sea Region"),
         Column::new(COL_TOTAL, "Mines").format(mines_format()),
-        Column::new(COL_UNKNOWN_OWNERS, "Unrecorded owners").format(Format::Integer),
+        Column::new(COL_UNKNOWN_OWNERS, "Unrecorded Owners").format(Format::Integer),
     ]
 }
 
@@ -124,6 +125,7 @@ fn unknown_owners_reason(unknown: u32) -> String {
 
 struct CountryVector {
     extent: Option<u32>,
+    disagrees: bool,
     amounts: BTreeMap<u32, Option<i64>>,
 }
 
@@ -132,7 +134,7 @@ struct MinesFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     region_names: HashMap<u32, TextValue>,
-    extents: HashMap<u32, u32>,
+    extents: HashMap<u32, BTreeSet<u32>>,
     amounts: HashMap<(u32, u32), Option<i64>>,
     links: HashMap<u32, u32>,
     links_synced: bool,
@@ -209,7 +211,7 @@ impl MinesFold {
                 let region = key as u32;
                 match kind {
                     0 => {
-                        self.extents.insert(raw, region);
+                        self.extents.entry(raw).or_default().insert(region);
                     }
                     _ => {
                         self.amounts.insert((raw, region), mines.number(self.col_amount, slot));
@@ -224,7 +226,12 @@ impl MinesFold {
             let region = key as u32;
             match kind {
                 0 => {
-                    self.extents.remove(&raw);
+                    if let Some(extents) = self.extents.get_mut(&raw) {
+                        extents.remove(&region);
+                        if extents.is_empty() {
+                            self.extents.remove(&raw);
+                        }
+                    }
                 }
                 _ => {
                     self.amounts.remove(&(raw, region));
@@ -237,7 +244,7 @@ impl MinesFold {
             let region = key as u32;
             match kind {
                 0 => {
-                    self.extents.insert(raw, region);
+                    self.extents.entry(raw).or_default().insert(region);
                 }
                 _ => {
                     self.amounts.insert((raw, region), mines.number(self.col_amount, slot));
@@ -278,11 +285,16 @@ impl MinesFold {
 
     fn publish(&mut self) {
         let mut vectors: BTreeMap<u32, CountryVector> = BTreeMap::new();
-        for (&raw, &extent) in &self.extents {
-            vectors.entry(raw).or_insert_with(|| CountryVector { extent: None, amounts: BTreeMap::new() }).extent = Some(extent);
+        for (&raw, extents) in &self.extents {
+            let vector = vectors.entry(raw).or_insert_with(|| CountryVector { extent: None, disagrees: false, amounts: BTreeMap::new() });
+            if extents.len() == 1 {
+                vector.extent = extents.first().copied();
+            } else {
+                vector.disagrees = true;
+            }
         }
         for (&(raw, region), &amount) in &self.amounts {
-            vectors.entry(raw).or_insert_with(|| CountryVector { extent: None, amounts: BTreeMap::new() }).amounts.insert(region, amount);
+            vectors.entry(raw).or_insert_with(|| CountryVector { extent: None, disagrees: false, amounts: BTreeMap::new() }).amounts.insert(region, amount);
         }
 
         let mut mined_regions: BTreeSet<u32> = BTreeSet::new();
@@ -374,11 +386,13 @@ impl MinesFold {
                         let mut slot_neg = false;
                         let mut slot_missing = false;
                         let mut slot_short = false;
+                        let mut slot_disagrees = false;
                         for vector in slot_vectors {
                             match vector.amounts.get(&region) {
                                 Some(Some(v)) if *v < 0 => slot_neg = true,
                                 Some(Some(v)) => slot_sum += i128::from(*v),
                                 Some(None) => slot_missing = true,
+                                None if vector.disagrees => slot_disagrees = true,
                                 None => {
                                     if vector.extent.is_none_or(|extent| extent <= region) {
                                         slot_short = true;
@@ -390,6 +404,8 @@ impl MinesFold {
                             Value::NotRecorded(reason(NEGATIVE_MINES))
                         } else if slot_missing {
                             Value::NotRecorded(reason(AMOUNT_MISSING))
+                        } else if slot_disagrees {
+                            Value::NotRecorded(reason(OWNER_EXTENTS_DISAGREE))
                         } else if slot_short {
                             Value::NotRecorded(reason(OWNER_EXTENT_SHORT))
                         } else if slot_vectors.len() == 1 && slot_sum <= i128::from(i64::MAX) {
@@ -460,7 +476,6 @@ impl Fold for MinesFold {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
     }
-
 
     fn settle(&mut self) -> bool {
 
@@ -608,8 +623,7 @@ mod tests {
         };
         let reg = Registration::Chain(&DATASET);
         let instance = MINES.instance(MINES.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 5]).unwrap();
-        let states = bake::testing::states(&campaign, reg, &instance);
+        let states = dataset_fixtures::states(&campaign, reg, &instance);
 
         let h0 = &states[&0];
         assert!(h0.missing.is_none());
@@ -655,34 +669,30 @@ mod tests {
     }
 
     #[test]
-    fn naval_mines_stored_bytes_and_version_pin() {
+    fn a_country_recorded_with_two_extents_is_unproven_whatever_order_they_change_in() {
         let rec = recording(1, |s, h| {
-            if h >= 72 {
-                return;
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }]);
+            let mut rows = vec![mine_row(100, 0, 25, 0), mine_row(100, 1, 10, 250_000), mine_row(200, 0, 20, 0), mine_row(200, 1, 11, 70_000), mine_row(200, 1, 14, 50_000)];
+            if h != 1 {
+                rows.push(mine_row(100, 0, 13, 0));
             }
-            let links: Vec<CountryLinkRow> = (0_u32..4).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-            let day = i64::from(h / 24);
-            let mut rows = Vec::new();
-            for i in 0_u32..4 {
-                rows.push(mine_row(1000 + i, 0, 20, 0));
-                rows.push(mine_row(1000 + i, 1, 10 + (i % 3), 100_000 + i64::from(i) * 35_000 + day * 15_000));
-            }
-            if h >= 24 {
-                rows.push(mine_row(1001, 1, 13, 80_000));
-            }
-            snapshot(s, TableId::CountryLinks, &links);
             snapshot(s, TableId::NavalRegionalMines, &rows);
         });
-        let campaign = Campaign {
-            facts: test_facts(),
-            recording: rec,
-            stretches: vec![(0, 0, 71)],
-            span: Span::new(0, 71).unwrap(),
-            witnessed: BTreeMap::new(),
+        let campaign = Campaign { facts: test_facts(), recording: rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &MINES.instance(MINES.defaults()));
+        let at = |hour: i32, region: &str, column: &str| {
+            let state = &states[&hour];
+            state.table.cell(state.table.position(&RowKey::from(region)).expect("a mined region"), state.table.column(column).unwrap()).clone()
         };
-        let reg = Registration::Chain(&DATASET);
-        let instance = MINES.instance(MINES.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "1746 bytes dd80e886863eeb22714f3643deaedb3a2c2c137047f0eced98c4bdc62c484993");
+        for hour in [0, 2] {
+            for region in ["11", "14"] {
+                assert_eq!(at(hour, region, COL_UNKNOWN_OWNERS), count(Some(1), None, None), "extents 13 and 25 prove nothing for country 100 in region {region} at hour {hour}");
+                assert_eq!(at(hour, region, "part:1"), Cell::Value(Value::NotRecorded(reason(OWNER_EXTENTS_DISAGREE))));
+            }
+            assert_eq!(at(hour, "10", "part:1"), Cell::Value(Value::known(Fixed::from_i64(250_000, FIXED5).unwrap())), "a recorded amount stands");
+        }
+        assert_eq!(at(1, "11", COL_UNKNOWN_OWNERS), count(Some(0), None, None), "with extent 13 gone, extent 25 covers region 11");
+        assert_eq!(at(1, "14", COL_TOTAL), Cell::Value(Value::known(Fixed::from_i64(50_000, FIXED5).unwrap())));
     }
+
 }

@@ -40,7 +40,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 pub static DEFAULT: View = View {
     kind: "diplomatic-relations",
     view: "default",
-    title: "Diplomatic relations",
+    title: "Diplomatic Relations",
     group: "Diplomacy",
     label: "Matrix",
     family: Family::HeatMatrix,

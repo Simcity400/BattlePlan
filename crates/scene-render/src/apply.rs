@@ -1,4 +1,4 @@
-use scene_marks::record::{Record, flag, kind};
+use scene_marks::record::{Record, flag, glass, kind};
 use scene_marks::{Patch, Presented, Run};
 
 pub(crate) const BLANK: u32 = 0;
@@ -23,7 +23,42 @@ pub enum PatchError {
     UnknownGlyph { record: u32, glyph: u32 },
     UnknownArt { record: u32, art: u32 },
     UnknownRamp { record: u32, ramp: u8 },
+    UnknownLens { record: u32, lens: u8 },
     BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
+}
+
+impl std::fmt::Display for Buffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Buffer::Records => "marks",
+            Buffer::Order => "draw order",
+            Buffer::Slots => "transforms",
+            Buffer::Clips => "clip areas",
+            Buffer::GlyphTable => "glyph table",
+            Buffer::WidgetTable => "widget table",
+        })
+    }
+}
+
+pub(crate) fn beyond_device(f: &mut std::fmt::Formatter<'_>, buffer: Buffer, required: u64, limit: u64) -> std::fmt::Result {
+    write!(f, "the {buffer} would take {required} bytes, more than the graphics device allows ({limit})")
+}
+
+impl std::fmt::Display for PatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            PatchError::RunOutsideLength { buffer, len, .. } => write!(f, "an update wrote past the end of its {buffer} ({len} held)"),
+            PatchError::PayloadLength { buffer, runs, payload } => write!(f, "an update named {runs} entries of its {buffer} but carried {payload}"),
+            PatchError::BlankRecordWritten => f.write_str("an update wrote over its blank mark"),
+            PatchError::OrderEntryOutsidePool { entry, pool, .. } => write!(f, "its draw order names mark {entry}, past the marks it holds ({pool})"),
+            PatchError::SlotOutsideSlots { record, slot, slots } => write!(f, "mark {record} uses transform {slot}, past the transforms it holds ({slots})"),
+            PatchError::UnknownGlyph { record, glyph } => write!(f, "mark {record} uses a glyph that isn't loaded ({glyph})"),
+            PatchError::UnknownArt { record, art } => write!(f, "mark {record} uses a picture that isn't loaded ({art})"),
+            PatchError::UnknownRamp { record, ramp } => write!(f, "mark {record} uses a colour ramp that isn't loaded ({ramp})"),
+            PatchError::UnknownLens { record, lens } => write!(f, "mark {record} uses a glass lens that isn't set ({lens})"),
+            PatchError::BeyondDevice { buffer, required, limit } => beyond_device(f, buffer, required, limit),
+        }
+    }
 }
 
 pub(crate) struct Known<'a> {
@@ -31,6 +66,7 @@ pub(crate) struct Known<'a> {
     pub glyph_limit: u64,
     pub art: &'a dyn Fn(u32) -> bool,
     pub ramps: &'a [bool; 256],
+    pub lenses: &'a [bool; crate::gpu::LENSES],
 }
 
 fn check_runs(buffer: Buffer, runs: &[Run], payload: usize, len: usize) -> Result<(), PatchError> {
@@ -80,6 +116,10 @@ fn check_record(i: u32, r: &Record, slots: usize, known: &Known<'_>) -> Result<(
         kind::RECT if r.flags & flag::RAMP != 0 && !known.ramps[(r.color & 0xff) as usize] => {
             Err(PatchError::UnknownRamp { record: i, ramp: (r.color & 0xff) as u8 })
         }
+        kind::GLASS => match glass::lens_of(r.b[3].to_bits()) {
+            Some(lens) if !known.lenses[usize::from(lens)] => Err(PatchError::UnknownLens { record: i, lens }),
+            _ => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -127,14 +167,22 @@ fn waving(s: &scene_marks::record::SlotRecord) -> i64 {
     i64::from(s.wave().is_some())
 }
 
+fn turning(r: &Record) -> i64 {
+    i64::from(r.kind == kind::SECTOR && r.b[3] > 0.0)
+}
+
 pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<u32>, p: &Patch) -> Lengths {
     let old = (m.pool.len(), m.order.len(), m.slots.len());
     let pool = p.pool_len.map_or(old.0, |n| n as usize);
     drawn.resize(drawn.len().max(old.0.max(pool)), 0);
+    let mut turned = 0i64;
+    let records = &m.pool;
     let mut count = |o: u32, up: bool| {
         if o != BLANK {
             let n = &mut drawn[o as usize];
             *n = if up { *n + 1 } else { *n - 1 };
+            let turns = records.get(o as usize).map_or(0, turning);
+            turned += if up { turns } else { -turns };
             touched.push(o);
         }
     };
@@ -155,10 +203,11 @@ pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<
         m.pool.resize(n as usize, Record::default());
     }
     for (i, r) in written(&p.record_runs, &p.records) {
-        m.pool[i as usize] = *r;
+        let before = std::mem::replace(&mut m.pool[i as usize], *r);
+        turned += (turning(r) - turning(&before)) * i64::from(drawn[i as usize]);
         touched.push(i);
     }
-    let mut waved = 0i64;
+    let mut waved = turned;
     if let Some(n) = p.slot_len {
         waved -= m.slots.get(n as usize..).unwrap_or_default().iter().map(waving).sum::<i64>();
         m.slots.resize(n as usize, scene_marks::record::SlotRecord::IDENTITY);

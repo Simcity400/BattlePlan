@@ -6,10 +6,10 @@ use std::collections::VecDeque;
 
 use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
 use crate::model::Valid;
-use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
+use crate::frame::{self, FrameContent, FrameControl, FrameLayout, TimeChip};
 use crate::out::{Out, Picture, Target, hit_key};
 use crate::pose::{Clock, Pose};
-use crate::states;
+use crate::states::{self, HeldLook};
 use crate::tooltip::Tooltip;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,7 @@ struct FrameInputs {
     shows: bool,
     hover: Option<FrameControl>,
     lit: bool,
+    reduced: bool,
 }
 
 pub struct Panel<F: Family> {
@@ -125,6 +126,11 @@ pub struct Panel<F: Family> {
     picked: u64,
     dirty: bool,
     rested: Option<Rested>,
+    steady: Option<TimeChip>,
+    held_for: f32,
+    playing: bool,
+    reduced: bool,
+    drilling: crate::drill::Drilling,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -165,6 +171,11 @@ impl<F: Family> Panel<F> {
             picked: 0,
             dirty: true,
             rested: None,
+            steady: None,
+            held_for: 0.0,
+            playing: false,
+            reduced: false,
+            drilling: crate::drill::Drilling::default(),
         }
     }
 
@@ -267,17 +278,37 @@ impl<F: Family> Panel<F> {
 
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
+            if !matches!((&self.body, &body), (Body::Held { .. }, Body::Held { .. })) {
+                self.held_for = 0.0;
+            }
             self.body = body;
             self.dirty = true;
         }
     }
 
     pub fn set_frame(&mut self, frame: FrameContent) {
+        if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
+            self.steady = Some(chip.unwrapped());
+        }
         if self.frame != frame {
             self.frame = frame;
             self.dirty = true;
         }
     }
+
+    pub fn set_playback(&mut self, hour: Option<i32>) {
+        if F::played(&mut self.state, hour) {
+            self.dirty = true;
+        }
+    }
+
+    fn held(&self, cx: &Ctx<'_>) -> HeldLook {
+        match self.body {
+            Body::Held { .. } => states::held_look(self.held_for, self.playing, &cx.styles.frame),
+            _ => HeldLook::default(),
+        }
+    }
+
 
     pub fn resize(&mut self, size: (f32, f32)) {
         if self.size != size {
@@ -372,19 +403,37 @@ impl<F: Family> Panel<F> {
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
+        let held = self.held(cx);
+        let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
+            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
         });
         if !unchanged || self.frame_layout.is_none() {
-            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, shows, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover, lit: self.lit() });
+            self.frame_layout = Some(frame::layout(&presented, self.size.0, self.size.1, shows, cx));
+            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (content, hover, lit) = (&self.frame, self.hover, self.lit());
-        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
-        let body = fl.body;
-        self.out.begin_body(states::opacity(state_body, &body_cx));
+        let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
+        let mut body = fl.body;
+        let crumbs = presented.back.clone().filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_PATH)));
+        let total = self.model.as_deref().and_then(F::total).filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_TOTAL))).cloned();
+        if crumbs.is_some() || total.is_some() {
+            let h = cx.styles.frame.crumb_height.min(body.height());
+            let rect = Rect::new(body.x0, body.y1 - h, body.x1, body.y1);
+            body = Rect::new(body.x0, body.y0, body.x1, rect.y0);
+            let title = presented.title.clone();
+            let share = self.drillable().and_then(|d| d.share.clone());
+            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| {
+                let left = total.as_ref().map_or(rect.x1, |t| frame::total(out, t, rect, cx) - cx.styles.breakdown.foot_gap);
+                if let Some(drill) = &crumbs {
+                    frame::crumbs_with(out, drill, &title, share.as_deref(), Rect::new(rect.x0, rect.y0, left.max(rect.x0), rect.y1), hover, cx);
+                }
+            });
+        }
+        drop(presented);
+        self.out.begin_body(states::opacity(state_body, held, &body_cx));
         match (&self.model, shows) {
             (Some(model), true) => {
                 let model: &F::Model = model;
@@ -411,6 +460,7 @@ impl<F: Family> Panel<F> {
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
                     F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
                 };
+                self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
@@ -422,7 +472,7 @@ impl<F: Family> Panel<F> {
                 }
             }
         }
-        self.scene.reconcile_from(&mut self.out.b, fades);
+        self.scene.reconcile_from(&mut self.out.b, if self.playing && !F::FADES_IN_PLAY { Fades::NONE } else { fades });
         let faults = self.scene.faults();
         if !faults.is_empty() {
             let detail = faults.to_string();
@@ -436,12 +486,12 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit() });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
-            let (content, hover, lit) = (&self.frame, self.hover, self.lit());
-            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
-            self.out.begin_body(states::opacity(&failed, cx));
+            let (content, hover, lit, reduced) = (&self.frame, self.hover, self.lit(), self.reduced);
+            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, reduced, cx, out));
+            self.out.begin_body(states::opacity(&failed, HeldLook::default(), cx));
             let text = failed.text(&self.subject);
             states::marks(&failed, &text, fl.body, cx, &mut self.out);
             self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
@@ -463,13 +513,19 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
+        let before = self.held(cx);
+        self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
+        self.playing = clock.playing;
+        self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
+        self.reduced = clock.reduced;
         let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
         if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
             return false;
         }
         self.scene.advance(clock.dt);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
-        self.rested = (!moved && self.scene.is_settled()).then_some(rest);
+        self.dirty |= self.pose.take_reordered();
+        self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);
         let epoch = self.scene.pick_epoch();
         if epoch == self.picked {
             return true;
@@ -490,6 +546,14 @@ impl<F: Family> Panel<F> {
             self.dirty = true;
         }
         true
+    }
+
+    pub fn due(&self) -> Option<f32> {
+        self.pose.due()
+    }
+
+    pub fn hour(&self) -> Option<i32> {
+        self.out.picture().hour
     }
 
     pub fn patch(&mut self) -> Patch {
@@ -552,7 +616,76 @@ impl<F: Family> Panel<F> {
         d
     }
 
+    fn drillable(&self) -> Option<&crate::drill::Drillable> {
+        self.model.as_deref().and_then(F::drillable)
+    }
+
+    pub fn drill(&self) -> Option<crate::frame::Drill> {
+        F::back(self.model.as_deref(), &self.state).or_else(|| self.drilling.frame(self.drillable()))
+    }
+
+    pub fn drilling(&self) -> &crate::drill::Drilling {
+        &self.drilling
+    }
+
+    pub fn set_drilling(&mut self, drilling: crate::drill::Drilling) {
+        if drilling != self.drilling {
+            self.drilling = drilling;
+            self.dirty = true;
+        }
+    }
+
+    pub fn root_title(&self) -> Option<String> {
+        self.drilling.root_title(self.drillable())
+    }
+
+    pub fn set_root(&mut self, root: &[String]) {
+        let state = F::rooted(&self.state, root);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+        let rooted = crate::drill::Drilling::rooted(root);
+        if rooted.root != self.drilling.root || rooted.label != self.drilling.label {
+            self.set_drilling(rooted);
+        }
+    }
+
+    pub fn hold_drill(&mut self, drill: &[String]) {
+        let state = F::holding(&self.state, drill);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+    }
+
+    pub fn held_options(&self) -> Vec<crate::hold::HeldOption> {
+        let mut held = self.model.as_deref().map(|model| F::held_options(model, &self.state)).unwrap_or_default();
+        held.extend(self.drillable().into_iter().flat_map(|d| d.held.iter().cloned()));
+        held
+    }
+
+    pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
+        let drill = self.drill()?;
+        let root = if self.drilling.steps.is_empty() { F::root_of(self.model.as_deref(), &self.state) } else { self.drilling.root_of(self.drillable()) };
+        Some((root, drill.title(&self.frame.title)))
+    }
+
     pub fn tooltip(&self) -> Option<Tooltip> {
+        if self.hover == Some(FrameControl::Total)
+            && let Some(total) = self.model.as_deref().and_then(F::total)
+            && let Some(why) = total.lower()
+        {
+            let anchor = self.frame_layout.as_ref().map(|l| Rect::new(l.body.x0, l.body.y1 - 1.0, l.body.x1, l.body.y1))?;
+            return Some(Tooltip::new(frame::TOTAL, None, Vec::new(), anchor).note(Some(why.to_owned())));
+        }
+        if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
+            && let Some(d) = self.drill()
+        {
+            let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back { l.back } else { l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)) })?;
+            let title = if control == FrameControl::Back { d.back(&self.frame.title) } else { d.path(&self.frame.title) };
+            return Some(Tooltip::new(title, None, Vec::new(), anchor));
+        }
         let (model, layout) = self.shown()?;
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
@@ -567,6 +700,7 @@ impl<F: Family> Panel<F> {
         };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let (drills, intents): (Vec<Intent>, Vec<Intent>) = intents.into_iter().partition(|intent| matches!(intent, Intent::Drill(_)));
         let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
             let source = match &input {
                 Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
@@ -586,7 +720,38 @@ impl<F: Family> Panel<F> {
             self.state = state;
             self.dirty = true;
         }
+        for drill in drills {
+            if let Intent::Drill(into) = drill {
+                self.drilling.drill(into);
+                self.dirty = true;
+            }
+        }
         intents
+    }
+
+    fn back_to(&mut self, depth: usize) -> Vec<Intent> {
+        let steps = self.drill().map_or(0, |d| d.path.len().saturating_sub(depth));
+        for _ in 0..steps {
+            let _ = self.went_back();
+        }
+        Vec::new()
+    }
+
+    fn went_back(&mut self) -> Vec<Intent> {
+        if !self.drilling.steps.is_empty() {
+            if let Some(reached) = self.drillable().map(crate::drill::Drillable::reached) {
+                self.drilling.keep(reached);
+            }
+            self.drilling.back();
+            self.dirty = true;
+            return Vec::new();
+        }
+        let state = F::leave(&self.state);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+        Vec::new()
     }
 
     fn set_hover(&mut self, hover: Option<FrameControl>) {
@@ -646,10 +811,9 @@ impl<F: Family> Panel<F> {
                 subject: Some(std::sync::Arc::from("icon")),
                 hour: None,
             }],
-            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
-                FrameControl::View(i) => Intent::SetView(i),
-                other => Intent::Control(other),
-            }],
+            Some(Target::Frame(FrameControl::Back)) if primary && pressed == Some(Target::Frame(FrameControl::Back)) => self.went_back(),
+            Some(Target::Frame(FrameControl::Crumb(n))) if primary && pressed == Some(Target::Frame(FrameControl::Crumb(*n))) => self.back_to(usize::from(*n)),
+            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
             Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
@@ -661,6 +825,9 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if nav == Nav::Escape && !self.drilling.steps.is_empty() {
+            return self.went_back();
+        }
         if self.shown().is_none() {
             if nav == Nav::Activate && !mods.ctrl && !mods.alt {
                 let state_body = self.body();
@@ -679,7 +846,8 @@ impl<F: Family> Panel<F> {
     pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
         if let Some(target) = self.out.picture().target(key) {
             return match target {
-                Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
+                Target::Frame(FrameControl::Back) => self.went_back(),
+                Target::Frame(FrameControl::Crumb(n)) => self.back_to(usize::from(n)),
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => vec![Intent::State(action)],
                 Target::Body(_) => {
@@ -711,6 +879,20 @@ impl<F: Family> Panel<F> {
 
     pub fn body_rect(&self) -> Option<Rect> {
         self.frame_layout.as_ref().map(|l| l.body)
+    }
+}
+
+fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook) -> std::borrow::Cow<'_, FrameContent> {
+    let Some(chip) = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })) else { return std::borrow::Cow::Borrowed(frame) };
+    let steady = steady.unwrap_or(TimeChip::Live { playing });
+    let time = if chip.is_static() { steady.as_static() } else { steady };
+    std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
+}
+
+fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::frame::Drill>) -> std::borrow::Cow<'_, FrameContent> {
+    match back {
+        Some(back) => std::borrow::Cow::Owned(FrameContent { back: Some(back), ..frame.into_owned() }),
+        None => frame,
     }
 }
 

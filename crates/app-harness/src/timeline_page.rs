@@ -232,6 +232,11 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
         views: None,
         time: Some(TimeChip::Live { playing }),
         editing: false,
+        measure: None,
+        busy: false,
+        window: None,
+        back: None,
+        exported: None,
     }
 }
 

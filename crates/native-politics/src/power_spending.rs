@@ -25,7 +25,7 @@ pub const LAST: ColumnSpec = ColumnSpec::new(
     "The latest game hour a payment or daily charge was read for this category or item; empty on the owner's whole row",
 )
 .label("Last")
-.unit("hour");
+.unit("Hour");
 
 pub const GAINED: ColumnSpec = ColumnSpec::new(
     "gained",
@@ -34,16 +34,16 @@ pub const GAINED: ColumnSpec = ColumnSpec::new(
 )
 .label("Gained")
 .decimals(5)
-.unit("points");
+.unit("Points");
 
 pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
     "lost-at-cap",
     CellKind::Value,
     "Cumulative power lost at the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
 )
-.label("Lost at cap")
+.label("Lost At Cap")
 .decimals(5)
-.unit("points");
+.unit("Points");
 
 const SPENT_SPEC: ColumnSpec = ColumnSpec::new(
     parts::VALUE,
@@ -52,7 +52,7 @@ const SPENT_SPEC: ColumnSpec = ColumnSpec::new(
 )
 .label("Spent")
 .decimals(5)
-.unit("points");
+.unit("Points");
 
 const COLUMNS: [ColumnSpec; 11] = {
     let base = parts::columns(SPENT_SPEC);

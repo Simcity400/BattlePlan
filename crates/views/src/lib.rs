@@ -11,6 +11,7 @@ pub mod lanes;
 mod lines;
 pub mod log;
 pub mod matrix;
+pub mod months;
 mod options;
 pub mod pairs;
 pub mod series;
@@ -26,8 +27,33 @@ use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
+
+pub const MEASURE: &str = "Measure";
+pub const NO_PARTS: &str = "No Parts";
+
+pub const AIR_WITH_PARTS: &[&str] = &["planes", "wings", "equipment"];
+
+const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS), ("army-size", "mix", army_size::WITH_PARTS), ("air-force-size", "mix", AIR_WITH_PARTS)];
+
+pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
+pub const ONE_BRANCH_SHOWN: &str = "One Branch Shown";
+pub const LAND_ONLY: &str = "Land Losses Only";
+
+pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    match (kind, option, choice) {
+        ("casualties-breakdown", "splitBy", Some("war")) => (chosen("measure").as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY),
+        ("equipment-losses", "splitBy", Some("branch")) => chosen("scope").is_some_and(|s| s != "all").then_some(ONE_BRANCH_SHOWN),
+        ("equipment-losses", "landLosses", _) => chosen("scope").is_some_and(|s| s == "air" || s == "naval").then_some(LAND_ONLY),
+        _ => None,
+    }
+}
+
+pub fn unoffered(view: &View, choice: &str) -> Option<&'static str> {
+    let (.., with) = PARTS_ONLY.iter().find(|(kind, name, _)| *kind == view.kind && *name == view.view)?;
+    (!with.contains(&choice)).then_some(NO_PARTS)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -49,6 +75,7 @@ pub enum Param {
     Option(&'static str),
     Rows(&'static str),
     Toggle { option: &'static str, on: &'static str, off: &'static str },
+    Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -65,6 +92,9 @@ pub struct Read {
 }
 
 pub use dataset::rows::Population;
+
+pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories")];
+pub const LANE_ROWS: &str = "Regions";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {
@@ -128,6 +158,10 @@ impl<'a> Beside<'a> {
         self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
 
+    pub fn every(&self, dataset: &Descriptor) -> Vec<&'a Side> {
+        self.reads.iter().zip(self.sides).filter(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side).collect()
+    }
+
     pub fn window(&self, dataset: &Descriptor) -> Option<&'a WindowSide> {
         self.window_reads.iter().zip(self.windows).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
@@ -165,6 +199,7 @@ pub enum Program {
     HeatMatrix(PerHour<widget_heat::MatrixModel>),
     TimeChart(Stepping<widget_time_chart::TimeChartModel>),
     Timeline(Stepping<widget_timeline::TimelineModel>),
+    HistoryTable(Stepping<widget_table::TableModel>),
     HeatLanes(Stepping<widget_heat::LanesModel>),
     Log(log::LogProgram),
     Stamped(Stamped),
@@ -194,6 +229,7 @@ impl Program {
         match self {
             Program::TimeChart(s) => Some((s.trailing)(options)),
             Program::Timeline(s) => Some((s.trailing)(options)),
+            Program::HistoryTable(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
             Program::Log(_) | Program::Stamped(Stamped::Log(_)) => Some(None),
             Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
@@ -214,6 +250,7 @@ impl fmt::Debug for Program {
             Program::HeatMatrix(_) => "HeatMatrix",
             Program::TimeChart(_) => "TimeChart",
             Program::Timeline(_) => "Timeline",
+            Program::HistoryTable(_) => "HistoryTable",
             Program::HeatLanes(_) => "HeatLanes",
             Program::Log(_) => "Log",
             Program::Stamped(Stamped::Bars(_)) => "Stamped(Bars)",
@@ -278,6 +315,20 @@ impl View {
         format!("{}/{}", self.kind, self.view)
     }
 
+    pub fn measure(&self) -> Option<&'static OptionSpec> {
+        self.options.iter().find(|spec| spec.label == MEASURE && matches!(spec.kind, OptionKind::Choice { .. }))
+    }
+
+    pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
+        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)));
+        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
+        listed.or_else(regions)
+    }
+
+    pub fn ranked(&self) -> bool {
+        self.family == Family::Bars && matches!(self.view, "race" | "mix")
+    }
+
     pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {
         Options::of(self.options, given).map_err(ViewError::Option)
     }
@@ -309,7 +360,8 @@ impl View {
     pub fn sides(&self) -> Vec<Read> {
         let mut sides = self.beside().to_vec();
         let chooses_countries = self.options.iter().any(|o| matches!(o.kind.plain(), OptionKind::Country | OptionKind::Countries));
-        if self.program.log().is_some() && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
+        let names_followed = self.family == Family::Bars && self.options.iter().any(|o| o.name == common::FOLLOW.name);
+        if ((self.program.log().is_some() && chooses_countries) || names_followed) && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
             sides.push(series::HOLDERS);
         }
         sides
@@ -358,6 +410,7 @@ impl View {
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),
                             Param::Toggle { option, on, off } => std::borrow::Cow::Borrowed(if options.toggle(option) { *on } else { *off }),
+                            Param::Choice { option, map, otherwise } => std::borrow::Cow::Borrowed(map.iter().find(|(from, _)| *from == options.choice(option)).map_or(*otherwise, |(_, to)| *to)),
                         };
                         (*name, value)
                     })

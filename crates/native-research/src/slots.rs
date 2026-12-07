@@ -52,11 +52,11 @@ pub static SLOTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_NAME, CellKind::Text, "The technology's name from the recording's names fact, Idle for an idle slot, or partial with the key when unlocalised").label("Technology"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The technology's sprite handle from the recorded sprite catalogue; empty when idle or undeclared"),
         ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Research progress percentage from progress_raw and recorded base cost; not applicable when idle; not recorded naming why").label("Progress"),
-        ColumnSpec::new(COL_DAYS_LEFT, CellKind::Value, "The game's remaining days estimate adjusted to the current hour; not applicable when idle; not recorded when rate is unavailable").label("Days left"),
-        ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Saved research days recorded on the slot (fixed5 days)").label("Saved days"),
-        ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "The game hour of the ResearchInputs slice read supplying these slots").label("Read hour"),
+        ColumnSpec::new(COL_DAYS_LEFT, CellKind::Value, "The game's remaining days estimate adjusted to the current hour; not applicable when idle; not recorded when rate is unavailable").label("Days Left"),
+        ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Saved research days recorded on the slot (fixed5 days)").label("Saved Days"),
+        ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "The game hour of the ResearchInputs slice read supplying these slots").label("Read Hour"),
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token while researching; empty when idle").label("Token"),
-        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions; empty when idle or unplaced").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions; empty when idle or unplaced").label("Folder Key"),
         ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The localised research folder name from the recording's content definitions; empty when idle or unplaced").label("Folder"),
     ],
     cadence: Cadence::Hourly,
@@ -535,7 +535,7 @@ impl TechResolution {
     }
 }
 
-pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by their availability triggers, which are not read here, so where each later folder stands is not recorded";
+pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by availability triggers naming a condition other than the recorded DLC set, which is not evaluated here, so where each later folder stands is not recorded";
 
 struct Listed {
     shown: Vec<(String, Option<usize>)>,
@@ -585,7 +585,7 @@ pub(crate) fn resolve_technology(
         Ok(Some(details)) => {
             let name = match details.name_key {
                 Ok(key) => names.text(&key),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
+                Err(why) => keyed(token, &why),
             };
             let art = match details.icon {
                 Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, &name))),
@@ -618,9 +618,13 @@ pub(crate) fn resolve_technology(
         }
         Err(why) => {
             let nr = TextValue::NotRecorded(reason(&why));
-            TechResolution { name: nr.clone(), art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
+            TechResolution { name: keyed(token, &why), art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
         }
     }
+}
+
+fn keyed(token: &str, why: &str) -> TextValue {
+    Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_core::Bound::Partial })
 }
 
 pub fn folders_columns() -> Vec<Column> {
@@ -696,7 +700,6 @@ impl Fold for ResearchFolders {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
     }
-
 
     fn settle(&mut self) -> bool {
 
@@ -1597,7 +1600,6 @@ impl Fold for Slots {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -1667,6 +1669,8 @@ pub(crate) mod tests {
                     folder: Ok(Some("zz_optics_folder".to_owned())),
                     icon: Ok(Some("GFX_zz_optic_relay_medium".to_owned())),
                 })),
+                "zz_coil_unnamed" => Ok(Some(TechnologyDetails { name_key: Err("The technology names no localisation key".to_owned()), folder: Ok(None), icon: Ok(None) })),
+                "zz_refused" => Err("The technology table was refused".to_owned()),
                 _ => Ok(None),
             }
         }
@@ -1816,10 +1820,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_technology_the_names_cannot_name_shows_its_token_saying_why() {
+        let defs = Definitions::with_source(Arc::new(TestDefs { sprites: Vec::new() }));
+        let no_localisation = Names::default();
+        let name = |token: &str| resolve_technology(&no_localisation, &defs, &HashMap::new(), token, None).name;
+        assert_eq!(name("zz_optic_relay"), TextValue::Known(Text::new("zz_optic_relay_eq").unwrap()), "a recording holding no localisation shows the name key");
+        assert!(matches!(name("zz_coil_unnamed"), TextValue::Partial { text, reason, .. } if text.as_str() == "zz_coil_unnamed" && reason.as_str().contains("names no localisation key")), "{:?}", name("zz_coil_unnamed"));
+        assert!(matches!(name("zz_refused"), TextValue::Partial { text, reason, .. } if text.as_str() == "zz_refused" && reason.as_str().contains("refused")), "{:?}", name("zz_refused"));
+    }
+
+    #[test]
     fn research_slots_computes_progress_days_left_countdown_idle_banked_and_refusals() {
         let campaign = slots_campaign();
         let start = campaign.span.first();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
 
         let s0 = &states[&start];
         assert!(s0.missing.is_none());

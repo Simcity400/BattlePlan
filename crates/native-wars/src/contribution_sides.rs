@@ -25,16 +25,16 @@ struct SideMeasure {
 }
 
 pub const SIDES_MEASURES: [(&str, &str, &str, usize); 10] = [
-    ("participation", "Participation", "War participation", PARTICIPATION),
-    ("equipment-damage", "Equipment", "Equipment destroyed", EQUIPMENT_DAMAGE),
-    ("occupation", "Territory", "Territory occupied", OCCUPATION),
-    ("air-damage", "Air", "Air damage", AIR_DAMAGE),
-    ("ship-damage", "Naval", "Naval damage", SHIP_DAMAGE),
-    ("casualties", "Casualties", "Casualties inflicted", CASUALTIES),
-    ("strategic-bombing", "Bombing", "Strategic bombing", STRATEGIC_BOMBING),
-    ("convoy-damage", "Convoys", "Convoy raiding", CONVOY_DAMAGE),
-    ("lend-lease-sent", "Lend-lease out", "Lend-lease sent", LEND_LEASE_SENT),
-    ("lend-lease-received", "Lend-lease in", "Lend-lease received", LEND_LEASE_RECEIVED),
+    ("participation", "Participation", "War Participation", PARTICIPATION),
+    ("equipment-damage", "Equipment", "Equipment Destroyed", EQUIPMENT_DAMAGE),
+    ("occupation", "Territory", "Territory Occupied", OCCUPATION),
+    ("air-damage", "Air", "Air Damage", AIR_DAMAGE),
+    ("ship-damage", "Naval", "Naval Damage", SHIP_DAMAGE),
+    ("casualties", "Casualties", "Casualties Inflicted", CASUALTIES),
+    ("strategic-bombing", "Bombing", "Strategic Bombing", STRATEGIC_BOMBING),
+    ("convoy-damage", "Convoys", "Convoy Raiding", CONVOY_DAMAGE),
+    ("lend-lease-sent", "Lend-Lease Out", "Lend-Lease Sent", LEND_LEASE_SENT),
+    ("lend-lease-received", "Lend-Lease In", "Lend-Lease Received", LEND_LEASE_RECEIVED),
 ];
 
 fn measure_specs() -> [SideMeasure; 10] {
@@ -205,7 +205,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
 pub static SIDES_VIEW: View = View {
     kind: "war-contribution",
     view: "sides",
-    title: "War contribution",
+    title: "War Contribution",
     group: "Diplomacy",
     label: "Sides",
     family: Family::Table,

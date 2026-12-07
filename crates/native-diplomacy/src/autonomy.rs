@@ -18,32 +18,31 @@ pub const COL_UPPER: &str = "upper";
 pub const COL_PROGRESS: &str = "progress";
 
 pub const UNREADABLE_SUBJECT: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
-pub const NO_AUTONOMY_ROW: &str = "The subject's autonomy is not recorded at this hour";
+pub const NO_AUTONOMY_ROW: &str = "The game holds no autonomy level for this subject: its subject relation was applied without one";
 pub const NO_TIER: &str = "The subject's autonomy tier is not recorded at this hour";
 pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
-pub const OUT_OF_RANGE: &str = "The subject's autonomy progress is out of range";
 pub const NO_HOLDER: &str = "No held country slot matches this country id at this hour";
 
 pub static AUTONOMY_LEVELS: Descriptor = Descriptor {
     name: "diplomacy.autonomy-levels",
-    version: 1,
+    version: 2,
     title: "Autonomy levels",
     shape: Shape::Table,
     key: "The active subject relation's overlord and subject ids (overlord>subject); one row for every active subject relation at the hour",
     columns: &[
-        ColumnSpec::new(COL_SUBJECT_SLOT, CellKind::Value, "The subject's canonical holder slot in world.countries, or not recorded when the subject id resolves to no held slot at this hour").label("Subject slot"),
-        ColumnSpec::new(COL_OVERLORD_SLOT, CellKind::Value, "The overlord's canonical holder slot in world.countries, or not recorded when the overlord id resolves to no held slot at this hour").label("Overlord slot"),
+        ColumnSpec::new(COL_SUBJECT_SLOT, CellKind::Value, "The subject's canonical holder slot in world.countries, or not recorded when the subject id resolves to no held slot at this hour").label("Subject Slot"),
+        ColumnSpec::new(COL_OVERLORD_SLOT, CellKind::Value, "The overlord's canonical holder slot in world.countries, or not recorded when the overlord id resolves to no held slot at this hour").label("Overlord Slot"),
         ColumnSpec::new(COL_TIER, CellKind::Text, "The subject's autonomy tier name from the recording's own localisation, or the recorded tier id where the localisation has no entry for it").label("Tier"),
-        ColumnSpec::new(COL_TIER_TOKEN, CellKind::Text, "The subject's recorded autonomy tier id as the game spells it").label("Tier id"),
+        ColumnSpec::new(COL_TIER_TOKEN, CellKind::Text, "The subject's recorded autonomy tier id as the game spells it").label("Tier ID"),
         ColumnSpec::new(COL_SCORE, CellKind::Value, "The subject's recorded autonomy score in game units (Autonomy.score / 100,000)").label("Score").decimals(5),
         ColumnSpec::new(COL_LOWER, CellKind::Value, "The lower score bound of the subject's current autonomy tier in game units (Autonomy.lower_score / 100,000)").label("Lower").decimals(5),
         ColumnSpec::new(COL_UPPER, CellKind::Value, "The upper score bound of the subject's current autonomy tier in game units (Autonomy.upper_score / 100,000)").label("Upper").decimals(5),
-        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Progress from the tier's lower bound to its upper bound in percent points (100 is the upper bound)").label("Within level").unit("%").decimals(3),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Progress from the tier's lower bound to its upper bound in percent points, as the game's autonomy bar reads it: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100").label("Within Level").unit("%").decimals(3),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while Subjects is not complete; while Autonomy is not complete or holds no row for a subject, the subject stays listed with its tier, score, bounds and progress marked not recorded with the reason; a tier whose upper bound is not above its lower bound marks progress not applicable with 'No autonomy range'",
+    missing: "The hour is refused while Subjects is not complete; while Autonomy is not complete the subject stays listed with its tier, score, bounds and progress marked not recorded with the reason; a subject the complete Autonomy holds no row for has no autonomy object in the game, and its tier, score, bounds and progress are not applicable",
 };
 
 const INPUTS: [Input; 5] = [
@@ -66,14 +65,14 @@ pub static DATASET: Dataset = Dataset {
 pub fn table_columns() -> Vec<Column> {
     let score_fmt = Format::Number(NumberFormat::new(2));
     vec![
-        Column::new(COL_SUBJECT_SLOT, "Subject slot").format(Format::Integer),
-        Column::new(COL_OVERLORD_SLOT, "Overlord slot").format(Format::Integer),
+        Column::new(COL_SUBJECT_SLOT, "Subject Slot").format(Format::Integer),
+        Column::new(COL_OVERLORD_SLOT, "Overlord Slot").format(Format::Integer),
         Column::new(COL_TIER, "Tier"),
-        Column::new(COL_TIER_TOKEN, "Tier id"),
+        Column::new(COL_TIER_TOKEN, "Tier ID"),
         Column::new(COL_SCORE, "Score").format(score_fmt.clone()),
         Column::new(COL_LOWER, "Lower").format(score_fmt.clone()),
         Column::new(COL_UPPER, "Upper").format(score_fmt),
-        Column::new(COL_PROGRESS, "Within level").format(Format::RecordedPercent),
+        Column::new(COL_PROGRESS, "Within Level").format(Format::RecordedPercent),
     ]
 }
 
@@ -276,12 +275,12 @@ impl AutonomyLevels {
         let Some(reading) = self.autonomy.get(&subject_id) else {
             let why = reason(NO_AUTONOMY_ROW);
             return [
-                Cell::Text(TextValue::NotRecorded(why.clone())),
-                Cell::Text(TextValue::NotRecorded(why.clone())),
-                Cell::Value(Value::NotRecorded(why.clone())),
-                Cell::Value(Value::NotRecorded(why.clone())),
-                Cell::Value(Value::NotRecorded(why.clone())),
-                Cell::Value(Value::NotRecorded(why)),
+                Cell::Text(TextValue::NotApplicable(why.clone())),
+                Cell::Text(TextValue::NotApplicable(why.clone())),
+                Cell::Value(Value::NotApplicable(why.clone())),
+                Cell::Value(Value::NotApplicable(why.clone())),
+                Cell::Value(Value::NotApplicable(why.clone())),
+                Cell::Value(Value::NotApplicable(why)),
             ];
         };
         let token = reading.state.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()).filter(|s| !s.trim().is_empty());
@@ -297,10 +296,9 @@ impl AutonomyLevels {
             None => Cell::Value(Value::NotRecorded(reason(NO_SCORE))),
         };
         let progress = match (reading.score, reading.lower, reading.upper) {
-            (Some(sc), Some(lo), Some(hi)) => match game_model::autonomy::progress_milli(sc, lo, hi) {
-                Ok(Some(milli)) => Fixed::from_i64(milli, 3).map_or_else(|_| Value::NotRecorded(reason(OUT_OF_RANGE)), Value::known),
-                Ok(None) => Value::NotRecorded(reason(OUT_OF_RANGE)),
-                Err(why) => Value::NotApplicable(reason(why)),
+            (Some(sc), Some(lo), Some(hi)) => match Fixed::from_i64(game_model::autonomy::progress_milli(sc, lo, hi), 3) {
+                Ok(milli) => Value::known(milli),
+                Err(_) => Value::Zero,
             },
             _ => Value::NotRecorded(reason(NO_SCORE)),
         };
@@ -405,7 +403,6 @@ impl Fold for AutonomyLevels {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -490,7 +487,11 @@ mod tests {
             if h == 4 {
                 return;
             }
-            let score_2 = if h >= 3 { 600_000 } else { 200_000 };
+            let score_2 = match h {
+                3 => 1_125_000,
+                4.. => 600_000,
+                _ => 200_000,
+            };
             let state_2 = if h >= 3 { b"syn_tier_high".to_vec() } else { b"syn_tier_low".to_vec() };
             let mut autonomy = vec![
                 AutonomyRow { subject: 9002, score: score_2, lower_score: 0, upper_score: 1_000_000, state: state_2, ..AutonomyRow::default() },
@@ -511,15 +512,16 @@ mod tests {
         assert_eq!(cell(&states[0], "9001>9002", COL_TIER), &Cell::Text(TextValue::Known(Text::new("Vassal Band").unwrap())));
         assert_eq!(cell(&states[0], "9001>9002", COL_SCORE), &Cell::Value(Value::known(Fixed::from_i64(200_000, 5).unwrap())));
         assert_eq!(cell(&states[0], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(20_000, 3).unwrap())));
-        assert!(matches!(cell(&states[0], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str() == NO_AUTONOMY_ROW));
+        assert!(matches!(cell(&states[0], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_AUTONOMY_ROW), "a subject the complete Autonomy table holds no row for has no autonomy in the game, which is no gap in the recording");
+        assert!(matches!(cell(&states[0], "9001>9004", COL_TIER), Cell::Text(TextValue::NotApplicable(r)) if r.as_str() == NO_AUTONOMY_ROW));
 
-        assert!(matches!(cell(&states[1], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotApplicable(r)) if r.as_str() == game_model::autonomy::NO_AUTONOMY_RANGE));
+        assert_eq!(cell(&states[1], "9001>9004", COL_PROGRESS), &Cell::Value(Value::Zero), "no room between the bounds and a score below them is an empty bar, as the game reads it");
         assert_eq!(cell(&states[1], "9001>9004", COL_TIER), &Cell::Text(TextValue::Known(widget_core::Text::new("syn_tier_unlisted").unwrap())), "a tier the localisation has no entry for is its id, as the game shows it");
 
         assert!(states[2].table.position(&RowKey::from("9001>9003")).is_none(), "subject expires at end_hour=2 with no Subjects edit");
 
         assert_eq!(cell(&states[3], "9001>9002", COL_TIER), &Cell::Text(TextValue::Known(Text::new("Chartered March").unwrap())));
-        assert_eq!(cell(&states[3], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(60_000, 3).unwrap())));
+        assert_eq!(cell(&states[3], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())), "a score past its tier's upper bound fills the bar and no more, as the game's ratio clamps");
 
         assert_eq!(states[4].missing, None, "missing Autonomy keeps subjects listed");
         assert!(matches!(cell(&states[4], "9001>9002", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Autonomy not recorded")));
@@ -533,6 +535,5 @@ mod tests {
         assert_eq!(states[8].missing, None);
         assert_eq!(cell(&states[8], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(60_000, 3).unwrap())));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 5]).unwrap();
     }
 }

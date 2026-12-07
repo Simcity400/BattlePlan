@@ -59,12 +59,12 @@ pub static PROJECTS: Descriptor = Descriptor {
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
     columns: &[
         ColumnSpec::new(COL_OWNER, CellKind::Value, "The project's raw owner country id; empty on a country-level refusal row").label("Owner"),
-        ColumnSpec::new(COL_LOCAL, CellKind::Value, "The project's local id within its owner; empty on a country-level refusal row").label("Project id"),
+        ColumnSpec::new(COL_LOCAL, CellKind::Value, "The project's local id within its owner; empty on a country-level refusal row").label("Project ID"),
         ColumnSpec::new(COL_DEFINITION, CellKind::Value, "The project's lexical definition token id").label("Definition"),
         ColumnSpec::new(COL_STATE, CellKind::Text, "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date").label("State"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why").label("Project"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The project's sprite handle from the recorded sprite catalogue; empty when undeclared"),
-        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Prototype progress percentage clamped to -100..=100, or 100 when completed").label("Progress"),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Prototype progress in percent, held at 0 to 100 as the game's progress writer holds it, or 100 when completed").label("Progress"),
         ColumnSpec::new(COL_SCIENTIST, CellKind::Text, "The assigned scientist's name, not applicable when unassigned, or not recorded naming why").label("Scientist"),
         ColumnSpec::new(COL_SCIENTIST_ART, CellKind::Art, "The assigned scientist's large portrait handle; empty when unassigned or unavailable"),
         ColumnSpec::new(COL_COMPLETED_AT, CellKind::Value, "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise").label("Completed"),
@@ -285,8 +285,8 @@ pub const fn is_visible(phase: u32, started: u8, program_ref: u64, not_completed
 pub const fn progress_value(phase: u32, not_completed: u8, prototype_progress: i32) -> i32 {
     if is_completed(phase, not_completed) {
         100
-    } else if prototype_progress < -100 {
-        -100
+    } else if prototype_progress < 0 {
+        0
     } else if prototype_progress > 100 {
         100
     } else {
@@ -1857,9 +1857,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prototype_progress_keeps_the_games_0_to_100_range_and_a_completed_project_reads_100() {
+        let read = |progress| progress_value(PHASE_ACTIVE, 1, progress);
+        assert_eq!([read(-40), read(0), read(57), read(140)], [0, 0, 57, 100], "the game's progress writer holds prototype progress at 0 to 100");
+        assert_eq!(progress_value(PHASE_COMPLETED, 0, -40), 100);
+    }
+
+    #[test]
     fn project_history_carries_each_projects_progress_and_pause_as_a_run_from_where_they_changed() {
         let campaign = projects_campaign();
-        let baked = bake::testing::history(&campaign, dataset::Registration::Stream(&HISTORY_DATASET), &PROJECT_HISTORY.instance(PROJECT_HISTORY.defaults()));
+        let baked = dataset_fixtures::history(&campaign, dataset::Registration::Stream(&HISTORY_DATASET), &PROJECT_HISTORY.instance(PROJECT_HISTORY.defaults()));
         let readings = |local: u32| baked.runs().iter().filter(|run| Some(run.key) == reading_key(100, local)).copied().collect::<Vec<_>>();
         let turbine = readings(2);
         assert_eq!(turbine.len(), 1, "an unchanged reading is one run however often it is read again: {turbine:?}");
@@ -1876,7 +1883,7 @@ pub(crate) mod tests {
     #[test]
     fn projects_fold_resolves_running_paused_completed_scientist_art_and_refusals() {
         let campaign = projects_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
         let col = |s: &State, name: &str| s.table.column(name).unwrap();
 
         let s10 = &states[&10];
@@ -1911,17 +1918,7 @@ pub(crate) mod tests {
         assert_eq!(states[&35].missing.as_deref(), Some("Special projects are not known at this hour: Projects not recorded at this hour"));
     }
 
-    fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"project names take-up", 0), |_| {});
-        file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-        let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-        for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-            write(&mut synthetic, ordinal);
-            let recorded = ordinal < hours;
-            synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-        }
-    }
+    use replay_journal::synthetic::stores;
 
     fn project_names_taken_up_after(hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
         taken_up_after(&NAMES_DATASET, hours, write, stop)
@@ -1948,7 +1945,7 @@ pub(crate) mod tests {
         let mut held: Option<(Listings, Vec<_>)> = None;
         let mut recorded = 0usize;
         let mut took = Vec::new();
-        stores(hours, write, &mut |store, hour| {
+        stores(hours, write, |store, hour| {
             let first = recorded == 0;
             let rebuilt = first || inputs.is_none();
             let mut resumed = false;

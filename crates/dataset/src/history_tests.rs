@@ -366,3 +366,24 @@ fn every_three_hours_of_a_small_world_show_the_same_from_each_hour_through_delta
     assert_eq!((first, rest), (19, 100), "the world: every distinct first hour, then every hour of a smaller space");
     assert_eq!(world.hours, first + first * rest + first * rest * rest);
 }
+
+fn replayed_allocations(open: u64) -> usize {
+    let lit = Record::Sight { absent: Arc::from("") };
+    let mut replay = HistoryReplay::default();
+    let opening: Vec<Record> = std::iter::once(lit).chain((0..open).map(|key| Record::Open { key, lane: key, id: 0, known: true })).collect();
+    replay.hour(0, &opening);
+    let hours: Vec<Vec<Record>> = (1..=200).map(|hour| {
+        let key = u64::try_from(hour).expect("a positive hour") % open;
+        vec![Record::Close { key }, Record::Open { key, lane: key, id: i64::from(hour), known: true }]
+    }).collect();
+    let (events, made) = crate::test_allocator::allocations(|| (1..).zip(&hours).map(|(hour, records)| replay.hour(hour, records).len()).sum::<usize>());
+    assert_eq!(events, 400, "each hour closes one run and opens its successor");
+    made
+}
+
+#[test]
+fn a_replayed_hour_costs_the_records_it_holds_not_the_runs_left_open() {
+    let few = replayed_allocations(16);
+    let many = replayed_allocations(16_384);
+    assert!(many < 2 * few, "replaying 200 hours that each change one run allocated {many} times beside 16,384 open runs, against {few} beside 16");
+}

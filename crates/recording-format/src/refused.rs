@@ -1,9 +1,6 @@
 use std::fmt;
 use std::io;
 
-pub const OLDER_FORMAT: &str =
-    "This recording was made with an older BattlePlan and cannot be opened; record the campaign again";
-
 pub const NEWER_FORMAT: &str =
     "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it";
 
@@ -43,7 +40,8 @@ impl Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refused::OlderFormat { .. } => out.write_str(OLDER_FORMAT),
+            Refused::OlderFormat { format: Some(format) } => write!(out, "BattlePlan recording format {format} is no longer supported."),
+            Refused::OlderFormat { format: None } => out.write_str("The H4RP recording format is no longer supported."),
             Refused::NewerFormat { .. } => out.write_str(NEWER_FORMAT),
             Refused::NotARecording => out.write_str(NOT_A_RECORDING),
             Refused::NoRevision => out.write_str("The recording holds no whole revision: it was cut short before its first commit"),

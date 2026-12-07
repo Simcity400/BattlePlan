@@ -9,6 +9,7 @@ pub mod occupation_trend;
 pub mod occupied_states;
 pub mod occupied_states_table;
 pub mod occupiers;
+pub mod casualty_lives;
 pub mod casualty_totals;
 pub mod casualties;
 pub mod casualty_pairs;
@@ -86,7 +87,9 @@ pub static VIEWS: &[&views::View] = &[
     &war_histories::COUNTRIES,
     &territory_transfers_view::TABLE,
     &contribution_sides::SIDES_VIEW,
-    &casualty_breakdown::DEFAULT,
+    &casualty_breakdown::PARTS,
+    &casualty_breakdown::RING,
+    &casualty_breakdown::MOSAIC,
 ];
 
 #[cfg(test)]

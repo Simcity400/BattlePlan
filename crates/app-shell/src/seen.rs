@@ -47,6 +47,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
     let country_name = format!("{title}: choose countries");
     let time_prefix = format!("{title}: time, ");
     let view_prefix = format!("{title} view: ");
+    let measure_prefix = format!("{title}: measure, ");
     for node in semantics {
         if node.bounds.is_empty() {
             continue;
@@ -67,6 +68,9 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
                 } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
                     controls.view_menu = Some(mapped);
                     controls.view_label = Some(rest.to_owned());
+                } else if let Some(rest) = node.name.strip_prefix(&measure_prefix) {
+                    controls.measure = Some(mapped);
+                    controls.measure_label = Some(rest.to_owned());
                 }
             }
             scene_marks::Role::Label => {
@@ -141,14 +145,16 @@ impl Seen {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
             _ => None,
         };
-        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some()) || self.spots.len() != widgets.len() {
+        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some() || !spot.held.is_empty()) || self.spots.len() != widgets.len() {
             self.spots = widgets
                 .iter()
                 .enumerate()
                 .filter_map(|(at, widget)| {
                     let held = self.widgets.get(&widget.placement)?;
                     let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten();
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table })
+                    let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
+                    let kept = if open == Some(widget.placement) { dashboard.held(at) } else { Vec::new() };
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept })
                 })
                 .collect();
         }

@@ -26,4 +26,4 @@ Format 155 introduces two derived per-hour log tables emitted by `PowerLedger` (
 - Every key field (`holder: u32`, `hour: i32`, `currency: u8`, `entry: u32`) and per-hour writer loop scales directly with the countries and events present in the recording without vanilla caps, and currency codes are validated through `PowerCurrency::try_from`.
 - Recordings before format 155 open and play identically via the existing `PowerSpendTotals` + `CountryPowerChanges` reader path.
 
-[Power ledger writer](../../crates/recorder-derive-politics/src/power_ledger.rs) · [Power ledger reader](../../crates/dashboard-politics/src/products/power_ledger.rs)
+[Power ledger writer](../../crates/recorder-derive-politics/src/power_ledger.rs) · [Power spending](../../crates/native-politics/src/power_spending.rs)

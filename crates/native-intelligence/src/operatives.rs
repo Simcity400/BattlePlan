@@ -38,7 +38,7 @@ pub static OPERATIVES: Descriptor = Descriptor {
             CellKind::Value,
             "Percent of the way to the next skill level: the recorded experience over the experience the recording's leader skill levels require of an operative at its skill, divided as the game divides it; not applicable at the highest level; not recorded naming why",
         )
-        .label("Next skill"),
+        .label("Next Skill"),
         ColumnSpec::new(
             "experience",
             CellKind::Text,
@@ -60,14 +60,14 @@ pub static OPERATIVES: Descriptor = Descriptor {
         ColumnSpec::new("target", CellKind::Text, "The country the operative works in, as the census records it; empty where none is known").label("Target"),
         ColumnSpec::new("target-art", CellKind::Art, "The target country's recorded flag chain"),
         ColumnSpec::new("state", CellKind::Text, "Captured, Cooling down, On mission or In operation, from the recorded assignment").label("State"),
-        ColumnSpec::new("captor", CellKind::Text, "The name of the country holding a captured operative, from OperativeMemberships.capturer_country; empty for an operative not captured; not recorded naming why").label("Captured by"),
-        ColumnSpec::new("captured-on", CellKind::Text, "The day a captured operative was captured, from OperativeMemberships.captured_hour; empty for an operative not captured; not recorded naming why").label("Captured on"),
+        ColumnSpec::new("captor", CellKind::Text, "The name of the country holding a captured operative, from OperativeMemberships.capturer_country; empty for an operative not captured; not recorded naming why").label("Captured By"),
+        ColumnSpec::new("captured-on", CellKind::Text, "The day a captured operative was captured, from OperativeMemberships.captured_hour; empty for an operative not captured; not recorded naming why").label("Captured On"),
         ColumnSpec::new(
             "days-left",
             CellKind::Text,
             "A captivity's or cooldown's remaining days through DURATION_DAYS: a captivity counts from its recorded capture day over the recording's capture duration, a cooldown to its recorded end; empty for an operative on a mission or in an operation; not recorded naming why",
         )
-        .label("Days left"),
+        .label("Days Left"),
     ],
     cadence: Cadence::Hourly,
     content: true,

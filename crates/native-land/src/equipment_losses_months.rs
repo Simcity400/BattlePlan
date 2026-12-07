@@ -3,23 +3,23 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey};
 use dataset::rows::reason;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
-use game_model::calendar::month_index;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
+use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_core::{Fixed, Value};
 
-use crate::losses_month_totals::{ARMY_INPUTS, Armies, Id, MONTH, Mirror, NAME, PART, SLOT, WHOLE_MONTH, publish, refuse, text_cell};
+use crate::losses_month_totals::{ARMY_INPUTS, Armies, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
 use crate::template;
 
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "amount",
     CellKind::Value,
-    "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log holds it at the hour, at the recorded five decimals; on a row with an empty part, zero for a month the log holds with nothing in the ledger, or not recorded when the month cannot be read",
+    "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger, or not recorded when the month could not be read",
 )
 .label("Equipment")
-.unit("items")
+.unit("Items")
 .decimals(5);
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];
@@ -35,20 +35,20 @@ pub const STACK: ParamSpec = ParamSpec {
     name: "stack",
     choices: &["type", "army-group"],
     default: "type",
-    meaning: "Whether a month's equipment is split by equipment type or by the army group each army belongs to at the hour",
+    meaning: "Whether a month's equipment is split by equipment type or by the army group each army belonged to at the hour the month's figure was read",
 };
 
 pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
-    version: 1,
-    title: "Army equipment ledgers of each month the combat log holds",
+    version: 2,
+    title: "Army equipment ledgers of each month the recording has seen",
     shape: Shape::Table,
-    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs hold at the hour, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger or a month that cannot be read",
+    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger or a month that could not be read",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[LEDGER, STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; months before the branch began, and months the log held only in a gap, are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -68,7 +68,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let ledger = match instance.params.get(LEDGER.name) {
@@ -125,11 +125,11 @@ struct Rollup {
     recorded: BTreeSet<(u32, i32)>,
     unknown: BTreeMap<(u32, i32), &'static str>,
     sums: BTreeMap<Id, i128>,
-    parts: HashMap<u64, (String, Cell)>,
+    parts: HashMap<u64, (String, NameKey)>,
 }
 
 impl Rollup {
-    fn add(&mut self, slot: u32, month: i32, part: (u64, String, Cell), amount: Option<i64>) {
+    fn add(&mut self, slot: u32, month: i32, part: (u64, String, NameKey), amount: Option<i64>) {
         let Some(amount) = amount else {
             self.unknown.entry((slot, month)).or_insert(AMOUNT_UNRECORDED);
             return;
@@ -139,10 +139,10 @@ impl Rollup {
         self.parts.entry(part.0).or_insert((part.1, part.2));
     }
 
-    fn rows(self) -> BTreeMap<Id, (String, Cell, Value)> {
+    fn rows(self) -> Rows {
         let mut rows = BTreeMap::new();
         for (&(slot, month), why) in &self.unknown {
-            rows.insert((slot, month, WHOLE_MONTH), (String::new(), Cell::Empty, Value::NotRecorded(reason(why))));
+            rows.insert((slot, month, WHOLE_MONTH), (String::new(), whole_month_key(), Value::NotRecorded(reason(why))));
         }
         for &(slot, month) in self.recorded.iter().filter(|month| !self.unknown.contains_key(month)) {
             let mut any = false;
@@ -153,7 +153,7 @@ impl Rollup {
                 any = true;
             }
             if !any {
-                rows.insert((slot, month, WHOLE_MONTH), (String::new(), Cell::Empty, Value::known(Fixed::ZERO)));
+                rows.insert((slot, month, WHOLE_MONTH), (String::new(), whole_month_key(), Value::known(Fixed::ZERO)));
             }
         }
         rows
@@ -161,11 +161,10 @@ impl Rollup {
 }
 
 pub struct EquipmentMonths {
-    names: Arc<Names>,
     definitions: Arc<Definitions>,
     ledger: Ledger,
     by_group: bool,
-    shown: Shown<Id>,
+    carried: Carried,
     armies: Armies,
     headers: Mirror<(u32, u32, u8, u32), i32>,
     listed: Mirror<Entry, Amounts>,
@@ -194,12 +193,11 @@ fn amounts(cols: [usize; 2]) -> impl Fn(&In<'_>, u32) -> Option<Amounts> {
 impl EquipmentMonths {
     pub fn new(facts: &Facts, ledger: Ledger, by_group: bool) -> Self {
         Self {
-            names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             ledger,
             by_group,
-            shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
-            armies: Armies::new(Arc::clone(&facts.names)),
+            carried: Carried::new(Arc::clone(&facts.names), &COLUMNS),
+            armies: Armies::new(),
             headers: Mirror::default(),
             listed: Mirror::default(),
             dropped: Mirror::default(),
@@ -226,10 +224,10 @@ impl EquipmentMonths {
         self.reads.rows.clear();
         self.stale = true;
         self.refused = true;
-        refuse(&mut self.shown, why);
+        self.carried.refuse(Some(why));
     }
 
-    fn type_part(&self, variants: &In<'_>, lexical: &In<'_>, variant: u64, memo: &mut HashMap<u64, (u64, String, Cell)>) -> (u64, String, Cell) {
+    fn type_part(&self, variants: &In<'_>, lexical: &In<'_>, variant: u64, memo: &mut HashMap<u64, (u64, String, NameKey)>) -> (u64, String, NameKey) {
         if let Some(part) = memo.get(&variant) {
             return part.clone();
         }
@@ -246,20 +244,14 @@ impl EquipmentMonths {
             self.definitions.equipment_archetype(&spelling)?.ok_or_else(|| format!("Equipment {spelling} names no equipment type"))
         };
         let part = match archetype() {
-            Ok(archetype) => {
-                let name = match self.names.get(&archetype) {
-                    Ok(Some(name)) => Text::new(name).map_or_else(|_| text_cell(&archetype), |text| Cell::Text(TextValue::Known(text))),
-                    _ => text_cell(&archetype),
-                };
-                (type_code(&archetype), format!("t:{archetype}"), name)
-            }
-            Err(why) => (UNCLASSIFIED, "unclassified".to_owned(), Cell::Text(TextValue::NotRecorded(reason(&why)))),
+            Ok(archetype) => (type_code(&archetype), format!("t:{archetype}"), equipment_type_key(&archetype)),
+            Err(why) => (UNCLASSIFIED, "unclassified".to_owned(), unclassified_key(&why)),
         };
         memo.insert(variant, part.clone());
         part
     }
 
-    fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>) {
+    fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>, hour: i32) {
         let active = self.armies.active(held);
         let equipment_table = TableId::CombatLogEquipment.index() as u32;
         let reads: HashMap<u32, i32> = self.reads.rows.iter().filter(|((table, _), _)| *table == equipment_table).map(|(&(_, owner), &hour)| (owner, hour)).collect();
@@ -272,7 +264,7 @@ impl EquipmentMonths {
         for dates in arrays.values_mut() {
             dates.sort_unstable();
         }
-        let mut memo: HashMap<u64, (u64, String, Cell)> = HashMap::new();
+        let mut memo: HashMap<u64, (u64, String, NameKey)> = HashMap::new();
         let mut rollup = Rollup::default();
         for (&(country, group, kind, ordinal), &date) in &self.headers.rows {
             let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
@@ -280,10 +272,10 @@ impl EquipmentMonths {
                 continue;
             }
             let month = month_index(date);
-            let mut part = |variant: u64| -> (u64, String, Cell) {
+            let mut part = |variant: u64| -> (u64, String, NameKey) {
                 if self.by_group {
                     let group = self.armies.group_of(handle);
-                    (group, Armies::group_text(group), self.armies.group_name(group))
+                    (group, Armies::group_text(group), self.armies.group_key(group))
                 } else {
                     self.type_part(variants, lexical, variant, &mut memo)
                 }
@@ -339,7 +331,7 @@ impl EquipmentMonths {
                 rollup.unknown.entry((slot, month)).or_insert(UNWITNESSED);
             }
         }
-        publish(&mut self.shown, rollup.rows());
+        self.carried.publish(hour, rollup.rows());
     }
 }
 
@@ -396,11 +388,11 @@ impl Fold for EquipmentMonths {
         }
         if self.refused {
             self.refused = false;
-            self.shown.refuse(None);
+            self.carried.refuse(None);
             dirty = true;
         }
-        if dirty {
-            self.rebuild(held.holding(), &variants, &lexical);
+        if dirty || month_last_hour(month_index(at.hour)) == at.hour {
+            self.rebuild(held.holding(), &variants, &lexical, at.hour);
         }
     }
 
@@ -409,22 +401,45 @@ impl Fold for EquipmentMonths {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+        self.carried.take(out)
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+        self.carried.take_day(out)
     }
 
     fn fault(&self) -> Option<&str> {
-        self.shown.fault()
+        self.carried.fault()
     }
 
     fn shown(&self) -> &State {
-        self.shown.shown()
+        self.carried.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.carried.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.carried.import(records)?;
+        self.refused = self.carried.shown().missing.is_some();
+        self.stale = true;
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.carried.changed(out)
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(self.carried.keys())
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(self.carried.keys_mut())
     }
 
     fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+        self.carried.state()
     }
 }

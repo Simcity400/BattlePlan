@@ -31,13 +31,13 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     let folder = Folder(std::env::temp_dir().join(format!("bp-army-size-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();
     let reader = opened.native.reader().clone();
     let army_instance = dataset::army::ARMY.instance(dataset::army::ARMY.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader of the same recording");
+    let dashboard = shared.apart();
     let dataset_at = |hour: i32| dashboard.answer(&[Ask { instance: army_instance.clone(), at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).ok().map(|answer| answer.state);
     let (hour, state) = [12, 24, 47, 0].into_iter().find_map(|hour| dataset_at(hour).filter(|state| state.table.len() > 0).map(|state| (hour, state))).expect("the campaign records an army at some hour");
     drop(dashboard);
@@ -73,11 +73,12 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
 
     let wanted = window.follow(&details, None, &mut renderer);
     assert_eq!(wanted.len(), 1, "the window asks for its first picture");
-    let live = Arc::new(app_shell::details::reading::Handle::over(&shared).expect("a new-format recording gives a window its own reader"));
-    let on = Arc::clone(live.live().reader().expect("read through the recording's reader"));
-    let batches = on.counts().batches;
+    let live = Arc::new(app_shell::details::reading::Handle::over(&shared));
+    let on = Arc::clone(live.live().reader());
+    let (batches, hours) = (on.counts().batches, on.counts().hours_read);
     let read = army::read_detail(live.live(), &wanted[0].kind);
-    assert_eq!(on.counts().batches - batches, 1, "the army and the countries at the hour are one batch of the reader");
+    let first = (on.counts().batches - batches, on.counts().hours_read - hours);
+    assert_eq!(first, (1, 1), "the army and the countries are read together in one batch at the hour: a stateless chain form needs no hour before");
     let opened_interest = reader.interest_held();
     assert!(opened_interest.len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(window.loaded(id, wanted[0].ticket, read, Some(Arc::clone(&live))));
@@ -87,7 +88,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     window.sync(&details, view, &mut renderer, &tokens, &styles, &*text, &NoArt, 1.0, 1).expect("the window draws");
     assert_eq!(window.census().targets, 0, "the window keeps no colour target");
     assert!(window.follow(&details, None, &mut renderer).is_empty(), "the same hour asks the reader nothing again");
-    assert_eq!(on.counts().batches - batches, 1);
+    assert_eq!(on.counts().batches - batches, first.0);
 
     let Some(Read::Ready(loaded)) = window.read_of(id) else { panic!("the window read its army: {:?}", window.read_of(id).map(|_| ())) };
     let Loaded::Size(detail) = loaded.as_ref();
@@ -96,9 +97,11 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     for reading in &detail.measures {
         let column = match reading.measure {
             ArmyMeasure::Battalions => "battalions",
+            ArmyMeasure::Support => "support",
             ArmyMeasure::Divisions => "divisions",
             ArmyMeasure::Manpower => "manpower",
             ArmyMeasure::Strength => "strength",
+            ArmyMeasure::Equipment => "equipment",
         };
         let cell = state.table.cell(row, state.table.column(column).expect("the measure column"));
         assert_eq!(Some(&reading.value), cell.value(), "{column} equals the dashboard's land.army at hour {hour}");

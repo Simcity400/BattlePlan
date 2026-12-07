@@ -12,11 +12,13 @@ Technology names fold ASCII for matching, retain content order, and use the reco
 
 The exact-sprite route accepts authored keys without suffix guessing and uses the native zero-based sampler, including offsets past the authored strip. Validate without decoding the image so an absent key, refused definition and missing texture can be reported individually. The supplied recorded choice is reused on fallback when a presentation chose a different sprite. Nested strict draws repeat the entire choice under the same rules as catalogue artwork. The stockpile icon is named by the topbar stockpile container’s sole artwork item. Ambiguity is reported by the authored paths, and positive authored frames are converted to zero-based indices. Preview images have a bounded maximum edge. A native no-texture outcome leaves a named, visible placeholder. A whole sprite request that exceeds the reply limit is refused as a unit.
 
+A widget picture that cannot be drawn, or whose definition cannot be read, draws the game's own placeholder for its kind: `GFX_goal_unknown` for a focus, `GFX_idea_unknown` for an idea, `GFX_decision_unknown` for a decision, `GFX_report_event_PLACEHOLDER` for an event picture, the unknown portrait and the unknown unit category. Every other kind draws `GFX_default_fallback_texture`. The reason goes only to the debug output's fallbacks. A flag has no game placeholder. The game's sprites draw through their effects, so without the shader compiler beside the application no sprite can be drawn, placeholders included, and the slot shows the not-recorded dash with the failure in the debug output's reasons.
+
 Portrait roles select the recorded holder for the requested role and size, with the first entry of that size as a fallback. An unset entry requires native generation whose inputs the recording does not carry, so a generated and a missing portrait remain distinct outcomes. Draw through the catalogue’s transaction and credit the recorded-style fallback on every reuse. Images are drawn outside shared cache locks.
 
 One art status travels unchanged from a product's reply to the painted slot and its hover: ready, pending, not recorded with what is missing, refused by name with why, failed (retryable or not), and confirmed missing. Confirmed missing needs a completed search of every layer that could hold the file, so an unmounted layer, a path no layer can hold, an artwork that names no texture and a file the decoder refused are refusals, never misses; only an affirmative relay counts as evidence. Undecoded art keeps its address and draws as pending, so the painted window knows it before any decode. Each status has its own slot: nothing while pending, the hatched tile with initials or tag only for confirmed missing, a plain hatch for not recorded, a struck tile for a refusal and a dotted tile for a failure; the hover names the reason, and "art missing from the current installation" only for confirmed missing. Table cells carry the status and the handle key; the audit compares the key, never the status.
 
-[Focus and technology artwork](../../crates/dashboard-base/src/products/artwork.rs) · [Exact-sprite route](../../crates/dashboard-base/src/products/artwork/sprites.rs) · [Recorded portrait choice](../../crates/dashboard-base/src/products/character_portraits.rs)
+[Focus and technology artwork](../../crates/dashboard-base/src/products/artwork.rs) · [Exact-sprite route](../../crates/dashboard-base/src/products/artwork/sprites.rs) · [Catalogue](../../crates/dashboard-text/src/catalogue.rs)
 
 ## Keep equipment icon choices reproducible across presentations
 
@@ -41,3 +43,9 @@ Texture loading goes through the same native resource resolver and decode state 
 The shield draws the flag with the shield's mask, then any declared loadable overlay with its authored blend. The overlay's extents and the texture's native placement govern framing, including fractional mask centering. The flag atlas and placement are not available in the recording. A standalone flag texture is equivalent only when compiled stages establish that the atlas rectangle maps its texture coordinates. A program using the rectangle for anything else gets a named refusal.
 
 [Artwork storage](../../crates/dashboard-text/src/artwork.rs) · [Texture and sprite catalogue](../../crates/dashboard-text/src/catalogue.rs) · [Shield drawing](../../crates/dashboard-text/src/catalogue/shield.rs) · [Sprite drawing](../../crates/dashboard-text/src/catalogue/sprite.rs)
+
+## Draw a focus's icon as the focus window shows it by default
+
+A focus with an `alternate_icon` shows it only while the viewer turns on the focus window's alternate-icon toggle (the focus's icon lookup gates it on that window), which is the player's interface state, not the campaign's. The dashboard draws the icon the window shows with the toggle off.
+
+[Focus icons](../../crates/recording-facts/src/definitions.rs)

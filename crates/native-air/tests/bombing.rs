@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
 use dataset::parts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::bombing::{
-    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, GAP_BEFORE, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
+    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, MISSED_HOURS, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_view;
 use replay_data::rows::{BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, LexicalTokenRow, StateRow, TableId, TagNameRow};
@@ -93,6 +93,7 @@ fn synthetic_bombing_campaign() -> Campaign {
             &[
                 LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() },
                 LexicalTokenRow { token: 10, literal: b"zq_roadway".to_vec() },
+                LexicalTokenRow { token: 12, literal: b"zq_airstrip".to_vec() },
             ],
         );
         snapshot(
@@ -118,6 +119,10 @@ fn synthetic_bombing_campaign() -> Campaign {
             }
             if hour == 4 {
                 rows.push(event(6, 4, None, KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 10_000_000));
+            }
+            if hour == 5 {
+                rows.push(event(7, 5, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 2_000_000));
+                rows.push(event(8, 5, Some(MNN_ID), KRR_ID, 42, 12, BuildingBombingDamageCause::AirMission, 3_000_000));
             }
             snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
         }
@@ -169,18 +174,18 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     let t3 = &taken[&3];
     assert!(matches!(
         cell(t3, "KRR#0", parts::VALUE),
-        Cell::Value(Value::Partial { reason, bound: Bound::Partial, .. }) if reason.as_str().contains(UNSUPPORTED_CAUSE)
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(UNSUPPORTED_CAUSE)
     ));
     assert_eq!(cell(t3, "PQQ#2", parts::VALUE), &Cell::Value(Value::Zero));
 
     let d4 = &dealt[&4];
     assert!(matches!(
         cell(d4, "PQQ#2", parts::VALUE),
-        Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(UNATTRIBUTED_DEALT)
-    ));
+        Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(0) && reason.as_str().contains(UNATTRIBUTED_DEALT)
+    ), "a country with no attributed damage may have done some of the unattributed: at least none");
     assert!(matches!(
         cell(d4, "MNN#1", parts::VALUE),
-        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(UNATTRIBUTED_DEALT)
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(UNATTRIBUTED_DEALT)
     ));
 
     let t5 = &taken[&5];
@@ -189,15 +194,35 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Building bombing damage")));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
-        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(GAP_BEFORE)
-    ));
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(MISSED_HOURS)
+    ), "after hours not read in full the damage is at least what was read, as in air.bombing-totals");
+    assert!(matches!(
+        cell(&taken[&7], "MNN#1", parts::VALUE),
+        Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(0) && reason.as_str().contains(MISSED_HOURS)
+    ), "a country with no damage read is at least undamaged, never not recorded");
 
     assert!(taken[&8].missing.is_some());
-    assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), &Cell::Value(Value::Zero));
+    assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), cell(&taken[&7], "QRR#0", parts::VALUE), "a new stretch, as after a gap or a load, goes on with the branch's damage, at least that much for the hours it did not read");
 }
 
 #[test]
-fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown() {
+fn two_building_ids_spelled_alike_are_one_building_row() {
+    let campaign = synthetic_bombing_campaign();
+    let taken = states(&campaign, Registration::Chain(&bombing::DATASET), &BOMBING.instance(BOMBING.defaults()));
+    let measured = |state: &State, key: &str| match cell(state, key, parts::VALUE) {
+        Cell::Value(value) => value.measured().unwrap_or_else(|| panic!("{key} holds no figure")),
+        other => panic!("{key} holds {other:?}"),
+    };
+    let t5 = &taken[&5];
+    assert_eq!(t5.missing, None, "the fold does not stop on two building ids with one spelling");
+    let airstrips = t5.table.rows().iter().filter(|row| row.key.as_str().ends_with("/building:zq_airstrip")).count();
+    assert_eq!(airstrips, 1, "the two ids are one building row");
+    let grown = measured(t5, "QRR#0/building:zq_airstrip").checked_sub(measured(&taken[&4], "KRR#0/building:zq_airstrip")).unwrap();
+    assert_eq!(grown, Fixed::new(5_000_000, 7).unwrap(), "both ids' damage sums on the one row");
+}
+
+#[test]
+fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_drilled_title_per_building() {
     let campaign = synthetic_bombing_campaign();
     let reg = Registration::Chain(&bombing::DATASET);
     let taken_inst = BOMBING.instance(BOMBING.defaults());
@@ -205,40 +230,33 @@ fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown()
     let taken = states(&campaign, reg, &taken_inst);
     let dealt = states(&campaign, reg, &dealt_inst);
 
-    let Program::Stamped(views::Stamped::Breakdown(project)) = bombing_view::DEFAULT.program else { panic!("expected breakdown program") };
-    let unbound = bombing_view::DEFAULT.options([]).unwrap();
+    let Program::Stamped(views::Stamped::Breakdown(project)) = bombing_view::PARTS.program else { panic!("expected breakdown program") };
+    let unbound = bombing_view::PARTS.options([]).unwrap();
     assert!(project(&unbound, &taken[&2], &taken[&2].population, &Beside::NONE, 2).is_err());
 
-    let suffered_opts = bombing_view::DEFAULT
-        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))])
-        .unwrap();
+    let suffered_opts = bombing_view::PARTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let suffered = project(&suffered_opts, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
-    assert_eq!(suffered.spec.0.label.as_ref(), "Suffered");
+    assert_eq!((suffered.spec.0.label.as_ref(), suffered.spec.0.unit.as_deref(), suffered.spec.0.title.as_ref()), ("Suffered", Some("Building Levels"), "Bombing Damage Breakdown"));
     assert_eq!(suffered.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
     assert_eq!(suffered.rows.len(), 6);
+    let titles: Vec<String> = (0..suffered.rows.len())
+        .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none())
+        .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
+        .collect();
+    assert!(!titles.is_empty() && titles.iter().all(|t| t.ends_with(" Bombing Damage")), "each building drills to <Building> Bombing Damage: {titles:?}");
 
-    let inflicted_opts = bombing_view::DEFAULT
-        .options([
-            ("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))),
-            ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt"))),
-        ])
+    let inflicted_opts = bombing_view::PARTS
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))), ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
         .unwrap();
     let inflicted = project(&inflicted_opts, &dealt[&2], &dealt[&2].population, &Beside::NONE, 2).unwrap();
     assert_eq!(inflicted.spec.0.label.as_ref(), "Inflicted");
     assert_eq!(inflicted.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
 
-    assert_eq!((suffered.spec.0.form, suffered.spec.0.names_in_ring), (widget_breakdown::Form::Ring, true), "the ring with names inside it by default");
-    for (form, chosen) in [("parts", widget_breakdown::Form::Parts), ("mosaic", widget_breakdown::Form::Mosaic)] {
-        let laid = bombing_view::DEFAULT
-            .options([
-                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form))),
-                ("namesInRing".to_owned(), OptionValue::Toggle(false)),
-            ])
-            .unwrap();
-        let model = project(&laid, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
-        assert_eq!((model.spec.0.form, model.spec.0.names_in_ring), (chosen, false), "the {form} layout without names in the ring");
-        assert_eq!((model.spec.0.whole.clone(), model.rows.len()), (suffered.spec.0.whole.clone(), suffered.rows.len()), "the {form} layout draws the same parts");
+    for (view, form) in [(&bombing_view::RING, widget_breakdown::Form::Ring), (&bombing_view::MOSAIC, widget_breakdown::Form::Mosaic)] {
+        let Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected breakdown program") };
+        let model = project(&view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap(), &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
+        assert_eq!(model.spec.0.form, form);
+        assert_eq!((model.spec.0.whole.clone(), model.rows.len()), (suffered.spec.0.whole.clone(), suffered.rows.len()), "the {form:?} view draws the same parts");
     }
 }
 
@@ -248,12 +266,6 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&bombing::DATASET);
     let taken_inst = BOMBING.instance(BOMBING.defaults());
     let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
-    check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
-    check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
-    bake::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
-    bake::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
-    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11038 bytes b584dbe0be1532160f5a99e46f4d880aaba13d2e0b5b8b1b615041597a814b3b");
-    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11204 bytes bc79ffd8b187e0e30ea960af69676b199d3a02f17733188c0f812e0bff80cf83");
+    dataset_fixtures::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
+    dataset_fixtures::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
 }

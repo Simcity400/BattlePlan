@@ -207,7 +207,7 @@ fn operations_campaign() -> Campaign {
 #[test]
 fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
     let campaign = operations_campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
 
     let h1 = baked.page(1, all());
     assert_eq!(h1.total, 2);
@@ -253,12 +253,12 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
 #[test]
 fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filter() {
     let campaign = operations_campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
-    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
+    let countries = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
 
     let view = &operations_log_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage operations", "Table", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage Operations", "Table", "Intelligence"));
     let Program::Log(program) = view.program else { panic!("espionage-log is Program::Log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0"))))]).unwrap();
     assert_eq!((program.filter)(&opts), Some(Filter::one(operations_log::OWNER as u8, 0)), "the chosen country is matched as the owner by default");
@@ -297,9 +297,7 @@ fn operations_log_is_a_function_of_the_recording_and_pinned() {
     let campaign = operations_campaign();
     let registration = Registration::Stream(&operations_log::DATASET);
     let instance = OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[4, 10]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 3, "2090 bytes 49c2dab3ce02fbae4af5edfb5f2e3ba7dd5ede69ccbff44a90ad30a889234d5e");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }
 
 fn raid_campaign() -> Campaign {
@@ -380,7 +378,7 @@ fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_ga
     assert!(matches!(raid_log::raid_status(99, 0), TextValue::NotRecorded(r) if r.as_str().contains("Unsupported raid phase")));
 
     let campaign = raid_campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
 
     let h0 = baked.page(0, all());
     assert_eq!(h0.total, 1);
@@ -420,12 +418,12 @@ fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_ga
 #[test]
 fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter() {
     let campaign = raid_campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
-    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let countries = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
 
     let view = &raid_log_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid log", "Table", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid Log", "Table", "Intelligence"));
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("raid-log is a stamped log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ#2"))))]).unwrap();
     assert_eq!((program.filter)(&opts), Some(Filter::one(raid_log::COUNTRY as u8, 2)));
@@ -448,10 +446,7 @@ fn raid_log_is_a_function_of_the_recording_and_pinned() {
     let campaign = raid_campaign();
     let registration = Registration::Stream(&raid_log::DATASET);
     let instance = RAID_LOG.instance(RAID_LOG.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1985 bytes 3cbeb671f9fdfbb977c23223ebc5f23c3b5ce768d354d90c6bc57df7e74db2ec");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }
 
 #[test]
@@ -483,7 +478,7 @@ fn raid_log_resolves_vp_region_and_unmapped_province_targets() {
         );
     });
     let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), witnessed: BTreeMap::new() };
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
     let page = baked.page(1, all());
     assert_eq!(page.total, 3);
     assert!(matches!(

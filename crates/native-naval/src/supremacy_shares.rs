@@ -18,7 +18,7 @@ use crate::supremacy::{
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
-    label: "Most active regions shown",
+    label: "Most Active Regions Shown",
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
@@ -298,7 +298,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 pub static SHARES: View = View {
     kind: "naval-supremacy",
     view: "shares",
-    title: "Naval supremacy",
+    title: "Naval Supremacy",
     group: "Navy",
     label: "Shares",
     family: Family::Bars,
@@ -342,7 +342,7 @@ mod tests {
             witnessed: BTreeMap::new(),
         };
         let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &instance);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &instance);
         let col = states[&0].table.column(dataset::PAINT.key).unwrap();
         states[&0].table.cell(0, col).paint().expect("dual-tag slot carries Paint::Role")
     }
@@ -511,7 +511,7 @@ mod tests {
     }
 
     fn sea_regions_state(entries: &[(u32, &str)]) -> Arc<State> {
-        let mut table = Table::new(vec![Column::new("name", "Sea region")]);
+        let mut table = Table::new(vec![Column::new("name", "Sea Region")]);
         for &(region, name) in entries {
             table.push(RowKey::new(region.to_string()), vec![known(name)]).unwrap();
         }

@@ -13,44 +13,50 @@ use widget_table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
 use widget_time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
-use crate::score_multipliers::{SCORE_MULTIPLIERS, all_zero};
+use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
-const ZEROED: &str = "The game score is zero for every country: this recording's game ran all six score multipliers at 0, as its mod sets them.";
+pub const NO_SCORE: &str = "No current score.";
 
-fn zeroed(beside: &Beside<'_>) -> bool {
-    matches!(beside.of(&SCORE_MULTIPLIERS), Some(views::Side::Read(state)) if all_zero(state))
+fn zeroed(beside: &Beside<'_>, by: &str) -> Option<String> {
+    let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
+    let zero = |key: &str| score_multipliers::zero(state, key);
+    let zeroed = match by {
+        "total" => zero("total") || ["army", "navy", "air"].into_iter().all(zero),
+        part => zero(part),
+    };
+    zeroed.then(|| NO_SCORE.to_owned())
 }
 
 pub const RANK_BY: OptionSpec = OptionSpec {
     name: "rankBy",
-    label: "Rank by",
+    label: "Rank By",
     kind: OptionKind::Choice {
-        choices: &[("total", "Total score"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")],
+        choices: &[("total", "Total Score"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")],
         default: "total",
     },
 };
 
-const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show score parts", kind: OptionKind::Toggle { default: true } };
-const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort by faction", kind: OptionKind::Toggle { default: false } };
+const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show Score Parts", kind: OptionKind::Toggle { default: true } };
+const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort By Faction", kind: OptionKind::Toggle { default: false } };
 
 const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
-pub const LOOK: Look = Look { measure: "Total score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const ARMY_LOOK: Look = Look { measure: "Army score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const NAVY_LOOK: Look = Look { measure: "Navy score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const AIR_LOOK: Look = Look { measure: "Air score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const INDUSTRY_LOOK: Look = Look { measure: "Industry score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const LAND_LOOK: Look = Look { measure: "Land score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
 const TABLE_MISSING: &str = "The dataset holds no game scores";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 const COLUMNS: [(&str, &str, &str); 6] = [
-    ("total", "Total score", "Army, navy and air scores times the total multiplier; industry and land are not in it."),
+    ("total", "Total Score", "Army, navy and air scores times the total multiplier; industry and land are not in it."),
     ("army", "Army", "The game's army count times the army multiplier."),
     ("navy", "Navy", "The game's navy count times the navy multiplier."),
     ("air", "Air", "Planes counted over the air bases the country can use, weighted by each wing's missions, times the air multiplier."),
@@ -76,22 +82,27 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
         "air" => ("air", "Air"),
         "industry" => ("industry", "Industry"),
         "land" => ("land", "Land"),
-        _ => ("total", "Total score"),
+        _ => ("total", "Total Score"),
     }
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = line_measure(options);
-    let chart = series::chart(look, &Lines::part(options, beside, part), slice, hour)?;
-    if !zeroed(beside) {
-        return Ok(chart);
+    match zeroed(beside, score_key(options).0) {
+        Some(why) => series::empty_chart(look, slice, hour, &why),
+        None => series::chart(look, &Lines::part(options, beside, part), slice, hour),
     }
-    let mut model = chart.into_model();
-    model.spec.0.empty = Some(Arc::from(ZEROED));
-    Valid::new(model).map_err(|e| e.to_string())
+}
+
+fn unscored(model: &TimeChartModel) -> bool {
+    model.keys().len() == 0 && model.spec().empty.as_deref() == Some(NO_SCORE)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    if unscored(model) || zeroed(beside, score_key(options).0).is_some() {
+        *model = project(options, slice, beside, hour)?;
+        return Ok(());
+    }
     let (look, part) = line_measure(options);
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
@@ -99,9 +110,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "game-score",
     view: "lines",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
-    label: "Lines over time",
+    label: "Lines Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &SCORE, params: &[] }, views::series::HOLDERS, MULTIPLIERS],
     options: LINE_OPTIONS,
@@ -145,24 +156,19 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     let bind = Bind {
         ranks: true,
         label: Some(Arc::from(label)),
-        unit: Some(Arc::from("points")),
+        unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
+        nothing: zeroed(beside, by).map(Arc::from),
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let bars = widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())?;
-    if !zeroed(beside) {
-        return Ok(bars);
-    }
-    let mut model = bars.into_model();
-    model.spec.0.empty = Some(Arc::from(ZEROED));
-    Valid::new(model).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
     kind: "game-score",
     view: "race",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
     label: "Race",
     family: Family::Bars,
@@ -297,16 +303,24 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let absent = reason(TABLE_ABSENT);
     let mut b = TableBuilder::new(hour);
     let first = b.who("country", "Country").pinned().id();
+    let (sort_key, _) = score_key(options);
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned())?;
         let format = t.columns()[at].format.clone();
-        let id = b.figure(key, label, format).hint(hint).bars().absent(absent.clone()).id();
+        let column = b.figure(key, label, format).hint(hint).bars().absent(absent.clone());
+        let column = match key {
+            "total" => column.short("Score"),
+            "army" => column.priority(2),
+            "navy" => column.priority(3),
+            _ if key == sort_key => column,
+            _ => column.optional(),
+        };
+        let id = column.id();
         cols.push((at, key, id));
     }
-    let (sort_key, _) = score_key(options);
     let sort_col = cols.iter().find(|(_, k, _)| *k == sort_key).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
-    b.sort(sort_col, Direction::Descending);
+    b.sort(sort_col, Direction::Descending).foot_unit("Points");
     match withheld(population) {
         Some(why) => {
             b.warn(&why);
@@ -352,8 +366,8 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         }
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
-    if zeroed(beside) {
-        b.empty(ZEROED, None);
+    if let Some(why) = zeroed(beside, sort_key) {
+        b.empty(&why, None);
     } else if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No countries scored at this date.", None);
     }
@@ -363,7 +377,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
 pub static TABLE: View = View {
     kind: "game-score",
     view: "table",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
     label: "Table",
     family: Family::Table,

@@ -1220,5 +1220,43 @@ fn pool(
     Ok(())
 }
 
+
+impl From<Icon> for dataset::definitions::Picture {
+    fn from(icon: Icon) -> Self {
+        match icon {
+            Icon::Sprite(name) => Self::Sprite(name),
+            Icon::Path(path) => Self::Path(path),
+        }
+    }
+}
+
+fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
+    recording_facts::definitions::registries()?;
+    let layers = &stack.content.layers;
+    let units = Database::shared_complete(layers).map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
+    let scripted = crate::catalogue::read_scripted_content(Arc::clone(&stack.content), stack.language.clone());
+    let registry = content_reader_gui::gui::native::resources::Registry::load(layers.presentation()).map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))?;
+    IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"))
+}
+
+pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
+    use dataset::definitions::{Picture, VariantIconQuery};
+    let Some(stack) = recording_facts::RecordedStack::of(&facts.definitions) else { return facts };
+    let icons = std::sync::OnceLock::<Result<IconContent, String>>::new();
+    let chosen = std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new());
+    let choose = move |query: &VariantIconQuery| {
+        if let Some(known) = chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+            return known.clone();
+        }
+        let shown = engine_executable::executable_tables::scope(stack.tables, || {
+            let icons = icons.get_or_init(|| recorded_content(&stack)).as_ref().map_err(Clone::clone)?;
+            query_icon(icons, query).map(|icon| icon.map(Picture::from))
+        });
+        chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.clone(), shown.clone());
+        shown
+    };
+    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures(Arc::new(choose))), ..facts }
+}
+
 #[cfg(test)]
 mod tests;

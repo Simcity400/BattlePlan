@@ -8,4 +8,4 @@ Modifiers and bonuses belong to the matching owner, slot, technology and read ho
 
 Grant inventory is bound to its own read. It uses its reserved scope and the slot breakdown reads the slot and shared country scopes separately. A missing recorded restriction token refuses the inventory with its name. A matching token or a declared definition cannot supply missing rows.
 
-[Research history](../../crates/dashboard-research/src/products/research.rs) · [Slot replies](../../crates/dashboard-research/src/products/research/slots.rs) · [Breakdown](../../crates/dashboard-research/src/products/research/breakdown.rs) · [Modifiers](../../crates/dashboard-research/src/products/research/modifiers.rs)
+[Slots](../../crates/native-research/src/slots.rs) · [History](../../crates/native-research/src/history.rs)

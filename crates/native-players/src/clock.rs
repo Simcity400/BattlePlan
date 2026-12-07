@@ -17,9 +17,9 @@ pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this 
 pub const NO_CLOCK_YET_REASON: &str = "No campaign clock intervals were recorded in this stretch yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 
-pub const RECORDED: ColumnSpec = ColumnSpec::new("recorded", CellKind::Value, "Wall-clock time elapsed across recorded intervals since the stretch's first hour").label("Recorded").unit("seconds");
-pub const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unpaused wall-clock time elapsed since the stretch's first hour").label("Playing").unit("seconds");
-pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Paused wall-clock time elapsed since the stretch's first hour").label("Paused").unit("seconds");
+pub const RECORDED: ColumnSpec = ColumnSpec::new("recorded", CellKind::Value, "Wall-clock time elapsed across recorded intervals since the stretch's first hour").label("Recorded").unit("Seconds");
+pub const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unpaused wall-clock time elapsed since the stretch's first hour").label("Playing").unit("Seconds");
+pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Paused wall-clock time elapsed since the stretch's first hour").label("Paused").unit("Seconds");
 pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Whether every recorded hour of the stretch has continuous, classified campaign clock coverage").label("Coverage");
 
 pub static CLOCK: Descriptor = Descriptor {

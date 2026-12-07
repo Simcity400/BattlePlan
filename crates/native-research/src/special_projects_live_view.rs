@@ -223,7 +223,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static LIVE: View = View {
     kind: "special-projects",
     view: "live",
-    title: "Special projects",
+    title: "Special Projects",
     group: "Research",
     label: "Current",
     family: Family::Card,
@@ -249,8 +249,8 @@ mod tests {
     fn special_projects_live_card_orders_active_and_completed_projects_with_scientists_and_dates() {
         assert_eq!(LIVE.hosted(), Ok(()));
         let campaign = projects_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
-        let countries = bake::testing::states(
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
+        let countries = dataset_fixtures::states(
             &campaign,
             dataset::Registration::Chain(&dataset::countries::DATASET),
             &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),

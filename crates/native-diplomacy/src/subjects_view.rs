@@ -14,11 +14,11 @@ use crate::subjects::{SUBJECTS, overlord, subject};
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
     label: "Overlords",
-    kind: OptionKind::Choice { choices: &[("first", "First subject"), ("subjects", "Most subjects"), ("name", "Name")], default: "first" },
+    kind: OptionKind::Choice { choices: &[("first", "First Subject"), ("subjects", "Most Subjects"), ("name", "Name")], default: "first" },
 };
 pub const ORDER_SUBJECTS: OptionSpec =
-    OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date became subject"), ("name", "Name")], default: "since" } };
-pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former subjects", kind: OptionKind::Toggle { default: true } };
+    OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date Became Subject"), ("name", "Name")], default: "since" } };
+pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former Subjects", kind: OptionKind::Toggle { default: true } };
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -321,7 +321,7 @@ mod tests {
         let gains: Vec<(i32, Gain)> = hours.iter().map(|(hour, bytes)| (*hour, Gain::History { hour: *hour, records: decoder.hour(*hour, bytes).unwrap() })).collect();
         let window = Window::new(views::Base::History { from: 0 }, 0, 5, gains);
         let countries = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
-        let labels = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &countries);
+        let labels = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &countries);
         let sides = [Side::Read(Arc::new(labels[&5].clone()))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let model = project(&options, &Slice { window, through: 5 }, &beside, 5).unwrap();

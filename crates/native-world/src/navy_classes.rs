@@ -15,7 +15,7 @@ use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
 
 use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
-pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("ships");
+pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("Ships");
 
 pub const GROUPING_PARAM: ParamSpec = ParamSpec {
     name: "grouping",
@@ -26,12 +26,12 @@ pub const GROUPING_PARAM: ParamSpec = ParamSpec {
 
 pub const GROUPING: OptionSpec = OptionSpec {
     name: "grouping",
-    label: "Group by",
-    kind: OptionKind::Choice { choices: &[("class", "Ship class"), ("type", "Role")], default: "class" },
+    label: "Group By",
+    kind: OptionKind::Choice { choices: &[("class", "Ship Class"), ("type", "Role")], default: "class" },
 };
 
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
-const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES];
+const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
@@ -47,8 +47,9 @@ pub static NAVY_CLASSES: Descriptor = Descriptor {
         SHIPS,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order")
-            .unit("ships")
-            .family(),
+            .unit("Ships")
+            .family()
+            .words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -79,7 +80,7 @@ pub static DATASET: Dataset = Dataset {
 pub static MIX: View = View {
     kind: "navy-size",
     view: "mix",
-    title: "Navy size",
+    title: "Navy Size",
     group: "Navy",
     label: "Mix",
     family: Family::Bars,
@@ -91,7 +92,7 @@ pub static MIX: View = View {
 
 fn mix(o: &Options) -> Bind {
     let m = crate::navy::measured(o);
-    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";
@@ -100,6 +101,11 @@ const NO_STRENGTH: &str = "The hull strength was not recorded at this hour";
 const TOO_LARGE: &str = "The hull strength is too large to show";
 const UNPLACED_WHY: &str = "Some navy totals could not be placed on a country because who holds a tag is not known at this hour";
 pub(crate) const UNAVAILABLE: &str = "Ship class name unavailable";
+
+fn part_words(key: &str) -> Option<String> {
+    let part = key.strip_prefix(PART)?;
+    (part.starts_with(":role/") || part.starts_with(":ship/")).then(|| UNAVAILABLE.to_owned())
+}
 pub(crate) const ROLE_JOIN: &str = " / ";
 const FIGURES: usize = 4;
 

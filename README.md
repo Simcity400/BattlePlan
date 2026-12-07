@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./crates/desktop/icons/icon.svg" width="80" height="80" alt="BattlePlan logo" />
+  <img src="./packaging/windows/assets/icon.svg" width="80" height="80" alt="BattlePlan logo" />
 </p>
 
 <h1 align="center">BattlePlan</h1>
@@ -138,7 +138,7 @@ recorder.exe derived <replay> --game-dir <game> --user-dir <user> # check playba
 ## Build from source
 
 ```powershell
-npm.cmd ci
+cargo build --release -p app-shell              # desktop app
 cargo build --release -p recorder -p collector   # command-line recorder and collector.dll
 ```
 

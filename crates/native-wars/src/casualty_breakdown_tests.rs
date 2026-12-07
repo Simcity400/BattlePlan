@@ -5,7 +5,6 @@ use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal,
 use dataset::fold::Facts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Identities, Identity, NameSource, Names, Registration, State};
-use game_model::casualties::{NO_WAR, SEVERAL_WARS};
 use replay_data::rows::{
     CasualtyLifetimeRow, CasualtyTotalRow, CountryAppearanceRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow,
     WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarRelationRow,
@@ -16,17 +15,24 @@ use widget_breakdown::{Form, child_key, col};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::casualty_breakdown::{self, DEFAULT, WAR_NONE};
+use crate::casualty_breakdown::{self, MOSAIC, PARTS, RING, WAR_NOT_READ};
 use crate::casualties_tests::{TWINS, Variant, cell, defaults, known, twin, twin_factor};
 use crate::war_history;
 
 const ORDINARY: Variant = Variant { ids: 8000, twins: 0 };
-const COUNT: u32 = 7;
+const COUNT: u32 = 12;
 const HOURS: u32 = 80;
-const CUTS: [i32; 2] = [25, 62];
 const GAP: std::ops::Range<u32> = 50..55;
 const TOTALS_MISSING: std::ops::Range<u32> = 44..46;
 const LIFETIMES_MISSING: std::ops::Range<u32> = 65..67;
+const WAR_TABLES_MISSING: u32 = 68;
+const ALLY_FOUGHT: std::ops::RangeInclusive<u32> = 10..=45;
+const SECOND_WAR: std::ops::RangeInclusive<u32> = 58..=63;
+const GER: u32 = 7;
+const ENG: u32 = 8;
+const SOV: u32 = 9;
+const ITA: u32 = 10;
+const JAP: u32 = 11;
 
 fn tag(slot: u32) -> String {
     format!("Z{slot:02}")
@@ -136,7 +142,39 @@ fn life(a: (u32, u32), b: (u32, u32), start: i32, taken_a: i64, taken_b: i64) ->
     CasualtyLifetimeRow { slot_a: first.0, id_a: first.1, slot_b: second.0, id_b: second.1, start_hour: start, taken_a: ta, taken_b: tb, unknown_a: 0, unknown_b: 0 }
 }
 
+fn theatre(h: u32) -> Vec<(u32, u32, i32)> {
+    let mut relations = Vec::new();
+    if h >= 20 {
+        relations.extend([(GER, ENG, 20), (GER, SOV, 20), (ITA, ENG, 20), (ITA, SOV, 20)]);
+    }
+    if h >= 25 {
+        relations.push((JAP, SOV, 25));
+    }
+    if h >= WAR_TABLES_MISSING {
+        relations.push((JAP, ENG, 68));
+    }
+    relations
+}
+
+fn theatre_taken(a: u32, b: u32, h: u32) -> (i64, i64) {
+    let n = i64::from(h);
+    match (a, b) {
+        (GER, ENG) => (2 * n, n),
+        (GER, SOV) => (3 * n, 5 * n),
+        (ITA, ENG) => (n, n),
+        (ITA, SOV) => (n, 2 * n),
+        (JAP, SOV) => (4 * n, 6 * n),
+        _ => (10, 20),
+    }
+}
+
 fn campaign(variant: Variant) -> Campaign {
+    campaign_with(variant, false)
+}
+
+const ALIAS: u32 = 900;
+
+fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let live_slots: Vec<u32> = (0..COUNT).filter(|&slot| !(slot == 5 && h >= 35)).collect();
         let mut holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -145,6 +183,9 @@ fn campaign(variant: Variant) -> Campaign {
         for at in 0..variant.twins {
             holders.push(holder(&tag(3), 3, 3, twin(variant, at)));
             links.push(CountryLinkRow { id: twin(variant, at), canonical_slot: 3 });
+        }
+        if war_alias {
+            links.push(CountryLinkRow { id: variant.ids + ALIAS, canonical_slot: 2 });
         }
         let appearance: Vec<CountryAppearanceRow> = live_slots
             .iter()
@@ -171,7 +212,16 @@ fn campaign(variant: Variant) -> Campaign {
         let at = |slot: u32| (slot, c(slot));
         snapshot(synthetic, TableId::LocalPlayer, &[LocalPlayerRow { country: c(0), observer_country: 0 }]);
         snapshot(synthetic, TableId::WarNameRules, &[WarNameRuleRow { index: 0, viewpoint: c(0), prefix: b"WAR_NAME".to_vec() }]);
-        snapshot(synthetic, TableId::FactionMembers, &[FactionMemberRow { country: c(0), faction: 1, ..Default::default() }, FactionMemberRow { country: c(1), faction: 1, ..Default::default() }]);
+        snapshot(
+            synthetic,
+            TableId::FactionMembers,
+            &[
+                FactionMemberRow { country: c(0), faction: 1, ..Default::default() },
+                FactionMemberRow { country: c(1), faction: 1, ..Default::default() },
+                FactionMemberRow { country: c(GER), faction: 2, ..Default::default() },
+                FactionMemberRow { country: c(ITA), faction: 2, ..Default::default() },
+            ],
+        );
         snapshot(
             synthetic,
             TableId::WarOverviewCountries,
@@ -180,14 +230,17 @@ fn campaign(variant: Variant) -> Campaign {
 
         let mut relations = Vec::new();
         let mut owned = Vec::new();
+        let w = |slot: u32| if war_alias && slot == 2 { variant.ids + ALIAS } else { c(slot) };
         let mut add_rel = |a: u32, b: u32, start: i32, ord_a: u32, ord_b: u32| {
-            relations.push(WarRelationRow { first_country: c(a), second_country: c(b), start_hour: start, first_was_instigator: 1, ..Default::default() });
-            owned.push(WarOwnedRelationRow { owner: c(a), ordinal: ord_a, first_country: c(a), second_country: c(b), ..Default::default() });
-            owned.push(WarOwnedRelationRow { owner: c(b), ordinal: ord_b, first_country: c(a), second_country: c(b), ..Default::default() });
+            relations.push(WarRelationRow { first_country: w(a), second_country: w(b), start_hour: start, first_was_instigator: 1, ..Default::default() });
+            owned.push(WarOwnedRelationRow { owner: w(a), ordinal: ord_a, first_country: w(a), second_country: w(b), ..Default::default() });
+            owned.push(WarOwnedRelationRow { owner: w(b), ordinal: ord_b, first_country: w(a), second_country: w(b), ..Default::default() });
         };
 
         if h >= 10 {
             add_rel(0, 2, 10, 0, 0);
+        }
+        if ALLY_FOUGHT.contains(&h) {
             add_rel(1, 2, 10, 0, 1);
         }
         if (10..=20).contains(&h) {
@@ -197,17 +250,28 @@ fn campaign(variant: Variant) -> Campaign {
             add_rel(0, 3, 30, 2, 0);
             add_rel(3, 2, 30, 1, 2);
         }
+        if SECOND_WAR.contains(&h) {
+            add_rel(0, 3, 58, 2, 0);
+            add_rel(3, 2, 58, 1, 2);
+        }
         if (15..=34).contains(&h) {
             add_rel(4, 5, 15, 1, 0);
         }
+        for (a, b, start) in theatre(h) {
+            add_rel(a, b, start, 10 + b, 10 + a);
+        }
         snapshot(synthetic, TableId::WarRelations, &relations);
-        snapshot(synthetic, TableId::WarOwnedRelations, &owned);
+        if h < WAR_TABLES_MISSING {
+            snapshot(synthetic, TableId::WarOwnedRelations, &owned);
+        }
 
         if !LIFETIMES_MISSING.contains(&h) {
             let mut lives = Vec::new();
             let n = i64::from(h);
             if h >= 10 {
                 lives.push(life(at(0), at(2), 10, 10 * n, 5 * n));
+            }
+            if ALLY_FOUGHT.contains(&h) {
                 lives.push(life(at(1), at(2), 10, 4 * n, 3 * n));
             }
             if (10..=20).contains(&h) {
@@ -217,11 +281,19 @@ fn campaign(variant: Variant) -> Campaign {
                 lives.push(life(at(0), at(3), 30, 100 + n, 50 + n));
                 lives.push(life(at(3), at(2), 30, 20, 30));
             }
+            if SECOND_WAR.contains(&h) {
+                lives.push(life(at(0), at(3), 58, 0, n));
+                lives.push(life(at(3), at(2), 58, 0, 0));
+            }
             if (15..=34).contains(&h) {
                 lives.push(life((4, old_four(variant)), at(5), 15, 7 * n, 9 * n));
             }
             for j in 0..variant.twins {
                 lives.push(life(at(j % 2), (3, twin(variant, j)), 0, n, twin_factor(j) * n));
+            }
+            for (a, b, start) in theatre(h) {
+                let (taken_a, taken_b) = theatre_taken(a, b, h);
+                lives.push(life(at(a), at(b), start, taken_a, taken_b));
             }
             snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
         }
@@ -253,12 +325,12 @@ fn campaign(variant: Variant) -> Campaign {
 
 fn breakdown_states(variant: Variant) -> BTreeMap<i32, State> {
     let reg = Registration::Chain(&casualty_breakdown::DATASET);
-    bake::testing::states(&campaign(variant), reg, &defaults(reg))
+    dataset_fixtures::states(&campaign(variant), reg, &defaults(reg))
 }
 
 fn label_states(variant: Variant) -> BTreeMap<i32, State> {
     let reg = Registration::Chain(&war_history::LABELS);
-    bake::testing::states(&campaign(variant), reg, &defaults(reg))
+    dataset_fixtures::states(&campaign(variant), reg, &defaults(reg))
 }
 
 fn value_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<Value> {
@@ -280,29 +352,30 @@ fn note_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String
 }
 
 #[test]
-fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_identities() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group), ("casualties-breakdown", "default", "Casualties breakdown", "Ring", "Army"));
-    assert_eq!(DEFAULT.hosted(), Ok(()));
-    assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
-
-    let Program::Breakdown(project) = DEFAULT.program else { panic!("casualties-breakdown is Breakdown") };
+fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departed_identities() {
+    for (view, name, label) in [(&PARTS, "parts", "Parts"), (&RING, "ring", "Ring"), (&MOSAIC, "mosaic", "Mosaic")] {
+        assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("casualties-breakdown", name, "Casualties Breakdown", label, "Army"));
+        assert_eq!(view.hosted(), Ok(()));
+        assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
+    }
     let states = breakdown_states(ORDINARY);
     let labels = label_states(ORDINARY);
 
     let run = |h: i32, country: &str, form: &str| {
+        let view = match form {
+            "parts" => &PARTS,
+            "mosaic" => &MOSAIC,
+            _ => &RING,
+        };
+        let Program::Breakdown(project) = view.program else { panic!("casualties-breakdown is Breakdown") };
         let state = &states[&h];
         let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-        let beside = views::Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT
-            .options([
-                ("country".to_owned(), OptionValue::Country(Some(Arc::from(country)))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form))),
-            ])
-            .unwrap();
+        let beside = views::Beside::new(view.beside(), &sides);
+        let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
 
-    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_deref().is_some_and(|s| s.contains("took no casualties")), "at peace with complete totals: said as a fact, not as an unread one");
+    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_deref().is_some_and(|s| s == crate::casualty_breakdown::NO_CASUALTIES), "at peace with complete totals: said as a fact, not as an unread one");
 
     let at_25 = run(25, "Z00", "ring").unwrap();
     assert_eq!(at_25.spec.0.form, Form::Ring);
@@ -323,16 +396,16 @@ fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_ide
     assert_eq!(value_of(&at_32, "30.0"), Some(Value::known(Fixed::from(132))));
     assert_eq!(name_of(&at_32, "30.0").as_deref(), Some("Z00_ADJ-Z03_ADJ War"));
 
-    let ungrouped = run(25, "Z05", "mosaic").unwrap();
-    assert_eq!(ungrouped.spec.0.form, Form::Mosaic);
-    assert_eq!(ungrouped.spec.0.whole, Value::known(Fixed::from(225)), "non-client war still reports exact enemy casualties");
-    assert_eq!(name_of(&ungrouped, WAR_NONE).as_deref(), Some("Ungrouped casualties"));
-    assert_eq!(note_of(&ungrouped, WAR_NONE).as_deref(), Some(NO_WAR));
-    assert_eq!(value_of(&ungrouped, &child_key(WAR_NONE, "Z04#4")), Some(Value::known(Fixed::from(225))));
+    let outside = run(25, "Z05", "mosaic").unwrap();
+    assert_eq!(outside.spec.0.form, Form::Mosaic);
+    assert_eq!(outside.spec.0.whole, Value::known(Fixed::from(225)), "a war the recording client is not in still reports exact enemy casualties");
+    assert_eq!(name_of(&outside, "own:21.0").as_deref(), Some("War With Zland 4"), "once the client made peace, the relation is grouped as Z05's own war overview groups it, named by its enemies");
+    assert_eq!(note_of(&outside, "own:21.0").as_deref(), Some(casualty_breakdown::OWN_WAR));
+    assert_eq!(value_of(&outside, &child_key("own:21.0", "Z04#4")), Some(Value::known(Fixed::from(225))));
 
     let departed = run(40, "Z05", "ring").unwrap();
     assert_eq!(departed.spec.0.whole, Value::known(Fixed::from(9 * 34)), "annexed/departed Z05 still resolves and shows its final casualties");
-    assert_eq!(value_of(&departed, &child_key(WAR_NONE, "Z04#4@34")), Some(Value::known(Fixed::from(9 * 34))), "departed enemy keeps its own identity key");
+    assert_eq!(value_of(&departed, &child_key("own:21.0", "Z04#4@34")), Some(Value::known(Fixed::from(9 * 34))), "departed enemy keeps its own identity key");
 
     let unread_totals = run(45, "Z00", "ring").unwrap();
     assert!(
@@ -353,18 +426,19 @@ fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_ide
 
     let partial_72 = run(72, "Z00", "ring").unwrap();
     assert!(
-        matches!(partial_72.spec.0.whole, Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::from(720)),
-        "partial CasualtyTotals marks witnessed casualties partial: {:?}",
+        matches!(partial_72.spec.0.whole, Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::from(720 + 40 + 149)),
+        "partial CasualtyTotals marks witnessed casualties partial, and the relations seen before the gap stay counted, the one live into it at its last count: {:?}",
         partial_72.spec.0.whole
     );
 
     let without_labels = [Side::Without(Arc::from("War labels not loaded"))];
-    let beside_none = views::Beside::new(DEFAULT.beside(), &without_labels);
-    let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
+    let beside_none = views::Beside::new(RING.beside(), &without_labels);
+    let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
+    let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
     let m_no_labels = project(&options, &states[&25], &dataset::rows::population(&states[&25]), &beside_none, 25).unwrap();
     let war_pos = m_no_labels.rows.position(&RowKey::from("10.0")).unwrap();
     let name_col = m_no_labels.rows.column(col::NAME).unwrap();
-    assert!(matches!(m_no_labels.rows.cell(war_pos, name_col), Cell::Text(widget_core::TextValue::NotRecorded(why)) if why.as_str() == "War labels not loaded"));
+    assert_eq!(m_no_labels.rows.cell(war_pos, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("War With Zland 2"), "a war whose overview label is not read is named by its enemies, never Not Recorded");
 }
 
 #[test]
@@ -373,15 +447,11 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     let instance = defaults(registration);
     let ordinary = campaign(ORDINARY);
     assert_eq!(
-        bake::testing::stored_digest(&campaign(Variant { ids: 9000, ..ORDINARY }), registration, &instance, &CUTS),
-        bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+        dataset_fixtures::folded(&campaign(Variant { ids: 9000, ..ORDINARY }), registration, &instance),
+        dataset_fixtures::folded(&ordinary, registration, &instance),
         "breakdown rows are keyed by slots, ordinals and war ids, so other raw country ids store identical bytes"
     );
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "18980 bytes eb42359fee7f41cde2621971598e211e0a67f9e00be99532289c597420991f81");
+    dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
 }
 
 #[test]
@@ -396,33 +466,97 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
     }
 }
 
+fn projected(states: &BTreeMap<i32, State>, labels: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_breakdown::BreakdownModel {
+    let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
+    let sides = [Side::Read(Arc::new(labels[&h].clone()))];
+    let beside = views::Beside::new(RING.beside(), &sides);
+    let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
+    project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap().into_model()
+}
+
+fn parts(model: &widget_breakdown::BreakdownModel) -> Vec<String> {
+    let parent = model.rows.column(col::PARENT).unwrap();
+    model.rows.rows().iter().enumerate().filter(|&(at, _)| matches!(model.rows.cell(at, parent), Cell::Empty)).map(|(_, row)| row.key.as_str().to_owned()).collect()
+}
+
 #[test]
-fn ambiguous_war_bucket_surfaces_several_wars_reason() {
-    let mut table = widget_core::model::Table::new(casualty_breakdown::table_columns());
-    let text = |s: &str| Cell::Text(widget_core::TextValue::from_option(Some(s), dataset::rows::reason("n")));
-    let num = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
-    table
-        .push(RowKey::from("Z00#0"), vec![text("Z00#0"), Cell::Empty, Cell::Empty, text("Z00"), Cell::Empty, Cell::Empty, num(50), Cell::Empty, Cell::Empty])
-        .unwrap();
-    table
-        .push(
-            RowKey::from("Z00#0/~war:several"),
-            vec![text("Z00#0"), text(casualty_breakdown::WAR_SEVERAL), Cell::Empty, text("Multiple wars"), Cell::Empty, Cell::Empty, num(50), text(SEVERAL_WARS), Cell::Empty],
-        )
-        .unwrap();
-    table
-        .push(
-            RowKey::from("Z00#0/~war:several/Z02#2"),
-            vec![text("Z00#0"), text("Z02#2"), text(casualty_breakdown::WAR_SEVERAL), text("Z02"), Cell::Empty, Cell::Empty, num(50), Cell::Empty, Cell::Empty],
-        )
-        .unwrap();
-    let state = State::new(table);
-    let Program::Breakdown(project) = DEFAULT.program else { panic!("Breakdown") };
-    let sides = [Side::Without(Arc::from("unused"))];
-    let beside = views::Beside::new(DEFAULT.beside(), &sides);
-    let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
-    let model = project(&options, &state, &dataset::rows::population(&state), &beside, 10).unwrap();
-    assert_eq!(name_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some("Multiple wars"));
-    assert_eq!(note_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some(SEVERAL_WARS));
-    assert_eq!(value_of(&model, &child_key(casualty_breakdown::WAR_SEVERAL, "Z02#2")), Some(Value::known(Fixed::from(50))));
+fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_another() {
+    let states = breakdown_states(ORDINARY);
+    let labels = label_states(ORDINARY);
+    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
+
+    let measured = |model: &widget_breakdown::BreakdownModel, row: &str| value_of(model, row).and_then(|value| value.measured());
+    let defender = run(60, "Z02");
+    assert_eq!(measured(&defender, &child_key("10.0", "Z00#0")), Some(Fixed::from(5 * 60)), "the relation fought on after the load stays in the war it began in");
+    assert_eq!(measured(&defender, &child_key("10.0", "Z01#1")), Some(Fixed::from(3 * 45)), "beside the relation that ended before the load");
+    assert!(parts(&defender).iter().all(|part| !part.starts_with("55.")), "the load starts no second part for the same war: {:?}", parts(&defender));
+    let named = |h: i32, label: &str| -> Vec<String> {
+        let t = &labels[&h].table;
+        let (label_col, war_col) = (t.column(war_history::LABEL.key).unwrap(), t.column(crate::contributions::WAR.key).unwrap());
+        (0..t.len())
+            .filter(|&row| t.cell(row, label_col).text().and_then(TextValue::text).is_some_and(|text| text.as_str() == label))
+            .filter_map(|row| t.cell(row, war_col).text().and_then(TextValue::text).map(|text| text.as_str().to_owned()))
+            .collect()
+    };
+    assert_eq!(named(60, "Z00_ADJ-Z02_ADJ War"), ["10.0"], "wars.war-labels holds the war once across the load");
+
+    let again = run(62, "Z03");
+    assert_eq!(measured(&again, &child_key("30.0", "Z00#0")), Some(Fixed::from(50 + 49)), "the war that ended before the load keeps its casualties");
+    assert_eq!(measured(&again, &child_key("58.0", "Z00#0")), Some(Fixed::from(62)), "a war between the same countries begun after the load is another war");
+    assert_eq!((name_of(&again, "30.0"), name_of(&again, "58.0")), (Some("Z00_ADJ-Z03_ADJ War".to_owned()), Some("Z00_ADJ-Z03_ADJ War".to_owned())), "though the game gives both the same name");
+    assert_eq!(named(62, "Z00_ADJ-Z03_ADJ War"), ["30.0", "58.0"]);
+}
+
+#[test]
+fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
+    let states = breakdown_states(ORDINARY);
+    let labels = label_states(ORDINARY);
+    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
+
+    let ger = run(40, "Z07");
+    assert_eq!(parts(&ger), ["own:20.0"], "Z07's own war overview places its relation with Z09 in two wars, and it stays in the war it was first placed in");
+    assert_eq!(ger.spec.0.whole, Value::known(Fixed::from(5 * 40)));
+    assert_eq!(value_of(&ger, &child_key("own:20.0", "Z09#9")), Some(Value::known(Fixed::from(3 * 40))));
+    assert_eq!(name_of(&ger, "own:20.0").as_deref(), Some("War With Zland 9 And Zland 8"), "named by its enemies, the costliest first");
+
+    let sov = run(40, "Z09");
+    assert_eq!(sov.spec.0.whole, Value::known(Fixed::from(13 * 40)));
+    assert_eq!(value_of(&sov, "own:20.0"), Some(Value::known(Fixed::from(7 * 40))), "the war with Z07 and Z10 keeps both, though the overview also places them beside Z11");
+    assert_eq!(value_of(&sov, "own:25.0"), Some(Value::known(Fixed::from(6 * 40))), "Z11 joined later as its own war");
+    assert_eq!(name_of(&sov, "own:25.0").as_deref(), Some("War With Zland 11"));
+
+    let jap = run(72, "Z11");
+    assert_eq!(jap.spec.0.whole, Value::known(Fixed::from(4 * 72 + 10)), "every casualty is counted");
+    assert_eq!(value_of(&jap, "own:25.0"), Some(Value::known(Fixed::from(4 * 72))), "a war placed before the war tables went unread keeps its relations");
+    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("War With Zland 8"), "relations placed in no war are named by their enemies; only the hours note says the war tables went unread");
+    assert_eq!(value_of(&jap, &child_key(WAR_NOT_READ, "Z08#8")), Some(Value::known(Fixed::from(10))));
+    let mut older = states.clone();
+    let swap = |text: &str| text.replace(WAR_NOT_READ, "~war:none");
+    let at = older.get_mut(&72).unwrap();
+    let mut table = widget_core::model::Table::new(at.table.columns().to_vec());
+    for row in at.table.rows() {
+        let cells = row.cells.iter().map(|c| match c {
+            Cell::Text(TextValue::Known(t)) => Cell::Text(TextValue::Known(Text::new(swap(t.as_str())).unwrap())),
+            other => other.clone(),
+        });
+        table.push(RowKey::new(swap(row.key.as_str())), cells.collect::<Vec<Cell>>()).unwrap();
+    }
+    at.table = table;
+    assert_eq!(name_of(&projected(&older, &labels, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
+    let note = note_of(&jap, WAR_NOT_READ).unwrap();
+    assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
+    assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
+}
+
+#[test]
+fn a_war_naming_a_country_by_another_id_of_its_slot_still_groups_its_casualties() {
+    let reg = Registration::Chain(&casualty_breakdown::DATASET);
+    let aliased = dataset_fixtures::states(&campaign_with(ORDINARY, true), reg, &defaults(reg));
+    let plain = breakdown_states(ORDINARY);
+    for h in [12, 25, 32] {
+        let war = cell(&aliased[&h], "Z00#0/10.0", dataset::parts::VALUE);
+        assert_eq!(war, cell(&plain[&h], "Z00#0/10.0", dataset::parts::VALUE), "hour {h}: the war tables name Z02 by a link of its slot, as the game names the Spanish Republic, and its casualties are still the war's");
+        assert!(war.is_some(), "hour {h}: the war holds Z02's casualties");
+        assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NOT_READ}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
+    }
 }

@@ -38,35 +38,35 @@ pub const SCIENTIST: &str = "Scientist";
 pub const PROGRESS: &str = "Progress";
 pub const COMPLETED: &str = "Completed";
 pub const READ: &str = "Read";
-pub const PENDING: &str = "Pending reward";
+pub const PENDING: &str = "Pending Reward";
 pub const NONE_PENDING: &str = "None pending";
 pub const OPTION: &str = "Option";
 pub const ITERATIONS: &str = "Iterations";
-pub const EARLIER: &str = "Earlier attempts";
+pub const EARLIER: &str = "Earlier Attempts";
 pub const NO_CHANGES: &str = "No changes";
-pub const OUTPUT: &str = "Project output";
-pub const VARIABLES: &str = "Project variables";
-pub const SEED: &str = "Variable random seed";
+pub const OUTPUT: &str = "Project Output";
+pub const VARIABLES: &str = "Project Variables";
+pub const SEED: &str = "Variable Random Seed";
 pub const SCIENTISTS: &str = "Scientists";
 pub const ASSIGNED: &str = "Assigned";
 pub const UNASSIGNED: &str = "Unassigned";
-pub const INJURY: &str = "Injury recovery days";
+pub const INJURY: &str = "Injury Recovery Days";
 pub const LEVEL: &str = "Level";
 pub const EXPERIENCE: &str = "experience";
 pub const TRAITS: &str = "Traits";
-pub const VISIBLE: &str = "Roster visibility";
+pub const VISIBLE: &str = "Roster Visibility";
 pub const SHOWN: &str = "Visible";
 pub const HIDDEN: &str = "Hidden";
-pub const BREAKTHROUGHS: &str = "Specialization progress";
-pub const FACILITIES: &str = "Facility assignments";
-pub const FACILITY_IN: &str = "Facility in province";
+pub const BREAKTHROUGHS: &str = "Specialization Progress";
+pub const FACILITIES: &str = "Facility Assignments";
+pub const FACILITY_IN: &str = "Facility in Province";
 pub const LEAD: &str = "Lead";
 pub const SUPPORTING: &str = "Supporting";
 pub const DELAYED: &str = "Delayed unassignment, days left";
-pub const SPEED: &str = "Research speed";
+pub const SPEED: &str = "Research Speed";
 pub const RESEARCH_BONUS: &str = "research bonus";
 pub const EFFECTS: &str = "Effects";
-pub const WITHHELD: &str = "Withheld clauses";
+pub const WITHHELD: &str = "Withheld Clauses";
 pub const TECHNOLOGY_LINK: &str = "Technology";
 
 const PROGRAM_REFERENCE: u32 = 83;
@@ -104,7 +104,7 @@ pub fn kind(endpoint: &str) -> Option<&'static str> {
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
     Some(match kind(endpoint)? {
-        PROJECT => "Special project",
+        PROJECT => "Special Project",
         TECHNOLOGY => "Technology",
         _ => "Stats",
     })
@@ -138,7 +138,7 @@ fn missing_text(missing: &Missing) -> String {
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::DATA_MISSING, dash(reason))], NOWHERE)
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, dash(reason))], NOWHERE)
 }
 
 fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
@@ -326,7 +326,7 @@ fn cell_value(state: &State, at: usize, column: &str) -> Option<TipValue> {
 }
 
 fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
-    const TITLE: &str = "Special project";
+    const TITLE: &str = "Special Project";
     let Some(subject) = project_subject(subject) else { return (missing(TITLE, hour, BAD_SUBJECT), Vec::new()) };
     let projects = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
     let state = match handle.read(&[projects], hour).pop() {
@@ -358,7 +358,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
-            shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(&missing_text(&missing_read))));
+            shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(&missing_text(&missing_read))));
             return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links);
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
@@ -422,7 +422,7 @@ fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content
     shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
-        shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(NO_ROW)));
+        shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(NO_ROW)));
         return;
     };
     let token = spelled(frame, project.definition_id);
@@ -856,7 +856,7 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
     let sheet = super::game_text::scoped(&content, || dashboard_base::entity_stats::entity_stats(&content.catalogue, kind, token));
     let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
     if let Some(why) = &sheet.unavailable {
-        rows.push(TipRow::new(crate::missing::DATA_MISSING, dash(why)));
+        rows.push(TipRow::new(crate::missing::NOT_RECORDED, dash(why)));
     }
     for stat in &sheet.stats {
         let label = runs_text(&stat.label);

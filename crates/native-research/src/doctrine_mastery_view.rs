@@ -28,8 +28,9 @@ pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: Some(ART.key),
     group: None,
-    choose: "Choose doctrine folders",
-    find: "Find a doctrine folder",
+    choose: "Choose Doctrine Folders",
+    find: "Find A Doctrine Folder",
+    every: None,
     unset: Unset::Every,
 };
 
@@ -367,7 +368,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static DEFAULT: View = View {
     kind: "doctrine-mastery",
     view: "default",
-    title: "Doctrine mastery",
+    title: "Doctrine Mastery",
     group: "Research",
     label: "Meters",
     family: Family::Meter,
@@ -393,13 +394,13 @@ mod tests {
     fn doctrine_mastery_view_groups_folders_marks_unknown_thresholds_and_shows_banked_mastery() {
         assert_eq!(DEFAULT.hosted(), Ok(()));
         let campaign = doctrine_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
-        let countries = bake::testing::states(
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
+        let countries = dataset_fixtures::states(
             &campaign,
             dataset::Registration::Chain(&dataset::countries::DATASET),
             &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
         );
-        let folders = bake::testing::states(
+        let folders = dataset_fixtures::states(
             &campaign,
             dataset::Registration::Chain(&DOCTRINE_FOLDERS_DATASET),
             &DOCTRINE_FOLDERS.instance(DOCTRINE_FOLDERS.defaults()),

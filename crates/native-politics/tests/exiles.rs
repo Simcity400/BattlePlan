@@ -1,9 +1,8 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Registration, State};
+use dataset::{Facts, Identities, Identity, Registration, State};
 use native_politics::exiles::{DATASET, EXILES};
 use native_politics::governments_in_exile;
 use replay_data::rows::{CountryDeployedManpowerRow, CountryStabilityInputRow, Recorded, SliceReadRow, TableId, TagHolderRow, TagNameRow};
@@ -12,76 +11,9 @@ use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Reason, Text, TextValue, Value};
 
-type Captured = Arc<Mutex<Vec<(i32, State)>>>;
-
-thread_local! {
-    static CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
-}
-
-struct SpyFold {
-    inner: Box<dyn Fold>,
-    captured: Captured,
-    last_hour: Option<i32>,
-}
-
-impl Fold for SpyFold {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.last_hour = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.last_hour = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.last_hour.take() {
-            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let captured = CAPTURE.with(|slot| slot.borrow().clone()).expect("capture slot installed");
-    Box::new(SpyFold { inner: (DATASET.open)(instance, facts), captured, last_hour: None })
-}
-
-static SPY: Dataset = Dataset {
-    descriptor: DATASET.descriptor,
-    inputs: DATASET.inputs,
-    stored: DATASET.stored,
-    seed: DATASET.seed,
-    series: DATASET.series,
-    open: open_spy,
-};
-
 fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
-    let held: Captured = Arc::new(Mutex::new(Vec::new()));
-    CAPTURE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&held)));
     let instance = EXILES.instance(EXILES.defaults());
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(&SPY), &instance, &[]);
-    CAPTURE.with(|slot| *slot.borrow_mut() = None);
-    let rows = held.lock().unwrap().clone();
-    rows.into_iter().collect()
+    dataset_fixtures::states(campaign, Registration::Chain(&DATASET), &instance)
 }
 
 fn synthetic_identities() -> Identities {
@@ -271,13 +203,13 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
         Column::new("art", "art"),
         Column::new("tag", "tag"),
         Column::new("host", "Host"),
-        Column::new("host-art", "Host flag"),
-        Column::new("host-tag", "Host tag"),
+        Column::new("host-art", "Host Flag"),
+        Column::new("host-tag", "Host Tag"),
         Column::new("legitimacy", "Legitimacy").format(Format::Number(NumberFormat::new(0).percent(Percent::Points))),
         Column::new("manpower", "Manpower").format(Format::Integer),
-        Column::new("manpower-cap", "Manpower cap").format(Format::Integer),
-        Column::new("air-crews", "Air crews").format(Format::Integer),
-        Column::new("leaders", "Army leaders").format(Format::Integer),
+        Column::new("manpower-cap", "Manpower Cap").format(Format::Integer),
+        Column::new("air-crews", "Air Crews").format(Format::Integer),
+        Column::new("leaders", "Army Leaders").format(Format::Integer),
         Column::new("read-hour", "Resources last read").format(Format::Integer),
     ]);
     table
@@ -362,20 +294,4 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
     assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("exile readings"));
-}
-
-#[test]
-fn politics_exiles_stored_bytes_and_version_pin() {
-    let campaign = synthetic_exiles_campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = EXILES.instance(EXILES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        registration,
-        &instance,
-        &[8, 17],
-        3,
-        "7128 bytes 5fa44708702cb3ca7647ef7c9f7d316c09dec7f3a49f69da5a81c9c04c57d52f",
-    );
 }

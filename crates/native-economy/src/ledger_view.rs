@@ -86,8 +86,8 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let chosen = filter(options);
     let amount = Format::Number(NumberFormat::new(FIXED5));
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let equipment = t.who("equipment", "Equipment").id();
+    let date = t.date("date", "Date").keep().id();
+    let equipment = t.who("equipment", "Equipment").keep().id();
     let parties = t.flags("parties", "Countries").id();
     let delivered = t.figure("delivered", "Delivered", amount.clone()).id();
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
@@ -143,8 +143,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
                 .status(state, status(&cells[ledger::STATUS]));
         }
     }
-    let shown = format!("{} contracts", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -155,7 +154,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
 pub static LEDGER_VIEW: View = View {
     kind: "market-ledger",
     view: "default",
-    title: "Market ledger",
+    title: "Market Ledger",
     group: "Economy",
     label: "Ledger",
     family: Family::Table,

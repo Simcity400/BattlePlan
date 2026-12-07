@@ -232,7 +232,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         span: None,
     }
     .text(&pinned);
-    assert_eq!(bare.title.as_deref(), Some("Data missing"));
+    assert_eq!(bare.title.as_deref(), Some("Not recorded"));
     assert_eq!((bare.detail, bare.actions), (None, vec![Action::ChangeTime]), "no reason and no Details button");
 
     let refusal = |cause: Option<Cause>, reason: &str| Body::Refused {
@@ -245,7 +245,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     for refused in [refusal(Some(Cause::Dlc { dlc_name: "No Step Back".into() }), ""), refusal(None, "Routes were not read."), refusal(None, "")] {
         let said = refused.text(&plain);
-        assert_eq!(said.title.as_deref(), Some("Data missing"));
+        assert_eq!(said.title.as_deref(), Some("Not recorded"));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
     let recording = std::sync::Arc::new(unheld::Unheld::default());
@@ -263,6 +263,13 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     assert_eq!(unavailable.title.as_deref(), Some("This widget’s family isn’t built in the native app yet."), "a state the user acts on keeps its plain sentence");
     assert_eq!((unavailable.detail, unavailable.actions), (None, Vec::new()));
+    let lacking = Body::NotOverTime { detail: "land.army?count=owner&parts=none is not read live as a window".into() }.text(&Subject { subject: "army size".into(), ..plain.clone() });
+    assert_eq!(lacking.title.as_deref(), Some("This recording doesn’t hold Army Size over time, so it has no line yet."), "what the recording lacks, named in Title Case and without its dataset key");
+    assert_eq!((lacking.detail, lacking.actions, lacking.alert), (None, vec![Action::Details { technical: "land.army?count=owner&parts=none is not read live as a window".into() }], false), "the key stays in Details, and nothing is offered to retry");
+    assert_eq!(super::not_over_time("balance of power"), "This recording doesn’t hold Balance of Power over time, so it has no line yet.");
+    let unshown = Body::NotShown { detail: "intelligence.decryption is not in this recording format".into() }.text(&Subject { subject: "decryption".into(), ..plain.clone() });
+    assert_eq!(unshown.title.as_deref(), Some("This recording can’t show Decryption."), "what the recording cannot give, named in Title Case and without its dataset key");
+    assert_eq!((unshown.detail, unshown.actions, unshown.alert), (None, vec![Action::Details { technical: "intelligence.decryption is not in this recording format".into() }], false), "the reason stays in Details, and nothing is offered to retry");
     assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
     assert_eq!((none.detail, none.actions), (None, Vec::new()));
     assert!(recording.groups().is_empty(), "an empty state reports nothing to the collector");

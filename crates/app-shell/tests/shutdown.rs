@@ -28,7 +28,6 @@ fn test_app(updates_off: Option<String>) -> App {
         updates_off,
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Windows,
         grid: app_state::layout::GridMetrics { row: 48.0, gap: 8.0 },
     };
@@ -142,13 +141,8 @@ impl WakeGate {
 }
 
 fn begin_dirty_theme() -> AppEvent {
-    let draft = Theme {
-        id: "draft-1".into(),
-        name: "Custom Draft".into(),
-        dark: app_shell::theme_file::starting(scene_style::Mode::Dark),
-        light: app_shell::theme_file::starting(scene_style::Mode::Light),
-    };
-    AppEvent::Theme(ThemeEvent::Begin { base: None, draft })
+    let draft = Theme { id: "draft-1".into(), name: "Custom Draft".into(), ..app_state::look::built_in_theme(app_state::look::reference()) };
+    AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: app_state::settings::Half::Dark })
 }
 
 #[test]

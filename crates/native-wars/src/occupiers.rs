@@ -16,12 +16,12 @@ pub const COMPLIANCE_SATURATED: &str = "The average compliance cannot be given: 
 pub const STATES_UNRECORDED: &str = "The number of states behind the averages was not recorded at this hour";
 
 pub const RESISTANCE: ColumnSpec = ColumnSpec::new("resistance", CellKind::Value, "The average resistance over the states the country occupies with active resistance, in percent: the recorded sum of their resistance divided by their number, truncated toward zero as the game does; the recording holds hundred-thousandths of a percent")
-    .label("Average resistance")
+    .label("Average Resistance")
     .unit("%")
     .decimals(5);
 
 pub const COMPLIANCE: ColumnSpec = ColumnSpec::new("compliance", CellKind::Value, "The average compliance over the same states, in percent: the recorded sum of their compliance divided by their number, truncated toward zero; the recording holds hundred-thousandths of a percent")
-    .label("Average compliance")
+    .label("Average Compliance")
     .unit("%")
     .decimals(5);
 

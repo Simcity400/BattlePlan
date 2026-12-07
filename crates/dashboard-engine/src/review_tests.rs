@@ -3,16 +3,16 @@ use std::sync::Arc;
 use dataset::{Instance, State, catalogue};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
-use timeline::{Quality, Span};
+use timeline::Quality;
 use views::OptionValue;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
-use crate::store::{Read, Store};
+use crate::store::Read;
 
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
     Clock { position, speed, frame_rate: 60.0, playing, generation }
@@ -53,7 +53,7 @@ impl Kit {
 }
 
 fn race_page() -> Page {
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
@@ -68,9 +68,6 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
         Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        Progress::default()
-    }
 }
 
 #[test]
@@ -105,27 +102,6 @@ fn item_2_a_slow_clock_reads_each_new_hour_once_and_promotes_the_next_reading() 
 }
 
 #[test]
-fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests.remove(0);
-    engine.deliver(Delivery { request: first, found: Found::Nothing });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10, revision: 0 });
-    let again = engine.frame(&paused).requests;
-    assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
-    engine.deliver(Delivery { request: again[0].clone(), found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    let exact_now = engine.frame(&paused).requests;
-    assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
-    engine.deliver(exact(&exact_now[0]));
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert!(engine.frame(&paused).requests.is_empty(), "unchanged progress does not ask again");
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert_eq!(engine.frame(&paused).requests.len(), 1, "a changed revision asks again even after an exact reading");
-}
-
-#[test]
 fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_current() {
     let kit = Kit::new();
     let mut page = race_page();
@@ -154,22 +130,6 @@ fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(refused) } });
     let decision = engine.decide(source, false);
     assert!(!matches!(decision.body, Body::NotRecorded { .. }), "hour 48 is not known to be unrecorded: {:?}", decision.body);
-}
-
-#[test]
-fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
-    let dir = std::env::temp_dir().join(format!("engine-outside-{}", std::process::id()));
-    let cache = timeline::Cache::new(&dir, u64::MAX).unwrap();
-    let recording = dataset::Recording { identity: vec![1, 2, 3], branch: 1, segments: vec![(1, 1_000, 4_999)], content: None };
-    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap(), crate::stream_tests::registered);
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests.remove(0);
-    let delivery = store.read(engine.instance(source), &request);
-    assert!(!matches!(delivery.found, Found::Nothing), "outside is not 'nothing baked yet'");
-    engine.deliver(delivery);
-    assert!(matches!(engine.decide(source, false).body, Body::OutsideRecording { .. }), "{:?}", engine.decide(source, false).body);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -214,7 +174,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 #[test]
 fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() {
     let kit = Kit::new();
-    let view = ::catalogue::view("factories", "country").unwrap();
+    let view = crate::tests::view("factories", "country");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let with = factories(&["AAA", "BBB"]);

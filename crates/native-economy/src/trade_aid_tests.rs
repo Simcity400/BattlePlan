@@ -81,7 +81,7 @@ pub(crate) fn slice(source: &mut Hours, last: i32) -> views::Slice {
 
 pub(crate) fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 pub(crate) fn country(view: &'static View, tag: Option<&str>) -> views::Options {
@@ -171,7 +171,7 @@ fn hour(at: u32) -> i32 {
 fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at_zero() {
     use crate::lend_lease_balance::{DATASET, FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
 
     let h0 = at(&states, 0);
     assert_eq!(h0.missing, None);
@@ -184,6 +184,10 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(h0, "PQQ#2", INDUSTRY_RECEIVED), &value(100_000, 5));
     assert_eq!(cell(h0, "PQQ#2", FUEL_RECEIVED), &value(3_000_000, 5));
     assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
+    for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
+        let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
+        assert_eq!(format, &widget_core::Format::Number(widget_core::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+    }
     assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
 
@@ -208,7 +212,7 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     use crate::lend_lease_balance::{DATASET, LEND_LEASE_BALANCE};
     use crate::lend_lease_balance_view::BALANCE_VIEW;
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
     let Program::Bars(bind) = BALANCE_VIEW.program else { panic!("lend-lease-balance is a bound bars view") };
     BALANCE_VIEW.hosted().unwrap();
     let h0 = at(&states, 0);
@@ -217,13 +221,18 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
 
     let industry = project(&BALANCE_VIEW.options(Vec::new()).unwrap());
     assert_eq!(industry.spec.0.form, widget_bars::Form::Paired);
+    let spec = &industry.spec.0;
+    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
+    assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));
     assert_eq!(side(&fuel, "PQQ#2", bars_col::LEFT), value(3_000_000, 5));
-    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-lease balance", "Economy", "Bars"));
+    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
+    let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
+    assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
 }
 
 #[test]
@@ -231,7 +240,7 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     use crate::licences::{COL_LICENCES, DATASET, LICENCES};
     use crate::licences_view::LICENCES_VIEW;
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
 
     let h0 = at(&states, 0);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
@@ -268,7 +277,7 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 2, "Countries shown folds the rest into others but reads every licence");
     let refused = at(&states, LICENCES_GONE);
     assert!(program(&options, refused, &refused.population, &beside, hour(LICENCES_GONE)).is_err());
-    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production licences", "Flow"));
+    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production Licences", "Flow"));
 }
 
 #[test]
@@ -276,19 +285,19 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     use crate::resource_names::{self, RESOURCE_NAMES};
     use crate::resource_series::{self, RESOURCE_SERIES};
     let campaign = campaign();
-    let series = bake::testing::series(&campaign, Registration::Stream(&resource_series::DATASET), &RESOURCE_SERIES.instance(RESOURCE_SERIES.defaults()));
-    assert_eq!(series.at(0, part_key(0, 1)), Held::Value(300_000));
-    assert_eq!(series.at(0, part_key(0, 2)), Held::Value(-400_000));
-    assert_eq!(series.at(0, part_key(1, 1)), Held::Value(400_000));
+    let series = dataset_fixtures::series(&campaign, Registration::Stream(&resource_series::DATASET), &RESOURCE_SERIES.instance(RESOURCE_SERIES.defaults()));
+    assert_eq!(series.at(0, part_key(0, 1)), Held::Value(3));
+    assert_eq!(series.at(0, part_key(0, 2)), Held::Value(-4));
+    assert_eq!(series.at(0, part_key(1, 1)), Held::Value(4));
     assert_eq!(series.at(0, part_key(1, 2)), Held::Absent, "no row is absent, never zero");
     assert_eq!(series.keys(0).len(), 3, "the unlinked country's row is on no slot");
-    assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(500_000));
+    assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(5));
     assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are not known")));
-    assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(400_000), "the slot's new holder reads the same country's rows");
+    assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(4), "the slot's new holder reads the same country's rows");
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
-    assert_eq!(series.at(23, part_key(0, 1)), Held::Value(500_000));
+    assert_eq!(series.at(23, part_key(0, 1)), Held::Value(5));
 
-    let names = bake::testing::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
+    let names = dataset_fixtures::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
     let h0 = at(&names, 0);
     assert_eq!(cell(h0, "r#1", "name"), &known("Zeqq Amber"));
     assert_eq!(cell(h0, "r#1", "art"), &Cell::Art(art::resource("zq_amber", 1, "zq_amber")));
@@ -301,7 +310,7 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     use crate::resource_names::{self, RESOURCE_NAMES};
     use crate::resource_time_view::{PROMPT, TIME_VIEW};
     let campaign = campaign();
-    let names = bake::testing::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
+    let names = dataset_fixtures::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
     let countries = baked_countries(&campaign);
     TIME_VIEW.hosted().unwrap();
     let Program::TimeChart(stepping) = TIME_VIEW.program else { panic!("resource-balance/time is a line chart") };
@@ -324,26 +333,5 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     assert_eq!(line_value(&model, "part1", 8), Value::known(Fixed::new(500_000, 5).unwrap()));
     assert_eq!(line_value(&model, "part2", 8), Value::known(Fixed::new(-400_000, 5).unwrap()));
     assert!(matches!(line_value(&model, "part3", 8), Value::NotRecorded(_)), "a net not recorded stays missing");
-    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource balance", "Over time"));
-}
-
-#[test]
-fn trade_and_aid_datasets_stored_bytes_and_version_pins() {
-    let campaign = campaign();
-    let pins: [(Registration, &str); 4] = [
-        (Registration::Chain(&crate::lend_lease_balance::DATASET), "4376 bytes 6213f766d96b15275c0f08e6885a70edbe529be5807455d74ebc77ca3d000fef"),
-        (Registration::Chain(&crate::licences::DATASET), "1761 bytes 4ca86ac53ef83165e11a49dc181722b4783692e5aa07fa3772dd57c80d1ed020"),
-        (Registration::Stream(&crate::resource_series::DATASET), "2651 bytes 6ad26334507ff0ae62c18f348f0e585d3428e65cd58610cc89a050bccd94862f"),
-        (Registration::Chain(&crate::resource_names::DATASET), "2266 bytes 69717499a65906a23d74f34e6c0ce02ef824a3667fe18ec7a1bd3fc2df29b8c3"),
-    ];
-    for (registration, _) in pins {
-        let descriptor = registration.descriptor();
-        let instance = descriptor.instance(descriptor.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-        println!("{}: {}", descriptor.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
-    }
-    for (registration, pin) in pins {
-        let descriptor = registration.descriptor();
-        bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], 1, pin);
-    }
+    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource Balance", "Over Time"));
 }

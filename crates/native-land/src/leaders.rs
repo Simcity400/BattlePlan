@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::definitions::Definitions;
 use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
-use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
+use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -33,18 +34,15 @@ pub const ATTACK: ColumnSpec = figure("attack", "Attack", "The commander's attac
 pub const DEFENSE: ColumnSpec = figure("defense", "Defense", "The commander's defense skill");
 pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: planning for an army commander, maneuvering for a navy commander");
 pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
-pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander won among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
-pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
-pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("battles");
 
-pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
-pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
+pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait Date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
+pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait Gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
 
-pub const COLUMNS: [ColumnSpec; 17] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST, FOUGHT, TRAIT_DATE, TRAIT_GAIN];
+pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, TRAIT_DATE, TRAIT_GAIN];
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 3,
+    version: 6,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
@@ -52,11 +50,11 @@ pub static LEADERS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[ParamSpec { name: "force", choices: &["army", "navy"], default: "army", meaning: "Whether the table holds the army's generals and field marshals or the navy's admirals" }],
-    missing: "A skill, name, rank or battle count the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
+    missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
 };
 
-const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visibility_choice", "template_visibility"];
-const BATTLE_FIELDS: [&str; 3] = ["won", "lost", "fought"];
+pub(crate) const LEADER_FIELDS: [&str; 12] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visible_state"];
+const BATTLE_FIELDS: [&str; 3] = ["fought", "won", "lost"];
 const TRAIT_DATE_FIELDS: [&str; 4] = ["first_hour", "first_class", "gained_hour", "spelling"];
 
 pub static DATASET: Dataset = Dataset {
@@ -67,7 +65,6 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
         Input { table: TableId::Characters, columns: &["token"], keyed: true },
         Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
-        Input { table: TableId::LeaderBattleTotals, columns: &BATTLE_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
     ],
@@ -86,6 +83,31 @@ const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour
 const NO_CHARACTER: &str = "The commander's character is not recorded at this hour";
 const AUTHORED_NAME: &str = "The commander's name comes from its character's definition, which the recording's names do not hold";
 const BAD_TOKEN: &str = "The recorded trait token is not text";
+pub const MISSED_AT_LOAD: &str = "Battles in hours the recording missed at a load are not counted";
+
+pub(crate) type BattleBank = Banked<u64, 3>;
+
+pub(crate) fn battle_columns() -> [usize; 3] {
+    BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f))
+}
+
+fn battles_of(battles: &In<'_>, columns: [usize; 3], slot: u32) -> [i64; 3] {
+    columns.map(|column| battles.number(column, slot).unwrap_or(0))
+}
+
+pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [usize; 3]) {
+    bank.read(battles, |key| key as u64, |slot| battles_of(battles, columns, slot));
+}
+
+pub(crate) fn battle_counts(bank: &BattleBank, battles: &In<'_>, columns: [usize; 3], handle: u64) -> [Value; 3] {
+    if !battles.complete() {
+        let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
+        return [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)];
+    }
+    let now = battles.find(u128::from(handle)).map_or([0; 3], |slot| battles_of(battles, columns, slot));
+    let missed = reason(MISSED_AT_LOAD);
+    bank.total(&handle, now).map(|count| bank.value(Fixed::integer(i128::from(count)), &missed))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Leader {
@@ -97,6 +119,24 @@ pub struct Leader {
     pub skill: Option<i64>,
     pub components: [i64; 4],
     pub scripted: bool,
+}
+
+pub(crate) fn read_leader(table: &In<'_>, fields: &[usize; 12], slot: u32) -> Leader {
+    let n = |at: usize| table.number(fields[at], slot).unwrap_or(0);
+    let shown_unconditionally = matches!(
+        table.opaque::<Recorded<Option<u8>>>(fields[11], slot),
+        Some(Ok(Recorded::Value(Some(UnitLeaderRow::NO_ROLE | UnitLeaderRow::EMPTY_VISIBLE))))
+    );
+    Leader {
+        owner: u32::try_from(n(0)).unwrap_or(0),
+        kind: u8::try_from(n(1)).unwrap_or(0),
+        category: i32::try_from(n(2)).unwrap_or(-1),
+        captured: n(3) != 0,
+        character: u32::try_from(n(4)).unwrap_or(0),
+        skill: (n(5) != 0).then(|| n(6)),
+        components: [n(7), n(8), n(9), n(10)],
+        scripted: !shown_unconditionally,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,8 +189,8 @@ pub fn person(names: &Names, token: Option<&[u8]>) -> TextValue {
 pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option<(i32, u8)>) -> Vec<Cell> {
     let mut cells = trait_cells(names, token, parent);
     if let Some((hour, class)) = date {
-        cells[15] = Cell::Value(integer(i64::from(hour)));
-        cells[16] = Cell::Value(integer(i64::from(class)));
+        cells[12] = Cell::Value(integer(i64::from(hour)));
+        cells[13] = Cell::Value(integer(i64::from(class)));
     }
     cells
 }
@@ -158,7 +198,7 @@ pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option
 pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
     let (name, art) = match std::str::from_utf8(token) {
-        Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{key}"), key))),
+        Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::leader_trait(key))),
         _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
     };
     let mut cells = vec![Cell::Empty; COLUMNS.len()];
@@ -233,10 +273,9 @@ pub struct Leaders {
     withheld: BTreeMap<u64, Standing>,
     skill_icons: [Option<Art>; 5],
     skills_written: bool,
-    fields: [usize; 13],
+    fields: [usize; 12],
     character: usize,
     token: usize,
-    battles: [usize; 3],
     portraits: usize,
     trait_date_fields: [usize; 4],
     refused: bool,
@@ -277,7 +316,6 @@ impl Leaders {
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
             character: fold::column(TableId::Characters, "token"),
             token: fold::column(TableId::UnitLeaderTraits, "token"),
-            battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
             refused: false,
@@ -286,17 +324,7 @@ impl Leaders {
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Leader {
-        let n = |at: usize| table.number(self.fields[at], slot).unwrap_or(0);
-        Leader {
-            owner: u32::try_from(n(0)).unwrap_or(0),
-            kind: u8::try_from(n(1)).unwrap_or(0),
-            category: i32::try_from(n(2)).unwrap_or(-1),
-            captured: n(3) != 0,
-            character: u32::try_from(n(4)).unwrap_or(0),
-            skill: (n(5) != 0).then(|| n(6)),
-            components: [n(7), n(8), n(9), n(10)],
-            scripted: n(11) != 0 || n(12) != 0,
-        }
+        read_leader(table, &self.fields, slot)
     }
 
     fn absorb_trait_dates(&mut self, dates: &In<'_>, dirty: &mut BTreeSet<u64>) {
@@ -407,15 +435,7 @@ impl Leaders {
             TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
         };
         let traits = at.input(4);
-        let battles = at.input(5);
-        let counts: [Value; 3] = if battles.complete() {
-            let slot = battles.find(u128::from(handle));
-            std::array::from_fn(|at| integer(slot.and_then(|slot| battles.number(self.battles[at], slot)).unwrap_or(0)))
-        } else {
-            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
-        };
-        let portrait = portrait_cell(&at.input(6), self.portraits, leader.character, leader.kind, "LD");
+        let portrait = portrait_cell(&at.input(5), self.portraits, leader.character, leader.kind, "LD");
         let [_, _, flag, tag] = country.cells.clone();
         let key = handle.to_string();
         let mut cells = vec![
@@ -429,7 +449,6 @@ impl Leaders {
             Cell::Value(leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer)),
         ];
         cells.extend(leader.components.map(|n| Cell::Value(integer(n))));
-        cells.extend(counts.map(Cell::Value));
         cells.extend([Cell::Empty, Cell::Empty]);
         self.shown.set((1, handle, 0), RowKey::new(key.clone()), cells);
         let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() { self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ordinal), token)| (ordinal, token.clone())).collect() } else { Vec::new() };
@@ -463,7 +482,7 @@ impl Fold for Leaders {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let (holders, leaders, characters, traits, battles, portraits) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5), at.input(6));
+        let (holders, leaders, characters, traits, portraits) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.leaders.clear();
@@ -504,10 +523,7 @@ impl Fold for Leaders {
         for (_, key) in portraits.touched().into_iter().chain(portraits.deleted().iter().copied()) {
             dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
         }
-        for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
-            dirty.insert(key as u64);
-        }
-        self.absorb_trait_dates(&at.input(7), &mut dirty);
+        self.absorb_trait_dates(&at.input(6), &mut dirty);
         let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
@@ -521,8 +537,6 @@ impl Fold for Leaders {
             || traits.moved
             || characters.whole
             || characters.moved
-            || battles.whole
-            || battles.moved
             || portraits.whole
             || portraits.moved
             || held.renamed()

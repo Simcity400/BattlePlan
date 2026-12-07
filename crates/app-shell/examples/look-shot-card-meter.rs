@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_harness::{FORMAT, Gpu, Offscreen, Shot};
 use app_shell::components::{Kit, tooltip};
 use scene_marks::{ArtId, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -23,7 +23,7 @@ const BADGE_BASE: u32 = 9200;
 struct Atlas;
 
 impl ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         if handle == "look:icon" {
             return Some(ArtId(ICON));
         }
@@ -235,7 +235,7 @@ fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyle
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let out = ctx.run_ui(raw, |ui| {
             let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_| None);
+            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_, _| None);
         });
         textures.append(out.textures_delta);
         last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));
@@ -411,9 +411,7 @@ fn shoot_card(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for i in 0..8u32 {
         off.renderer.set_art(&gpu.queue, ArtId(BADGE_BASE + i), &format!("badge {i}"), 32, 32, &badge_pixels(i, 32, 32)).map_err(|e| format!("{e:?}"))?;
     }
@@ -512,9 +510,7 @@ fn shoot_meter(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for i in 0..8u32 {
         off.renderer.set_art(&gpu.queue, ArtId(BADGE_BASE + i), &format!("badge {i}"), 32, 32, &badge_pixels(i, 32, 32)).map_err(|e| format!("{e:?}"))?;
     }

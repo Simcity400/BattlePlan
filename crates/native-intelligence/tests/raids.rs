@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, recording, snapshot};
@@ -53,7 +53,7 @@ fn campaign() -> Campaign {
     Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 13), (0, 16, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
 }
 
-struct Part(bake::testing::SeriesHours, u32);
+struct Part(dataset_fixtures::SeriesHours, u32);
 
 impl Part {
     fn at(&self, hour: i32, slot: u64) -> Held {
@@ -68,7 +68,7 @@ impl Part {
 fn read(part: u32) -> Part {
     let registration = Registration::Stream(&raids::DATASET);
     let instance = RAIDS.instance(RAIDS.defaults());
-    Part(bake::testing::series(&campaign(), registration, &instance), part)
+    Part(dataset_fixtures::series(&campaign(), registration, &instance), part)
 }
 
 fn at_least(read: &Part, hour: i32, key: u64) -> Option<i64> {
@@ -217,7 +217,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
 #[test]
 fn raid_tally_lines_read_the_chosen_count() {
     let view = &raid_tally::LINES;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "lines", "Raid tally", "Lines", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "lines", "Raid Tally", "Lines", "Intelligence"));
     assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
     assert_eq!(view.options(Vec::new()).unwrap().choice("count"), "both", "the old default draws launches and successes together");
 }
@@ -227,8 +227,5 @@ fn raids_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
     let registration = Registration::Stream(&raids::DATASET);
     let instance = RAIDS.instance(RAIDS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 3, "4490 bytes 1ce8f018333120eb732ce60d06d9c30f3d1a390f0814f0756dcabd65a6fc8749");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }

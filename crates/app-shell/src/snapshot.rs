@@ -29,6 +29,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "reason": body.and_then(|body| match body {
                     widget_core::Body::NotApplicable { reason } => Some(reason.clone()),
                     widget_core::Body::Unavailable { message } => Some(message.clone()),
+                    widget_core::Body::NotOverTime { detail } | widget_core::Body::NotShown { detail } => Some(detail.clone()),
                     widget_core::Body::NotRecorded { reason, .. } => reason.clone(),
                     _ => None,
                 }),
@@ -41,19 +42,6 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "campaign": shell.dashboard.campaign_of(at).map(|role| role.0),
                 "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()), "shown": [shown.x0 + node.bounds.x0, shown.y0 + node.bounds.y0, shown.x0 + node.bounds.x1, shown.y0 + node.bounds.y1] })).collect::<Vec<_>>(),
             })
-        })
-        .collect();
-    let bakes: Vec<Value> = app
-        .bakes()
-        .launches()
-        .map(|(_, launch)| {
-            use app_state::Machine;
-            let state = match &launch.child {
-                app_state::bake::Child::Refused { why } => json!({ "state": "refused", "why": why }),
-                app_state::bake::Child::Ended { pid, exit } => json!({ "state": "ended", "pid": pid, "code": exit.code }),
-                child => json!({ "state": child.kind(), "pid": child.pid() }),
-            };
-            json!({ "recording": launch.order.recording.0, "branch": launch.order.chain.branch, "bake": state })
         })
         .collect();
     let counts = shell.counts;
@@ -77,7 +65,7 @@ pub fn snapshot(shell: &Shell) -> Value {
     let recording_memory: Vec<Value> = shell
         .readers
         .iter()
-        .filter_map(|(role, reader)| reader.native().map(|native| (role, native.memory())))
+        .map(|(role, reader)| (role, reader.native().memory()))
         .map(|(role, (memory, followers_kept))| json!({ "role": role.0, "directory": memory.directory, "cache": memory.cache, "cacheCap": memory.cache_cap, "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "followedOwn": memory.followed_own, "followersKept": followers_kept, "lexicons": memory.lexicons, "facts": memory.facts, "marks": memory.marks }))
         .collect();
     let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
@@ -86,11 +74,8 @@ pub fn snapshot(shell: &Shell) -> Value {
         "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
         "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed, "place": app.map_place().map(|place| format!("{place:?}")), "popoutDrawn": shell.popout_drawn },
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
-        "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
-        "bakes": bakes,
-        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": app.bakes().waiting(), "owed": app.bakes().rebuilds().len(), "children": shell.children.held(), "bakesEnded": shell.bakes_ended },
         "failedSeen": shell.dashboard.failed,
-        "flags": { "loaded": shell.art.loaded, "placeholders": shell.art.placeholders, "cpuNs": shell.art.cpu_ns, "reasons": shell.art.reasons, "headerShield": shell.header_shield.snapshot() },
+        "flags": { "loaded": shell.art.loaded, "held": shell.art.held(), "released": shell.art.released, "placeholders": shell.art.placeholders, "cpuNs": shell.art.cpu_ns, "reasons": shell.art.reasons, "fallbacks": shell.art.fallbacks, "headerShield": shell.header_shield.snapshot() },
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "keysGiven": shell.keys_given(),
@@ -101,8 +86,8 @@ pub fn snapshot(shell: &Shell) -> Value {
         "countriesAsked": shell.countries_requests,
         "countries": shell.countries_shown().map(|((scope, list), shown)| json!({ "hour": scope.hour, "shownHour": shown, "list": list.iter().map(|c| json!({ "tag": c.tag, "slot": c.slot, "name": c.name, "art": c.art.as_deref() })).collect::<Vec<_>>() })),
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
-        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "radius": shell.tokens.appearance.radius },
-        "themeInUse": { "dark": shell.look.appearance.dark_theme, "light": shell.look.appearance.light_theme },
+        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "cornerScale": shell.tokens.appearance.corners.scale },
+        "themeInUse": { "id": shell.look.theme.id, "name": shell.look.theme.name, "mode": format!("{:?}", shell.look.mode) },
         "pagesSent": shell.paged,
         "repaintCauses": shell.chrome.causes,
         "dueFor": shell.due_why,

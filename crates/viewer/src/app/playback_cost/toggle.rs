@@ -322,7 +322,7 @@ fn open(
     let map = HarnessMap::new();
     let revision = dashboard_core::protocol::replay_revision(path)?;
     let source = map.open_map(path, &revision)?;
-    let key = dashboard_core::map_settings::campaign_key(&source.replay());
+    let key = dashboard_core::map_settings::campaign_key(&source.reader.recorded().campaign_id);
     save(&key, set)?;
     map.settings().reload();
     let mut viewer = viewer(config, options, state, &map)?;
@@ -332,7 +332,7 @@ fn open(
     viewer_runtime::load_record::begin(requested);
     shader_pipeline::gpu::stats::take();
     let before = Totals::now();
-    viewer.open(path.to_path_buf(), &ctx, Some(source.key().revision.clone()));
+    viewer.open(path.to_path_buf(), &ctx, Some(source.key.revision.clone()));
     let record = until_correct(&mut viewer, &ctx, state, &map, run, set, requested, before, output, name)?;
     Ok((record, viewer, map, ctx, key))
 }

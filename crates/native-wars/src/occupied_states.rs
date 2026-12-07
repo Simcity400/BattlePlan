@@ -20,14 +20,14 @@ pub const RESISTANCE: ColumnSpec = percent("resistance", "Resistance", "The stat
 pub const COMPLIANCE: ColumnSpec = percent("compliance", "Compliance", "The state's compliance in percent; the recording holds hundred-thousandths of a percent");
 pub const OCCUPIER: ColumnSpec = ColumnSpec::new("occupier", CellKind::Text, "The name of the country that controls the state at the hour, from the recording's own content and identities").label("Occupier");
 pub const OCCUPIER_ART: ColumnSpec = ColumnSpec::new("occupier-art", CellKind::Art, "The occupier's recorded flag chain at the hour");
-pub const LAW: ColumnSpec = ColumnSpec::new("law", CellKind::Text, "The occupation law in force in the state, localised from its recorded token: the state's own law, else the law the occupier set for the occupied country, else the fallback law when the occupier set none for it; not recorded naming why when the occupier's default law would apply, since that is decided by its admission rules").label("Occupation law");
-pub const GARRISON: ColumnSpec = ColumnSpec::new("garrison", CellKind::Value, "The garrison the state requires, from StateGarrisons.garrison_required in hundred-thousandths; not recorded naming why when the state has no garrison row").label("Garrison").decimals(5);
-pub const STRENGTH: ColumnSpec = ColumnSpec::new("garrison-strength", CellKind::Value, "The garrison's strength in percent, from the derived GarrisonStrengths figure (hundred-thousandths of the whole); not recorded naming why the derivation could not give it").label("Garrison strength").unit("%").decimals(5);
-pub const REQUIRED: ColumnSpec = ColumnSpec::new("required-manpower", CellKind::Value, "The manpower the garrison requires, from StateGarrisons.required_manpower").label("Required manpower");
-pub const ASSIGNED: ColumnSpec = ColumnSpec::new("assigned-manpower", CellKind::Value, "The manpower assigned to the garrison: the sum of the state's StateAssignedManpower amounts, zero where it has none").label("Assigned manpower");
-pub const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance speed").unit("pp/day").decimals(5);
-pub const COMPLIANCE_SPEED: ColumnSpec = ColumnSpec::new("compliance-speed", CellKind::Value, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths").label("Compliance speed").unit("pp/day").decimals(5);
-pub const OCCUPIED: ColumnSpec = ColumnSpec::new("occupied", CellKind::Text, "The name of the occupied country the state's resistance acts for, from StateResistance.country, which can differ from the owner").label("Occupied country");
+pub const LAW: ColumnSpec = ColumnSpec::new("law", CellKind::Text, "The occupation law in force in the state, localised from its recorded token: the state's own law, else the law the occupier set for the occupied country, else the fallback law when the occupier set none for it, else the occupier's default law where its admission rules, read from the recording's content and DLC set and the occupier's ruling party, allow it; not recorded naming why when those rules name any other condition").label("Occupation Law");
+pub const GARRISON: ColumnSpec = ColumnSpec::new("garrison", CellKind::Value, "The garrison the state requires, from StateGarrisons.garrison_required in hundred-thousandths; not applicable, naming why, when the occupier's complete garrison records hold none for the state").label("Garrison").decimals(5);
+pub const STRENGTH: ColumnSpec = ColumnSpec::new("garrison-strength", CellKind::Value, "The garrison's strength in percent, from the derived GarrisonStrengths figure (hundred-thousandths of the whole); not recorded naming why the derivation could not give it").label("Garrison Strength").unit("%").decimals(5);
+pub const REQUIRED: ColumnSpec = ColumnSpec::new("required-manpower", CellKind::Value, "The manpower the garrison requires, from StateGarrisons.required_manpower").label("Required Manpower");
+pub const ASSIGNED: ColumnSpec = ColumnSpec::new("assigned-manpower", CellKind::Value, "The manpower assigned to the garrison: the sum of the state's StateAssignedManpower amounts, zero where it has none").label("Assigned Manpower");
+pub const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance Speed").unit("pp Per Day").decimals(5);
+pub const COMPLIANCE_SPEED: ColumnSpec = ColumnSpec::new("compliance-speed", CellKind::Value, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths").label("Compliance Speed").unit("pp Per Day").decimals(5);
+pub const OCCUPIED: ColumnSpec = ColumnSpec::new("occupied", CellKind::Text, "The name of the occupied country the state's resistance acts for, from StateResistance.country, which can differ from the owner").label("Occupied Country");
 pub const OCCUPIER_KEY: ColumnSpec = ColumnSpec::new("occupier-key", CellKind::Text, "The occupier's tag#slot at the hour, the key a country filter matches");
 pub const OCCUPIED_KEY: ColumnSpec = ColumnSpec::new("occupied-key", CellKind::Text, "The occupied country's tag#slot at the hour, the key a country filter matches");
 
@@ -53,10 +53,11 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::States, columns: &["owner", "controller", "custom_name", "owner_name"], keyed: true },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         Input { table: TableId::StateOccupationLaws, columns: &["name"], keyed: true },
-        Input { table: TableId::OccupationSettings, columns: &["group_laws", "fallback_law"], keyed: true },
+        Input { table: TableId::OccupationSettings, columns: &["default_law_present", "law", "group_laws", "fallback_law"], keyed: true },
         Input { table: TableId::StateGarrisons, columns: &["occupied", "required_manpower", "garrison_required"], keyed: true },
         Input { table: TableId::GarrisonStrengths, columns: &["strength", "reason"], keyed: true },
         Input { table: TableId::StateAssignedManpower, columns: &["occupied", "amount"], keyed: true },
+        Input { table: TableId::PoliticalParties, columns: &["is_ruling", "token"], keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -67,7 +68,7 @@ pub static DATASET: Dataset = Dataset {
 const RESISTANCE_AT: usize = 2;
 const STATES_AT: usize = 3;
 const LINKS_AT: usize = 4;
-const JOINS_AT: [usize; 5] = [5, 6, 7, 8, 9];
+const JOINS_AT: [usize; 6] = [5, 6, 7, 8, 9, 10];
 const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
 
 pub use dataset::definitions::{state_name, state_template_name};
@@ -108,6 +109,8 @@ struct Fields {
     law: usize,
     group_laws: usize,
     fallback: usize,
+    default_present: usize,
+    default_law: usize,
     garrison_occupied: usize,
     required: usize,
     garrison: usize,
@@ -115,12 +118,17 @@ struct Fields {
     strength_reason: usize,
     assigned_occupied: usize,
     amount: usize,
+    ruling: usize,
+    party: usize,
 }
 
 const KNOWN_STRENGTH: i64 = 0;
-const DEFAULT_LAW: &str = "The occupier's default law applies to this state, and whether it is admitted is decided by its admission rules, which the recording does not hold as a reading";
+const DEFAULT_LAW: &str = "The occupier's default law applies to this state where its admission rules allow it, and those name conditions other than the recorded DLC set and the occupier's government, which are not evaluated here";
+const NO_GOVERNMENT: &str = "The occupier's default law is admitted by its government, and its ruling party is not recorded at this hour";
+const NO_DEFAULT: &str = "The occupier set no law for this occupied country and its default law was not recorded";
 const UNRESOLVED_KEY: &str = "The controller or occupied-country link is unresolved; the state's occupation-law key cannot be established";
-const NO_GARRISON: &str = "The recording holds no garrison row for this state at this hour";
+const NO_GARRISON: &str = "The game keeps no garrison for this state at this hour: its occupier's complete garrison records hold none for it";
+const GARRISON_UNREAD: &str = "The state's garrison figure was not recorded at this hour";
 
 type Key = (u32, u32, u32);
 
@@ -129,6 +137,9 @@ struct Joins {
     overrides: HashMap<Key, Vec<u8>>,
     overrides_missing: Option<String>,
     fallbacks: HashMap<u32, Result<Vec<u8>, String>>,
+    defaults: HashMap<u32, Option<Vec<u8>>>,
+    governments: HashMap<u32, String>,
+    governments_missing: Option<String>,
     settled: HashSet<u32>,
     settings_missing: Option<String>,
     failures: HashMap<u32, String>,
@@ -160,8 +171,8 @@ fn middle(key: u128) -> u128 {
 }
 
 impl Joins {
-    fn read(f: &Fields, links: &In<'_>, tables: &[In<'_>; 5]) -> Joins {
-        let [laws, settings, garrisons, strengths, assigned] = tables;
+    fn read(f: &Fields, links: &In<'_>, tables: &[In<'_>; 6]) -> Joins {
+        let [laws, settings, garrisons, strengths, assigned, parties] = tables;
         let slot = |raw: u128| canonical(links, f, i64::try_from(raw).ok());
         let mut joins = Joins {
             overrides_missing: missing(laws, TableId::StateOccupationLaws),
@@ -169,8 +180,14 @@ impl Joins {
             garrisons_missing: missing(garrisons, TableId::StateGarrisons),
             strengths_missing: missing(strengths, TableId::GarrisonStrengths),
             assigned_missing: missing(assigned, TableId::StateAssignedManpower),
+            governments_missing: missing(parties, TableId::PoliticalParties),
             ..Joins::default()
         };
+        for (row, key) in parties.rows() {
+            let ruling = parties.number(f.ruling, row).is_some_and(|ruling| ruling != 0);
+            let (true, Some(country), Some(token)) = (ruling, slot(key >> 32), parties.text(f.party, row).and_then(|token| std::str::from_utf8(token).ok())) else { continue };
+            joins.governments.insert(country, token.to_owned());
+        }
         for (row, key) in laws.rows() {
             let (Some(controller), Some(occupied)) = (slot(high(key)), slot(middle(key))) else { continue };
             joins.overrides.insert((controller, occupied, key as u32), laws.text(f.law, row).unwrap_or_default().to_vec());
@@ -187,6 +204,8 @@ impl Joins {
                 Some(Err(_)) | None => Err("The native database fallback law is not recorded".to_owned()),
             };
             joins.fallbacks.insert(controller, fallback);
+            let default = (settings.number(f.default_present, row) == Some(1)).then(|| settings.text(f.default_law, row).unwrap_or_default().to_vec()).filter(|law| !law.is_empty());
+            joins.defaults.insert(controller, default);
             let laws = match settings.recorded(f.group_laws, row).then(|| settings.opaque::<Option<Vec<OccupationGroupLaw>>>(f.group_laws, row)).flatten() {
                 Some(Ok(Some(laws))) => laws,
                 Some(Ok(None)) => {
@@ -230,7 +249,7 @@ impl Joins {
         joins
     }
 
-    fn law(&self, key: Option<Key>, names: &Names) -> TextValue {
+    fn law(&self, key: Option<Key>, names: &Names, definitions: &Definitions) -> TextValue {
         let token = |bytes: &[u8]| match std::str::from_utf8(bytes) {
             Ok(token) => names.text(token),
             Err(_) => TextValue::NotRecorded(reason("The recorded occupation-law key is not UTF-8")),
@@ -259,7 +278,25 @@ impl Joins {
         match group {
             Ok(Some(Some(bytes))) => token(bytes),
             Err(why) => not(why),
-            Ok(Some(None) | None) => not(DEFAULT_LAW),
+            Ok(Some(None) | None) => match self.defaults.get(&controller) {
+                Some(Some(bytes)) => match std::str::from_utf8(bytes).map(|law| definitions.occupation_law(law)) {
+                    Ok(Ok(Some(law))) => match (law.admission.of(self.governments.get(&controller).map(String::as_str)), &law.admission) {
+                        (Some(true), _) => token(bytes),
+                        (None, dataset::definitions::Admission::Governments(_)) => not(self.governments_missing.as_deref().unwrap_or(NO_GOVERNMENT)),
+                        (Some(false), _) => match self.fallbacks.get(&controller) {
+                            Some(Ok(bytes)) => token(bytes),
+                            Some(Err(why)) => not(why),
+                            None => not("The native database fallback law is missing"),
+                        },
+                        (None, _) => not(DEFAULT_LAW),
+                    },
+                    Ok(Ok(None)) => not("The occupier's default law is not defined in the recording's content"),
+                    Ok(Err(why)) => not(&why),
+                    Err(_) => not("The recorded occupation-law key is not UTF-8"),
+                },
+                Some(None) => not(NO_DEFAULT),
+                None => not("The occupier's occupation settings are missing"),
+            },
         }
     }
 
@@ -275,8 +312,11 @@ impl Joins {
             return [not(why), not(why), not(why), assigned];
         }
         let Some((key, &(raw, required, garrison))) = key.and_then(|key| Some((key, self.garrisons.get(&key)?))) else {
-            let why = if key.is_some() { NO_GARRISON } else { UNRESOLVED_KEY };
-            return [not(why), not(why), not(why), assigned];
+            if key.is_none() {
+                return [not(UNRESOLVED_KEY), not(UNRESOLVED_KEY), not(UNRESOLVED_KEY), assigned];
+            }
+            let none = || Cell::Value(Value::NotApplicable(reason(NO_GARRISON)));
+            return [none(), none(), none(), assigned];
         };
         let strength = match (&self.strengths_missing, self.strengths.get(&(raw, key.2))) {
             (Some(why), _) => not(why),
@@ -286,7 +326,7 @@ impl Joins {
         };
         let fixed = |raw: Option<i64>, decimals: u8| match raw {
             Some(raw) => Fixed::new(i128::from(raw), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
-            None => Value::NotRecorded(reason(NO_GARRISON)),
+            None => Value::NotRecorded(reason(GARRISON_UNREAD)),
         };
         [Cell::Value(fixed(garrison, GARRISON.decimals)), strength, Cell::Value(fixed(required, 0)), assigned]
     }
@@ -312,7 +352,7 @@ impl Default for OccupiedStates {
 
 impl OccupiedStates {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        let speed = Format::Number(NumberFormat::new(RESISTANCE_SPEED.decimals).signed().unit("pp/day"));
+        let speed = Format::Number(NumberFormat::new(RESISTANCE_SPEED.decimals).signed().unit("pp Per Day"));
         let columns = OCCUPIED_STATES.columns.iter().map(|c| {
             let format = match c.key {
                 _ if c.kind != CellKind::Value => None,
@@ -340,6 +380,8 @@ impl OccupiedStates {
             law: fold::column(TableId::StateOccupationLaws, "name"),
             group_laws: fold::column(TableId::OccupationSettings, "group_laws"),
             fallback: fold::column(TableId::OccupationSettings, "fallback_law"),
+            default_present: fold::column(TableId::OccupationSettings, "default_law_present"),
+            default_law: fold::column(TableId::OccupationSettings, "law"),
             garrison_occupied: fold::column(TableId::StateGarrisons, "occupied"),
             required: fold::column(TableId::StateGarrisons, "required_manpower"),
             garrison: fold::column(TableId::StateGarrisons, "garrison_required"),
@@ -347,6 +389,8 @@ impl OccupiedStates {
             strength_reason: fold::column(TableId::GarrisonStrengths, "reason"),
             assigned_occupied: fold::column(TableId::StateAssignedManpower, "occupied"),
             amount: fold::column(TableId::StateAssignedManpower, "amount"),
+            ruling: fold::column(TableId::PoliticalParties, "is_ruling"),
+            party: fold::column(TableId::PoliticalParties, "token"),
         };
         Self {
             names,
@@ -415,7 +459,7 @@ impl OccupiedStates {
         let [occupier_name, occupier_art, occupier_key] = self.who(controller, held, "occupier");
         let [occupied_name, _, occupied_key] = self.who(occupied, held, "occupied country");
         let key = controller.zip(occupied).map(|(controller, occupied)| (controller, occupied, state));
-        let law = self.joins.law(key, &self.names);
+        let law = self.joins.law(key, &self.names, &self.definitions);
         let [garrison, strength, required, assigned] = self.joins.garrison(key);
         let cells = vec![
             Cell::Text(name),

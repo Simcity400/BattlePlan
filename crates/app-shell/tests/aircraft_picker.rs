@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use app_shell::chrome::{Act, Chrome, Shown};
 use app_shell::details::aircraft::{
-    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, load_reader_catalogue, origin_tab_id, row_id,
+    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origin_tab_id, row_id,
     trigger_id,
 };
 use app_shell::settings_page::DraftRefused;
@@ -55,7 +55,6 @@ fn ready_fly_app() -> (App, Token) {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };
@@ -107,11 +106,11 @@ fn run_chrome(
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let status = app.map().feedback().aircraft.as_ref();
     let empty_art = BTreeMap::new();
-    let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
+    let text = scene_text::TextSystem::bundled_only();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -123,10 +122,10 @@ fn run_chrome(
         spots: &[],
         tooltips: &[],
         tooltip_art: &empty_art,
-        country_flags: &empty_flags,
         row_choices: None,
         cells: None,
         unavailable: &empty_unavailable,
+        map_still: None,
         header: None,
         diagnostics: None,
         draft_refused: &draft_refused,
@@ -136,13 +135,16 @@ fn run_chrome(
         aircraft: Some(picker.view(status, flags)),
         icon_menu: None,
         fonts: None,
+        inks: &[],
         pointer: None,
         details: &[],
-        prepared: None,
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        text: &text,
+        brand: None,
+        maximised: false,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -506,18 +508,17 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
             })
             .collect()
     };
-    let (path, content_options) = dashboard_base::test_fixtures::recording_with_facts_frames(&root, &files, frames(), false);
-    let native = dashboard_base::test_fixtures::native_recording_with_facts_frames(&root, &files, frames());
-
-    let game_dir = content_options.options.game_dir;
-    let user_dir = content_options.options.user_dir;
+    let path = dashboard_base::test_fixtures::native_recording_with_facts_frames(&root, &files, frames());
+    let recorded = Arc::new(replay::campaign::recorded::Recorded::open_path(&path).unwrap());
+    let game_dir = root.clone();
+    let user_dir = root.join("user");
     let cache_dir = root.join("cache");
     let revision = "synthetic-rev-1".to_owned();
 
     let cancelled = AtomicBool::new(true);
     let cancelled_result = std::thread::spawn({
-        let (path, revision, game_dir, user_dir, cache_dir) = (path.clone(), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
-        move || load_catalogue(&path, &revision, &BTreeMap::new(), None, &game_dir, &user_dir, &cache_dir, None, &cancelled)
+        let (recorded, revision, game_dir, user_dir, cache_dir) = (Arc::clone(&recorded), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
+        move || load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &cancelled)
     })
     .join()
     .unwrap();
@@ -525,8 +526,8 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
 
     let active = AtomicBool::new(false);
     let loaded = std::thread::spawn({
-        let (path, revision, game_dir, user_dir, cache_dir) = (path.clone(), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
-        move || load_catalogue(&path, &revision, &BTreeMap::new(), None, &game_dir, &user_dir, &cache_dir, None, &active)
+        let (recorded, revision, game_dir, user_dir, cache_dir) = (Arc::clone(&recorded), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
+        move || load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &active)
     })
     .join()
     .unwrap()
@@ -550,23 +551,9 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     let designs = recording.designs().to_vec();
     assert!(designs.iter().any(|design| design.model == "zz_kestrel_entity" && design.variants == ["Kestrel Production", "Kestrel Prototype"]), "every name a recorded design had is kept: {designs:?}");
     assert!(designs.iter().any(|design| design.model == "zz_phantom_entity"), "a design whose model the installation lacks is still read: {designs:?}");
-    let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
-    let on_reader = {
-        let cancel = AtomicBool::new(false);
-        load_reader_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &cancel).expect("a new-format recording's aircraft are read through its reader")
-    };
-    let reader_recording = on_reader.recording.expect("recording index built from the reader");
-    assert_eq!(reader_recording.designs(), designs.as_slice(), "the reader reads the designs the old format holds");
-    let reader_presented = match on_reader.catalogue {
-        app_shell::details::aircraft::BuiltCatalogue::Presented(presented) => presented,
-        _ => panic!("expected PresentedCatalogue"),
-    };
-    assert_eq!(reader_presented.index().entries().collect::<Vec<_>>(), presented.index().entries().collect::<Vec<_>>(), "the picker lists the same aircraft, names and refusals on both formats");
-    assert!(load_reader_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &AtomicBool::new(true)).is_err(), "a cancelled reader job stops");
-
     let reused = std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);
-        load_catalogue(&path, &revision, &BTreeMap::new(), None, &game_dir, &user_dir, &cache_dir, Some(Arc::clone(&recording)), &cancel)
+        load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, Some(Arc::clone(&recording)), &cancel)
     })
     .join()
     .unwrap()

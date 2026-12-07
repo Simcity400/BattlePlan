@@ -1,5 +1,5 @@
 use scene_marks::Fades;
-use scene_render::{BackdropSpec, GlassTier};
+use scene_render::{BackdropSpec, GlassTier, Renderer};
 use scene_style::Tokens;
 use std::path::Path;
 
@@ -86,6 +86,16 @@ pub struct Look {
     pub backdrop: BackdropSpec,
     pub tier: GlassTier,
     pub text_gamma: (f32, f32),
+    pub glass: scene_style::LiquidGlass,
+}
+
+impl Look {
+    pub fn dress(&self, renderer: &mut Renderer) {
+        renderer.set_backdrop(self.backdrop.clone());
+        renderer.set_tier(self.tier);
+        renderer.set_text_gamma(self.text_gamma.0, self.text_gamma.1);
+        renderer.set_faces(&self.glass);
+    }
 }
 
 pub fn ctx_revision(mode: scene_style::Mode, scale: f32) -> u64 {
@@ -106,5 +116,5 @@ pub fn fades(tokens: &Tokens, interval: f32) -> Fades {
 
 pub fn look(tokens: &Tokens) -> Look {
     let blur = tokens.blur.get(scene_style::BlurRole::Overlay);
-    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma() }
+    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma(), glass: tokens.lens }
 }

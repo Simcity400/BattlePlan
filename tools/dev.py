@@ -20,7 +20,7 @@ The game: `python tools/dev.py run --game --label launch -- powershell -File too
 process it started have ended, then releases it. A full `-Action Smoke` takes that lock itself: run it without --game.
 `run` refuses a recorder or smoke command without an --out, -Out or -CaptureRoot inside scratch, and stops only the
 processes the command started (a Job object) at its --minutes limit. Map harness, golden frames and first-data runs go through `run` the same way
-(tools/e2e/playback.py harness, tools/map_golden.py, tools/native-bench.py).
+(tools/e2e/playback.py harness, tools/map_golden.py).
 
 Exit 0 when the task succeeded and every run it made was accepted, 1 when a run was refused, 2 when the task could not run.
 """

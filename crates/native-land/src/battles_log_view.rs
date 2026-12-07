@@ -136,7 +136,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     let province = t.text("province", "Province").id();
     let sides = t.flags("sides", "Sides").id();
     let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).id();
-    let ic = t.pair("ic", "IC lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
     let divisions = t.pair("divisions", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
@@ -178,8 +178,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             r.live();
         }
     }
-    let shown = format!("{} land battles", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Land Battle", "Land Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -190,7 +189,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
 pub static DEFAULT: View = View {
     kind: "land-battles",
     view: "default",
-    title: "Land battles",
+    title: "Land Battles",
     group: "Army",
     label: "Log",
     family: Family::Table,

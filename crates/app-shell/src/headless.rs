@@ -115,7 +115,6 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let failing = std::cell::Cell::new(0u32);
     let drawing = std::cell::Cell::new(true);
     let mut pointer = egui::Pos2::ZERO;
-    let mut writers = Vec::new();
     let popout: std::cell::RefCell<Option<(app_state::Token, Offscreen)>> = std::cell::RefCell::new(None);
     let mut measured = crate::measure::Session::default();
     let peak = measured.peak();
@@ -228,8 +227,6 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
             Action::Draw(on) => drawing.set(on),
-            Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
-            Action::HoldWriter(recording) => writers.push(shell.hold_writer(&recording)?),
             Action::Until { label, frames } => {
                 let mut left = frames;
                 while shell.find(&label).is_none() {
@@ -257,11 +254,6 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Settle => {
                 turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
                 shell.settle();
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
-            }
-            Action::WaitBakes => {
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
-                shell.wait_bakes();
                 turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
             }
             Action::Visible(on) => window.minimised = !on,

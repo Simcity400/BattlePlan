@@ -13,21 +13,23 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{Leader, Standing, person, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Standing, read_leader, battle_columns, battle_counts, hold_battles, person, portrait_key, portrait_of};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
-pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and eligible for automatic top-general selection, 2 while present in UnitLeaders but withheld from automatic selection, 0 when no longer serving").label("Serving");
+pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game without a condition (its role has no visible trigger, or an empty one), 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
-pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won in this run").label("Won");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought in this run").label("Fought");
+pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Won");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
 pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
-pub const COLUMNS: [ColumnSpec; 9] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL, WON, FOUGHT, COMPONENTS_SUM];
+pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
+
+pub const COLUMNS: [ColumnSpec; 10] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL, WON, FOUGHT, COMPONENTS_SUM, CHARACTER];
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
-    version: 1,
+    version: 3,
     title: "Commander choices",
     shape: Shape::Table,
     key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures",
@@ -38,22 +40,6 @@ pub static LEADER_CHOICES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known; missing Characters, CharacterPortraits or LeaderBattleTotals withholds only the name, portrait or battle counts",
 };
 
-const LEADER_FIELDS: [&str; 13] = [
-    "owner",
-    "kind",
-    "category",
-    "captured",
-    "character_id",
-    "skill_valid",
-    "skill_level",
-    "components[0]",
-    "components[1]",
-    "components[2]",
-    "components[3]",
-    "visibility_choice",
-    "template_visibility",
-];
-
 pub static DATASET: Dataset = Dataset {
     descriptor: &LEADER_CHOICES,
     inputs: &[
@@ -62,7 +48,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
         Input { table: TableId::Characters, columns: &["token"], keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
-        Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won"], keyed: true },
+        Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won", "lost"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -76,8 +62,9 @@ pub static COMMANDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: Some(ART.key),
     group: Some(COUNTRY.key),
-    choose: "Choose a commander",
-    find: "Find a commander",
+    choose: "Choose A Commander",
+    find: "Find A Commander",
+    every: None,
     unset: Unset::Follow(top_commander_of),
 };
 
@@ -94,6 +81,8 @@ fn base_tag(text: &str) -> &str {
 fn whole_i64(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
+
+pub const NO_COMMANDER: &str = "No serving army commander at this date.";
 
 pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>, String> {
     if let Some(why) = &state.missing {
@@ -140,7 +129,7 @@ pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>
             best = Some((candidate, key));
         }
     }
-    Ok(best.map_or_else(|| Followed::Absent(format!("{country} has no serving army commander at this hour.")), |(_, key)| Followed::Row(key.to_owned())))
+    Ok(best.map_or_else(|| Followed::Absent(NO_COMMANDER.to_owned()), |(_, key)| Followed::Row(key.to_owned())))
 }
 
 fn integer(n: i64) -> Value {
@@ -162,6 +151,7 @@ struct Remembered {
     won: Value,
     fought: Value,
     components_sum: Value,
+    character: u32,
 }
 
 impl Remembered {
@@ -176,12 +166,14 @@ impl Remembered {
             Cell::Value(self.won.clone()),
             Cell::Value(self.fought.clone()),
             Cell::Value(self.components_sum.clone()),
+            Cell::Value(integer(i64::from(self.character))),
         ]
     }
 }
 
 const SCALARS: u8 = handover::OWN;
 const REMEMBERED: u8 = handover::OWN + 1;
+const BANK: u8 = handover::OWN + 2;
 
 fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.name.encode(w);
@@ -193,6 +185,7 @@ fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.won.encode(w);
     row.fought.encode(w);
     row.components_sum.encode(w);
+    w.u64(u64::from(row.character));
 }
 
 fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
@@ -206,6 +199,7 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
         won: Value::decode(r)?,
         fought: Value::decode(r)?,
         components_sum: Value::decode(r)?,
+        character: u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?,
     })
 }
 
@@ -215,11 +209,11 @@ pub struct LeaderChoices {
     active: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
     remembered: Kept<u64, Remembered>,
-    fields: [usize; 13],
+    fields: [usize; 12],
     character: usize,
     portraits: usize,
-    fought: usize,
-    won: usize,
+    battles: [usize; 3],
+    bank: BattleBank,
     refused: bool,
     seen: u64,
     told: handover::Scalars,
@@ -282,8 +276,8 @@ impl LeaderChoices {
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
             character: fold::column(TableId::Characters, "token"),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
-            fought: fold::column(TableId::LeaderBattleTotals, "fought"),
-            won: fold::column(TableId::LeaderBattleTotals, "won"),
+            battles: battle_columns(),
+            bank: BattleBank::default(),
             refused: false,
             seen: u64::MAX,
             told: handover::Scalars::default(),
@@ -296,17 +290,7 @@ impl LeaderChoices {
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Leader {
-        let n = |at: usize| table.number(self.fields[at], slot).unwrap_or(0);
-        Leader {
-            owner: u32::try_from(n(0)).unwrap_or(0),
-            kind: u8::try_from(n(1)).unwrap_or(0),
-            category: i32::try_from(n(2)).unwrap_or(-1),
-            captured: n(3) != 0,
-            character: u32::try_from(n(4)).unwrap_or(0),
-            skill: (n(5) != 0).then(|| n(6)),
-            components: [n(7), n(8), n(9), n(10)],
-            scripted: n(11) != 0 || n(12) != 0,
-        }
+        read_leader(table, &self.fields, slot)
     }
 
     fn insert(&mut self, handle: u64, leader: Leader) -> bool {
@@ -387,20 +371,10 @@ impl LeaderChoices {
             },
         };
 
-        let battles = at.input(5);
-        let (won, fought) = if battles.complete() {
-            let slot = battles.find(u128::from(handle));
-            (
-                integer(slot.and_then(|s| battles.number(self.won, s)).unwrap_or(0)),
-                integer(slot.and_then(|s| battles.number(self.fought, s)).unwrap_or(0)),
-            )
-        } else {
-            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            (Value::NotRecorded(why.clone()), Value::NotRecorded(why))
-        };
+        let [fought, won, _] = battle_counts(&self.bank, &at.input(5), self.battles, handle);
         let skill = leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer);
         let comp = integer(components_sum(leader.components.map(|v| i32::try_from(v).unwrap_or(0))));
-        let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp };
+        let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp, character: leader.character };
         let changed = self.remembered.get(&handle) != Some(&next);
         self.keyed.set(&row, NameKey::List(vec![name_key, art_key]));
         if changed || force_write {
@@ -422,6 +396,7 @@ impl Fold for LeaderChoices {
         let held = at.holders();
         let holding = held.holding();
         let (holders, leaders, characters, portraits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
+        hold_battles(&mut self.bank, &battles, self.battles);
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.active.clear();
@@ -479,6 +454,7 @@ impl Fold for LeaderChoices {
         if all {
             dirty.extend(self.active.keys().copied());
             dirty.extend(self.remembered.keys().copied());
+            dirty.extend(self.bank.banked_keys().copied());
         }
         for handle in dirty {
             self.update_row(handle, held, at, was_refused);
@@ -496,16 +472,19 @@ impl Fold for LeaderChoices {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.remembered.settle();
         self.keyed.settle();
+        self.bank.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.remembered.settle();
         self.keyed.settle();
+        self.bank.settle();
         self.shown.settle()
+    }
 
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -526,11 +505,11 @@ impl Fold for LeaderChoices {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.bank.export(BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the commander choices' loose fields are not one record".to_owned());
@@ -539,6 +518,7 @@ impl Fold for LeaderChoices {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.bank.import(BANK, records)?;
         self.keyed.import(records)
     }
 
@@ -546,8 +526,9 @@ impl Fold for LeaderChoices {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && remembered && keyed
+        scalars && shown && remembered && bank && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

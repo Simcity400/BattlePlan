@@ -21,9 +21,9 @@ pub static LICENCES: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "from>to: the licensing country's canonical slot and the licensee's, one row for every distinct pair with a production licence at the hour",
     columns: &[
-        ColumnSpec::new(FROM, CellKind::Value, "The licensing country's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed from"),
-        ColumnSpec::new(TO, CellKind::Value, "The licensee's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed to"),
-        ColumnSpec::new(COL_LICENCES, CellKind::Value, "Production licences the licensee holds from the licensing country").label("Licences").unit("licences"),
+        ColumnSpec::new(FROM, CellKind::Value, "The licensing country's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed From"),
+        ColumnSpec::new(TO, CellKind::Value, "The licensee's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed To"),
+        ColumnSpec::new(COL_LICENCES, CellKind::Value, "Production licences the licensee holds from the licensing country").label("Licences").unit("Licences"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -61,7 +61,7 @@ impl Default for Licences {
 
 impl Licences {
     pub fn new() -> Self {
-        let columns = vec![Column::new(FROM, "Licensed from").format(Format::Integer), Column::new(TO, "Licensed to").format(Format::Integer), Column::new(COL_LICENCES, "Licences").format(Format::Integer)];
+        let columns = vec![Column::new(FROM, "Licensed From").format(Format::Integer), Column::new(TO, "Licensed To").format(Format::Integer), Column::new(COL_LICENCES, "Licences").format(Format::Integer)];
         Self { shown: Shown::new(columns), link: fold::column(TableId::CountryLinks, "canonical_slot"), giver: fold::column(TableId::ProductionLicenseRecords, "giver"), refused: None }
     }
 

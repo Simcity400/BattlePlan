@@ -1,7 +1,8 @@
 use widget_core::model::{Paint, Valid};
 use widget_core::value::{Bound, Reason};
+use scene_marks::Color;
 use widget_core::{Art, Fixed, Format, NumberFormat, Value};
-use widget_time_chart::{TimeChartBuilder, TimeChartModel, Who};
+use widget_time_chart::{Role, TimeChartBuilder, TimeChartModel, Who};
 
 use crate::family_page::{GAP, JAN_1936, NAMES, TAGS};
 
@@ -13,9 +14,17 @@ pub enum Chart {
     Gaps,
     Labels,
     Zoom,
+    Campaign,
+    Parts,
+    Split,
 }
 
-pub const CHARTS: [Chart; 6] = [Chart::Lines, Chart::Stacked, Chart::Share, Chart::Gaps, Chart::Labels, Chart::Zoom];
+pub const CHARTS: [Chart; 9] = [Chart::Lines, Chart::Stacked, Chart::Share, Chart::Gaps, Chart::Labels, Chart::Zoom, Chart::Campaign, Chart::Parts, Chart::Split];
+
+pub const CAMPAIGN_END: i32 = JAN_1936 + 24 * 365 * 6;
+
+const MAP_COLOURS: [u32; 8] = [0x5a6ea0, 0xa83c3c, 0x4f8c50, 0x96783c, 0x785a96, 0x469696, 0xb48c64, 0x6e6e6e];
+const PARTS: [(&str, f64); 3] = [("Military", 30.0), ("Naval", 8.0), ("Civilian", 40.0)];
 
 const BRANCHES: [&str; 4] = ["Infantry", "Armour", "Air", "Navy"];
 const BLOCS: [&str; 3] = ["Axis", "Allies", "Comintern"];
@@ -48,7 +57,35 @@ impl Chart {
             Chart::Gaps => ("Manpower", "Gap, partial readings, events"),
             Chart::Labels => ("Divisions", "End labels, last 21 days"),
             Chart::Zoom => ("Political power", "Zoomed window"),
+            Chart::Campaign => ("Factories", "Whole campaign"),
+            Chart::Parts => ("Factories", "Hover with parts"),
+            Chart::Split => ("Factories", "Split by type"),
         }
+    }
+
+    pub fn countries(self) -> bool {
+        matches!(self, Chart::Campaign | Chart::Parts | Chart::Split)
+    }
+
+    fn part(e: usize, k: usize, hour: i32) -> i64 {
+        wave(e * 3 + k, hour, PARTS[k].1 / (1.0 + e as f64 * 0.35), 0.3).max(0)
+    }
+
+    fn countries_chart(self, hour: i32) -> Valid<TimeChartModel> {
+        let mut b = TimeChartBuilder::lines(JAN_1936, hour, "Available", Format::Integer);
+        b.step().unit("Factories").split(self == Chart::Split);
+        for e in 0..self.lines() {
+            let who = Who::named(NAMES[e], Paint::Recorded(Color::hex(MAP_COLOURS[e]))).art(Art::new(format!("flag:{e}"), TAGS[e]));
+            let hours = || (JAN_1936..=hour).step_by(24);
+            b.line(TAGS[e], who).readings(hours().map(|h| (h, known((0..PARTS.len()).map(|k| Self::part(e, k, h)).sum()))));
+            if self == Chart::Campaign {
+                continue;
+            }
+            for (k, (name, _)) in PARTS.iter().enumerate() {
+                b.line(&format!("{}~part{k}", TAGS[e]), Who::named(name, Paint::Series(k as u8)).role(Role::Part)).readings(hours().map(|h| (h, known(Self::part(e, k, h)))));
+            }
+        }
+        b.build().expect("scripted chart builds")
     }
 
     fn every(self) -> i32 {
@@ -58,7 +95,7 @@ impl Chart {
         }
     }
 
-    fn lines(self) -> usize {
+    pub fn lines(self) -> usize {
         match self {
             Chart::Lines => 8,
             Chart::Stacked => BRANCHES.len(),
@@ -66,6 +103,9 @@ impl Chart {
             Chart::Gaps => 4,
             Chart::Labels => 12,
             Chart::Zoom => 3,
+            Chart::Campaign => 8,
+            Chart::Parts => 6,
+            Chart::Split => 4,
         }
     }
 
@@ -95,10 +135,14 @@ impl Chart {
             }
             Chart::Labels => known(40 + 2 * e as i64 + wave(e, hour, 4.0, 0.6)),
             Chart::Zoom => known(wave(e + 2, hour, 120.0, 0.5) - 100),
+            Chart::Campaign | Chart::Parts | Chart::Split => known((0..PARTS.len()).map(|k| Self::part(e, k, hour)).sum()),
         })
     }
 
     pub fn build(self, hour: i32) -> Valid<TimeChartModel> {
+        if self.countries() {
+            return self.countries_chart(hour);
+        }
         let (title, _) = self.title();
         let mut b = match self {
             Chart::Stacked => TimeChartBuilder::stacked(JAN_1936, hour, title, Format::Integer),
@@ -122,7 +166,7 @@ impl Chart {
             Chart::Gaps => {
                 b.trailing_days(120).step();
             }
-            Chart::Zoom => {}
+            Chart::Zoom | Chart::Campaign | Chart::Parts | Chart::Split => {}
         }
         let gap = self == Chart::Gaps && hour >= GAP.0;
         if gap {
@@ -160,6 +204,9 @@ impl Chart {
     }
 
     pub fn step(self, model: &Valid<TimeChartModel>, to: i32) -> Valid<TimeChartModel> {
+        if self.countries() {
+            return self.build(to);
+        }
         let mut next = model.clone();
         let from = model.hour();
         let mut st = model.step(to).expect("forward step");

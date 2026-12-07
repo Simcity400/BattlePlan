@@ -11,11 +11,10 @@ use std::{
     time::Instant,
 };
 
-#[cfg_attr(not(test), expect(dead_code, reason = "standalone viewer fixed-turn driver invoked by qualification tests and awaiting Package 1 runner hookup"))]
+#[cfg(test)]
 pub(crate) mod fixed_turn;
 pub(crate) mod flight;
 pub(crate) mod paced;
-pub(crate) mod proof;
 pub(crate) mod toggle;
 pub(crate) mod viewpoint;
 
@@ -79,7 +78,7 @@ pub(crate) fn frame_due(start: Instant, seconds: f64) -> io::Result<Instant> {
 
 pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
     let given = |flag: &str| args.iter().any(|arg| arg == flag);
-    if !["--playhead-proof", "--visual-toggle", "--viewpoint-switch", "--playback-cost"].iter().any(|job| given(job)) {
+    if !["--visual-toggle", "--viewpoint-switch", "--playback-cost"].iter().any(|job| given(job)) {
         return None;
     }
     let size = match given("--windowed").then(|| window_size(args)).transpose() {
@@ -87,9 +86,7 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
         Err(error) => return Some(Err(error)),
     };
     let owned = args.to_vec();
-    let job: Box<dyn FnOnce(Window) -> io::Result<()> + Send> = if given("--playhead-proof") {
-        Box::new(move |_| proof::run(&owned))
-    } else if given("--visual-toggle") {
+    let job: Box<dyn FnOnce(Window) -> io::Result<()> + Send> = if given("--visual-toggle") {
         Box::new(move |_| toggle::run(&owned))
     } else if given("--viewpoint-switch") {
         Box::new(move |_| viewpoint::run(&owned))
@@ -667,7 +664,7 @@ fn run(request: Request, window: Window) -> io::Result<()> {
         &resolve,
         options.allow_unverified,
         &crate::document::InitialHour {
-            map_seed: false,
+
             branch: options.branch,
             hour: options.hour,
             hour_fraction: 0.0,

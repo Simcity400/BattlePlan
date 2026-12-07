@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use replay_data::rows::{
-    BombingTotalRow, BuildingBombingDamageCause, ConvoyClientRow, CountryDeployedManpowerRow, CountryMarketRow, CountryStabilityInputRow, DivisionHistoryRow, DivisionRow, DockyardRepairRateRow, MarketEquipment, MarketPool,
+    AirTheatreGroupRow, AirTheatreMemberRow, AirWingRow, BombingTotalRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, OrdersGroupRow, BuildingBombingDamageCause, ConvoyClientRow, CountryDeployedManpowerRow, CountryMarketRow, CountryStabilityInputRow, DivisionHistoryRow, DivisionRow, DockyardRepairRateRow, MarketEquipment, MarketPool,
     MarketPriceLevel, MilitaryAidRow, NavalLossTotalRow, OperativeMembershipRow, PeaceSettlementRow, Recorded, RegionalConvoyEfficiencyRow, ResourceOriginRow, RowCodec, SettledPeaceAction, SettledPeaceSubject,
     SettledPeaceTransfer, TableId, TableRows, TradeRouteRow,
 };
@@ -9,7 +9,7 @@ use replay_data::rows::{
 use super::scripted::{Moment, moment};
 use super::{FIRST_DAY, object};
 
-pub const SCRIPTED: [TableId; 12] = [
+pub const SCRIPTED: [TableId; 18] = [
     TableId::MilitaryAid,
     TableId::BombingTotals,
     TableId::NavalLossTotals,
@@ -22,15 +22,28 @@ pub const SCRIPTED: [TableId; 12] = [
     TableId::ConvoyClients,
     TableId::ResourceOrigins,
     TableId::TradeRoutes,
+    TableId::OrdersGroups,
+    TableId::CombatLogGroups,
+    TableId::CombatLogManpower,
+    TableId::CombatLogMonths,
+    TableId::AirTheatreGroups,
+    TableId::AirTheatreMembers,
 ];
 
-pub const ADDED: [TableId; 3] = [TableId::PeaceSettlements, TableId::Divisions, TableId::DivisionHistory];
+pub const ADDED: [TableId; 4] = [TableId::PeaceSettlements, TableId::Divisions, TableId::DivisionHistory, TableId::AirWings];
 
 const UNHELD: u8 = 4;
 const COUNTED_FROM: i32 = FIRST_DAY * 24 - 24;
 const SETTLED: i32 = 14;
 const FAILED: i32 = 16;
 const DIVISIONS: u64 = 9_000;
+const ARMIES: u32 = 9_100;
+const STRAYS: u32 = 9_200;
+const ARMY_GROUPS: u32 = 9_300;
+const THEATRE_GROUPS: u64 = 9_400;
+const THEATRES: u64 = 9_500;
+const WINGS: u64 = 9_600;
+const ENEMY_KIND: u8 = 5;
 
 fn within(at: &Moment, from: i32, to: i32) -> bool {
     (from..=to).contains(&at.phase)
@@ -70,6 +83,12 @@ pub fn rows(table: TableId, seed: u64, hour: i32) -> TableRows {
         TableId::ConvoyClients => TableRows::ConvoyClients(clients(&at(12))),
         TableId::ResourceOrigins => TableRows::ResourceOrigins(origins(&at(12))),
         TableId::TradeRoutes => TableRows::TradeRoutes(routes(&at(12))),
+        TableId::OrdersGroups => TableRows::OrdersGroups(orders(&at(14))),
+        TableId::CombatLogGroups => TableRows::CombatLogGroups(combat_groups(&at(14))),
+        TableId::CombatLogManpower => TableRows::CombatLogManpower(manpower(&at(14))),
+        TableId::CombatLogMonths => TableRows::CombatLogMonths(months(&at(14))),
+        TableId::AirTheatreGroups => TableRows::AirTheatreGroups(theatre_groups(&at(15))),
+        TableId::AirTheatreMembers => TableRows::AirTheatreMembers(theatre_members(&at(15))),
         _ => TableRows::empty(table),
     }
 }
@@ -85,6 +104,13 @@ pub fn added(rows: TableRows, seed: u64, hour: i32) -> TableRows {
             held.extend(divisions(&moment(seed, hour, 13)));
             held.sort_by_key(RowCodec::key);
             TableRows::Divisions(held)
+        }
+        TableRows::AirWings(mut held) => {
+            let added = wings(&moment(seed, hour, 15));
+            held.retain(|row| added.iter().all(|wing| wing.id != row.id));
+            held.extend(added);
+            held.sort_by_key(RowCodec::key);
+            TableRows::AirWings(held)
         }
         TableRows::DivisionHistory(mut held) => {
             held.extend(division_history(&moment(seed, hour, 13)).into_iter().map(Arc::new));
@@ -381,4 +407,96 @@ fn division_history(at: &Moment) -> Vec<DivisionHistoryRow> {
         rows.push(award(1, 1));
     }
     rows
+}
+
+fn handle(id: u32) -> u64 {
+    u64::from(id) << 32 | 1
+}
+
+fn orders(at: &Moment) -> Vec<OrdersGroupRow> {
+    let mut rows: Vec<OrdersGroupRow> = held_slots(at)
+        .into_iter()
+        .flat_map(|slot| {
+            let country = object(slot);
+            let (army, stray, group) = (ARMIES + u32::from(slot), STRAYS + u32::from(slot), ARMY_GROUPS + u32::from(slot));
+            let named = value(slot == 0 && at.phase == 13, (!(slot == 1 && within(at, 10, 12))).then(|| format!("Group {slot}").into_bytes()));
+            let parent = match slot {
+                2 => 0,
+                _ if within(at, 15, 16) => handle(group + 50),
+                _ => handle(group),
+            };
+            [
+                OrdersGroupRow { handle: handle(army), country, parent: handle(group), ..OrdersGroupRow::default() },
+                OrdersGroupRow { handle: handle(stray), country, parent, ..OrdersGroupRow::default() },
+                OrdersGroupRow { handle: handle(group), country, is_army_group: 1, name: named, ..OrdersGroupRow::default() },
+            ]
+        })
+        .collect();
+    rows.sort_by_key(RowCodec::key);
+    rows
+}
+
+fn combat_groups(at: &Moment) -> Vec<CombatLogGroupRow> {
+    let mut rows: Vec<CombatLogGroupRow> = held_slots(at)
+        .into_iter()
+        .flat_map(|slot| {
+            let country = object(slot);
+            let stray = (!within(at, 3, 5)).then_some(CombatLogGroupRow { country, group: handle(STRAYS + u32::from(slot)), ordinal: 1 });
+            std::iter::once(CombatLogGroupRow { country, group: handle(ARMIES + u32::from(slot)), ordinal: 0 }).chain(stray)
+        })
+        .collect();
+    rows.sort_by_key(RowCodec::key);
+    rows
+}
+
+fn manpower(at: &Moment) -> Vec<CombatLogManpowerRow> {
+    let mut rows = Vec::new();
+    for slot in held_slots(at) {
+        let country = object(slot);
+        let losses = i32::from(slot + 1) * 100;
+        for (group, ordinal, date) in [(ARMIES, 0, at.origin), (STRAYS, 0, at.origin + 2)] {
+            rows.push(CombatLogManpowerRow { country, group: group + u32::from(slot), ordinal, reason: 0, date, losses_0: losses + at.phase, losses_1: losses / 10, losses_2: i32::from(slot) });
+        }
+        if at.phase >= 6 {
+            rows.push(CombatLogManpowerRow { country, group: ARMIES + u32::from(slot), ordinal: 1, reason: 0, date: at.origin + 6, losses_0: 50, losses_1: 5, losses_2: 0 });
+        }
+    }
+    rows.sort_by_key(RowCodec::key);
+    rows
+}
+
+fn months(at: &Moment) -> Vec<CombatLogMonthRow> {
+    let mut rows = Vec::new();
+    for slot in held_slots(at) {
+        let country = object(slot);
+        for kind in 0..=ENEMY_KIND {
+            let header = |group: u32, ordinal: u32, date: i32| CombatLogMonthRow { country, group: group + u32::from(slot), kind, ordinal, reason: 0, date, allow_zero: false };
+            rows.push(header(ARMIES, u32::from(kind), at.origin));
+            rows.push(header(STRAYS, u32::from(kind), at.origin + 1));
+            if within(at, 8, 15) {
+                rows.push(header(ARMIES, 10 + u32::from(kind), at.origin + 8));
+            }
+        }
+    }
+    rows.sort_by_key(RowCodec::key);
+    rows
+}
+
+fn theatre_groups(at: &Moment) -> Vec<AirTheatreGroupRow> {
+    let theatres = if within(at, 5, 12) { 2 } else { 1 };
+    (0..theatres).map(|at| AirTheatreGroupRow { id: THEATRE_GROUPS + at, theatre: THEATRES + at, ordinal: u32::try_from(at).unwrap_or(0), name: Vec::new() }).collect()
+}
+
+fn theatre_members(at: &Moment) -> Vec<AirTheatreMemberRow> {
+    let mut rows = vec![AirTheatreMemberRow { group: THEATRE_GROUPS, wing: WINGS, ordinal: 0 }, AirTheatreMemberRow { group: THEATRE_GROUPS, wing: WINGS + 1, ordinal: 1 }];
+    if within(at, 5, 12) {
+        rows.push(AirTheatreMemberRow { group: THEATRE_GROUPS + 1, wing: WINGS + 2, ordinal: 0 });
+    }
+    rows.sort_by_key(RowCodec::key);
+    rows
+}
+
+fn wings(at: &Moment) -> Vec<AirWingRow> {
+    let wing = |at_slot: u8, region: Option<u32>| AirWingRow { id: WINGS + u64::from(at_slot), owner: object(at_slot), mission_region: region, planes: 10, mission_mask: 1, ..AirWingRow::default() };
+    vec![wing(0, Some(11 + u32::from(at.phase >= 10))), wing(1, (!within(at, 2, 4)).then_some(12)), wing(2, Some(13))]
 }

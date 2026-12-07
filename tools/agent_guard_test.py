@@ -33,29 +33,43 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("git stash apply 1a2b3c"), [])
 
     def test_the_shared_cargo_cache_is_left_alone(self):
-        self.assertEqual(rules("cargo build --target-dir C:/t -p recorder"), ["cargo-target-dir"])
-        self.assertEqual(rules("CARGO_TARGET_DIR=x cargo build"), ["cargo-target-dir"])
-        self.assertEqual(rules("$env:CARGO_TARGET_DIR = 'x'; cargo build"), ["cargo-target-dir"])
-        self.assertEqual(rules("cargo clippy -j 4 -p a"), ["cargo-jobs"])
-        self.assertEqual(rules("cargo build --jobs=2"), ["cargo-jobs"])
+        self.assertEqual(rules("python tools/cargo.py build --target-dir C:/t -p recorder"), ["cargo-target-dir"])
+        self.assertEqual(rules("CARGO_TARGET_DIR=x python tools/cargo.py build"), ["cargo-target-dir"])
+        self.assertEqual(rules("$env:CARGO_TARGET_DIR = 'x'; python tools/cargo.py build"), ["cargo-target-dir"])
+        self.assertEqual(rules("python tools/cargo.py clippy -j 4 -p a"), ["cargo-jobs"])
+        self.assertEqual(rules("python tools/cargo.py build --jobs=2"), ["cargo-jobs"])
         self.assertEqual(rules("echo $CARGO_TARGET_DIR"), [])
-        self.assertEqual(rules("cargo build --release -p app-shell"), [])
+        self.assertEqual(rules("python tools/cargo.py build --release -p app-shell"), [])
+
+    def test_bare_build_commands_name_the_entry_point(self):
+        for command in ("build", "clippy", "test -p replay -- spool", "run", "rustc", "+nightly --locked build"):
+            refusal = dict(agent_guard.check("cargo " + command))
+            self.assertIn("python tools/cargo.py", refusal["cargo-entry"])
+        self.assertEqual(rules("cargo test -p replay"), ["cargo-entry", "test-suite"])
+        self.assertEqual(rules("cargo build --jobs=2"), ["cargo-entry", "cargo-jobs"])
+        self.assertEqual(rules("cargo build --target-dir scratch"), ["cargo-entry", "cargo-target-dir"])
+        self.assertEqual(rules("python tools/cargo.py --local run -- cargo"), [])
+        self.assertEqual(rules("python tools/cargo.py --portable test -p replay"), ["test-suite"])
 
     def test_cargo_check_points_at_clippy(self):
         self.assertEqual(rules("cargo check -p replay"), ["cargo-check"])
         self.assertEqual(rules("cargo +nightly check"), ["cargo-check"])
-        self.assertEqual(rules("cargo clippy -p replay --all-targets --no-deps"), [])
+        self.assertEqual(rules("python tools/cargo.py clippy -p replay --all-targets --no-deps"), [])
 
     def test_a_test_run_names_its_crate_and_its_test(self):
-        self.assertEqual(rules("cargo test"), ["test-suite"])
-        self.assertEqual(rules("cargo test -p replay"), ["test-suite"])
-        self.assertEqual(rules("cargo test --workspace -- spool"), ["test-suite"])
-        self.assertEqual(rules("cargo nextest run -p replay"), ["test-suite"])
-        self.assertEqual(rules("cargo test -p replay --test format"), ["test-suite"])
-        self.assertEqual(rules("cargo test -p replay -- spool_recovers"), [])
-        self.assertEqual(rules("cargo test -p replay spool_recovers"), [])
-        self.assertEqual(rules("cargo nextest run -p replay spool_recovers"), [])
-        self.assertEqual(rules("cargo test -p replay --features test-support -- spool"), [])
+        self.assertEqual(rules("python tools/cargo.py test"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test --workspace -- spool"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py nextest run -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay --test format"), ["test-suite"])
+        self.assertEqual(rules("python tools/cargo.py test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py test -p replay spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py nextest run -p replay spool_recovers"), [])
+        self.assertEqual(rules("python tools/cargo.py test -p replay --features test-support -- spool"), [])
+        self.assertEqual(rules("python tools/boat.py test -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/boat.py test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("python tools/boat.py clippy -p replay --all-targets --no-deps"), [])
+        self.assertEqual(rules("python tools/boat.py build --release -p app-shell"), [])
 
     def test_the_recorder_needs_its_own_out(self):
         self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-out"])

@@ -33,6 +33,7 @@ content-reader-sound = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
 
@@ -42,5 +43,6 @@ content-reader-sound = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }

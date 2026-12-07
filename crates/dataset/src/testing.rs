@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, SubjectRow, SunkShipEntry, SunkShipsRow, TableId, TableRows, TagHolderRow, TagNameRow};
 use replay_journal::synthetic::{Input, Sample, Synthetic};
-use replay_recording::columnar_frames::Recording;
+mod recording;
+pub use recording::Recording;
 use timeline::Span;
 
 mod commanded;
@@ -322,7 +323,7 @@ impl Plan {
     }
 
     pub fn write(&self) -> Campaign {
-        self.write_with_derived(&[])
+        self.generate(&Covering::none(), None)
     }
 
     fn layout(&self) -> Layout {
@@ -368,24 +369,10 @@ impl Plan {
         Layout { worlds, firsts, stretches, witnessed, last: hour - 1 }
     }
 
-    fn written(&self, layout: Layout, bytes: Vec<u8>) -> Campaign {
+    fn written(&self, layout: Layout, recording: Recording) -> Campaign {
         let span = Span::new(self.first_hour(), layout.last.max(self.first_hour())).unwrap();
-        let recording = Recording::open(bytes).unwrap();
         let facts = crate::Facts { tenures: std::sync::Arc::new(crate::tenures::Tenures::read(&recording, &layout.stretches)), ..self.facts(span) };
         Campaign { facts, recording, stretches: layout.stretches, span, witnessed: layout.witnessed }
-    }
-
-    pub fn write_with_derived(&self, derived: &[(TableId, u32)]) -> Campaign {
-        let layout = self.layout();
-        let runs: Vec<(u64, i32, u32)> = layout.firsts.iter().zip(&self.runs).map(|(&first, run)| (1, first, u32::try_from(run.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX))).collect();
-        let bytes = write_runs_with_derived(b"generated campaign", &runs, derived, |synthetic, run, ordinal| {
-            let plan = &self.runs[run as usize];
-            let hours = &layout.worlds[run as usize];
-            let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
-            let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 7] };
-            write(synthetic, plan, world, coverage, ordinal as usize);
-        });
-        self.written(layout, bytes)
     }
 
     pub fn write_seen(&self, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
@@ -393,37 +380,33 @@ impl Plan {
     }
 
     pub fn write_seen_covering(&self, covering: &Covering, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
-        self.write_seen_derived(covering, &[], seen)
+        self.generate(covering, Some(seen))
     }
 
-    pub fn write_seen_derived(&self, covering: &Covering, derived: &[(TableId, u32)], seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
+    fn generate(&self, covering: &Covering, seen: Option<&mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)>) -> Campaign {
         let layout = self.layout();
         let mut generated = Generated::new(covering);
-        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"generated campaign", 0), |_| {});
-        if !derived.is_empty() {
-            let versions: Vec<(usize, u32)> = derived.iter().map(|&(table, version)| (table.index(), version)).collect();
-            file.file().record_derived_versions(replay_data::rows::TABLE_COUNT, &versions).unwrap();
-        }
-        for (run, (&first, plan)) in (0u32..).zip(layout.firsts.iter().zip(&self.runs)) {
-            let hours = &layout.worlds[run as usize];
-            let units = u32::try_from(plan.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX);
-            let mut synthetic = Synthetic::new(1, first).unwrap();
-            file.start_run(1, replay_columnar::envelope::epoch::START, first).unwrap();
-            generated.begin_run();
-            for ordinal in 0..units * replay_columnar::envelope::UNIT_ORDINALS {
-                let at = ordinal as usize;
-                let (world, coverage) = &hours[at.min(hours.len() - 1)];
-                let coverage = if at < hours.len() { *coverage } else { [Coverage::Complete; 7] };
-                write(&mut synthetic, plan, world, coverage, at);
-                let hour = first.saturating_add(i32::try_from(ordinal).unwrap_or(i32::MAX));
-                generated.write(&mut synthetic, hour, at < hours.len());
-                let recorded = plan.hours.get(at).is_some_and(|planned| planned.recorded);
-                synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour, recorded))).unwrap().unwrap();
+        let runs: Vec<_> = layout.firsts.iter().zip(&self.runs).map(|(&first, run)| (first, u32::try_from(run.hours.len()).unwrap())).collect();
+        let recording = Recording::generate(&runs, |synthetic, run, ordinal| {
+            let index = run as usize;
+            if ordinal == 0 { generated.begin_run(); }
+            let (world, coverage) = &layout.worlds[index][ordinal as usize];
+            let hour = runs[index].0 + ordinal as i32;
+            write(synthetic, &self.runs[index], world, *coverage, ordinal as usize);
+            generated.write(synthetic, hour, true);
+        });
+        if let Some(seen) = seen {
+            for (index, &(first, count)) in runs.iter().enumerate() {
+                let run = index as u32;
+                let mut cursor = recording.cursor(run, &[]);
+                for ordinal in 0..count {
+                    let hour = first + ordinal as i32;
+                    cursor.at(hour, ordinal == 0);
+                    seen(cursor.store(), run, hour, self.runs[index].hours[ordinal as usize].recorded);
+                }
             }
         }
-        let bytes = file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner();
-        self.written(layout, bytes)
+        self.written(layout, recording)
     }
 
     pub fn facts(&self, span: Span) -> crate::Facts {
@@ -444,13 +427,20 @@ impl Plan {
             identities.push(tag, first, crate::Identity { name: name(format!("{tag} land")), paint, art: None });
             identities.push(tag, within(content.renamed), crate::Identity { name: name(format!("{tag} union")), paint, art: None });
         }
+        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(self.groups()), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }
+    }
+
+    pub fn groups(&self) -> crate::army::Groups {
         let mut groups = crate::army::Groups::default();
+        if self.content.is_none() {
+            return groups;
+        }
         for (ordinal, literal) in (0u32..).zip(&LITERALS[..2]) {
             let key = format!("group:{literal}");
-            groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group"), missing: None });
+            groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group"), missing: None, support: Ok(false) });
             groups.order.insert(key, ordinal);
         }
-        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }
+        groups
     }
 }
 
@@ -1047,56 +1037,12 @@ impl Generated {
     }
 }
 
-fn write_runs_with_derived(
-    campaign: &[u8],
-    runs: &[(u64, i32, u32)],
-    derived: &[(TableId, u32)],
-    mut write: impl FnMut(&mut Synthetic, u32, u32),
-) -> Vec<u8> {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    if derived.is_empty() {
-        return replay_journal::fixtures::written(writers, campaign, runs, &[], write).0;
-    }
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(campaign, 0), |_| {});
-    let versions: Vec<(usize, u32)> = derived.iter().map(|&(table, version)| (table.index(), version)).collect();
-    file.file().record_derived_versions(replay_data::rows::TABLE_COUNT, &versions).unwrap();
-    for (run, &(branch, first_hour, units)) in (0u32..).zip(runs) {
-        let mut synthetic = Synthetic::new(branch, first_hour).unwrap();
-        file.start_run(branch, replay_columnar::envelope::epoch::START, first_hour).unwrap();
-        for ordinal in 0..units * replay_columnar::envelope::UNIT_ORDINALS {
-            write(&mut synthetic, run, ordinal);
-            synthetic.end_encoded(|manifest, sections| file.hour(manifest, sections)).unwrap().unwrap();
-        }
-    }
-    file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner()
+pub fn recording(units: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
+    Recording::generate(&[(0, units * replay_columnar::envelope::UNIT_ORDINALS)], |synthetic, _, ordinal| write(synthetic, ordinal))
 }
 
-pub fn recording(hours: u32, write: impl FnMut(&mut Synthetic, u32)) -> Recording {
-    recording_with_derived(hours, &[], write)
-}
-
-pub fn recording_with_derived(hours: u32, derived: &[(TableId, u32)], mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
-    let bytes = write_runs_with_derived(b"fold tests", &[(1, 0, hours)], derived, |synthetic, _, ordinal| write(synthetic, ordinal));
-    Recording::open(bytes).unwrap()
-}
-
-pub fn recording_bytes(units: u32, identity_content: Vec<u8>, mut write: impl FnMut(&mut Synthetic, u32)) -> Vec<u8> {
-    use replay_columnar::envelope::{self, Identity};
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let identity = Identity {
-        schema: envelope::schema_digest(&replay_recording::schema::schema().unwrap()),
-        campaign: b"fold tests".to_vec(),
-        content: identity_content,
-        capture_mode: 0,
-    };
-    let mut file = replay_journal::fixtures::writer(writers, identity, |_| {});
-    file.start_run(1, envelope::epoch::START, 0).unwrap();
-    let mut synthetic = Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..units * envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        synthetic.end_encoded(|manifest, sections| file.hour(manifest, sections)).unwrap().unwrap();
-    }
-    file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner()
+pub fn recording_runs(runs: &[(i32, u32)], write: impl FnMut(&mut Synthetic, u32, u32)) -> Recording {
+    Recording::generate(runs, write)
 }
 
 pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;

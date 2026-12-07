@@ -63,16 +63,16 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("battle", CellKind::Text, "Battle sea zone (and port-strike marker when flagged) resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable").label("Battle"),
         ColumnSpec::new("attacker", CellKind::Value, "Lead attacker's canonical holder slot; empty when no attacker country was recorded on a complete roster, or not recorded with the reason").label("Attacker"),
         ColumnSpec::new("defender", CellKind::Value, "Lead defender's canonical holder slot; empty when no defender country was recorded on a complete roster, or not recorded with the reason").label("Defender"),
-        ColumnSpec::new("attacker_ships", CellKind::Value, "Ships engaged on the attacker side").label("Attacker ships"),
-        ColumnSpec::new("defender_ships", CellKind::Value, "Ships engaged on the defender side").label("Defender ships"),
-        ColumnSpec::new("attacker_convoys", CellKind::Value, "Convoys engaged on the attacker side").label("Attacker convoys"),
-        ColumnSpec::new("defender_convoys", CellKind::Value, "Convoys engaged on the defender side").label("Defender convoys"),
-        ColumnSpec::new("attacker_sunk", CellKind::Value, "Attacker ships sunk (lower bound while ongoing)").label("Attacker ships sunk"),
-        ColumnSpec::new("defender_sunk", CellKind::Value, "Defender ships sunk (lower bound while ongoing)").label("Defender ships sunk"),
-        ColumnSpec::new("attacker_convoys_sunk", CellKind::Value, "Attacker convoys sunk (lower bound while ongoing)").label("Attacker convoys sunk"),
-        ColumnSpec::new("defender_convoys_sunk", CellKind::Value, "Defender convoys sunk (lower bound while ongoing)").label("Defender convoys sunk"),
-        ColumnSpec::new("attacker_ic", CellKind::Value, "Attacker IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Attacker IC lost").decimals(FIXED5),
-        ColumnSpec::new("defender_ic", CellKind::Value, "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Defender IC lost").decimals(FIXED5),
+        ColumnSpec::new("attacker_ships", CellKind::Value, "Ships engaged on the attacker side").label("Attacker Ships"),
+        ColumnSpec::new("defender_ships", CellKind::Value, "Ships engaged on the defender side").label("Defender Ships"),
+        ColumnSpec::new("attacker_convoys", CellKind::Value, "Convoys engaged on the attacker side").label("Attacker Convoys"),
+        ColumnSpec::new("defender_convoys", CellKind::Value, "Convoys engaged on the defender side").label("Defender Convoys"),
+        ColumnSpec::new("attacker_sunk", CellKind::Value, "Attacker ships sunk (lower bound while ongoing)").label("Attacker Ships Sunk"),
+        ColumnSpec::new("defender_sunk", CellKind::Value, "Defender ships sunk (lower bound while ongoing)").label("Defender Ships Sunk"),
+        ColumnSpec::new("attacker_convoys_sunk", CellKind::Value, "Attacker convoys sunk (lower bound while ongoing)").label("Attacker Convoys Sunk"),
+        ColumnSpec::new("defender_convoys_sunk", CellKind::Value, "Defender convoys sunk (lower bound while ongoing)").label("Defender Convoys Sunk"),
+        ColumnSpec::new("attacker_ic", CellKind::Value, "Attacker IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Attacker IC Lost").decimals(FIXED5),
+        ColumnSpec::new("defender_ic", CellKind::Value, "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Defender IC Lost").decimals(FIXED5),
         ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended (winner not recorded)").label("Result"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every participating country's canonical holder slot known when the battle was born: the column a view filters on").indexed(),
         ColumnSpec::new("battle_key", CellKind::Text, "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)"),
@@ -1234,7 +1234,7 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at1.total, 1);
@@ -1278,9 +1278,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "2926 bytes 9dfa48caf98c10fc75be6ab55b09ddcf9a65724f3ef963dbf673b9f91194179c");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

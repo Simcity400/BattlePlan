@@ -1,5 +1,4 @@
 
-pub(crate) mod proof;
 #[cfg(test)]
 mod tests;
 
@@ -285,14 +284,6 @@ impl Default for HoverRows {
 }
 
 impl HoverRows {
-    pub(crate) fn seeded(seeded: &dyn Fn(Family) -> Vec<TableId>) -> Self {
-        let mut hovers = Self::default();
-        for family in Family::ALL {
-            hovers.hovers[family as usize].rows = AtHead::new(family.name(), &seeded(family), Pace::PerSecond(4));
-        }
-        hovers
-    }
-
     pub(crate) fn present(&mut self, at: Option<(BranchId, Hour)>) {
         self.presented = at;
     }
@@ -458,6 +449,7 @@ impl HoverRows {
         (hover.shown_for(&key, presented), at, posted)
     }
 
+    #[cfg(test)]
     pub(crate) fn shown(&self, family: Family) -> Option<&Made> {
         self.hovers[family as usize].newest()
     }

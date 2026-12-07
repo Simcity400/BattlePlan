@@ -16,8 +16,8 @@ use widget_core::{Format, Reason, TextValue};
 use crate::air_force_parts::localised_label;
 
 pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds across all recorded weapon types, added with signed 32-bit wrapping as the top bar counts them")
-    .label("Nuclear weapons")
-    .unit("nukes");
+    .label("Nuclear Weapons")
+    .unit("Nukes");
 
 pub static NUCLEAR_TYPES: Descriptor = Descriptor {
     name: "world.nuclear-types",
@@ -33,7 +33,7 @@ pub static NUCLEAR_TYPES: Descriptor = Descriptor {
         NUKES,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Whole nuclear weapons of one weapon type ordinal, labelled from the recording's own localisation through its lexical token; columns are ordered by ordinal")
-            .unit("nukes")
+            .unit("Nukes")
             .family(),
     ],
     cadence: Cadence::Hourly,
@@ -56,17 +56,19 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(NuclearTypes::new(facts), facts, DATASET.inputs),
 };
 
+const MIX_OPTIONS: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+
 pub static MIX: View = View {
     kind: "nuclear-arsenal",
     view: "mix",
-    title: "Nuclear arsenal",
+    title: "Nuclear Arsenal",
     group: "Research",
     label: "Mix",
     family: Family::Bars,
     reads: &[Read { dataset: &NUCLEAR_TYPES, params: &[] }],
-    options: views::series::OPTIONS,
+    options: MIX_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| views::common::countries(Bind::shares(NUKES.key, Parts::Prefix(PART.into())), o)),
+    program: Program::Bars(|o| views::common::mixed(Bind::shares(NUKES.key, Parts::Prefix(PART.into())), o)),
 };
 
 const NO_TOTAL: &str = "The nuclear weapon count was not recorded at this hour";

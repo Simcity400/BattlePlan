@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FROM: &str = "from";
@@ -33,25 +34,58 @@ const NO_STRENGTH: &str = "Raid intel inputs holds no cryptology strength for th
 const NO_TARGET_ROW: &str = "The target's raid intel inputs row is not recorded at this hour";
 const PROGRESS_OVERFLOW: &str = "Decryption progress could not be computed from this threshold";
 
+const ATTEMPTS: u8 = handover::OWN;
+const READ_BEFORE: u8 = handover::OWN + 1;
+
+fn put_seen(seen: &Option<Seen>, w: &mut Writer) {
+    w.opt(seen, |w, seen| {
+        w.i64(i64::from(seen.hour));
+        w.bool(seen.upper_bound);
+    });
+}
+
+fn seen_of(r: &mut Reader<'_>) -> Result<Option<Seen>, CodecError> {
+    r.opt(|r| Ok(Seen { hour: i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, upper_bound: r.bool()? }))
+}
+
+fn put_attempt(attempt: &Attempt, w: &mut Writer) {
+    put_seen(&attempt.started, w);
+    put_seen(&attempt.broke, w);
+    w.opt(&attempt.previous, |w, state| {
+        w.i64(state.amount);
+        w.bool(state.decrypting);
+        w.bool(state.bonus_active);
+        w.opt(&state.broken, |w, broken| w.bool(*broken));
+    });
+    w.bool(attempt.idle_known);
+}
+
+fn attempt_of(r: &mut Reader<'_>) -> Result<Attempt, CodecError> {
+    let started = seen_of(r)?;
+    let broke = seen_of(r)?;
+    let previous = r.opt(|r| Ok(CipherState { amount: r.i64()?, decrypting: r.bool()?, bonus_active: r.bool()?, broken: r.opt(|r| r.bool())? }))?;
+    Ok(Attempt { started, broke, previous, idle_known: r.bool()? })
+}
+
 const FIXED5_ONE: i64 = 100_000;
 const FIXED5_HALF: i64 = 50_000;
 const FIXED5_SCALE: u8 = 5;
 
 pub static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
-    version: 2,
+    version: 3,
     title: "Decryption ciphers",
     shape: Shape::Table,
     key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots",
     columns: &[
         ColumnSpec::new(COL_FROM, CellKind::Value, "The decrypting country's canonical holder slot, matching the #slot suffix in world.countries").label("Decryptor"),
         ColumnSpec::new(COL_TO, CellKind::Value, "The target country's canonical holder slot on a cipher pair row; empty on an owner coverage row").label("Target"),
-        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Decryption progress in whole percent (1 to 100), matching the game's cipher meter; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row").label("Progress").unit("%"),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Decryption progress in whole percent (0 to 100): 100 times the amount over the threshold, rounded half away from zero as the game rounds it for its cipher meter, whose first frame also stands for 0; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row").label("Progress").unit("%"),
         ColumnSpec::new(COL_STATUS, CellKind::Text, "Broken, Decrypting, Paused, or not recorded naming why when neither threshold nor bonus settles whether the cipher is broken; empty on an owner coverage row").label("Status"),
         ColumnSpec::new(COL_AMOUNT, CellKind::Value, "Recorded raw decryption amount in fixed5 points; empty on an owner coverage row").label("Amount").decimals(FIXED5_SCALE),
         ColumnSpec::new(COL_THRESHOLD, CellKind::Value, "Cipher strength threshold computed from CRYPTO_BASE_CRYPTO_LEVEL, CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE and the target's recorded cryptology strength; not recorded naming why when defines or raid intel inputs are absent").label("Threshold").decimals(FIXED5_SCALE),
-        ColumnSpec::new(COL_BONUS_DAYS, CellKind::Value, "Remaining decryption bonus days when the bonus is active; not applicable otherwise").label("Bonus days"),
-        ColumnSpec::new(COL_STARTED, CellKind::Value, "The hour the attempt current at this hour began: the first hour the pair was seen working (decrypting, a growing amount, or an active bonus) after it was idle; partial, an upper bound, when the attempt was already under way at the first hour of the run or after an hour the recording did not read, or no earlier attempt was seen ending; not applicable when no attempt is under way; empty on an owner coverage row").label("Started"),
+        ColumnSpec::new(COL_BONUS_DAYS, CellKind::Value, "Remaining decryption bonus days when the bonus is active; not applicable otherwise").label("Bonus Days"),
+        ColumnSpec::new(COL_STARTED, CellKind::Value, "The hour the attempt current at this hour began: the first hour the pair was seen working (decrypting, a growing amount, or an active bonus) after it was idle; partial, an upper bound, when the attempt was already under way at the first hour of the branch or after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none, or no earlier attempt was seen ending; not applicable when no attempt is under way; empty on an owner coverage row").label("Started"),
         ColumnSpec::new(COL_BROKEN_AT, CellKind::Value, "The hour the current attempt broke the cipher: the first hour it was seen broken; partial, an upper bound, when whether it was broken the hour before was not known; not applicable while it is not broken; empty on an owner coverage row").label("Broken"),
     ],
     cadence: Cadence::Hourly,
@@ -74,7 +108,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &DECRYPTION,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(DecryptionFold::new(facts), facts, DATASET.inputs),
 };
@@ -120,7 +154,7 @@ pub fn progress_percent(amount: i64, bonus_active: u8, required: i64) -> Option<
         amount.wrapping_mul(FIXED5_ONE).checked_div(required)?
     };
     let ratio = if bonus_active != 0 { FIXED5_ONE } else { ratio };
-    Some((fixed_round(ratio.wrapping_mul(100)) as i32).clamp(1, 100) as u8)
+    Some((fixed_round(ratio.wrapping_mul(100)) as i32).clamp(0, 100) as u8)
 }
 
 pub fn table_columns() -> Vec<Column> {
@@ -131,7 +165,7 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_STATUS, "Status"),
         Column::new(COL_AMOUNT, "Amount").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
         Column::new(COL_THRESHOLD, "Threshold").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
-        Column::new(COL_BONUS_DAYS, "Bonus days").format(Format::Integer),
+        Column::new(COL_BONUS_DAYS, "Bonus Days").format(Format::Integer),
         Column::new(COL_STARTED, "Started").format(Format::Integer),
         Column::new(COL_BROKEN_AT, "Broken").format(Format::Integer),
     ]
@@ -262,6 +296,8 @@ pub struct DecryptionFold {
     seen_holding: u64,
     attempts: BTreeMap<(u32, u32), Attempt>,
     read_before: bool,
+    told: Option<BTreeMap<(u32, u32), Vec<u8>>>,
+    told_read: handover::Scalars,
 }
 
 impl DecryptionFold {
@@ -284,6 +320,8 @@ impl DecryptionFold {
             seen_holding: u64::MAX,
             attempts: BTreeMap::new(),
             read_before: false,
+            told: None,
+            told_read: handover::Scalars::default(),
         }
     }
 
@@ -562,10 +600,6 @@ impl DecryptionFold {
 
 impl Fold for DecryptionFold {
     fn hour(&mut self, at: &Hour<'_>) {
-        if at.fresh {
-            self.attempts.clear();
-            self.read_before = false;
-        }
         let holding = at.holders().holding();
         let links_in = at.input(2);
         let crypto = at.input(3);
@@ -618,11 +652,61 @@ impl Fold for DecryptionFold {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
+    }
 
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
+        for (&(from, to), attempt) in &self.attempts {
+            out(handover::key(ATTEMPTS, (u128::from(from) << 32) | u128::from(to)), &handover::bytes(|w| put_attempt(attempt, w)));
+        }
+        out(handover::key(READ_BEFORE, 0), &handover::bytes(|w| w.bool(self.read_before)));
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, ATTEMPTS, READ_BEFORE])?;
+        self.shown.import(handover::SHOWN, records)?;
+        for (low, bytes) in handover::of(records, ATTEMPTS) {
+            let pair = (u32::try_from(low >> 32).map_err(|_| format!("a handed-over cipher pair {low:#x} is out of range"))?, low as u32);
+            self.attempts.insert(pair, handover::read("decryption attempt", bytes, attempt_of)?);
+        }
+        let mut read = handover::of(records, READ_BEFORE);
+        self.read_before = match (read.next(), read.next()) {
+            (Some((0, bytes)), None) => handover::read("read-before flag", bytes, |r| r.bool())?,
+            _ => return Err("the handed-over read-before flag is not one record".to_owned()),
+        };
+        self.keys = self.shown.ids().collect();
+        self.refused = self.shown.shown().missing.as_deref().map(str::to_owned);
+        self.told = None;
+        self.told_read.import();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let now: BTreeMap<(u32, u32), Vec<u8>> = self.attempts.iter().map(|(&pair, attempt)| (pair, handover::bytes(|w| put_attempt(attempt, w)))).collect();
+        let key = |(from, to): (u32, u32)| handover::key(ATTEMPTS, (u128::from(from) << 32) | u128::from(to));
+        let attempts = match self.told.replace(now) {
+            None => false,
+            Some(before) => {
+                let now = self.told.as_ref().expect("just told");
+                for (&pair, bytes) in now {
+                    if before.get(&pair) != Some(bytes) {
+                        out(key(pair), Some(bytes));
+                    }
+                }
+                for &pair in before.keys().filter(|pair| !now.contains_key(pair)) {
+                    out(key(pair), None);
+                }
+                true
+            }
+        };
+        let read = self.told_read.changed(handover::key(READ_BEFORE, 0), handover::bytes(|w| w.bool(self.read_before)), out);
+        shown && attempts && read
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

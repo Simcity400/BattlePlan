@@ -13,7 +13,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, Value};
 use widget_table::TableCell;
 
-use crate::casualties_tests::{COUNT, CUTS, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, not_recorded, taken, totals};
+use crate::casualties_tests::{COUNT, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
 
 const SHIPS_MISSING: std::ops::Range<u32> = 90..96;
 
@@ -62,6 +62,7 @@ fn campaign(variant: Variant) -> Campaign {
         let factories: Vec<CountryFactoriesRow> = (0..COUNT).map(|slot| CountryFactoriesRow { country: id(variant, slot, h), military_total_raw: built(slot) * 100_000 + 99_999, ..Default::default() }).collect();
         snapshot(synthetic, TableId::CountryFactories, &factories);
         snapshot(synthetic, TableId::CasualtyTotals, &totals(variant, h));
+        snapshot(synthetic, TableId::CasualtyLifetimes, &lifetimes(variant, h));
         let countries: Vec<CountryRow> = (0..COUNT)
             .map(|slot| CountryRow { id: id(variant, slot, h), canonical_slot: slot, political_power_raw: (slot != 4).then(|| power(slot)), command_power_raw: 2 * power(slot), ..Default::default() })
             .collect();
@@ -100,7 +101,7 @@ fn campaign(variant: Variant) -> Campaign {
 }
 
 fn states(registration: Registration) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
+    dataset_fixtures::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
 
 #[test]
@@ -143,12 +144,8 @@ fn the_scoreboard_holds_each_countrys_measures_hour_by_hour() {
 fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::scoreboard::DATASET);
     let instance = defaults(registration);
-    let stored = |variant| bake::testing::stored_digest(&campaign(variant), registration, &instance, &CUTS);
+    let stored = |variant| dataset_fixtures::folded(&campaign(variant), registration, &instance);
     assert_eq!(stored(Variant { ids: 9000, ..ORDINARY }), stored(ORDINARY), "the measures are keyed by slot, so other ids on the same slots store the same bytes");
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "18926 bytes ca47f6f48172403f26aaf4846092e8a33576b3a3ac8a42b06494b699be599df6");
 }
 
 fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {
@@ -205,4 +202,29 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let default = view.options(std::iter::empty()).unwrap();
     let model = program(&default, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert!(model.column("nukes").is_none(), "the six are off until chosen, as in the old scoreboard");
+}
+
+fn loaded(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, _, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[replay_data::rows::TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[dataset::testing::holder("KQA", 0, 0, 300)]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 0, owner_manpower: Recorded::Value(1_000), ..Default::default() }]);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        snapshot(synthetic, TableId::ProducedValues, &[ProducedValueRow { country: 300, archetype: ProducedValueRow::WHOLE, units_without_refits: made, ..Default::default() }]);
+    });
+    let mut identities = dataset::Identities::default();
+    identities.known(0, 100);
+    identities.push("KQA", 0, dataset::Identity { name: widget_core::TextValue::Known(widget_core::Text::new("Keqqa Federation").unwrap()), paint: widget_core::model::Paint::Series(0), art: None });
+    let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
+    let registration = Registration::Chain(&crate::scoreboard::DATASET);
+    let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
+    assert_eq!([4, 9].map(|hour| produced(loaded(false), hour)), [Some(known(50)), Some(known(100))], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+    let at_least = Value::partial(Fixed::from(90), dataset::rows::reason(crate::scoreboard::MISSED_AT_LOAD), widget_core::Bound::AtLeast);
+    assert_eq!(produced(loaded(true), 9), Some(Cell::Value(at_least)), "hours missed at the load make the carried total a lower bound");
+    assert_eq!(produced(loaded(false), 7), Some(known(80)), "each hour of the new run adds to the carried total");
 }

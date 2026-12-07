@@ -34,7 +34,7 @@ viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
-dashboard-intelligence.workspace = true
+engine-native-intelligence.workspace = true
 dashboard-effects.workspace = true
 viewer-aircraft.workspace = true
 viewer-borders.workspace = true
@@ -99,8 +99,6 @@ png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-dashboard-battles.workspace = true
-dashboard-query.workspace = true
 video-export.workspace = true
 engine-heap.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
@@ -169,18 +167,15 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -199,18 +194,15 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["attributes", "default", "log", "std", "tracing-attributes"] }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::check::Explore;
 use crate::layout::{self, Catalogue, Cell, Change, Countries, DefaultPage, LayoutId, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, PresetEntry, PresetId, Size, TimeKind, TimeMode, ViewEntry, ViewRef, COLUMNS};
 use crate::machine::{Ignored, Machine, Outcome};
-use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, SaveAs, Shift, FINISH_EDITING, KEEP_A_PAGE};
+use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, Panel, SaveAs, Shift, KEEP_A_PAGE};
 
 pub fn view(kind: &str) -> ViewRef {
     ViewRef { kind: kind.into(), view: "main".into() }
@@ -21,7 +21,7 @@ pub fn catalogue() -> Catalogue {
         map: kind == "map",
     };
     let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() }, single_country: false, when: None };
-    let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false, when: None };
+    let top = OptionEntry { name: "top".into(), label: "Countries Shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false, when: None };
     let country = OptionEntry { name: "country".into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: None };
     Catalogue {
         views: vec![
@@ -89,8 +89,6 @@ fn placement_id(pages: &Pages, pick: u32) -> PlacementId {
 fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let doc = pages.document();
     let page = doc.pages.get(pick as usize % (doc.pages.len() + 1)).map_or(PageId("gone".into()), |p| p.id.clone());
-    let layouts = &doc.shown().layouts;
-    let layout = layouts.get(pick as usize % (layouts.len() + 1)).map_or(LayoutId(99), |l| l.id);
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
     let some_preset = PresetId(["bars:divisions", "missing"][pick as usize % 2].into());
@@ -103,8 +101,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
-        7 => PagesEvent::ChooseLayout(layout),
-        8 => PagesEvent::DeleteLayout(layout),
+        7 => PagesEvent::Done,
+        8 => PagesEvent::Save(SaveAs::New),
         9 | 10 => PagesEvent::Edit,
         11 => PagesEvent::Done,
         12 => PagesEvent::Discard,
@@ -115,8 +113,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         17 => PagesEvent::Query(["", "ba"][pick as usize % 2].into()),
         18 => PagesEvent::Pick(some_view),
         19 | 20 => PagesEvent::Add(some_view),
-        36 => PagesEvent::PickPreset(some_preset),
-        37 => PagesEvent::AddPreset(some_preset),
+        36 | 37 => PagesEvent::AddPreset(some_preset),
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
@@ -172,8 +169,10 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     assert_eq!(pages.kind(), "viewing", "discarding a clean draft just leaves editing");
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Picker);
+    pages.step(PagesEvent::Pick(view("chart")));
     pages.step(PagesEvent::Add(view("table")));
     assert!(pages.dirty(&overview));
+    assert!(matches!(pages.edit(&overview), Edit::Editing { panel: Panel::Picker { chosen: Some(chosen), .. }, .. } if *chosen == view("chart")), "adding keeps the picker open on its chosen view");
     assert_eq!(pages.step(PagesEvent::Discard), Outcome::Ignored(Ignored::NotNow), "an open picker takes only its own events");
     pages.step(PagesEvent::Back);
     pages.step(PagesEvent::Discard);
@@ -182,20 +181,38 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     pages.step(PagesEvent::Reset);
     assert_eq!(pages.kind(), "confirming-reset", "a dirty reset asks first");
     pages.step(PagesEvent::Back);
-    pages.step(PagesEvent::Done);
-    assert_eq!(pages.kind(), "naming", "done while dirty opens the save choice, never saving and discarding at once");
-    assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
-    pages.step(PagesEvent::Name("Wide".into()));
-    let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
-    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layouts.len() == 2));
+    let draft = pages.placements().to_vec();
+    let effects = pages.step(PagesEvent::Done).effects();
+    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layout().placements == draft && doc.shown().layouts.len() == 1), "done while dirty saves the layout at once, never asking for a name");
     assert_eq!(pages.kind(), "viewing", "a save commits at once");
-    let page = pages.document().shown();
-    assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::none());
     assert_eq!(pages.step(PagesEvent::Reset), Outcome::none());
     assert_eq!(pages.kind(), "editing", "with nothing unsaved a reset has nothing to lose, so it does not ask");
     assert!(pages.dirty(&overview), "the reset draft is the default arrangement, not the saved one");
-    assert_eq!(pages.step(PagesEvent::ChooseLayout(LayoutId(1))), Outcome::refuse(FINISH_EDITING));
+}
+
+#[test]
+fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_page_as_saved() {
+    let mut pages = pages();
+    let overview = pages.shown().clone();
+    let saved = pages.document().shown().layout().placements.clone();
+    assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::Ignored(Ignored::NotNow), "only a draft can be saved as a page");
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    let draft = pages.placements().to_vec();
+    let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
+    let [PagesEffect::Save(doc)] = &effects[..] else { panic!("saving as a page writes the document: {effects:?}") };
+    let labels: Vec<&str> = doc.pages.iter().map(|page| page.label.as_str()).collect();
+    assert_eq!(labels, ["Overview", layout::NEW_PAGE, "Army"], "the new page sits right after the page it came from");
+    assert_eq!(doc.pages[0].layout().placements, saved, "the page it came from keeps its saved layout");
+    assert_eq!((doc.shown().layout().placements.clone(), doc.shown().layouts.len()), (draft, 1), "the new page shows the draft as its one layout");
+    assert_ne!(doc.shown, overview);
+    assert_eq!(pages.kind(), "renaming-page", "the new page opens for its name");
+    assert!(!pages.dirty(&overview) && matches!(pages.edit(&overview), Edit::Viewing), "the draft left the page it came from");
+    assert!(crate::document::Document::check(doc).is_ok());
+    pages.step(PagesEvent::Name("Logistics".into()));
+    pages.step(PagesEvent::Confirm);
+    assert_eq!((pages.kind(), pages.document().shown().label.as_str()), ("viewing", "Logistics"));
 }
 
 #[test]
@@ -301,6 +318,34 @@ fn the_pages_document_round_trips_and_refuses_an_unknown_version() {
 }
 
 #[test]
+fn a_saved_top_list_follows_the_country_unless_a_fixed_one_is_set() {
+    use crate::country::Followed;
+    use crate::document::Stored;
+    use crate::layout::PagesDocument;
+    let catalogue = catalogue();
+    let at = |id: u32, follow: Option<&str>| {
+        let mut placement = catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap();
+        placement.options.insert("follow".into(), OptionValue::Country(follow.map(str::to_owned)));
+        placement
+    };
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![at(1, None), at(2, Some("GER"))];
+    let written = |doc: &PagesDocument| serde_json::to_string(&Stored(doc.clone())).unwrap();
+    let read = |text: &str| serde_json::from_str::<Stored<PagesDocument>>(text).unwrap().0;
+    let mut follows = catalogue.clone();
+    follows.views[0].options.push(OptionEntry { name: "follow".into(), label: "Always Show".into(), kind: OptionKind::Country, single_country: true, when: None });
+    let pinned = |doc: &PagesDocument| doc.pages[0].layouts[0].placements.iter().map(|p| follows.effective_options(p, Followed::Country { tag: "ESP", slot: 1 }, None).remove("follow")).collect::<Vec<_>>();
+
+    let restored = read(&written(&doc));
+    assert_eq!(pinned(&restored), [Some(OptionValue::Country(Some("ESP".into()))), Some(OptionValue::Country(Some("GER".into())))], "never set reads as the followed country; a fixed country is kept");
+    let mut none = restored;
+    none.pages[0].layouts[0].placements[0].options.insert("follow".into(), OptionValue::NoCountry);
+    let again = read(&written(&none));
+    assert_eq!(again, none, "None is saved apart from never set");
+    assert_eq!(pinned(&again)[0], Some(OptionValue::Country(None)));
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();
@@ -319,7 +364,6 @@ fn a_save_commits_the_draft_into_the_document_at_once() {
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
     let draft = pages.placements().to_vec();
-    pages.step(PagesEvent::Done);
     assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
     assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
     assert_eq!(pages.document().shown().layout().placements, draft);
@@ -491,13 +535,10 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     let before = pages.placements().len();
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Picker);
-    assert_eq!(pages.step(PagesEvent::PickPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
     assert_eq!(pages.step(PagesEvent::AddPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
-    assert!(pages.step(PagesEvent::PickPreset(preset.id.clone())).applied());
     assert!(pages.step(PagesEvent::AddPreset(preset.id.clone())).applied());
     pages.step(PagesEvent::Back);
-    pages.step(PagesEvent::Done);
-    let effects = pages.step(PagesEvent::Save(SaveAs::Update)).effects();
+    let effects = pages.step(PagesEvent::Done).effects();
     let [PagesEffect::Save(saved)] = &effects[..] else { panic!("saving the preset layout emits Save: {effects:?}") };
 
     let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
@@ -512,7 +553,6 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     assert_eq!(added.options.get("top"), Some(&OptionValue::Count(Some(10))), "non-preset options keep the view defaults");
     assert_eq!(catalogue.unavailable(added), None);
     assert!(preset.matches(added));
-    assert!(!catalogue.matches_view_entry(added, &view("bars")), "a placement matching a non-default preset does not count as the default view");
 
     let mut dynamic = Pages::new(catalogue, None);
     let recorded = PresetEntry {
@@ -553,4 +593,142 @@ fn a_page_dragged_to_another_place_lands_there_and_the_others_keep_their_order()
     assert!(!pages.step(PagesEvent::MovePage(first.clone(), Shift::To(0))).applied(), "a drop where it already is changes nothing");
     assert!(!pages.step(PagesEvent::MovePage(first, Shift::To(expected.len()))).applied(), "a drop past the last page is refused");
     assert_eq!(order(&pages), expected);
+}
+
+#[test]
+fn breakdown_widgets_saved_before_version_8_read_as_the_three_view_breakdowns_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("casualties-breakdown", "default", 1, &[("form", choice("mosaic")), ("namesInRing", OptionValue::Toggle(false))]),
+        at("bombing-damage-breakdown", "default", 2, &[("form", choice("parts"))]),
+        at("equipment-losses", "default", 3, &[]),
+        at("construction-spending", "parts", 4, &[]),
+        at("political-power-spending-breakdown", "mosaic", 5, &[("namesInRing", OptionValue::Toggle(true))]),
+        at("territory-breakdown", "default", 6, &[("measure", choice("provinces")), ("rule", choice("owned")), ("form", choice("ring")), ("countries", OptionValue::Countries(vec!["GER".into()]))]),
+        at("production-spending", "default", 7, &[("factories", choice("military")), ("refits", OptionValue::Toggle(false))]),
+        at("production-spending", "mosaic", 8, &[("factories", choice("dockyards"))]),
+        at("military-factory-spending", "parts", 9, &[("equipment", choice("land"))]),
+        at("military-factory-spending", "months", 10, &[("equipment", choice("air"))]),
+        at("dockyard-spending", "ring", 11, &[]),
+        at("army-size", "race", 12, &[("form", choice("kept"))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":7", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, String, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |kind: &str, view: &str, options: &[(&str, OptionValue)]| (kind.to_owned(), view.to_owned(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("casualties-breakdown", "mosaic", &[]),
+        want("bombing-damage-breakdown", "parts", &[]),
+        want("equipment-losses", "ring", &[]),
+        want("construction-spending", "parts", &[]),
+        want("political-power-spending-breakdown", "mosaic", &[]),
+        want("territory", "share", &[("countries", OptionValue::Countries(vec!["GER".into()])), ("measure", choice("provinces")), ("rule", choice("owned"))]),
+        want("military-factory-spending", "ring", &[("refits", OptionValue::Toggle(true)), ("scope", choice("all"))]),
+        want("dockyard-spending", "mosaic", &[("refits", OptionValue::Toggle(true))]),
+        want("military-factory-spending", "parts", &[("refits", OptionValue::Toggle(true)), ("scope", choice("land"))]),
+        want("military-factory-spending", "months", &[("equipment", choice("air"))]),
+        want("dockyard-spending", "ring", &[("refits", OptionValue::Toggle(true))]),
+        want("army-size", "race", &[("form", choice("kept"))]),
+    ], "a saved Ring stays Ring, the form option becomes the view, Territory Breakdown becomes Territory's Share, Military Production Spending splits by its factories, the old Count option is on, and nothing else moves");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 8 is read as it is");
+    let older = serde_json::to_string(&Stored(catalogue.document())).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":6", 1);
+    assert!(serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&older).is_err(), "versions before 7 stay refused by name");
+}
+
+#[test]
+fn heat_lanes_saved_before_version_9_drop_their_old_options_and_weather_modifiers_reads_as_heat_lanes_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let rows = |keys: &[&str]| OptionValue::Rows(keys.iter().map(|k| (*k).to_owned()).collect());
+    let top = || ("top", OptionValue::Count(Some(7)));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("weather-by-region", "modifiers", 1, &[("modifier", OptionValue::Row(Some("0".into()))), ("regions", rows(&["#10"])), ("playback", OptionValue::Choice("recent".into())), ("days", OptionValue::Count(Some(7)))]),
+        at("weather-by-region", "default", 2, &[("playback", OptionValue::Choice("grow".into())), ("days", OptionValue::Count(Some(14)))]),
+        at("air-superiority", "timeline", 3, &[top(), ("regions", rows(&["30", "8"])), ("theatres", rows(&["1"]))]),
+        at("air-superiority", "timeline-sides", 4, &[top(), ("sides", rows(&["c:GER"]))]),
+        at("naval-supremacy", "timeline", 5, &[top()]),
+        at("convoy-health", "default", 6, &[top()]),
+        at("naval-supremacy", "shares", 7, &[top()]),
+        at("air-superiority", "region", 8, &[top()]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":8", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, String, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |kind: &str, view: &str, options: &[(&str, OptionValue)]| (kind.to_owned(), view.to_owned(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("weather-by-region", "default", &[("regions", rows(&["#10"]))]),
+        want("weather-by-region", "default", &[]),
+        want("air-superiority", "timeline", &[("regions", rows(&["30", "8"])), ("theatres", rows(&["1"]))]),
+        want("air-superiority", "timeline-sides", &[("sides", rows(&["c:GER"]))]),
+        want("naval-supremacy", "timeline", &[]),
+        want("convoy-health", "default", &[]),
+        want("naval-supremacy", "shares", &[top()]),
+        want("air-superiority", "region", &[top()]),
+    ], "Modifiers becomes Heat Lanes without its modifier, the count of regions shown and weather's window give way to the default set and Last Month, picks are kept, and other views keep their count");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 9 is read as it is");
+}
+
+#[test]
+fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_count_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: "equipment-produced".into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let rows = |keys: &[&str]| OptionValue::Rows(keys.iter().map(|k| (*k).to_owned()).collect());
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("race", 1, &[("count", choice("units")), ("measure", choice("week")), ("equipment", rows(&["1326"])), ("refits", OptionValue::Toggle(false)), ("top", OptionValue::Count(Some(15)))]),
+        at("lines", 2, &[("count", choice("units")), ("measure", choice("total")), ("equipment", rows(&["1326", "1327"]))]),
+        at("race", 3, &[("count", choice("ic")), ("measure", choice("day")), ("equipment", rows(&[])), ("countries", OptionValue::Countries(vec!["GER".into()]))]),
+        at("race", 4, &[("equipment", rows(&["7"]))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":9", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, Vec<String>, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.view.clone(), p.root.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |view: &str, root: &[&str], options: &[(&str, OptionValue)]| (view.to_owned(), root.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("race", &["token:1326"], &[("conversions", OptionValue::Toggle(true)), ("count", choice("units")), ("period", choice("week")), ("top", OptionValue::Count(Some(15)))]),
+        want("lines", &[], &[("count", choice("ic")), ("period", choice("total"))]),
+        want("race", &[], &[("count", choice("ic")), ("countries", OptionValue::Countries(vec!["GER".into()])), ("period", choice("day"))]),
+        want("race", &["token:7"], &[("count", choice("units"))]),
+    ], "one saved type roots the widget at it, several open the whole widget, Measure becomes Period, Units stays only when rooted at a type (the old default counted units), and the old refits switch becomes Count Conversions, on");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 10 is read as it is");
+}
+
+#[test]
+fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
+    use crate::document::Stored;
+    let mut pages = pages();
+    let source = pages.placements()[0].clone();
+    let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
+    assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
+    let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
+    assert_ne!(added.id, source.id);
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
+    assert!(added.cell.y >= source.cell.y + source.cell.h && added.cell.x == source.cell.x, "directly below its source");
+    assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
+    let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
 }

@@ -26,7 +26,7 @@ pub fn at(path: &Path) -> io::Result<String> {
     {
         return Ok(revision.clone());
     }
-    let identity = if crate::native::is_native(path) { crate::native::saved_identity(path)? } else { dataset::recording_identity(path)? };
+    let identity = crate::native::saved_identity(path)?;
     let revision = blake3::hash(&identity).to_hex().to_string();
     if stamp(path)? == before {
         seen.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_owned(), (before, revision.clone()));

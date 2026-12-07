@@ -1,5 +1,5 @@
 pub use game_base::calendar::{
-    GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
+    DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
     first_hour_of_month, game_date,
 };
 
@@ -55,6 +55,70 @@ pub fn format_date_time(hour: i32) -> String {
 }
 
 pub const WIDEST_DAY: &str = "30 Sep 1948";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Day,
+    Month,
+    Year,
+    Time,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedPart {
+    pub part: Part,
+    pub text: String,
+    pub x: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DateSlots {
+    pub parts: Vec<PlacedPart>,
+    pub width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotWidths {
+    pub day: f32,
+    pub month: f32,
+    pub gap: f32,
+}
+
+impl SlotWidths {
+    pub fn measure(gap: f32, width: impl Fn(Part, &str) -> f32) -> Self {
+        let widest = |part: Part, texts: &mut dyn Iterator<Item = String>| texts.map(|t| width(part, &t)).fold(0.0_f32, f32::max);
+        Self { day: widest(Part::Day, &mut (1..=31).map(|d: u8| d.to_string())), month: widest(Part::Month, &mut (1..=12).map(|m: u8| short_month(m).to_owned())), gap }
+    }
+}
+
+pub fn date_slots(hour: i32, year: bool, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
+    game_date(hour)?;
+    place_slots(hour, year, time, SlotWidths::measure(gap, &width), width)
+}
+
+pub fn place_slots(hour: i32, year: bool, time: bool, slots: SlotWidths, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
+    let date = game_date(hour)?;
+    let SlotWidths { day: day_slot, month: month_slot, gap } = slots;
+    let day = date.day.to_string();
+    let mut parts = vec![
+        PlacedPart { part: Part::Day, x: day_slot - width(Part::Day, &day), text: day },
+        PlacedPart { part: Part::Month, text: short_month(date.month).to_owned(), x: day_slot + gap },
+    ];
+    let mut end = day_slot + gap + month_slot;
+    if year {
+        let text = date.year.to_string();
+        let x = end + gap;
+        end = x + width(Part::Year, &text);
+        parts.push(PlacedPart { part: Part::Year, text, x });
+    }
+    if time {
+        let text = format!("· {}", format_time(date.hour));
+        let x = end + gap;
+        end = x + width(Part::Time, &text);
+        parts.push(PlacedPart { part: Part::Time, text, x });
+    }
+    Some(DateSlots { parts, width: end })
+}
 
 pub fn format_day(hour: i32) -> String {
     match game_date(hour) {
@@ -155,6 +219,34 @@ pub fn format_chip(chip: Chip, hour: i32) -> String {
 
 pub fn format_hour_of_day(hour: i32) -> Option<String> {
     game_date(hour).map(|date| format_time(date.hour))
+}
+
+pub fn short_year(year: i32) -> String {
+    format!("'{:02}", year.rem_euclid(100))
+}
+
+const QUARTER_MONTHS: u8 = 3;
+
+pub fn quarter_of(hour: i32) -> Option<i32> {
+    let date = game_date(hour)?;
+    first_hour_of_month(date.year, date.month - (date.month - 1) % QUARTER_MONTHS)
+}
+
+const MONTHS_FROM_DAYS: i32 = 60;
+const DAYS_PER_MONTH: f64 = 30.4;
+
+pub fn lasted(hours: i32) -> String {
+    let days = hours.max(0) / HOURS_PER_DAY;
+    let plural = |n: &str, one: &str, many: &str| if n == "1" { format!("{n} {one}") } else { format!("{n} {many}") };
+    if days >= DAYS_PER_YEAR {
+        let tenths = (days * 10 + DAYS_PER_YEAR / 2) / DAYS_PER_YEAR;
+        let n = if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) };
+        plural(&n, "Year", "Years")
+    } else if days >= MONTHS_FROM_DAYS {
+        plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
+    } else {
+        plural(&days.to_string(), "Day", "Days")
+    }
 }
 
 pub fn year_tick(year: i32) -> String {

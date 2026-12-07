@@ -1971,49 +1971,23 @@ mod tests {
         assert_eq!(shown_hour(&mut window, Some(eight), 8), Some(8), "then the read of the hour on screen");
     }
 
-    fn roster_recording() -> Arc<replay::campaign::Replay> {
-        use replay_capture_spool::spool::Record;
-        use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
-        use replay_data::rows::{AirDailyRosterRow, CampaignRow, CountryLinkRow, TableId, TableRows};
-        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
-        use replay_frame::frame::{DecodedFrame, FrameEncoder, Metrics, TableView};
-        let identity = Identity {
-            game_version: "synthetic".into(),
-            exe_hash: [1; 32],
-            exe_size: 1,
-            vanilla_hash: [2; 32],
-            dlc: Vec::new(),
-            mods: Vec::new(),
-            coverage_policy: 1,
-            language: "l_english".into(),
-            recorder_version: "test".into(),
-            collector_hash: [3; 32],
-            verification: Verification::Verified { launcher: Roster::default(), memory: Roster::default() },
-        };
-        let mut records = vec![
-            Record::SessionStart(SessionStart { id: 1, process_id: 1, process_start_time: 1, qpc_frequency: 10_000_000, sample_boundary: SampleBoundary::EndOfHour, capture_mode: CaptureMode::Full, identity }),
-            Record::BranchStart(BranchStart { id: 1, session: 1, loaded_hour: Some(19), first_hour: 20, parent: Parentage::Unknown, reason: BranchReason::SessionStart }),
-        ];
-        let mut encoder = FrameEncoder::new();
-        for hour in 20..=50 {
-            let mut tables: [TableView; TableId::ALL.len()] = std::array::from_fn(|_| TableView::Unavailable { reason: "outside the roster fixture".into() });
-            for rows in [
-                TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]),
-                TableRows::CountryLinks(vec![CountryLinkRow { id: 7, canonical_slot: 5 }]),
-                TableRows::AirDailyRoster(vec![AirDailyRosterRow { country: 7, eligible: true }]),
-            ] {
-                let index = rows.table().index();
-                tables[index] = TableView::Complete(rows);
+    fn roster_samples() -> Arc<Sampler> {
+        use viewer_counter_products::map::province_tooltips::air_region::{Roster, SampleSource, Span};
+        struct Samples;
+        impl SampleSource for Samples {
+            fn first_hour(&self, _: u64, _: i32) -> Option<i32> { Some(20) }
+            fn span(&self, _: u64, hour: i32, _: &dyn Fn() -> bool) -> Result<Span, String> {
+                let rows = [replay_data::rows::AirDailyRosterRow { country: 7, eligible: true }];
+                let links = [replay_data::rows::CountryLinkRow { id: 7, canonical_slot: 5 }];
+                Ok(Span { first: hour, last: hour, samples: vec![(hour, Roster::of(&rows, &links))] })
             }
-            let frame = DecodedFrame { branch: 1, hour, tables: tables.map(Into::into), metrics: Metrics::default() };
-            records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        Arc::new(replay::campaign::Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap())
+        Arc::new(Sampler::new(Box::new(Samples)))
     }
 
     #[test]
     fn an_air_read_takes_the_daily_pass_of_its_own_hour_not_the_hour_it_was_asked_at() {
-        let rosters = Arc::new(Sampler::today(roster_recording(), None));
+        let rosters = roster_samples();
         let mut window = Window::default();
         window.open(Selection::AirRegion(3));
         let asked = window.air_asking(&rosters);

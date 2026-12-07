@@ -17,6 +17,15 @@ pub trait Family {
     type Target: Clone + Eq + Hash + Debug;
     type Hover: Clone + Default + PartialEq + Debug;
 
+    const FADES_IN_PLAY: bool = true;
+
+    const OWN_CRUMBS: bool = false;
+
+    fn played(state: &mut Self::State, hour: Option<i32>) -> bool {
+        let _ = (state, hour);
+        false
+    }
+
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
     fn relayout(
@@ -70,6 +79,45 @@ pub trait Family {
     fn pinned(state: &Self::State, target: &Self::Target) -> bool {
         let _ = (state, target);
         false
+    }
+
+    fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
+        let _ = (model, state);
+        None
+    }
+
+    fn total(model: &Self::Model) -> Option<&crate::frame::Total> {
+        let _ = model;
+        None
+    }
+
+    fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
+        let _ = model;
+        None
+    }
+
+    fn leave(state: &Self::State) -> Self::State {
+        state.clone()
+    }
+
+    fn held_options(model: &Self::Model, state: &Self::State) -> Vec<crate::hold::HeldOption> {
+        let _ = (model, state);
+        Vec::new()
+    }
+
+    fn root_of(model: Option<&Self::Model>, state: &Self::State) -> Vec<String> {
+        let _ = (model, state);
+        Vec::new()
+    }
+
+    fn rooted(state: &Self::State, root: &[String]) -> Self::State {
+        let _ = root;
+        state.clone()
+    }
+
+    fn holding(state: &Self::State, drill: &[String]) -> Self::State {
+        let _ = drill;
+        state.clone()
     }
 
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
@@ -191,7 +239,6 @@ impl Hash for Open {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
     Control(FrameControl),
-    SetView(u16),
     State(Action),
     OpenDetail(Open),
     Seek { hour: i32 },
@@ -199,4 +246,6 @@ pub enum Intent {
     Copy { text: String },
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
+    Drill(crate::drill::Into),
+    Rows { option: &'static str, keys: Vec<Arc<str>> },
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FAIL, PARTIAL, PASS, UNMEASURABLE, dashboardRows, floorOf, pacedRows, proofRows, spread, wholeHarness, wholeLog } from './playbackVerdicts.mjs';
+import { FAIL, PARTIAL, PASS, UNMEASURABLE, dashboardRows, floorOf, pacedRows, spread, wholeHarness, wholeLog } from './playbackVerdicts.mjs';
 
 const T = 1e6 / 60;
 const FROM = 1000;
@@ -101,13 +101,13 @@ test('the floor is paced frames at a held hour, a frame late when presented over
   assert.match(wholeHarness({ exit: 0, args }, report, { frames: frames.slice(0, 9), cut: false }).reasons.join(), /9 of 11 frames at the held hour/);
 });
 
-test("each layer is judged against its own bar on its own CPU, and the stepper's step, stalls and held bytes are read", () => {
+test("each layer is judged against its own bar on its own CPU, and the map reports step time and memory", () => {
   const run = paced(120, frames => frames.forEach((frame, k) => Object.assign(frame.layers, { steps: 1, step_ms: k === 40 ? 12 : 2, cpu_ms: [[0.05, 0.05, k === 60 ? 2 : 0.1], [0.4, 0, 0]] })));
   const scope = { wall_ms: { p99: 0.2 }, cpu_ms: { p99: 0.1 } };
   run.report.layers.layers = [{ name: 'political', cpu_ms: { p50: 0.2, p99: 0.25, max: 2.1 }, wall_ms: { p99: 0.3, max: 2.2 }, apply: scope, settle: scope, upload: scope },
     { name: 'vision', cpu_ms: { p50: 0.4, p99: 0.4, max: 0.4 }, wall_ms: { p99: 0.4, max: 0.4 } }, { name: 'naval', cpu_ms: { p50: 0, p99: 0, max: 0 }, wall_ms: {} }];
   run.report.layers.step_ms = { p50: 2, p99: 2, max: 12 };
-  run.report.stepper = { steps: 120, stalls: 0, stalled_steps: 0, playhead_bytes: { peak: 30e6 }, host_bytes: { total: 40e6 } };
+  run.report.map_host = { bytes: 40e6 };
   const rows = pacedRows({ ...run, label: 'layers' });
   const political = rows.find(row => row.bar === 'layer political: apply, settle and upload');
   assert.deepEqual([political.verdict, political.worst.frame], [FAIL, 60], 'worst 2.1 ms over its 1 ms');
@@ -116,23 +116,13 @@ test("each layer is judged against its own bar on its own CPU, and the stepper's
   assert.equal(rows.find(row => row.bar === 'window-thread CPU a frame, less the vision layer').values.p99, 2.6);
   const step = rows.find(row => row.bar === 'playhead step time');
   assert.deepEqual([step.verdict, step.worst.frame], [FAIL, 40]);
-  assert.deepEqual(['playhead stalls', 'playhead held()'].map(bar => verdictOf(rows, bar)), [PASS, PASS]);
+  assert.equal(rows.find(row => row.bar === 'map memory').values.bytes, 40e6);
 });
 
 test('a run cut short says what it covered', () => {
   const run = paced(60);
   assert.match(wholeHarness({ ...run.run, exit: 1, stopped: 'stopped after 9 s, as asked' }, null, run.frames).reasons.join('; '), /covered 60 frames, the head to 2416 of 2440/);
   assert.equal(wholeHarness(run.run, run.report, run.frames).whole, true);
-});
-
-test('the proof run judges stalls and the playhead\'s held bytes', () => {
-  const summary = { last: 2000, flat: { last: 2000 }, resets: [{}, {}], frames: { count: 10 }, timing: true, stalls: 1, steps: 40, playhead_held_peak: 250e6,
-    held_series: [{ hour: 1100, playhead: 100e6 }, { hour: 1900, playhead: 250e6 }], seeks: [{ shown_ms: 20, target: 1500 }, { shown_ms: 40, target: 1600 }] };
-  const rows = proofRows({ label: 'proof', run: { exit: 0, args: ['--playhead-proof', 'rec', '--seeks', '2'] }, summary, frames: { frames: [{}], cut: false } });
-  assert.deepEqual(['playhead stalls', 'playhead held()'].map(bar => verdictOf(rows, bar)), [FAIL, FAIL]);
-  assert.equal(rows.find(row => row.bar === 'playhead held()').worst.hour, 1900);
-  assert.ok(proofRows({ label: 'proof', run: { exit: 0, args: ['--playhead-proof', 'rec', '--seeks', '3'] }, summary, frames: { frames: [{}], cut: false } })
-    .every(row => row.verdict === PARTIAL));
 });
 
 test('repeats give each figure\'s spread over whole runs', () => {

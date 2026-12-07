@@ -8,13 +8,6 @@ use widget_core::{Art, Fixed, Format, Ratio, Text, TextValue, Value};
 use crate::codec::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StockForm {
-    Net,
-    Sum,
-    Balance,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Figure,
     OutOf,
@@ -29,7 +22,6 @@ pub enum Kind {
     Icons,
     Date,
     WinRate,
-    Stock(StockForm),
     Status,
     Action,
     Pair,
@@ -50,9 +42,6 @@ const KINDS: &[Kind] = &[
     Kind::Icons,
     Kind::Date,
     Kind::WinRate,
-    Kind::Stock(StockForm::Net),
-    Kind::Stock(StockForm::Sum),
-    Kind::Stock(StockForm::Balance),
     Kind::Status,
     Kind::Action,
     Kind::Pair,
@@ -63,7 +52,7 @@ impl Kind {
     pub fn numeric(self) -> bool {
         matches!(
             self,
-            Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::WinRate | Kind::Stock(_) | Kind::Pair
+            Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::WinRate | Kind::Pair
         )
     }
 
@@ -76,7 +65,7 @@ impl Kind {
     }
 
     pub fn grows(self) -> bool {
-        matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Stock(_) | Kind::Pair)
+        matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Pair)
     }
 
     pub fn decorative(self) -> bool {
@@ -144,6 +133,9 @@ pub struct Look {
     pub sortable: bool,
     pub bars: bool,
     pub hidden: bool,
+    pub optional: bool,
+    pub led: bool,
+    pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
     pub hint: Option<Arc<str>>,
@@ -169,6 +161,9 @@ impl Look {
             sortable: kind.sortable(),
             bars: false,
             hidden: false,
+            optional: false,
+            led: false,
+            short: None,
             widest: Arc::from([]),
             unit: None,
             hint: None,
@@ -209,8 +204,8 @@ const RANKS: &[Ranks] = &[Ranks::Off, Ranks::On, Ranks::Markers];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BarsMode {
     Off,
-    Sorted,
     #[default]
+    Sorted,
     All,
 }
 
@@ -285,6 +280,10 @@ pub struct TableSpec {
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
+    pub noun: Option<(Arc<str>, Arc<str>)>,
+    pub foot_unit: Option<Arc<str>>,
+    pub drill: Option<widget_core::Drillable>,
+    pub total: Option<widget_core::frame::Total>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -301,7 +300,7 @@ impl Default for TableSpec {
             order: Order::Sorted,
             ranks: Ranks::Off,
             density: scene_style::CONTROL_DENSITY,
-            bars: BarsMode::All,
+            bars: BarsMode::Sorted,
             narrow: NarrowMode::Hide,
             media: false,
             head: true,
@@ -317,6 +316,10 @@ impl Default for TableSpec {
             end_note: None,
             title: None,
             paged: None,
+            noun: None,
+            foot_unit: None,
+            drill: None,
+            total: None,
         }
     }
 }
@@ -432,13 +435,14 @@ pub struct Who {
     pub paint: Option<Paint>,
     pub art: Option<Art>,
     pub note: Option<Text>,
+    pub sub: Option<TextValue>,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this row.";
 
 impl Who {
     pub fn new(name: TextValue) -> Self {
-        Self { name, paint: None, art: None, note: None }
+        Self { name, paint: None, art: None, note: None, sub: None }
     }
 
     pub fn named(name: &str) -> Self {
@@ -455,6 +459,10 @@ impl Who {
 
     pub fn note(self, note: &str) -> Self {
         Self { note: Text::new(note).ok(), ..self }
+    }
+
+    pub fn sub(self, sub: TextValue) -> Self {
+        Self { sub: Some(sub), ..self }
     }
 }
 
@@ -596,15 +604,6 @@ pub enum Icons {
     Absent(Value),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Stock {
-    pub produced: Value,
-    pub need: Value,
-    pub balance: Value,
-    pub share: Option<Fixed>,
-    pub ai: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusMark {
     Dot,
@@ -657,7 +656,6 @@ pub enum TableCell {
     Icons(Icons),
     Hour(Value),
     WinRate(Box<WinRate>),
-    Stock(Box<Stock>),
     Status(Box<Status>),
     Action(Text),
     Pair(Box<PairCell>),
@@ -691,7 +689,6 @@ impl TableCell {
         match self {
             TableCell::Figure(f) => Some(&f.value),
             TableCell::Hour(v) => Some(v),
-            TableCell::Stock(s) => Some(&s.balance),
             TableCell::Pair(p) => Some(&p.a),
             _ => None,
         }
@@ -708,7 +705,6 @@ impl TableCell {
                 | (TableCell::Icons(_), Kind::Icons)
                 | (TableCell::Hour(_), Kind::Date)
                 | (TableCell::WinRate(_), Kind::WinRate)
-                | (TableCell::Stock(_), Kind::Stock(_))
                 | (TableCell::Status(_), Kind::Status)
                 | (TableCell::Action(_), Kind::Action)
                 | (TableCell::Pair(_), Kind::Pair)
@@ -862,6 +858,12 @@ pub struct TableModel {
 impl TableModel {
     pub(crate) fn new(hour: i32, spec: TableSpec, rows: Store) -> Self {
         Self { hour, spec: Spec(spec), rows }
+    }
+
+    pub fn drilled(mut self, drill: widget_core::Drillable, total: widget_core::frame::Total) -> Self {
+        self.spec.0.drill = Some(drill);
+        self.spec.0.total = Some(total);
+        self
     }
 
     pub fn hour(&self) -> i32 {
@@ -1084,9 +1086,10 @@ impl Codec for Look {
     fn encode(&self, w: &mut Writer) {
         self.kind.encode(w);
         put_u16(w, self.priority);
-        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names] {
+        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names, self.optional, self.led] {
             w.bool(b);
         }
+        opt_str(w, &self.short);
         w.list(&self.widest, |w, s| w.str(s));
         opt_str(w, &self.unit);
         opt_str(w, &self.hint);
@@ -1103,7 +1106,8 @@ impl Codec for Look {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let kind = Kind::decode(r)?;
         let priority = u16_of(r)?;
-        let (pinned, hideable, sortable, bars, hidden, grow, names) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let (pinned, hideable, sortable, bars, hidden, grow, names, optional, led) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let short = read_opt_str(r)?;
         let widest = r.list(Reader::str)?.into();
         Ok(Look {
             kind,
@@ -1113,6 +1117,9 @@ impl Codec for Look {
             sortable,
             bars,
             hidden,
+            optional,
+            led,
+            short,
             grow,
             names,
             widest,
@@ -1207,6 +1214,13 @@ impl Codec for TableSpec {
             w.u64(p.newer);
             w.u64(p.older);
         });
+        w.opt(&self.noun, |w, (one, many)| {
+            w.str(one);
+            w.str(many);
+        });
+        opt_str(w, &self.foot_unit);
+        w.opt(&self.drill, |w, d| d.encode(w));
+        w.opt(&self.total, |w, t| t.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1232,6 +1246,10 @@ impl Codec for TableSpec {
             end_note: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
+            noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,
+            foot_unit: read_opt_str(r)?,
+            drill: r.opt(widget_core::Drillable::decode)?,
+            total: r.opt(widget_core::frame::Total::decode)?,
         })
     }
 }
@@ -1327,10 +1345,11 @@ impl Codec for Who {
         w.opt(&self.paint, |w, p| p.encode(w));
         w.opt(&self.art, |w, a| a.encode(w));
         opt_text(w, &self.note);
+        w.opt(&self.sub, |w, s| s.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)? })
+        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)?, sub: r.opt(TextValue::decode)? })
     }
 }
 
@@ -1392,20 +1411,6 @@ impl Codec for Icon {
     }
 }
 
-impl Codec for Stock {
-    fn encode(&self, w: &mut Writer) {
-        for v in [&self.produced, &self.need, &self.balance] {
-            v.encode(w);
-        }
-        w.opt(&self.share, |w, s| s.encode(w));
-        w.bool(self.ai);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Stock { produced: Value::decode(r)?, need: Value::decode(r)?, balance: Value::decode(r)?, share: r.opt(Fixed::decode)?, ai: r.bool()? })
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CellTag {
     Info,
@@ -1418,7 +1423,6 @@ enum CellTag {
     IconsAbsent,
     Hour,
     WinRate,
-    Stock,
     Status,
     Action,
     Pair,
@@ -1439,7 +1443,6 @@ const CELL_TAGS: &[CellTag] = &[
     CellTag::IconsAbsent,
     CellTag::Hour,
     CellTag::WinRate,
-    CellTag::Stock,
     CellTag::Status,
     CellTag::Action,
     CellTag::Pair,
@@ -1463,7 +1466,6 @@ impl Codec for TableCell {
             TableCell::Icons(Icons::Absent(_)) => CellTag::IconsAbsent,
             TableCell::Hour(_) => CellTag::Hour,
             TableCell::WinRate(_) => CellTag::WinRate,
-            TableCell::Stock(_) => CellTag::Stock,
             TableCell::Status(_) => CellTag::Status,
             TableCell::Action(_) => CellTag::Action,
             TableCell::Pair(_) => CellTag::Pair,
@@ -1495,7 +1497,6 @@ impl Codec for TableCell {
                 r.won.encode(w);
                 r.lost.encode(w);
             }
-            TableCell::Stock(s) => s.encode(w),
             TableCell::Status(s) => {
                 s.word.encode(w);
                 put_tag(w, STATUS_MARKS, &s.mark);
@@ -1525,7 +1526,6 @@ impl Codec for TableCell {
             CellTag::IconsAbsent => TableCell::Icons(Icons::Absent(Value::decode(r)?)),
             CellTag::Hour => TableCell::Hour(Value::decode(r)?),
             CellTag::WinRate => TableCell::WinRate(Box::new(WinRate::new(Value::decode(r)?, Value::decode(r)?))),
-            CellTag::Stock => TableCell::Stock(Box::new(Stock::decode(r)?)),
             CellTag::Status => TableCell::Status(Box::new(Status { word: TextValue::decode(r)?, mark: read_tag(r, STATUS_MARKS)?, tone: read_tag(r, TONES)? })),
             CellTag::Action => TableCell::Action(read_text(r)?),
             CellTag::Pair => TableCell::Pair(Box::new(PairCell { a: Value::decode(r)?, b: Value::decode(r)?, split: arc_list(r)? })),

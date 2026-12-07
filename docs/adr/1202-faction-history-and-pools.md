@@ -8,4 +8,4 @@ The faction product separates current goals from its undated completion and canc
 
 Only the faction's recorded and offered pools appear. A missing amount is unavailable rather than an empty pool. Keep repeated native manpower contributions as distinct rows rather than merging them by tag. Looking into one of them fixes the member at the clicked hour and follows its proved slot and country identifier through time. Amounts and progress paint from live cells, and resource order updates with those cells without changing React structure.
 
-[Faction timeline](../../ui/src/widgets/factions/factionsData.ts) · Faction drill · Faction goals · Pooled manpower identity
+Faction drill · Faction goals · Pooled manpower identity

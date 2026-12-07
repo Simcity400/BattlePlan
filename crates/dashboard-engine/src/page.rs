@@ -17,7 +17,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Progress, Reading, Request, SourceId, TimeBind, Wanted};
+use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
 use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
@@ -50,7 +50,6 @@ pub struct Handled {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageFrame {
     pub requests: Vec<Request>,
-    pub damaged: Vec<Damage>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -130,8 +129,17 @@ struct Exactly {
     conflict: Vec<(u64, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hovered {
+    key: u64,
+    hour: i32,
+    source: SourceId,
+    given: bool,
+}
+
 pub struct Page {
     exactly: Option<Exactly>,
+    hovers: Vec<Hovered>,
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
     times: Vec<TimeBind>,
@@ -140,7 +148,6 @@ pub struct Page {
     reduced: bool,
     sides: Vec<(SourceId, Sided)>,
     window_sides: Vec<(SourceId, WindowSided)>,
-    beside_windows: bool,
     refilter_all: bool,
     budget: u64,
     frames: u64,
@@ -159,8 +166,9 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
         Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
         Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
+        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
         Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
         Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
@@ -244,17 +252,22 @@ pub const HOLD_FRAMES: u64 = 3;
 const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
 
+fn refusal(body: &Body) -> Option<Body> {
+    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. }).then(|| body.clone())
+}
+
 fn side(decision: &Decision) -> Option<Sided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None });
+    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
             let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
-            Sided { side: Side::Read(Arc::clone(state)), hour: at, next }
+            Sided { side: Side::Read(Arc::clone(state)), hour: at, next, refused: None }
         }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::Unavailable { message } => without(message),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -262,11 +275,12 @@ fn side(decision: &Decision) -> Option<Sided> {
 
 fn window_side(decision: &Decision) -> Option<WindowSided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at });
+    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at, refused: refusal(&decision.body) });
     match &decision.body {
-        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at }),
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at, refused: None }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -289,7 +303,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -300,6 +314,8 @@ impl Page {
         let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
         for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
+            let switched = |w: &Box<dyn Hosted>| w.placement().view.kind == placement.view.kind && w.placement().view.view != placement.view.view;
+            let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
             let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
@@ -319,6 +335,9 @@ impl Page {
                     let source = self.engine.source_bound(instance, scope, time);
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
+                    if let Some(drilling) = carried {
+                        widget.set_drilling(drilling);
+                    }
                     widget.set_spawn(self.spawn.clone());
                     widget.set_measure(self.measure.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
@@ -347,7 +366,7 @@ impl Page {
     }
 
     fn settle(&mut self) {
-        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source))).collect();
+        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source)) && !self.hovers.iter().any(|h| h.source == source)).collect();
         for source in unseen {
             self.engine.release(source);
         }
@@ -457,25 +476,9 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let own = self.widgets.iter().any(|w| w.source() == source);
-            let heard = self
-                .widgets
-                .iter()
-                .filter(|w| !self.hidden.contains(&w.placement().key))
-                .any(|w| w.source() == source || (own && w.sides().contains(&source)) || self.offered_beside(w.sides(), source));
-            self.engine.quiet(source, !heard);
-        }
-    }
-
-    fn offered_beside(&self, sides: &[SourceId], source: SourceId) -> bool {
-        let Some(at) = sides.iter().position(|&side| side == source) else { return false };
-        self.beside_windows || !sides[..=at].iter().any(|&side| side_scope(self.engine.instance(side)).is_some())
-    }
-
-    pub fn offer_beside_windows(&mut self, offered: bool) {
-        if self.beside_windows != offered {
-            self.beside_windows = offered;
-            self.hush();
+            let heard = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).any(|w| w.source() == source || w.sides().contains(&source));
+            let hovered = self.hovers.iter().any(|h| h.source == source && !h.given);
+            self.engine.quiet(source, !heard && !hovered);
         }
     }
 
@@ -497,6 +500,10 @@ impl Page {
 
     pub fn hosted(&self, widget: usize) -> &dyn Hosted {
         &*self.widgets[widget]
+    }
+
+    pub fn due(&self) -> Option<f32> {
+        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
     }
 
     pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
@@ -526,7 +533,7 @@ impl Page {
     pub fn frame(&mut self, clock: &Clock) -> PageFrame {
         let frame = self.engine.frame(clock);
         self.due.extend(frame.due);
-        PageFrame { requests: frame.requests, damaged: frame.damaged }
+        PageFrame { requests: frame.requests }
     }
 
     pub fn wanted(&self) -> Wanted {
@@ -546,14 +553,6 @@ impl Page {
             }
             Delivered::Dropped => false,
         }
-    }
-
-    pub fn repaired(&mut self, damage: &Damage) {
-        self.engine.repaired(damage);
-    }
-
-    pub fn bake_ended(&mut self) {
-        self.engine.bake_ended();
     }
 
     pub fn retry(&mut self, widget: usize) -> bool {
@@ -616,27 +615,6 @@ impl Page {
 
     pub fn set_reduced(&mut self, reduced: bool) {
         self.reduced = reduced;
-    }
-
-    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
-        self.engine.set_progress(instance, progress);
-    }
-
-    pub fn set_waiting(&mut self, instance: &Instance, why: Option<std::sync::Arc<str>>) {
-        self.engine.set_waiting(instance, why);
-    }
-
-    pub fn progress(&mut self, store: &mut dyn Read) {
-        let mut instances: Vec<Instance> = Vec::new();
-        for (_, instance) in self.sources() {
-            if !instances.contains(instance) {
-                instances.push(instance.clone());
-            }
-        }
-        for instance in instances {
-            let progress = store.progress(&instance);
-            self.set_progress(&instance, progress);
-        }
     }
 
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
@@ -904,8 +882,57 @@ impl Page {
         Motion { playing: clock.playing, interval, reset: false }
     }
 
+    fn rehover(&mut self) {
+        let mut next: Vec<Hovered> = Vec::new();
+        for widget in self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)) {
+            let Some(hour) = widget.hover_hour() else { continue };
+            let key = widget.placement().key;
+            if let Some(held) = self.hovers.iter().find(|h| h.key == key && h.hour == hour) {
+                next.push(*held);
+                continue;
+            }
+            let Some(scope) = self.engine.scope(widget.source()).filter(|s| s.log.is_none()) else { continue };
+            let instance = self.engine.instance(widget.source()).clone();
+            let source = self.engine.source_bound(instance, Some(Scope { trailing: None, zoom: Some((hour, hour)), ..scope }), TimeBind::Pin(hour));
+            next.push(Hovered { key, hour, source, given: false });
+        }
+        if next != self.hovers {
+            self.hovers = next;
+            self.settle();
+        }
+    }
+
+    fn give_hovers(&mut self) {
+        let reason = |why: &str| widget_core::value::Reason::new(why).unwrap_or_else(|_| widget_core::value::Reason::from(UNREASONED));
+        for at in 0..self.hovers.len() {
+            let hovered = self.hovers[at];
+            if hovered.given {
+                continue;
+            }
+            let decision = self.engine.decide(hovered.source, false);
+            let read = match (&decision.body, &decision.now) {
+                (Body::Picture, Some(content)) => Ok(content.clone()),
+                (Body::NotRecorded { reason: Some(why), .. }, _) => Err(reason(why)),
+                (Body::NotRecorded { reason: None, span: Some(span) }, _) => Err(reason(&format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(span.first, span.last)))),
+                (Body::NotRecorded { .. }, _) => Err(reason(UNREASONED)),
+                (Body::OutsideRecording { .. }, _) => Err(reason(OUTSIDE)),
+                (Body::Failed { .. }, _) => {
+                    self.hovers[at].given = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(widget) = self.widgets.iter_mut().find(|w| w.placement().key == hovered.key) {
+                widget.hover_read(hovered.hour, read.as_ref().map_err(Clone::clone));
+            }
+            self.hovers[at].given = true;
+        }
+    }
+
     fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
         let began = now();
+        self.give_hovers();
+        self.rehover();
         let mut stats = FrameStats::default();
         let Motion { playing, interval, reset } = motion;
         let mut due = std::mem::take(&mut self.due);

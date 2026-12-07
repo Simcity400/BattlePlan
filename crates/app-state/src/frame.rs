@@ -11,6 +11,7 @@ pub enum Popover {
     Countries,
     Time,
     View,
+    Measure,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

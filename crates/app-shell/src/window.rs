@@ -36,7 +36,6 @@ struct Driver {
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
-    writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
 
 impl Driver {
@@ -157,8 +156,6 @@ impl Driver {
                 Action::Timeout(_) => {}
                 Action::Draw(_) => return Err(DRAWS_ALWAYS.into()),
                 Action::Measure(_) => return Err(MEASURES_HEADLESS.into()),
-                Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
-                Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
                         let drawn = shell.frames_drawn();
@@ -185,7 +182,7 @@ impl Driver {
                     shell.retry_widget(index);
                 }
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
-                Action::Settle | Action::WaitBakes | Action::Visible(_) => {}
+                Action::Settle | Action::Visible(_) => {}
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
                 Action::PopOutLost => return Err(POPOUT_HEADLESS.into()),
                 Action::Shot(path) => {
@@ -207,6 +204,7 @@ enum Message {
     Focused(bool),
     Theme(bool),
     Close,
+    Maximised(bool),
     Redraw,
     Wake,
     Open(std::path::PathBuf),
@@ -232,6 +230,7 @@ enum Back {
     PopOutNext(app_state::Token),
     PopOutDrop,
     PopOutPlatform(Box<egui::PlatformOutput>),
+    Window(crate::chrome::WindowAsk),
 }
 
 struct Popped {
@@ -363,7 +362,9 @@ impl ApplicationHandler<Back> for Main {
         if self.window.is_some() {
             return;
         }
-        let attributes = Winit::default_attributes().with_visible(false).with_title(self.title.clone()).with_inner_size(winit::dpi::PhysicalSize::new(self.size[0], self.size[1]));
+        let attributes = Winit::default_attributes().with_visible(false).with_decorations(false).with_title(self.title.clone()).with_inner_size(winit::dpi::PhysicalSize::new(self.size[0], self.size[1]));
+        #[cfg(windows)]
+        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attributes, true);
         let fail = |failed: &Arc<Mutex<Option<String>>>, why: String| *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
@@ -425,6 +426,21 @@ impl ApplicationHandler<Back> for Main {
                 }
                 if let Some((window, state)) = &mut self.popout {
                     state.handle_platform_output(window, *output);
+                }
+            }
+            Back::Window(ask) => {
+                if let Some(window) = &self.window {
+                    use crate::chrome::WindowAsk;
+                    match ask {
+                        WindowAsk::Minimise => window.set_minimized(true),
+                        WindowAsk::Maximise => window.set_maximized(true),
+                        WindowAsk::Restore => window.set_maximized(false),
+                        WindowAsk::Drag => drop(window.drag_window()),
+                        WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
+                    }
+                    if let Some(sender) = &self.sender {
+                        drop(sender.send(Message::Maximised(window.is_maximized())));
+                    }
                 }
             }
             Back::Platform(mut output) => {
@@ -512,7 +528,10 @@ impl ApplicationHandler<Back> for Main {
         match &event {
             WindowEvent::CloseRequested => return send(Message::Close),
             WindowEvent::RedrawRequested => send(Message::Redraw),
-            WindowEvent::Resized(_) => send(Message::Window(window_state(&window, false))),
+            WindowEvent::Resized(_) => {
+                send(Message::Maximised(window.is_maximized()));
+                send(Message::Window(window_state(&window, false)))
+            }
             WindowEvent::Occluded(occluded) => send(Message::Window(window_state(&window, *occluded))),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::Scale(*scale_factor as f32)),
             WindowEvent::Focused(on) => {
@@ -688,6 +707,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 Message::Focused(on) => focused = on,
                 Message::Theme(dark) => shell.system_theme(dark),
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),
+                Message::Maximised(on) => shell.window_maximised(on),
                 Message::Redraw | Message::Wake => *redraw = true,
                 Message::Open(path) => app.push(AppEvent::Open(path)),
                 Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
@@ -812,6 +832,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         }
         if let Some(platform) = output.platform {
             let _ = proxy.send_event(Back::Platform(Box::new(platform)));
+        }
+        for ask in shell.take_window_asks() {
+            let _ = proxy.send_event(Back::Window(ask));
         }
         for ask in shell.take_popout() {
             match ask {

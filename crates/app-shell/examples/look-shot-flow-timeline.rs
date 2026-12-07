@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_harness::{FORMAT, Gpu, Offscreen, Shot};
 use app_shell::components::{Kit, tooltip};
 use scene_marks::{ArtId, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -135,7 +135,7 @@ struct RunSpec {
 struct Atlas;
 
 impl ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         if handle == "look:icon" {
             return Some(ArtId(ICON));
         }
@@ -235,7 +235,7 @@ fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyle
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let out = ctx.run_ui(raw, |ui| {
             let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_| None);
+            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_, _| None);
         });
         textures.append(out.textures_delta);
         last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));
@@ -340,7 +340,7 @@ fn frame(spec: &Spec) -> FrameContent {
     FrameContent {
         title: spec.title.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current: 0 }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current: 0 }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -436,9 +436,7 @@ where
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     let (fw, fh) = ((styles.flow.flag_w * 2.0).round() as u32, (styles.flow.flag_h * 2.0).round() as u32);
     for (i, (key, flag)) in uploads.flags.iter().enumerate() {
         let id = ArtId(ART_BASE + u32::try_from(i).map_err(|e| e.to_string())?);

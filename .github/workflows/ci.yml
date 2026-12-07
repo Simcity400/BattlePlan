@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -77,7 +78,8 @@ jobs:
           BASE: ${{ steps.tier.outputs.base }}
           EXACT: ${{ steps.tier.outputs.exact }}
           EVERYTHING: ${{ steps.tier.outputs.everything }}
-        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING --github-output "$GITHUB_OUTPUT"
+          DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
+        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT --github-output "$GITHUB_OUTPUT"
 
   run:
     needs: changes
@@ -105,13 +107,6 @@ jobs:
           python-version: '3.11'
       - if: matrix.needs_python
         run: 'python -m pip install --only-binary=:all: -r tools/python-requirements.txt'
-      - if: matrix.needs_node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-      - if: matrix.needs_node
-        run: npm ci --no-audit --no-fund
       - if: matrix.needs_apt
         run: tools/linux-setup.sh --packages
       - if: matrix.needs_rust || matrix.needs_toolchain

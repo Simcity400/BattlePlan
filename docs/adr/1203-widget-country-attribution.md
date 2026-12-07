@@ -22,4 +22,4 @@ Production licences keep parties' tags and canonical slots distinct. A drill ope
 
 National spirit timelines render new lanes at observed changes and move the cursor with playback. A spirit already held at recording start or after a gap has an unknown acquisition date. At the end of coverage show its last observed day when the actual end is unknown. Unclassified ideas may be spirits, so an incomplete catalogue prevents a result that claims to know the full set. Use the recorded effect from the hovered or last visible acquisition and expose the same holdings to keyboard and screen-reader users.
 
-Elections · [Occupation reserve](../../ui/src/widgets/occupation-reserve-manpower/occupationReserveData.ts) · Occupation trend · [Occupied states](../../ui/src/widgets/occupied-states/occupiedStatesData.ts) · Operative roster · Production licences · National spirits
+Elections · Occupation trend · Operative roster · Production licences · National spirits

@@ -38,7 +38,7 @@ A scene inherits the source's content identity and may install only while that i
 
 A fixed-hour dump anchors its own reader and uses the tables and formed layer products at that head. The political layer supplies default-mode fill and border keys at the recorded perspective. The dump separately composes products whose layers do not expose the dump format, including other political views. Combat controls draw from loaded sheets as well as resources declared by the interface. A dump settles queued art and refreshes its combat resources so the first snapshot can include decoded portraits. Window quads draw above map icons and retain their push order. The engagement index retains an unseen icon's last seen frame across a seek. A new instance with no seen hour uses its authored starting frame. An emptied and refilled side is a new instance. If playback lacks the index, it names the missing history.
 
-[Embedding](../../crates/viewer/src/embed.rs) · [Dump reader](../../crates/viewer/src/dump_head.rs)
+[Embedding](../../crates/viewer/src/embed.rs)
 
 ## Keep the map's window and its renderer on separate threads
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use app_shell::details::production::{self, Hit, ProducedRead, ProductionDetails, Wanted};
 use app_shell::details::reading::Missing;
-use app_shell::missing::{DASH, DATA_MISSING};
+use app_shell::missing::{DASH, NOT_RECORDED};
 use app_state::Machine;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -117,6 +117,7 @@ fn produced_snapshot(hour: i32, carbine_units: i64, carbine_ic: i64, refit_units
         lines_coverage: Some(ProductionCoverage { observation: Some(0), units_unknown_from: None, spending_unknown_from: None, reason: 0 }),
         rocket_coverage: [None, None],
         models,
+        missed_at_load: false,
     }
 }
 
@@ -197,7 +198,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     assert_eq!(bench.host.census().targets, 0, "shares page renderer with zero retained colour targets");
 
     let access = bench.host.access(&bench.details, 1.0);
-    assert_eq!(access[0].title, "Equipment produced — Keqqa Federation");
+    assert_eq!(access[0].title, "Equipment Produced — Keqqa Federation");
     let find = |name: &str| access[0].nodes.iter().find(|n| n.name == name);
     assert_eq!(find("Total").and_then(|n| n.value.as_deref()), Some("800 IC"));
     assert_eq!(find("Keqqa Carbine Mk 1 · Zeqq Carbines").and_then(|n| n.value.as_deref()), Some("800 IC"));
@@ -228,7 +229,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
 
     let (zero_id, zero_wants) = bench.open(production::PRODUCED, "KQB#1", 24);
     let [Wanted::Produced { seq: zseq, .. }] = zero_wants.as_slice() else { panic!("zero read") };
-    let zero_snap = CountryProducedSnapshot { hour: 24, country_name: Some("Keqqb League".into()), country_recorded: true, world_rockets: true, lines_coverage: None, rocket_coverage: [None, None], models: BTreeMap::new() };
+    let zero_snap = CountryProducedSnapshot { hour: 24, country_name: Some("Keqqb League".into()), country_recorded: true, world_rockets: true, lines_coverage: None, rocket_coverage: [None, None], models: BTreeMap::new(), missed_at_load: false };
     bench.host.deliver_produced(zero_id, *zseq, Ok(ProducedRead { now: Some(zero_snap), before: None, before_hour: None }));
     bench.sync();
     let zero_access = bench.host.access(&bench.details, 1.0);
@@ -241,7 +242,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     bench.sync();
     let err_access = bench.host.access(&bench.details, 1.0);
     let err_win = err_access.iter().find(|w| w.id == err_id).unwrap();
-    assert_eq!(err_win.nodes.iter().filter(|n| n.name == DATA_MISSING).count(), 1, "a refused read says Data missing once");
+    assert_eq!(err_win.nodes.iter().filter(|n| n.name == NOT_RECORDED).count(), 1, "a refused read says not recorded once");
     assert!(!err_win.nodes.iter().any(|n| n.name.contains("temporarily unavailable")), "the refusal's reason is not shown");
     assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "a refused window does not ask again for the same hour");
 }

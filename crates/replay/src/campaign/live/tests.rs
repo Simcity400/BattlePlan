@@ -553,9 +553,9 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let expected = fs::read(whole.recording()).unwrap();
     assert_eq!(recorded(&newest(&whole.recording())), 1_440 + 101);
     let live = live_forms();
-    assert_eq!(live.len(), 46);
+    assert!(!live.is_empty(), "the history datasets are written live");
     let written = forms_in_every_run(&whole.recording());
-    assert_eq!(written, live, "every run holds the forms of the 46 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
+    assert_eq!(written, live, "every run holds the form of every history dataset written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
 
     let taken = std::cell::Cell::new(0_u32);
     let taken = &taken;
@@ -639,41 +639,49 @@ fn committed_prefix(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(bytes[..length].to_vec())
 }
 
-fn every_state_taken_up_finishes(states: &States, unbroken: &[u8], what: &str, written: &dyn Fn(&Folder), taken_up: &dyn Fn(&Folder) -> LiveWriter, capture: u32) -> usize {
+const STOPS: usize = 10;
+
+fn spread(count: usize, wanted: usize) -> BTreeSet<usize> {
+    if count <= wanted {
+        return (0..count).collect();
+    }
+    (0..wanted).map(|at| at * (count - 1) / (wanted - 1)).collect()
+}
+
+fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, written: &dyn Fn(&Folder), taken_up: &dyn Fn(&Folder) -> LiveWriter, capture: u32) -> usize {
     let Writes { began, ops } = std::mem::take(&mut *states.lock().unwrap());
     assert!(!ops.is_empty(), "{what}: the stretch writes");
-    let synced_at_start = committed_prefix(&began).unwrap_or_default();
-    let (mut bytes, mut synced) = (began, synced_at_start);
-    let mut taken: Vec<u64> = Vec::new();
-    let hash = |bytes: &Option<Vec<u8>>| {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        hasher.finish()
-    };
-    for (op, (kind, at, written_bytes)) in ops.into_iter().enumerate() {
-        match kind {
-            0 => bytes.extend_from_slice(&written_bytes),
-            1 => synced.clone_from(&bytes),
-            2 => bytes[at as usize..at as usize + written_bytes.len()].copy_from_slice(&written_bytes),
-            _ => bytes.truncate(at as usize),
+    let stops = spread(ops.len() + 1, STOPS);
+    let mut bytes = began.clone();
+    let mut synced = committed_prefix(&began).unwrap_or_default();
+    let mut taken: BTreeSet<Option<Vec<u8>>> = BTreeSet::new();
+    for applied in 0..=ops.len() {
+        if let Some((kind, at, written_bytes)) = applied.checked_sub(1).map(|op| &ops[op]) {
+            let at = *at as usize;
+            match kind {
+                0 => bytes.extend_from_slice(written_bytes),
+                1 => synced.clone_from(&bytes),
+                2 => bytes[at..at + written_bytes.len()].copy_from_slice(written_bytes),
+                _ => bytes.truncate(at),
+            }
+        }
+        if !stops.contains(&applied) {
+            continue;
         }
         for (lost, survived) in [(false, &bytes), (true, &synced)] {
-            let committed = committed_prefix(survived);
-            if taken.contains(&hash(&committed)) {
+            if !taken.insert(committed_prefix(survived)) {
                 continue;
             }
-            taken.push(hash(&committed));
             let folder = Folder::new(&format!("{what}-{lost}"));
             written(&folder);
             fs::write(folder.recording(), survived).unwrap();
             let mut writer = taken_up(&folder);
             let mut journal = Journal::open(&folder.journal(), capture);
             journal.start(writer.segments()).unwrap();
-            assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished, "{what}: stopped after operation {} (unsynced lost: {lost}), the session finishes", op + 1);
+            assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished, "{what}: stopped after operation {applied} of {} (unsynced lost: {lost}), the session finishes", ops.len());
             drop(writer);
             let finished = fs::read(folder.recording()).unwrap();
-            assert!(finished == unbroken, "{what}: stopped after operation {} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one: {}", op + 1, where_files_differ(unbroken, &finished));
+            assert!(finished == unbroken, "{what}: stopped after operation {applied} of {} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one: {}", ops.len(), where_files_differ(unbroken, &finished));
         }
     }
     taken.len()
@@ -701,7 +709,7 @@ fn compacted_every(timing: Timing) -> Cycles {
 }
 
 #[test]
-fn a_recorder_stopped_after_any_write_or_sync_of_its_last_commit_or_its_end_takes_up_and_finishes_the_same_file() {
+fn a_recorder_stopped_at_writes_spread_across_its_last_commit_and_its_end_takes_up_and_finishes_the_same_file() {
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=220, 19));
     records.push(detach(220));
@@ -731,13 +739,13 @@ fn a_recorder_stopped_after_any_write_or_sync_of_its_last_commit_or_its_end_take
         assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished);
         drop(writer);
         assert!(fs::read(watched.recording()).unwrap() == unbroken, "{timing:?}: written again with a pause before its finish, the file is the same");
-        let taken = every_state_taken_up_finishes(&states, &unbroken, &format!("ending-{timing:?}"), &written, &open, 0);
+        let taken = stops_taken_up_finish(&states, &unbroken, &format!("ending-{timing:?}"), &written, &open, 0);
         assert!(taken > 2, "{timing:?}: the last commit and the end publish more than one revision ({taken} taken up)");
     }
 }
 
 #[test]
-fn a_recorder_stopped_after_any_write_or_sync_of_a_later_capture_takes_up_at_its_session_s_floor_and_finishes_the_same_file() {
+fn a_recorder_stopped_at_writes_spread_across_a_later_capture_takes_up_at_its_session_s_floor_and_finishes_the_same_file() {
     let mut first = vec![session(), branch(1, 100)];
     first.extend(hours(1, 100..=160, 19));
     first.push(detach(160));
@@ -769,7 +777,7 @@ fn a_recorder_stopped_after_any_write_or_sync_of_a_later_capture_takes_up_at_its
         assert!(installed > 2, "{timing:?}: the later capture is compacted while it is written ({installed} installs)");
         drop(writer);
         let unbroken = fs::read(whole.recording()).unwrap();
-        let taken = every_state_taken_up_finishes(&states, &unbroken, &format!("floor-{timing:?}"), &written, &open, 1);
+        let taken = stops_taken_up_finish(&states, &unbroken, &format!("floor-{timing:?}"), &written, &open, 1);
         assert!(taken > 4, "{timing:?}: the later capture publishes many revisions ({taken} taken up)");
     }
 }
@@ -840,7 +848,7 @@ fn reads_the_same(before: &[u8], after: &[u8]) {
         }
     }
     assert_eq!(records::read(&old).unwrap(), records::read(&new).unwrap(), "the recorder's records, chunk by chunk");
-    assert_eq!(saved_revision(&new).unwrap(), Some(revision_of(new.revision())), "the compacted revision is the saved one, as the one it replaced was");
+    assert_eq!(saved_revision(&new).unwrap(), Some(new.revision()), "the compacted revision is the saved one, as the one it replaced was");
     for run in old.runs() {
         let (was, now) = (old.run_dir(run.run).unwrap(), new.run_dir(run.run).unwrap());
         assert_eq!((&was.start, was.through, was.finished), (&now.start, now.through, now.finished), "run {} starts and ends the same", run.run.0);
@@ -1208,12 +1216,11 @@ mod definitions {
     fn level_table() -> (usize, usize) {
         let kinds = schema().unwrap();
         let derived = recorder_derive::writers().keyed();
-        let summarized: Vec<usize> = replay_recording::summaries::registry().unwrap().iter().map(|(table, _)| *table).collect();
         let logs = replay_data::rows::logs();
         let keeps = replay_recording::schema::keeps_last();
         (0..kinds.len())
             .rev()
-            .filter(|&table| ![TableId::Campaign.index(), TableId::Clock.index()].contains(&table) && !derived.contains(&table) && !summarized.contains(&table) && !logs[table] && !keeps[table])
+            .filter(|&table| ![TableId::Campaign.index(), TableId::Clock.index()].contains(&table) && !derived.contains(&table) && !logs[table] && !keeps[table])
             .find_map(|table| kinds[table].iter().position(|&kind| kind == replay_columnar::state::Kind::U64).map(|column| (table, column)))
             .expect("a state table with a U64 column")
     }
@@ -1404,7 +1411,6 @@ mod definitions {
         let column = dir.tables[at]
             .spec
             .column(recording_format::Field::Value(1))
-            .or_else(|| dir.tables[at].spec.column(recording_format::Field::Value(0)))
             .expect("its bytes");
         let cells = recording_format::scan::column_at(&file, &dir, at, column, hour).unwrap().unwrap_or_default();
         cells

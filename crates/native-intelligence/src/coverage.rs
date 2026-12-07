@@ -32,11 +32,11 @@ pub static COVERAGE: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(COL_FROM, CellKind::Value, "The network owner's canonical holder slot, matching the #slot suffix in world.countries").label("Owner"),
         ColumnSpec::new(COL_TO, CellKind::Value, "The target country's canonical holder slot on a network pair row; empty on an owner coverage row").label("Target"),
-        ColumnSpec::new(COL_COVERED_CONTROLLED, CellKind::Value, "Controlled states of the target covered by the owner's intel network; on an owner coverage row, not applicable when the summaries were read whole and not recorded naming why when read only in part").label("Controlled states"),
-        ColumnSpec::new(COL_COVERED_CORE, CellKind::Value, "Core states of the target covered by the owner's intel network").label("Core states"),
-        ColumnSpec::new(COL_STRENGTH_CONTROLLED, CellKind::Value, "Sum of intel network strength across the target's controlled states, in percent (fixed5 scaled to percentage points)").label("Controlled strength").unit("%").decimals(PERCENT_SCALE),
-        ColumnSpec::new(COL_STRENGTH_CORE, CellKind::Value, "Sum of intel network strength across the target's core states, in percent (fixed5 scaled to percentage points)").label("Core strength").unit("%").decimals(PERCENT_SCALE),
-        ColumnSpec::new(COL_STRONGEST, CellKind::Value, "Strongest single state intel network strength in the target, in percent (fixed5 scaled to percentage points)").label("Strongest state").unit("%").decimals(PERCENT_SCALE),
+        ColumnSpec::new(COL_COVERED_CONTROLLED, CellKind::Value, "Controlled states of the target covered by the owner's intel network; on an owner coverage row, not applicable when the summaries were read whole and not recorded naming why when read only in part").label("Controlled States"),
+        ColumnSpec::new(COL_COVERED_CORE, CellKind::Value, "Core states of the target covered by the owner's intel network").label("Core States"),
+        ColumnSpec::new(COL_STRENGTH_CONTROLLED, CellKind::Value, "Sum of intel network strength across the target's controlled states, in percent (fixed5 scaled to percentage points)").label("Controlled Strength").unit("%").decimals(PERCENT_SCALE),
+        ColumnSpec::new(COL_STRENGTH_CORE, CellKind::Value, "Sum of intel network strength across the target's core states, in percent (fixed5 scaled to percentage points)").label("Core Strength").unit("%").decimals(PERCENT_SCALE),
+        ColumnSpec::new(COL_STRONGEST, CellKind::Value, "Strongest single state intel network strength in the target, in percent (fixed5 scaled to percentage points)").label("Strongest State").unit("%").decimals(PERCENT_SCALE),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -66,11 +66,11 @@ pub fn table_columns() -> Vec<Column> {
     vec![
         Column::new(COL_FROM, "Owner").format(Format::Integer),
         Column::new(COL_TO, "Target").format(Format::Integer),
-        Column::new(COL_COVERED_CONTROLLED, "Controlled states").format(Format::Integer),
-        Column::new(COL_COVERED_CORE, "Core states").format(Format::Integer),
-        Column::new(COL_STRENGTH_CONTROLLED, "Controlled strength").format(Format::RecordedPercent),
-        Column::new(COL_STRENGTH_CORE, "Core strength").format(Format::RecordedPercent),
-        Column::new(COL_STRONGEST, "Strongest state").format(Format::RecordedPercent),
+        Column::new(COL_COVERED_CONTROLLED, "Controlled States").format(Format::Integer),
+        Column::new(COL_COVERED_CORE, "Core States").format(Format::Integer),
+        Column::new(COL_STRENGTH_CONTROLLED, "Controlled Strength").format(Format::RecordedPercent),
+        Column::new(COL_STRENGTH_CORE, "Core Strength").format(Format::RecordedPercent),
+        Column::new(COL_STRONGEST, "Strongest State").format(Format::RecordedPercent),
     ]
 }
 

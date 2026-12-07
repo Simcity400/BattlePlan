@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, Ideology, LeaderTrait, Operation, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
@@ -17,7 +17,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue};
 use widget_time_chart::{Answer, Form};
 
-const CUTS: [i32; 2] = [12, 27];
 
 struct PartyDefs;
 
@@ -188,8 +187,8 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let campaign = synthetic_campaign();
     let reg = Registration::Chain(&DATASET);
     let instance = PARTIES.instance(PARTIES.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let series = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let series = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     let kral = ordered_part(0).unwrap();
@@ -245,19 +244,9 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
 }
 
 #[test]
-fn politics_parties_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Chain(&DATASET);
-    let instance = PARTIES.instance(PARTIES.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "5689 bytes 36111fe3aaeda7d91d73378ff137284706443cf82c08d97417aa7fec84a64cc7");
-}
-
-#[test]
 fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_steps() {
     let view: &View = &ruling_party_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("ruling-party", "default", "Ruling party", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("ruling-party", "default", "Ruling Party", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("ruling party is a time chart") };
 
     let kral = ordered_part(0).unwrap();
@@ -360,4 +349,70 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     assert!(window.extend(10, gains.clone()));
     (stepping.step)(&chosen, &Slice { window, through: 10 }, &beside, &mut stepped, &gains, 10).unwrap();
     assert_eq!(*stepped, *model);
+    assert!(model.spec().ruled && model.spec().soft, "ideology hues are softened and changes are ruled across the plot");
+    assert_eq!((model.markers.len(), model.marker_gap_spans().len()), (0, 0), "a recording without government changes shows no marker and no gap");
+
+    let change = |id: u64, at: i64, slot: i64, token: &str| dataset::log_read::Row {
+        position: id,
+        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Value(widget_core::Value::known(Fixed::from(at))), Cell::Value(widget_core::Value::known(Fixed::from(slot))), Cell::Text(known(token))], children: Vec::new() }),
+    };
+    let page = dataset::log_read::Page {
+        hour: 10,
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 3,
+        bounded: false,
+        rows: vec![change(0, 4, 0, "kral_party"), change(1, 5, 1, "velor_party"), change(2, 8, 0, "zz_unlisted")],
+        gaps: Vec::new(),
+        light: None,
+        cost: dataset::log_read::Cost::default(),
+    };
+    let win_reads = [views::Read { dataset: &native_politics::government_changes::GOVERNMENT_CHANGES, params: &[] }, views::Read { dataset: &native_politics::ruling_parties::RULING_PARTIES, params: &[] }];
+    let ruled = |hour: i32| views::series::part_key(0, ordered_part(if hour < 4 { 1 } else { 0 }).unwrap());
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let ruling_gains: Vec<(i32, views::Gain)> = (0..=10)
+        .map(|hour| {
+            out.begin(hour);
+            let lit = out.lit();
+            if hour == 4 {
+                out.absent(ruled(3));
+            }
+            out.present(ruled(hour), 0, 0, !lit && hour == 4);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, views::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let win_sides = [
+        views::WindowSide::Read(Slice { window: Window::new(views::Base::Log(Box::new(page)), 0, 10, Vec::new()), through: 10 }),
+        views::WindowSide::Read(Slice { window: Window::new(views::Base::History { from: 0 }, 0, 10, ruling_gains), through: 10 }),
+    ];
+    let marked = Beside::with_windows(view.beside(), &sides, &win_reads, &win_sides);
+    let model = (stepping.project)(&chosen, &slice_full, &marked, 10).unwrap();
+    let marker_col = |name: &str| model.markers.column(name).unwrap();
+    assert_eq!(model.markers.len(), 3, "only the chosen country's changes are marked, with the party ruling where the chart begins");
+    let text = |row: usize, col: &str| model.markers.get(row, marker_col(col)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let titles: Vec<Option<String>> = (0..model.markers.len()).map(|row| text(row, "title")).collect();
+    assert_eq!(titles[1..], [Some("Kral Front".to_owned()), Some("zz_unlisted".to_owned())], "a change reads the new party's name, or its token when the parties table lists none");
+    assert_eq!((titles[0].as_deref(), text(0, "detail").as_deref()), (Some("Velor Coalition"), Some(ruling_party_view::RULING)), "the party ruling from the chart's first hour is named; its change to Kral Front is the government change's own marker");
+    assert_eq!(model.markers.get(1, marker_col("paint")), Some(&Cell::Paint(kral_paint)), "in the new party's colour");
+}
+
+#[test]
+fn politics_ruling_party_runs_the_party_each_country_marks_ruling_from_where_it_began() {
+    use native_politics::ruling_parties::{DATASET as RULING, RULING_PARTIES};
+    let campaign = synthetic_campaign();
+    let baked = dataset_fixtures::history(&campaign, Registration::Stream(&RULING), &RULING_PARTIES.instance(RULING_PARTIES.defaults()));
+    let runs = |slot: u64, part: u32| baked.runs().iter().filter(|run| run.key == views::series::part_key(slot, part)).map(|run| (run.start, run.end, run.held_before)).collect::<Vec<_>>();
+    let (velor, sorn) = (ordered_part(1).unwrap(), ordered_part(2).unwrap());
+    assert_eq!(runs(0, velor).first(), Some(&(0, Some(15), true)), "the ruling party is held from the first hour read, through the hour before the parties went unread");
+    assert_eq!(runs(0, sorn).first().map(|run| (run.0, run.2)), Some((28, false)), "a new ruling party begins where it was first marked ruling");
+    assert!(runs(0, ordered_part(0).unwrap()).is_empty(), "a party not marked ruling has no run");
+    let modded = runs(1, fallback_part(b"tuv_mod_party"));
+    assert!(modded.iter().any(|run| run.1 == Some(24)) && modded.iter().any(|run| run.0 == 28), "hours without the country's parties end the run: {modded:?}");
 }

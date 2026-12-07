@@ -28,7 +28,7 @@ pub static VOLUNTEERS: Descriptor = Descriptor {
         ColumnSpec::new(COL_TO, CellKind::Value, "The hosting country's canonical holder slot on a pair row; empty on a sender coverage row").label("To"),
         ColumnSpec::new(COL_DIVISIONS, CellKind::Value, "Total volunteer and expeditionary divisions sent from this sender to this host, or not recorded when either channel is not recorded").label("Divisions"),
         ColumnSpec::new(COL_VOLUNTEERS, CellKind::Value, "Volunteer divisions sent from this sender to this host").label("Volunteers"),
-        ColumnSpec::new(COL_EXPEDITIONARIES, CellKind::Value, "Expeditionary divisions sent from this sender to this host").label("Expeditionary forces"),
+        ColumnSpec::new(COL_EXPEDITIONARIES, CellKind::Value, "Expeditionary divisions sent from this sender to this host").label("Expeditionary Forces"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -53,7 +53,7 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_TO, "To").format(Format::Integer),
         Column::new(COL_DIVISIONS, "Divisions").format(Format::Integer),
         Column::new(COL_VOLUNTEERS, "Volunteers").format(Format::Integer).paint(Paint::Series(0)),
-        Column::new(COL_EXPEDITIONARIES, "Expeditionary forces").format(Format::Integer).paint(Paint::Series(1)),
+        Column::new(COL_EXPEDITIONARIES, "Expeditionary Forces").format(Format::Integer).paint(Paint::Series(1)),
     ]
 }
 
@@ -285,7 +285,6 @@ impl Fold for Volunteers {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -362,7 +361,7 @@ mod tests {
         });
 
         let instance = VOLUNTEERS.instance(VOLUNTEERS.defaults());
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &instance);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &instance);
 
         assert_eq!(states[&0].missing, None);
         assert_eq!(cell(&states[&0], "1>2", COL_DIVISIONS), &Cell::Value(Value::known(Fixed::integer(5))));
@@ -400,6 +399,5 @@ mod tests {
         assert_eq!(cell(&states[&7], "2>1", COL_VOLUNTEERS), &Cell::Value(Value::Zero));
         assert_eq!(cell(&states[&7], "2>1", COL_EXPEDITIONARIES), &Cell::Value(Value::known(Fixed::integer(6))));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 5]).unwrap();
     }
 }

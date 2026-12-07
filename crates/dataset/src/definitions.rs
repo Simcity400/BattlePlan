@@ -35,6 +35,56 @@ pub struct LeaderTrait {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifierAmount {
+    pub name: String,
+    pub value: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModifierBlock {
+    pub values: Vec<ModifierAmount>,
+    pub tooltips: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatAdjuster {
+    pub key: String,
+    pub attack: i64,
+    pub defence: i64,
+    pub movement: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubUnitValues {
+    pub adjuster: StatAdjuster,
+    pub block: ModifierBlock,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaderTraitValues {
+    pub token: String,
+    pub trait_type: Option<String>,
+    pub sprite: Option<String>,
+    pub override_tooltips: Vec<String>,
+    pub custom_tooltips: Vec<String>,
+    pub blocks: [ModifierBlock; 4],
+    pub adjusters: Vec<StatAdjuster>,
+    pub sub_units: Vec<SubUnitValues>,
+    pub skills: [(&'static str, i32); 6],
+    pub proximity_offset: i32,
+    pub experience_factors: Vec<ModifierAmount>,
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderSkillValues {
+    pub category: i32,
+    pub skill: &'static str,
+    pub level: i32,
+    pub block: ModifierBlock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
     pub name_key: String,
     pub icon: Option<String>,
@@ -140,6 +190,28 @@ pub enum Picture {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Always(bool),
+    Governments(std::collections::BTreeSet<String>),
+    Undecided,
+}
+
+impl Admission {
+    pub fn of(&self, government: Option<&str>) -> Option<bool> {
+        match self {
+            Admission::Always(admitted) => Some(*admitted),
+            Admission::Governments(groups) => government.map(|group| groups.contains(group)),
+            Admission::Undecided => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OccupationLaw {
+    pub admission: Admission,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ideology {
     pub name_key: String,
     pub color: Result<[u8; 3], String>,
@@ -215,6 +287,7 @@ pub struct Event {
     pub description_key: Result<Option<String>, String>,
     pub picture: Result<Option<String>, String>,
     pub option_keys: Vec<Result<Option<String>, String>>,
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,6 +467,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn occupation_law(&self, _token: &str) -> Result<Option<OccupationLaw>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn power_balance(&self, _token: &str) -> Result<Option<PowerBalance>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -411,6 +488,22 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn air_archetype_order(&self, _archetype: &str) -> Result<Option<u32>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_category(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_can_refit(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -570,6 +663,14 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -579,9 +680,12 @@ enum Backing {
     Unavailable(Arc<str>),
 }
 
+pub type ChoosePicture = dyn Fn(&VariantIconQuery) -> Result<Option<Picture>, String> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Definitions {
     backing: Backing,
+    pictures: Option<Arc<ChoosePicture>>,
 }
 
 pub const NOT_OPENED: &str = "The recording's content definitions were not opened for this bake";
@@ -603,11 +707,15 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()) }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source) }
+        Self { backing: Backing::Source(source), pictures: None }
+    }
+
+    pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
+        Self { backing: self.backing.clone(), pictures: Some(pictures) }
     }
 
     fn source(&self) -> Result<&dyn DefinitionSource, String> {
@@ -701,6 +809,10 @@ impl Definitions {
         self.source()?.ideology(token)
     }
 
+    pub fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
+        self.source()?.occupation_law(token)
+    }
+
     pub fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
         self.source()?.power_balance(token)
     }
@@ -721,12 +833,32 @@ impl Definitions {
         self.source()?.air_archetype_order(archetype)
     }
 
+    pub fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.equipment_category(token)
+    }
+
+    pub fn can_refit(&self, token: &str) -> Result<bool, String> {
+        self.source()?.equipment_can_refit(token)
+    }
+
+    pub fn can_convert(&self, token: &str) -> Result<bool, String> {
+        self.source()?.equipment_can_convert(token)
+    }
+
+    pub fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+        self.source()?.equipment_reworkable(archetype)
+    }
+
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
         self.source()?.equipment_type_icon(archetype, tag)
     }
 
     pub fn variant_icon(&self, query: &VariantIconQuery) -> Result<Option<Picture>, String> {
-        self.source()?.variant_icon(query)
+        let source = self.source()?;
+        match &self.pictures {
+            Some(choose) => choose(query),
+            None => source.variant_icon(query),
+        }
     }
 
     pub fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
@@ -877,6 +1009,14 @@ impl Definitions {
         self.source()?.factory_buildings()
     }
 
+    pub fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+        self.source()?.leader_trait_values()
+    }
+
+    pub fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+        self.source()?.leader_skill_values()
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -888,6 +1028,9 @@ impl Definitions {
                 hash.update(&[1]);
                 source.digest(hash);
             }
+        }
+        if self.pictures.is_some() {
+            hash.update(b"pictures chosen beside the source");
         }
     }
 }
@@ -1376,6 +1519,7 @@ mod tests {
                         description_key: Ok(Some("zz_ev.1.d".to_owned())),
                         picture: Ok(Some("GFX_zz_ev_pic".to_owned())),
                         option_keys: vec![Ok(Some("zz_ev.1.a".to_owned())), Ok(None)],
+                        hidden: false,
                     })),
                     "zz_ev.bad" => Err("event refused".to_owned()),
                     _ => Ok(None),
@@ -1437,7 +1581,7 @@ mod tests {
         assert_eq!(state_name(10, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Zed Valley").unwrap()));
         assert!(matches!(state_name(10, Some(b"\xff"), None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not text")));
         assert_eq!(state_name(11, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "a state whose name key has no entry is shown by the key, as the game shows it");
-        assert!(matches!(state_name(11, None, None, &crate::Names::default(), &defs), widget_core::TextValue::Partial { text, .. } if text.as_str() == "State 11"), "with no localisation recorded the key is never shown");
+        assert_eq!(state_name(11, None, None, &crate::Names::default(), &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(state_name(12, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
         assert!(matches!(state_name(99, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
         assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
@@ -1506,7 +1650,7 @@ mod tests {
 
         assert_eq!(sea_zone_name(30, &names, &defs), known("Solvik Sound"));
         assert_eq!(sea_zone_name(31, &names, &defs), known("ZZ_SEA_UNLOC"), "a sea zone whose region name key has no entry is shown by the key, as the game shows it");
-        assert!(matches!(sea_zone_name(31, &crate::Names::default(), &defs), widget_core::TextValue::Partial { text, .. } if text.as_str() == "Sea zone 31"), "with no localisation recorded the key is never shown");
+        assert_eq!(sea_zone_name(31, &crate::Names::default(), &defs), known("ZZ_SEA_UNLOC"), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(sea_zone_name(32, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 32" && reason.as_str().contains("multiple")));
         assert!(matches!(sea_zone_name(99, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("absent")));
     }

@@ -20,22 +20,22 @@ use crate::war_view::{self, Follow, Reader, RelationKey, Seen, War, WarId};
 
 pub static PARTICIPANTS: Descriptor = Descriptor {
     name: "wars.participants",
-    version: 1,
+    version: 2,
     title: "War participants",
     shape: Shape::History,
-    key: "The war's index among the wars followed in the stretch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side",
+    key: "The war's index among the wars followed on the branch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) is blind and a recording gap is a gap: either ends every run unseen, and a war seen again after it is a new war, never invented history",
+    missing: "An hour the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) is blind and a recording gap is a gap: either ends every run unseen; a war seen after it, or after a load, that holds a war relation (the same two countries, the same start hour) a war held when last seen is that war, and one holding none is a new war",
 };
 
 pub static HISTORY: StreamDataset = StreamDataset {
     descriptor: &PARTICIPANTS,
     inputs: &war_view::INPUTS,
     kind: Kind::History,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |_, _| Box::new(WarParticipants::default()),
 };
 
@@ -52,7 +52,7 @@ pub const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "War rows: 1 when the recording client's side holds the instigator of the war relation the war is represented by, 0 when it defends",
 )
-.label("Recording client attacks");
+.label("Recording Client Attacks");
 pub const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
 pub const DEFENDER: ColumnSpec = ColumnSpec::new("defender", CellKind::Value, "War rows: the canonical holder slot of the other country of the war relation the war is represented by").label("Defender");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "Capitulation rows: the capitulated country's canonical holder slot").label("Slot");
@@ -66,10 +66,10 @@ const LAST_COLUMNS: [ColumnSpec; 1] = [HOUR];
 
 pub static WAR_LABELS: Descriptor = Descriptor {
     name: "wars.war-labels",
-    version: 1,
+    version: 2,
     title: "War labels",
     shape: Shape::Table,
-    key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row",
+    key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row, and a war fought across a gap or a load is one war, as wars.participants follows it",
     columns: &[KIND, WAR, LABEL, VIEWPOINT, VIEWPOINT_ATTACKS, INSTIGATOR, DEFENDER, NAME, PAINT, ART, TAG, SLOT, HOUR],
     cadence: Cadence::Hourly,
     content: true,
@@ -152,20 +152,12 @@ pub struct Watch {
 
 impl Watch {
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Seen, String> {
-        if at.fresh {
-            self.follow.restart();
-        }
-        match self.reader.read(at) {
-            Ok(read) => Ok(self.follow.see(read, at.hour)),
-            Err(why) => {
-                self.follow.reset();
-                Err(why)
-            }
-        }
+        let read = self.reader.read(at)?;
+        Ok(self.follow.see(read, at.hour))
     }
 
-    pub fn gap(&mut self) {
-        self.follow.restart();
+    pub fn world(&self, at: &Hour<'_>) -> Result<(war_overview::World, HashMap<u32, u32>), String> {
+        self.reader.world(at)
     }
 
     pub fn parts(first: u8) -> [u8; 2] {
@@ -259,7 +251,6 @@ impl Stream for WarParticipants {
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.out.begin(hour);
-        self.watch.gap();
         self.dark(Dark::Gap(Arc::from(reason)));
     }
 
@@ -1081,7 +1072,6 @@ impl WarLabels {
     }
 
     fn unseen(&mut self) {
-        self.watch.gap();
         self.capitulations.forget_identities();
         self.previous = None;
     }

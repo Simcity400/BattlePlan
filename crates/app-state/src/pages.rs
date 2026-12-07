@@ -2,14 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, PickerTarget, Placement, PlacementId, PresetEntry, PresetId, ViewRef, NEW_PAGE};
+use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef, DEFAULT_LAYOUT, NEW_PAGE};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Panel {
     Closed,
-    Picker { query: String, chosen: Option<PickerTarget> },
-    Naming { name: String },
+    Picker { query: String, chosen: Option<ViewRef> },
     ConfirmDiscard,
     ConfirmReset,
 }
@@ -50,8 +49,6 @@ pub enum PagesEvent {
     MovePage(PageId, Shift),
     DeletePage(PageId),
     ResetPages,
-    ChooseLayout(LayoutId),
-    DeleteLayout(LayoutId),
     Edit,
     Done,
     Discard,
@@ -70,9 +67,9 @@ pub enum PagesEvent {
     #[serde(skip)]
     Change(PlacementId, Change),
     AddBelow { source: PlacementId, view: ViewRef },
+    AddRooted { source: PlacementId, root: Vec<String>, title: String },
     #[serde(skip)]
     CommitAll,
-    PickPreset(PresetId),
     AddPreset(PresetId),
 }
 
@@ -90,8 +87,6 @@ impl Kind for PagesEvent {
             PagesEvent::MovePage(..) => "move-page",
             PagesEvent::DeletePage(_) => "delete-page",
             PagesEvent::ResetPages => "reset-pages",
-            PagesEvent::ChooseLayout(_) => "choose-layout",
-            PagesEvent::DeleteLayout(_) => "delete-layout",
             PagesEvent::Edit => "edit",
             PagesEvent::Done => "done",
             PagesEvent::Discard => "discard",
@@ -109,8 +104,8 @@ impl Kind for PagesEvent {
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
+            PagesEvent::AddRooted { .. } => "add-rooted",
             PagesEvent::CommitAll => "commit-all",
-            PagesEvent::PickPreset(_) => "pick-preset",
             PagesEvent::AddPreset(_) => "add-preset",
         }
     }
@@ -124,23 +119,15 @@ impl Kind for PagesEffect {
     }
 }
 
-pub const FINISH_EDITING: &str = "Finish editing this layout first.";
 pub const KEEP_A_PAGE: &str = "Keep at least one page";
-pub const KEEP_A_LAYOUT: &str = "Keep at least one layout.";
 pub const NO_PAGE: &str = "That page no longer exists.";
-pub const NO_LAYOUT: &str = "That layout no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
-pub const NAME_A_LAYOUT: &str = "Enter a layout name.";
 pub const NAME_A_PAGE: &str = "Enter a page name.";
 
 fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
     let placement = draft.iter().find(|placement| placement.id == id)?;
     let (cell, min) = (target(placement.cell), catalogue.minimum(&placement.view));
     layout::arrange(draft, id, cell, min)
-}
-
-pub fn taken(name: &str) -> String {
-    format!("“{name}” is already a layout. Choose another name.")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,14 +165,6 @@ impl Pages {
         }
         self.catalogue.presets.truncate(self.static_presets);
         self.catalogue.presets.extend(presets);
-        for edit in self.edits.values_mut() {
-            if let Edit::Editing { panel: Panel::Picker { chosen, .. }, .. } = edit {
-                let stale = matches!(chosen.as_ref(), Some(PickerTarget::Preset(id)) if self.catalogue.preset(id).is_none());
-                if stale {
-                    *chosen = None;
-                }
-            }
-        }
         true
     }
 
@@ -436,70 +415,60 @@ impl Pages {
         }
     }
 
-    fn layout_event(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
-        if !matches!(self.edit(self.shown()), Edit::Viewing) {
-            return Outcome::refuse(FINISH_EDITING);
+    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>, title: String) -> Outcome<PagesEffect> {
+        let below = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
+            let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
+            let placement = Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), ..from.clone() };
+            layout::add_below(placements.to_vec(), source, placement).ok_or_else(|| Refusal::new(NO_WIDGET))
+        };
+        if let Some((draft, _)) = self.draft_mut() {
+            return match below(draft) {
+                Err(refusal) => Outcome::Refused(refusal),
+                Ok(next) => {
+                    *draft = next;
+                    Outcome::none()
+                }
+            };
         }
         let mut doc = self.document().clone();
-        let page = doc.page_mut(&doc.shown.clone()).expect("the shown page exists");
-        match event {
-            PagesEvent::ChooseLayout(id) => {
-                if !page.layouts.iter().any(|layout| layout.id == id) {
-                    return Outcome::refuse(NO_LAYOUT);
-                }
-                if page.current == id {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
-                page.current = id;
+        let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
+        match below(&layout.placements) {
+            Err(refusal) => Outcome::Refused(refusal),
+            Ok(next) => {
+                layout.placements = next;
+                self.save(doc)
             }
-            PagesEvent::DeleteLayout(id) => {
-                let Some(at) = page.layouts.iter().position(|layout| layout.id == id) else { return Outcome::refuse(NO_LAYOUT) };
-                if page.layouts.len() == 1 {
-                    return Outcome::refuse(KEEP_A_LAYOUT);
-                }
-                page.layouts.remove(at);
-                if page.current == id {
-                    page.current = page.layouts[0].id;
-                }
-            }
-            _ => unreachable!("layout_event takes only layout events"),
         }
-        self.save(doc)
     }
 
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
-        let (draft, name) = match self.edits.get(&page).cloned() {
-            Some(Edit::Editing { draft, panel: Panel::Naming { name } }) => (draft, name),
+        let draft = match self.edits.get(&page) {
+            Some(Edit::Editing { draft, panel: Panel::Closed }) => draft.clone(),
             _ => return Outcome::Ignored(Ignored::NotNow),
         };
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Outcome::refuse(NAME_A_LAYOUT);
-        }
         let mut doc = self.document().clone();
-        let entry = doc.page_mut(&page).expect("the shown page exists");
-        let current = entry.current;
-        let alignment = entry.layout().alignment.clone();
-        let clash = entry.layouts.iter().find(|layout| layout.name.to_lowercase() == name.to_lowercase() && (how == SaveAs::New || layout.id != current));
-        if let Some(clash) = clash {
-            return Outcome::Refused(Refusal(taken(&clash.name)));
-        }
-        match how {
-            SaveAs::Update => {
-                let layout = entry.layout_mut();
-                layout.name = name.clone();
-                layout.placements = draft;
-            }
-            SaveAs::New => {
-                let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name: name.clone(), placements: draft, alignment });
-                entry.current = id;
-            }
-        }
         let mut edits = self.edits.clone();
         edits.remove(&page);
-        self.edited(doc, edits)
+        match how {
+            SaveAs::Update => {
+                doc.page_mut(&page).expect("the shown page exists").layout_mut().placements = draft;
+                self.edited(doc, edits)
+            }
+            SaveAs::New => {
+                let at = doc.pages.iter().position(|entry| entry.id == page).expect("the shown page exists");
+                let alignment = doc.pages[at].layout().alignment.clone();
+                let id = doc.fresh_page();
+                let layout = Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: draft, alignment };
+                doc.pages.insert(at + 1, layout::Page { id: id.clone(), label: NEW_PAGE.into(), layouts: vec![layout], current: LayoutId(1) });
+                doc.shown = id.clone();
+                let outcome = self.edited(doc, edits);
+                if outcome.applied() {
+                    self.task = PageTask::Renaming { page: id, label: NEW_PAGE.into() };
+                }
+                outcome
+            }
+        }
     }
 
     fn commit_all(&mut self) -> Outcome<PagesEffect> {
@@ -578,7 +547,6 @@ impl Machine for Pages {
             Edit::Viewing => "viewing",
             Edit::Editing { panel: Panel::Closed, .. } => "editing",
             Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
-            Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
             Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
             Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
         }
@@ -610,10 +578,9 @@ impl Pages {
                 | PagesEvent::MovePage(..)
                 | PagesEvent::DeletePage(_)
                 | PagesEvent::ResetPages
-                | PagesEvent::ChooseLayout(_)
-                | PagesEvent::DeleteLayout(_)
                 | PagesEvent::Change(..)
                 | PagesEvent::AddBelow { .. }
+                | PagesEvent::AddRooted { .. }
         );
         if panel_open && structural {
             return Outcome::Ignored(Ignored::NotNow);
@@ -621,15 +588,14 @@ impl Pages {
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
             (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
-            (_, event @ (PagesEvent::ChooseLayout(_) | PagesEvent::DeleteLayout(_))) => self.layout_event(event),
+            (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
-            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Done) if dirty => {
-                let name = self.document().shown().layout().name.clone();
-                self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
-            }
+            (Edit::Viewing, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Picker { query: String::new(), chosen: None } }),
+            (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) if dirty => self.saved_as(SaveAs::Update),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
+            (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Save(how)) => self.saved_as(how),
+            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
@@ -650,21 +616,10 @@ impl Pages {
                 if self.catalogue.view(&view).is_none() {
                     return Outcome::Refused(Refusal(layout::not_installed(&view.kind)));
                 }
-                let target = PickerTarget::View(view);
-                if chosen.as_ref() == Some(&target) {
+                if chosen.as_ref() == Some(&view) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(target) } })
-            }
-            (Edit::Editing { draft, panel: Panel::Picker { query, chosen } }, PagesEvent::PickPreset(id)) => {
-                if self.catalogue.preset(&id).is_none() {
-                    return Outcome::Refused(Refusal(layout::unknown_preset(&id)));
-                }
-                let target = PickerTarget::Preset(id);
-                if chosen.as_ref() == Some(&target) {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
-                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(target) } })
+                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(view) } })
             }
             (Edit::Editing { draft, panel: panel @ Panel::Picker { .. } }, PagesEvent::Add(view)) => {
                 let Some(placement) = self.catalogue.placement(&view, layout::fresh_placement(&draft), None) else {
@@ -681,13 +636,6 @@ impl Pages {
             (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { x, y, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { w, h, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Remove(id)) => self.arranged(|draft, _| layout::remove(draft, id)),
-            (Edit::Editing { draft, panel: Panel::Naming { name } }, PagesEvent::Name(next)) => {
-                if name == next {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
-                self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name: next } })
-            }
-            (Edit::Editing { panel: Panel::Naming { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
@@ -721,8 +669,11 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "change" => "editing";
     "editing", "discard" => "confirming-discard";
     "editing", "discard" => "viewing";
-    "editing", "done" => "naming";
+    "editing", "done" => "viewing" ["save"];
     "editing", "done" => "viewing";
+    "editing", "save" => "viewing" ["save"];
+    "editing", "save" => "viewing";
+    "editing", "save" => "renaming-page" ["save"];
     "editing", "move" => "editing";
     "editing", "move-page" => "editing" ["save"];
     "editing", "picker" => "picking";
@@ -733,17 +684,12 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "resize" => "editing";
     "editing", "show" => "editing" ["save"];
     "editing", "show" => "viewing" ["save"];
-    "naming", "back" => "editing";
-    "naming", "discard" => "confirming-discard";
-    "naming", "name" => "naming";
-    "naming", "save" => "viewing" ["save"];
     "viewing", "commit-all" => "viewing" ["save"];
     "viewing", "commit-all" => "viewing";
     "editing", "commit-all" => "viewing" ["save"];
     "editing", "commit-all" => "viewing";
     "picking", "commit-all" => "viewing" ["save"];
     "picking", "commit-all" => "viewing";
-    "naming", "commit-all" => "viewing" ["save"];
     "confirming-discard", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing" ["save"];
     "renaming-page", "commit-all" => "viewing";
@@ -754,12 +700,10 @@ const PAGES_TABLE: &[Transition] = table! {
     "picking", "add-preset" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
-    "picking", "pick-preset" => "picking";
     "picking", "query" => "picking";
     "viewing", "change" => "viewing" ["save"];
-    "viewing", "choose-layout" => "viewing" ["save"];
-    "viewing", "delete-layout" => "viewing" ["save"];
     "viewing", "edit" => "editing";
+    "viewing", "picker" => "picking";
     "viewing", "move-page" => "viewing" ["save"];
     "viewing", "reset-pages" => "viewing" ["save"];
     "viewing", "show" => "editing" ["save"];

@@ -22,25 +22,25 @@ pub const DIRECTION: ParamSpec = ParamSpec {
 const VALUE_SPEC: ColumnSpec = ColumnSpec::new(
     parts::VALUE,
     CellKind::Value,
-    "Cumulative applied aircraft bombing damage in this stretch, in ten-millionths of a building level",
+    "Cumulative applied aircraft bombing damage since the branch began, across loads, in ten-millionths of a building level",
 )
-.label("Bombing damage")
-.unit("building levels")
+.label("Bombing Damage")
+.unit("Building Levels")
 .decimals(7);
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 2,
+    version: 4,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
-    key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage in this stretch",
+    key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in this stretch, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (at least zero when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -60,7 +60,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let dealt = instance.params.get(DIRECTION.name) == Some("dealt");
@@ -68,7 +68,7 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const GAP_BEFORE: &str = "Bombing damage or country links had an unread gap before this hour";
+pub const MISSED_HOURS: &str = "Bombing in hours the recording missed or read only in part is not counted";
 pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known";
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
 pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
@@ -100,7 +100,7 @@ fn partial_text(value: &str, why: &str) -> TextValue {
 fn fixed7(raw: i128, partial: Option<&str>) -> Value {
     match Fixed::new(raw, 7) {
         Ok(fixed) => match partial {
-            Some(why) => Value::partial(fixed, reason(why), Bound::Partial),
+            Some(why) => Value::partial(fixed, reason(why), Bound::AtLeast),
             None => Value::known(fixed),
         },
         Err(_) => Value::NotRecorded(reason(DAMAGE_OUT_OF_RANGE)),
@@ -377,23 +377,6 @@ impl Bombing {
         self.keyed.settle();
     }
 
-    fn reset_stretch(&mut self) {
-        self.damage.clear();
-        self.tokens.clear();
-        self.emitted.clear();
-        self.shown.clear();
-        self.shown.populate(Population::default());
-        self.shown.refuse(None);
-        self.seen_observed = false;
-        self.had_gap_before = false;
-        self.unattributed = false;
-        self.unsupported_all = false;
-        self.unsupported_slots.clear();
-        self.seen_holders = u64::MAX;
-        self.refused = false;
-        self.keyed.clear();
-    }
-
     fn refuse(&mut self, why: &str) {
         self.emitted.clear();
         self.shown.clear();
@@ -436,7 +419,7 @@ impl Bombing {
     fn partial_reason(&self, slot: u32) -> Option<String> {
         let mut reasons: Vec<&'static str> = Vec::new();
         if self.had_gap_before {
-            reasons.push(GAP_BEFORE);
+            reasons.push(MISSED_HOURS);
         }
         if self.unsupported_all || self.unsupported_slots.contains_key(&slot) {
             reasons.push(UNSUPPORTED_CAUSE);
@@ -487,26 +470,35 @@ impl Bombing {
         };
 
         let partial = self.partial_reason(slot);
-        let buildings: Vec<(u32, i128, Vec<(u32, i128)>)> = self
-            .damage
-            .get(&slot)
-            .map(|damage| {
-                damage
-                    .by_building
-                    .iter()
-                    .filter_map(|(&building, by_state)| {
-                        let states: Vec<(u32, i128)> = by_state.iter().filter(|&(_, &amt)| amt != 0).map(|(&s, &a)| (s, a)).collect();
-                        let sum: i128 = states.iter().map(|&(_, a)| a).fold(0, i128::saturating_add);
-                        (sum != 0).then_some((building, sum, states))
-                    })
-                    .collect()
+        let mut spelled: Vec<(u32, BTreeMap<u32, i128>)> = Vec::new();
+        for (&building, by_state) in self.damage.get(&slot).map(|damage| &damage.by_building).into_iter().flatten() {
+            let token = self.tokens.get(&building);
+            let same = spelled.iter().position(|(held, _)| token.is_some() && self.tokens.get(held) == token);
+            let states = match same {
+                Some(at) => &mut spelled[at].1,
+                None => {
+                    spelled.push((building, BTreeMap::new()));
+                    &mut spelled.last_mut().expect("just pushed").1
+                }
+            };
+            for (&state, &amount) in by_state {
+                let held = states.entry(state).or_default();
+                *held = held.saturating_add(amount);
+            }
+        }
+        let buildings: Vec<(u32, i128, Vec<(u32, i128)>)> = spelled
+            .into_iter()
+            .filter_map(|(building, by_state)| {
+                let states: Vec<(u32, i128)> = by_state.into_iter().filter(|&(_, amount)| amount != 0).collect();
+                let sum: i128 = states.iter().map(|&(_, a)| a).fold(0, i128::saturating_add);
+                (sum != 0).then_some((building, sum, states))
             })
-            .unwrap_or_default();
+            .collect();
 
         let total = self.damage.get(&slot).map_or(0, CountryDamage::total);
         let (whole_value, whole_comp) = if buildings.is_empty() {
             match partial.as_deref() {
-                Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
+                Some(why) => (fixed7(0, Some(why)), Some(known_text(why))),
                 None => (Value::Zero, None),
             }
         } else {
@@ -585,7 +577,7 @@ impl Bombing {
 impl Fold for Bombing {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset_stretch();
+            self.seen_holders = u64::MAX;
         }
         let held = at.holders();
         let holding = held.holding();
@@ -704,8 +696,14 @@ impl Fold for Bombing {
     }
 
     fn gap(&mut self, why: &str) {
-        self.reset_stretch();
+        self.had_gap_before |= self.seen_observed;
+        self.seen_holders = u64::MAX;
         self.refuse(why);
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.had_gap_before |= missed && self.seen_observed;
+        self.seen_holders = u64::MAX;
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

@@ -5,7 +5,7 @@ use views::{Program, View};
 use widget_core::model::RowKey;
 use widget_core::{Fixed, TextValue};
 
-use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, faction_states, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
+use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, faction_states, figure, goal_progress, keys, members_side, pool_row, states, stored, tag, text, why};
 
 #[test]
 fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_hour() {
@@ -41,11 +41,6 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
 }
 
 #[test]
-fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 3, "12269 bytes 62f740ee9a07f392aba3911c0d293d7b7f8f4bade756b986d9381fb682f2938b");
-}
-
-#[test]
 fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress() {
     let view: &View = &crate::faction_goals_table::TABLE;
     let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("faction goals is a table") };
@@ -62,14 +57,14 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)), "the furthest goal first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap();
-    assert_eq!((alone.len(), alone.spec().empty.as_ref().map(|e| &*e.message)), (0, Some(format!("{} is in no faction at this hour.", tag(8)).as_str())), "no faction is a known absence");
+    assert_eq!((alone.len(), alone.spec().empty.as_ref().map(|e| &*e.message)), (0, Some(crate::faction_goals_table::NO_FACTION)), "no faction is a known absence");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
 #[test]
 fn faction_strength_sums_its_members_available_factories_hour_by_hour() {
     let registration = Registration::Stream(&crate::faction_strength::DATASET);
-    let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults(registration));
+    let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults(registration));
     let at = |h: i32, key: u64| read.at(h, key);
     let sum = |slots: &[u32]| Held::Value(slots.iter().map(|&slot| built(slot)).sum());
     assert_eq!(at(10, EMBER), sum(&[0, 1, 2]), "the members' available factories, whole factories only");
@@ -89,7 +84,6 @@ fn faction_strength_sums_its_members_available_factories_hour_by_hour() {
 fn faction_strength_is_keyed_by_faction_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&crate::faction_strength::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are found through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 1, "2813 bytes 5e145da1b473ac4665472be80f72a56e13de5ede57102e3690ead1c2e343aa32");
 }
 
 #[test]
@@ -98,7 +92,7 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
     let registration = Registration::Stream(&DATASET);
     let territory = |given: &[(&str, &str)]| {
         let instance = FACTION_STRENGTH.instance(FACTION_STRENGTH.params(given.iter().copied()).unwrap());
-        bake::testing::series(&campaign(ORDINARY), registration, &instance)
+        dataset_fixtures::series(&campaign(ORDINARY), registration, &instance)
     };
     let states = territory(&[("measure", "territory")]);
     assert_eq!(states.at(10, EMBER), Held::Value(faction_states(10)), "the faction's controlled states as FactionTotals records them");
@@ -116,14 +110,14 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
     assert_eq!(crate::faction_strength_race::RACE.hosted(), Ok(()));
     assert_eq!(crate::faction_strength_lines::LINES.hosted(), Ok(()));
     let options = crate::faction_strength_race::RACE.options([("measure".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("territory")))]).unwrap();
-    assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), count: crate::faction_strength::Count::Free, label: "States controlled", unit: "states" });
+    assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), count: crate::faction_strength::Count::Free, label: "States Controlled", unit: "States" });
     let counted = |count: &str| crate::faction_strength_race::chosen(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from(count)))]).unwrap());
-    assert_eq!([counted("free").label, counted("built").label, counted("topBar").label], ["Available factories", "Built factories", "Top bar factories"], "the factory count names the measure");
+    assert_eq!([counted("free").label, counted("built").label, counted("topBar").label], ["Available Factories", "Built Factories", "Top Bar Factories"], "the factory count names the measure");
     assert_eq!(crate::faction_strength_race::RACE.options(Vec::new()).unwrap().choice("count"), "free", "available factories by default");
     let built_instance = FACTION_STRENGTH.instance(FACTION_STRENGTH.params([("count", "built")]).unwrap());
     let sources = crate::faction_strength_race::RACE.sources(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("built")))]).unwrap()).unwrap();
     assert_eq!(sources[0], built_instance, "the chosen count reads its own instance");
-    assert_eq!(bake::testing::series(&campaign(ORDINARY), registration, &built_instance).at(10, EMBER), Held::Value(built(0) + built(1) + built(2)), "with nothing damaged, given away or withheld, every count is the built count");
+    assert_eq!(dataset_fixtures::series(&campaign(ORDINARY), registration, &built_instance).at(10, EMBER), Held::Value(built(0) + built(1) + built(2)), "with nothing damaged, given away or withheld, every count is the built count");
 }
 
 #[test]

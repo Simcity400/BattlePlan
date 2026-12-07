@@ -13,6 +13,7 @@ use crate::factions::{FACTION, FACTIONS};
 
 pub const NO_RESEARCH_POOL: &str = "The recording holds no research sharing pool for this faction at this hour: no research row, and no record of whether the pool was unlocked";
 pub const NO_DOCTRINES: &str = "This faction shares no doctrines yet";
+const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";
 const DOCTRINE_NO_VALUE: &str = "Shared doctrines have no numeric bar value";
@@ -92,7 +93,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     b.axis(AxisChoice::Off);
     let summary = format!("{} sharing", members.len());
     b.caption(faction.name, Some(&summary));
-    b.section("sec:base", "Research pool");
+    b.section("sec:base", "Research Pool");
     let exact_base = exact_resource_readout(&base_val);
     let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
     if let Some(readout) = exact_base {
@@ -100,7 +101,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     }
     let _ = base_row;
     if !members.is_empty() {
-        b.section("sec:members", "Sharing members");
+        b.section("sec:members", "Sharing Members");
         for (key, member_who) in members {
             b.row(key, member_who, Value::NotApplicable(reason(SHARING_NO_VALUE))).readout(Readout::of(known_text("Sharing")));
         }
@@ -129,9 +130,9 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         doctrines.push((t.rows()[row].key.as_str(), who(state, row)));
     }
     if doctrines.is_empty() {
-        return Err(NO_DOCTRINES.to_owned());
+        return no_pool(hour, DOCTRINES_LABEL, NO_DOCTRINES);
     }
-    let mut b = BarsBuilder::race(hour, "Shared doctrines", Format::Integer);
+    let mut b = BarsBuilder::race(hour, DOCTRINES_LABEL, Format::Integer);
     b.axis(AxisChoice::Off);
     let summary = format!("{} {}", doctrines.len(), if doctrines.len() == 1 { "doctrine" } else { "doctrines" });
     b.caption(faction.name, Some(&summary));
@@ -144,7 +145,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 pub static RESEARCH_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "research",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Research",
     family: Family::Bars,
@@ -157,7 +158,7 @@ pub static RESEARCH_VIEW: View = View {
 pub static DOCTRINE_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "doctrine",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Doctrine",
     family: Family::Bars,
@@ -244,9 +245,8 @@ mod tests {
         let camp = campaign();
         let reg = Registration::Chain(&crate::faction_pools::DATASET);
         let inst = FACTION_POOLS.instance(FACTION_POOLS.defaults());
-        bake::testing::check_dataset(&camp, reg, &inst, &[10, 25]).unwrap();
-        let pools = bake::testing::states(&camp, reg, &inst);
-        let members = bake::testing::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
+        let pools = dataset_fixtures::states(&camp, reg, &inst);
+        let members = dataset_fixtures::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
 
         let opt = |v: &'static View, who: &str| v.options(vec![("country".into(), OptionValue::Country(Some(Arc::from(who))))]).unwrap();
         let run = |v: &'static View, h: i32, who: &str| {
@@ -277,7 +277,7 @@ mod tests {
         let d1 = d10.rows.position(&RowKey::from(format!("{fk}/doctrine#1").as_str())).unwrap();
         assert_eq!(d10.rows.cell(d0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Lance Doctrine"));
         assert_eq!(d10.rows.cell(d1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("zz_doc_unknown"), "unlocalised doctrine spelling falls back to its raw key");
-        assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap_err(), NO_DOCTRINES);
+        assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap().spec.0.empty.as_deref(), Some(NO_DOCTRINES), "a faction sharing no doctrines is an empty pool, not a missing reading");
         assert!(run(&DOCTRINE_VIEW, 21, "W00").unwrap_err().contains("doctrine"), "unread FactionDoctrine refuses doctrine view");
 
         let direct_run = |v: &'static View, h: i32, faction_id: u64| {

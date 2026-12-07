@@ -10,7 +10,6 @@ use dashboard_engine::{Content, Decision, Delivery, Found, Page, Placement, Requ
 use dataset::Instance;
 use playback_clock::Extent;
 use replay::campaign::live::Compaction;
-use viewer::embed::on_reader::Held;
 use viewer::embed::reader_frames::{Framed, Frames};
 use widget_core::Body;
 
@@ -36,7 +35,6 @@ fn app() -> App {
         launch: None,
         session: Default::default(),
         set_aside: Default::default(),
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
         grid: app_state::layout::GridMetrics { row: 26.0, gap: 6.0 },
     });
@@ -47,11 +45,10 @@ struct Watching {
     app: App,
     role: Role,
     readers: BTreeMap<Role, Arc<Reader>>,
-    cache: PathBuf,
 }
 
 impl Watching {
-    fn open(path: &Path, cache: &Path) -> Watching {
+    fn open(path: &Path) -> Watching {
         let mut app = app();
         let effects = app.step(AppEvent::Open(path.to_owned())).effects();
         let (role, token, joins) = effects
@@ -61,12 +58,12 @@ impl Watching {
                 _ => None,
             })
             .expect("opening a recording asks for its reader");
-        let (recording, reader) = io::open(path, cache, &joins).expect("the recording opens at the revision the recorder has committed so far");
+        let (recording, reader) = io::open(path, &joins).expect("the recording opens at the revision the recorder has committed so far");
         let readers = BTreeMap::from([(role, Arc::new(reader))]);
         assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
         let last = app.campaigns().shown().map(|(_, branch)| branch.extent.last).expect("a shown history");
         assert!(app.step(AppEvent::Playback(PlaybackEvent::Seek(last))).applied());
-        Watching { app, role, readers, cache: cache.to_owned() }
+        Watching { app, role, readers }
     }
 
     fn reader(&self) -> Arc<Reader> {
@@ -93,7 +90,7 @@ impl Watching {
             }
             let asks: Vec<(Instance, Request)> = frame.requests.into_iter().map(|request| (page.engine().instance(request.source).clone(), request)).collect();
             let wanted = page.wanted();
-            let deliveries = match reader.live(sample.branch, &self.cache) {
+            let deliveries = match reader.live(sample.branch) {
                 Ok(live) => io::deliver_live(&live, &asks, &wanted),
                 Err(why) => asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: Found::Failed(why.clone()) }).collect(),
             };
@@ -107,7 +104,7 @@ impl Watching {
     }
 
     fn frames(&self) -> Frames {
-        let Ok(Some((Held::Reader(on), _))) = self.reader().map_source() else { panic!("the map reads this recording through its reader") };
+        let Ok((on, _)) = self.reader().map_source() else { panic!("the map reads this recording through its reader") };
         Frames::new(on.reader(), on.choices().clone())
     }
 }
@@ -143,17 +140,17 @@ fn framed(frames: &Frames, branch: u64, hour: i32) -> Framed {
 fn a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact() {
     let folder = Folder(std::env::temp_dir().join(format!("bp-compaction-follower-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
-    let (path, copy, cache) = (folder.0.join("campaign.battleplan"), folder.0.join("revision.battleplan"), folder.0.join("data"));
+    let (path, copy) = (folder.0.join("campaign.battleplan"), folder.0.join("revision.battleplan"));
     let mut opened: Option<Watching> = None;
-    let compactions = dashboard_base::test_fixtures::bakeable_native_recording_compacted_while_open(&path, dashboard_core::test_fixtures::CAMPAIGN, HOURS, OPENED_AFTER, &mut || {
-        opened = Some(Watching::open(&path, &cache));
+    let compactions = dashboard_base::test_fixtures::fixture_recording_compacted_while_open(&path, dashboard_core::test_fixtures::CAMPAIGN, HOURS, OPENED_AFTER, &mut || {
+        opened = Some(Watching::open(&path));
         std::fs::copy(&path, &copy).unwrap();
     });
     assert!(compactions.iter().any(|outcome| matches!(outcome, Compaction::Installed { settled: true, .. })), "the recorder compacted the recording in place while the app held it: {compactions:?}");
     let mut watching = opened.expect("the app opened the recording while it was written");
     let (held, branch, extent) = watching.shown();
     let (hour, earlier) = (extent.last, extent.last - 24);
-    let reference = Watching::open(&copy, &cache);
+    let reference = Watching::open(&copy);
     let mut army = page("army-size", "table", extent);
     let before = reference.ask(&mut page("army-size", "table", extent));
     let exact_last = table(&before[0]).expect("the revision the app opened answers the army table at its last hour");
@@ -187,10 +184,10 @@ fn a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_rev
 
     let sample = watching.app.sample().unwrap();
     let old = match watching.reader().map_source() {
-        Ok(Some((Held::Reader(on), _))) => Arc::downgrade(on.recorded()),
+        Ok((on, _)) => Arc::downgrade(on.recorded()),
         _ => panic!("the old reader feeds the map"),
     };
-    let (newest, reader) = io::reopen(&path, &cache, joins).expect("the newest whole revision opens");
+    let (newest, reader) = io::reopen(&path, joins).expect("the newest whole revision opens");
     assert_ne!(newest.revision, held.revision, "the app reads the recording's newest revision, not the one it had");
     let previous = watching.readers.insert(watching.role, Arc::new(reader));
     let effects = watching.app.step(AppEvent::Campaign(*role, CampaignEvent::Opened { token: *token, recording: newest })).effects();

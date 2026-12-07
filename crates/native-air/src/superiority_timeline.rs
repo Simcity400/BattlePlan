@@ -5,24 +5,22 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use dataset::rows::reason as make_reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Labels, VARIES};
-use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
+use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
 use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
 use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
-use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
+use crate::choices::{PICKED_REGIONS, STRATEGIC_CHOICES, STRATEGIC_REGIONS, picked};
 use crate::superiority::{COL_NAME, COL_REGION, SUPERIORITY, row_id, split_row_id};
 use crate::superiority_region::strategic_name;
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
-pub const TOP_REGIONS: OptionSpec = OptionSpec {
-    name: "top",
-    label: "Most active regions shown",
-    kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
-};
-
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, TOP_REGIONS];
+pub const LANE_ORDER: OptionSpec = views::lanes::order(&STRATEGIC_CHOICES);
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
+pub const ENEMY: &str = "Enemy";
+pub const FRIENDLY: &str = "Friendly";
+pub const UNNAMED_REGION: u32 = 0;
 pub const TIMELINE_READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY, params: &[] },
     HOLDERS,
@@ -42,8 +40,6 @@ const SHARE_OUT_OF_RANGE: &str = "The stored air superiority share lies outside 
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
 const REGION_NAME_ABSENT: &str = "This air region is not in air.superiority at the playhead hour, so its localised name is not shown here";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
-const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
-const CLEARED: &str = "A region became inactive at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
 pub(crate) fn reason(text: &str) -> Reason {
@@ -192,6 +188,16 @@ impl Lane {
     pub(crate) fn latest_hour(&self, hour: i32) -> i32 {
         self.runs.last().map_or(i32::MIN, |(_, end, _)| end.unwrap_or(hour))
     }
+
+    pub(crate) fn seen(&self, region: u32, hour: i32) -> views::lanes::Seen {
+        views::lanes::Seen { key: region.to_string(), active: self.active_at_end(), latest: self.latest_hour(hour) }
+    }
+}
+
+pub(crate) fn arranged(options: &Options, lanes: &BTreeMap<u32, Lane>, hour: i32) -> Vec<u32> {
+    let picks: Vec<String> = picked(options).iter().map(u32::to_string).collect();
+    let defaults = lanes.iter().filter(|(region, _)| **region != UNNAMED_REGION).map(|(region, lane)| lane.seen(*region, hour)).collect();
+    views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect()
 }
 
 fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), String> {
@@ -350,32 +356,11 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         lanes.retain(|region, _| chosen.contains(region));
     }
 
-    let mut pinned: Vec<u32> = Vec::new();
-    for region in picked(options) {
-        if !pinned.contains(&region) {
-            pinned.push(region);
-        }
-    }
-    let mut ordered: Vec<u32> = lanes.keys().copied().filter(|region| !pinned.contains(region)).collect();
-    if let Some(top) = options.count(TOP_REGIONS.name)
-        && ordered.len() > top as usize
-    {
-        ordered.sort_by(|a, b| {
-            let la = &lanes[a];
-            let lb = &lanes[b];
-            lb.active_at_end()
-                .cmp(&la.active_at_end())
-                .then_with(|| lb.latest_hour(hour).cmp(&la.latest_hour(hour)))
-                .then_with(|| a.cmp(b))
-        });
-        ordered.truncate(top as usize);
-    }
-    pinned.append(&mut ordered);
-    let ordered = pinned;
+    let ordered = arranged(options, &lanes, hour);
 
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
-    b.empty("No air regions active yet at this date.");
+    b.legend(views::chart::legend_at(options)).ends(ENEMY, FRIENDLY);
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
@@ -415,6 +400,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         return Err(REHELD.to_owned());
     };
     let chosen = regions_of_chosen(options, beside)?;
+    let picks = picked(options);
+    let manual = !views::lanes::manual(options).is_empty();
     let through = slice.through.max(hour);
     let held = &model.spec.0;
     let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base))).then(|| {
@@ -450,19 +437,19 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 continue;
             }
             let lane = RowKey::new(region.to_string());
+            let now = held_tile(held);
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
+                    continue;
+                }
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
             }
-            let now = match held_tile(held) {
-                Some(tile) => tile,
-                None => return Err(CLEARED.to_owned()),
-            };
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
                 Some(Open::Added(i)) => runs.appended[*i].cells.first().map(|run| &run.tile),
                 None => None,
             };
-            if was == Some(&now) {
+            if was == now.as_ref() {
                 continue;
             }
             match open.remove(&lane) {
@@ -474,8 +461,10 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 }
                 None => {}
             }
-            open.insert(lane.clone(), Open::Added(runs.appended.len()));
-            runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile: now }]));
+            if let Some(tile) = now {
+                open.insert(lane.clone(), Open::Added(runs.appended.len()));
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
+            }
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
@@ -485,12 +474,12 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static TIMELINE: View = View {
     kind: "air-superiority",
     view: "timeline",
-    title: "Air superiority",
+    title: "Air Superiority",
     group: "Air",
     label: "Timeline",
     family: Family::HeatLanes,
     reads: TIMELINE_READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
-    program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };

@@ -1,5 +1,4 @@
 pub mod app;
-pub mod bake;
 pub mod compare;
 pub mod country;
 pub mod details;
@@ -11,6 +10,7 @@ pub mod input;
 pub mod layout;
 pub mod leaving;
 pub mod library;
+pub mod look;
 pub mod machine;
 pub mod map;
 pub mod map_settings;
@@ -30,13 +30,12 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 20] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 19] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
     [
         of::<session::Slot>("campaign"),
-        of::<bake::Child>("bake child"),
         of::<country::Header>("header country"),
         of::<library::Library>("library"),
         of::<library::Edits>("library edits"),

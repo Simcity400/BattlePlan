@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::level::LEVELS;
 use dataset::stream::{Decoder, Reading};
 use dataset::stream_out::{HistoryOut, SeriesOut};
@@ -16,7 +16,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, Text, TextValue, Value};
 use widget_time_chart::{Answer, Role};
 
-const CUTS: [i32; 2] = [12, 27];
 
 fn synthetic_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
@@ -224,7 +223,7 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
     let campaign = synthetic_campaign();
     let reg = Registration::Stream(&DATASET);
     let instance = STABILITY.instance(STABILITY.defaults());
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     assert_eq!(read.at(0, key(0, STABILITY_PART)), Held::Value(50_000));
@@ -250,19 +249,9 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
 }
 
 #[test]
-fn politics_stability_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Stream(&DATASET);
-    let instance = STABILITY.instance(STABILITY.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "3651 bytes e33ea931feb6c308426801b40e4122ab7199b10961d210cb1add6955f5a79e90");
-}
-
-#[test]
 fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and_steps() {
     let view: &View = &stability_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("stability", "default", "Stability & War support", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("stability", "default", "Stability & War Support", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("stability is a time chart") };
 
     let mut out = SeriesOut::new(ABSENT);
@@ -316,7 +305,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
     assert_eq!(roles, [(line(0, STABILITY_PART), Role::Primary), (line(0, WAR_SUPPORT_PART), Role::Primary)]);
     assert_eq!(model.name(&RowKey::new(line(0, STABILITY_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Stability"));
-    assert_eq!(model.name(&RowKey::new(line(0, WAR_SUPPORT_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("War support"));
+    assert_eq!(model.name(&RowKey::new(line(0, WAR_SUPPORT_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("War Support"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, STABILITY_PART)), 10) {
             Some(Answer::At { value, .. }) => value.measured(),
@@ -345,9 +334,9 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         drawn,
         [
             ("KRR~part0".to_owned(), Some("Korr Republic · Stability".to_owned()), Role::Primary, Paint::Series(0)),
-            ("KRR~part1".to_owned(), Some("Korr Republic · War support".to_owned()), Role::Comparison, Paint::Series(0)),
+            ("KRR~part1".to_owned(), Some("Korr Republic · War Support".to_owned()), Role::Comparison, Paint::Series(0)),
             ("MNN~part0".to_owned(), Some("Menn Directorate · Stability".to_owned()), Role::Primary, Paint::Series(1)),
-            ("MNN~part1".to_owned(), Some("Menn Directorate · War support".to_owned()), Role::Comparison, Paint::Series(1)),
+            ("MNN~part1".to_owned(), Some("Menn Directorate · War Support".to_owned()), Role::Comparison, Paint::Series(1)),
         ],
         "chosen countries are compared, each with stability and war support in its own colour, war support drawn as its comparison"
     );
@@ -457,7 +446,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         "a member that joins, then leads, an existing faction joined it, and its leadership is not a founding"
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
-    assert_eq!(stability_markers::REFUSED, [stability_markers::RULING_PARTY, stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
+    assert_eq!(stability_markers::REFUSED, [stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
 
     let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
     let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();

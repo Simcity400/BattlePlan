@@ -10,7 +10,7 @@ use crate::{
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_data::scope::CaptureMode;
-use replay_settings::{compression::Compression, recorder_settings::NextLoad};
+use replay_settings::recorder_settings::NextLoad;
 use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
 
@@ -19,9 +19,12 @@ const LIST_HEIGHT: f32 = 380.0;
 const FLAG: Vec2 = Vec2::new(30.0, 20.0);
 const ROW_FLAG: Vec2 = Vec2::new(21.0, 14.0);
 
+const KEPT_FRAMES: u64 = 60;
+
 #[derive(Default)]
 pub struct Pictures {
-    flags: HashMap<(u32, u32, u64), TextureHandle>,
+    flags: HashMap<(u32, u32, u64, [u32; 2]), (TextureHandle, u64)>,
+    frame: u64,
     glyphs: HashMap<(u8, bool), TextureHandle>,
 }
 
@@ -33,15 +36,25 @@ fn hash(pixels: &[u8]) -> u64 {
 }
 
 impl Pictures {
-    fn flag(&mut self, ctx: &egui::Context, flag: &FlagImage) -> Option<egui::TextureId> {
-        let key = (flag.width, flag.height, hash(&flag.pixels));
+    fn flag(&mut self, ctx: &egui::Context, flag: &FlagImage, size: Vec2) -> Option<egui::TextureId> {
         if usize::try_from(u64::from(flag.width) * u64::from(flag.height) * 4).ok() != Some(flag.pixels.len()) {
             return None;
         }
-        let texture = self.flags.entry(key).or_insert_with(|| {
-            let image = egui::ColorImage::from_rgba_unmultiplied([flag.width as usize, flag.height as usize], &flag.pixels);
-            ctx.load_texture("flag", image, egui::TextureOptions::LINEAR)
+        let frame = ctx.cumulative_frame_nr();
+        if frame != self.frame {
+            self.frame = frame;
+            self.flags.retain(|_, (_, used)| used.saturating_add(KEPT_FRAMES) >= frame);
+        }
+        let device = size * ctx.pixels_per_point();
+        let device = [device.x.round().max(1.0) as u32, device.y.round().max(1.0) as u32];
+        let key = (flag.width, flag.height, hash(&flag.pixels), device);
+        let (texture, used) = self.flags.entry(key).or_insert_with(|| {
+            let source = content_reader_image::Rgba8Image { width: flag.width, height: flag.height, pixels: flag.pixels.as_slice() };
+            let fitted = content_reader_image::resample::resample(&source, device[0], device[1]);
+            let image = egui::ColorImage::from_rgba_unmultiplied([fitted.width as usize, fitted.height as usize], &fitted.pixels);
+            (ctx.load_texture("flag", image, egui::TextureOptions::LINEAR), frame)
         });
+        *used = frame;
         Some(texture.id())
     }
 
@@ -103,7 +116,7 @@ impl Draw<'_> {
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter();
         let line = egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.c.overlay_line));
-        let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag));
+        let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
         match texture {
             Some(texture) => {
                 painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -146,7 +159,7 @@ impl Draw<'_> {
                     self.act(Act::Disclose(Some(problem.detail.clone())));
                 }
             }
-            if files && self.button(ui, Kind::Quiet, "Show files", true) {
+            if files && self.button(ui, Kind::Quiet, "Show Files", true) {
                 self.act(Act::ShowFiles);
             }
         });
@@ -182,7 +195,7 @@ impl Draw<'_> {
                 ui.add(egui::Label::new(self.kit.text(detail, TypeRole::Label, self.kit.c.quiet_ink)).wrap().selectable(true));
             }
             if let Some(retry) = retry
-                && self.button(ui, Kind::Secondary, "Try again", enabled)
+                && self.button(ui, Kind::Secondary, "Try Again", enabled)
             {
                 self.act(retry);
             }
@@ -345,7 +358,7 @@ impl Draw<'_> {
             }
         }
         self.footer(ui, |draw, ui| {
-            if draw.button(ui, Kind::Quiet, "Open recordings folder", true) {
+            if draw.button(ui, Kind::Quiet, "Open Recordings Folder", true) {
                 draw.act(Act::Folder);
             }
         });
@@ -404,7 +417,6 @@ impl Draw<'_> {
     fn saved(&mut self, ui: &mut Ui, row: &Saved, folder: Option<&str>) {
         let name = words::recording_display_name(&row.path);
         let full = words::qualified_name(folder, &row.path);
-        let kept = words::compress_kept(row.job.as_ref());
         ui.horizontal(|ui| {
             self.flag(ui, row.flag.as_ref(), &name, ROW_FLAG);
             ui.vertical(|ui| {
@@ -419,21 +431,11 @@ impl Draw<'_> {
                     Some(folder) => format!("{folder} · {}", words::saved_meta(row)),
                     None => words::saved_meta(row),
                 };
-                let ink = if kept { self.kit.c.notice_ink } else { self.kit.c.quiet_ink };
-                let label = ui.add(egui::Label::new(self.kit.text(meta, TypeRole::Label, ink)).wrap());
-                if let Some(detail) = words::compress_detail(row.job.as_ref()) {
-                    label.on_hover_text(detail);
-                }
+                ui.add(egui::Label::new(self.kit.text(meta, TypeRole::Label, self.kit.c.quiet_ink)).wrap());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.button(ui, Kind::Quiet, "Show in folder", true) {
+                if self.button(ui, Kind::Quiet, "Show In Folder", true) {
                     self.act(Act::Reveal(row.path.clone()));
-                }
-                if words::compress_offered(self.model.settings.as_ref().map(|view| &view.settings), row) {
-                    let compress = kit::button(ui, self.kit, Kind::Secondary, "Compress", true).on_hover_text(words::COMPRESS_TOOLTIP);
-                    if compress.clicked() {
-                        self.act(Act::Compress(row.path.clone()));
-                    }
                 }
             });
         });
@@ -442,9 +444,9 @@ impl Draw<'_> {
     fn record(&mut self, ui: &mut Ui) {
         let model = self.model;
         let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What to record");
+        self.top(ui, View::Settings, "What to Record");
         self.error_notice(ui);
-        kit::group(ui, self.kit, "Capture mode");
+        kit::group(ui, self.kit, "Capture Mode");
         let fixed = words::capture_mode_fixed(&model.snapshot);
         let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
         for (value, title, text, tag) in [
@@ -472,43 +474,29 @@ impl Draw<'_> {
         self.top(ui, View::Main, "Settings");
         self.error_notice(ui);
         kit::group(ui, self.kit, "Recording");
-        if let Some(on) = self.switch(ui, "Auto record", Some("Records each campaign when it loads."), settings.record_every_campaign) {
+        if let Some(on) = self.switch(ui, "Auto Record", Some("Records each campaign when it loads."), settings.record_every_campaign) {
             self.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
         }
-        if let Some(on) = self.switch(ui, "Auto save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
+        if let Some(on) = self.switch(ui, "Auto Save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
             self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
         }
-        self.row(ui, "What to record", |draw, ui| {
+        self.row(ui, "What to Record", |draw, ui| {
             let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
             draw.focus(&opens, Focus::Opens(View::Record));
             if opens.clicked() {
                 draw.act(Act::View(View::Record));
             }
         });
-        self.row(ui, "Compression", |draw, ui| {
-            if let Some(compression) = kit::tabs(ui, draw.kit, "Compression", settings.compression, &[(Compression::Low, "Low"), (Compression::High, "High")], true) {
-                draw.act(Act::Settings(SettingsPatch { compression: Some(compression), ..SettingsPatch::default() }));
-            }
-        });
-        kit::quiet(ui, self.kit, words::COMPRESSION_NOTE);
-        if settings.compression == Compression::Low {
-            if let Some(on) = self.switch(ui, "Auto compress", Some(words::AUTO_COMPRESS_NOTE), settings.auto_compress) {
-                self.act(Act::Settings(SettingsPatch { auto_compress: Some(on), ..SettingsPatch::default() }));
-            }
-        } else {
-            self.row(ui, "Auto compress", |draw, ui| kit::quiet(ui, draw.kit, "Low only"));
-            ui.indent("auto-compress-high", |ui| kit::quiet(ui, self.kit, words::AUTO_COMPRESS_HIGH));
-        }
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Folders");
-        self.row(ui, "Recordings folder", |draw, ui| {
+        self.row(ui, "Recordings Folder", |draw, ui| {
             if draw.button(ui, Kind::Secondary, BROWSE, true) {
                 draw.act(Act::SaveFolder);
             }
             let name = words::folder_name(&view.effective_save_folder);
             kit::quiet(ui, draw.kit, &short(ui, draw.kit, &name, 120.0)).on_hover_text(&view.effective_save_folder);
         });
-        self.row(ui, "Paradox user folder", |draw, ui| {
+        self.row(ui, "Paradox User Folder", |draw, ui| {
             if draw.button(ui, Kind::Secondary, BROWSE, true) {
                 draw.act(Act::UserFolder(true));
             }
@@ -526,7 +514,7 @@ impl Draw<'_> {
             }
         });
         ui.add_space(self.kit.space(SpaceRole::Sm));
-        kit::group(ui, self.kit, "Start automatically");
+        kit::group(ui, self.kit, "Start Automatically");
         if let Some(on) = self.switch(ui, "With Windows", None, view.start_with_windows) {
             self.act(Act::Settings(SettingsPatch { start_with_windows: Some(on), ..SettingsPatch::default() }));
         }
@@ -568,7 +556,7 @@ impl Draw<'_> {
         self.row(ui, "Channel", |draw, ui| match state {
             Some(state) if state.enabled => {
                 let locked = words::channel_locked(Some(state), model.update_pending);
-                if let Some(channel) = kit::tabs(ui, draw.kit, "Update channel", state.channel, &[(Channel::Stable, "Stable"), (Channel::Nightly, "Nightly")], !locked) {
+                if let Some(channel) = kit::tabs(ui, draw.kit, "Update Channel", state.channel, &[(Channel::Stable, "Stable"), (Channel::Nightly, "Nightly")], !locked) {
                     draw.act(Act::UpdateChannel(channel));
                 }
             }
@@ -759,11 +747,11 @@ impl Draw<'_> {
             {
                 ui.add_space(self.kit.space(SpaceRole::Sm));
                 kit::group(ui, self.kit, "This campaign");
-                if let Some(record) = self.switch(ui, "Auto record", None, words::records_automatically(&view.settings, campaign)) {
+                if let Some(record) = self.switch(ui, "Auto Record", None, words::records_automatically(&view.settings, campaign)) {
                     self.act(Act::Campaign(campaign.clone(), Some(record), None));
                 }
                 self.row(ui, "Next time it loads", |draw, ui| {
-                    if let Some(next) = kit::tabs(ui, draw.kit, "Next time it loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New file")], true) {
+                    if let Some(next) = kit::tabs(ui, draw.kit, "Next time it loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
                         draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
                     }
                 });

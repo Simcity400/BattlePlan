@@ -15,7 +15,7 @@ pub fn groups(units: Option<&SubUnits>, localisation: Option<&Localisation>) -> 
             None
         };
         let label = if missing.is_some() { String::new() } else { label };
-        out.parts.insert(name.to_owned(), Part { key, label, missing });
+        out.parts.insert(name.to_owned(), Part { key, label, missing, support: units.support(name.as_bytes()) });
     }
     if units.gap().is_none() {
         for group in units.in_content_order().filter_map(|unit| units.group(unit).ok().flatten()) {

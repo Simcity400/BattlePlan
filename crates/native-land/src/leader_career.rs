@@ -17,7 +17,7 @@ use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{person, portrait_key, rank};
+use crate::leaders::{BattleBank, battle_columns, battle_counts, hold_battles, person, portrait_key, rank};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -34,28 +34,30 @@ pub const TRAIT_FIRST_OBSERVED: &str = "first-observed";
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander row; the commander's 64-bit reference on trait and training rows");
 pub const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "leader, trait, or training");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Commander name, held trait name, or trait-in-training name").label("Name");
-pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Commander portrait on a leader row; trait sprite on a trait row");
+pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Commander portrait on a leader row; trait sprite on a trait or training row");
 pub const RANK: ColumnSpec = ColumnSpec::new("rank", CellKind::Text, "Commander rank text from the recording's localisation").label("Rank");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "Country tag served by the commander").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "Country flag").label("Flag");
 pub const LEADER_KIND: ColumnSpec = ColumnSpec::new("leader-kind", CellKind::Value, "1 for army, 2 for navy").label("Force");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "Commander skill level").label("Skill");
-pub const MAX_SKILL: ColumnSpec = ColumnSpec::new("max-skill", CellKind::Value, "Maximum skill level from recorded skill definitions").label("Max skill");
+pub const MAX_SKILL: ColumnSpec = ColumnSpec::new("max-skill", CellKind::Value, "Maximum skill level from recorded skill definitions").label("Max Skill");
 pub const ATTACK: ColumnSpec = ColumnSpec::new("attack", CellKind::Value, "Attack skill").label("Attack");
 pub const DEFENSE: ColumnSpec = ColumnSpec::new("defense", CellKind::Value, "Defense skill").label("Defense");
 pub const THIRD: ColumnSpec = ColumnSpec::new("third", CellKind::Value, "Planning (army) or maneuvering (navy)").label("Third");
 pub const FOURTH: ColumnSpec = ColumnSpec::new("fourth", CellKind::Value, "Logistics (army) or coordination (navy)").label("Fourth");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Commander or trait-training raw fixed5 experience").label("Experience");
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required", CellKind::Value, "Required raw fixed5 experience for the next skill level or trait").label("Required");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought in this run").label("Fought");
-pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won in this run").label("Won");
-pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost in this run").label("Lost");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
+pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Won");
+pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Lost");
 pub const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed");
 pub const DATE_HOUR: ColumnSpec = ColumnSpec::new("date-hour", CellKind::Value, "Service-start hour on a leader row, or trait date hour on a trait row").label("Date");
 pub const TRAITS_STATUS: ColumnSpec = ColumnSpec::new("traits-status", CellKind::Text, "Empty when UnitLeaderTraits is complete; otherwise the refusal reason");
 pub const TRAINING_STATUS: ColumnSpec = ColumnSpec::new("training-status", CellKind::Text, "Empty when UnitLeaderTraitExperience is complete; otherwise the refusal reason");
+pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "On a leader row, the commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
+pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Value, "On a leader row, the commander's leader category (UnitLeaders.category): 0 field marshal, 1 corps commander, 2 navy, as land.leader-skill-values keys its skill tables");
 
-pub const COLUMNS: [ColumnSpec; 23] = [
+pub const COLUMNS: [ColumnSpec; 25] = [
     PARENT,
     ROW_KIND,
     NAME,
@@ -79,11 +81,13 @@ pub const COLUMNS: [ColumnSpec; 23] = [
     DATE_HOUR,
     TRAITS_STATUS,
     TRAINING_STATUS,
+    CHARACTER,
+    CATEGORY,
 ];
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 1,
+    version: 4,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -196,6 +200,7 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
 
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const LEADER_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
+const BANK: u8 = handover::OWN + 2;
 
 const PRIORS: [PriorLeaders; 7] = [
     PriorLeaders::BranchStart,
@@ -295,6 +300,7 @@ pub struct LeaderCareerFold {
     trait_date_fields: [usize; 4],
     trait_exp_fields: [usize; 2],
     battles: [usize; 3],
+    bank: BattleBank,
     refused: bool,
     why: Option<String>,
     whole: bool,
@@ -316,7 +322,7 @@ fn tag_key(tag: Option<&str>) -> NameKey {
 
 fn held_trait_cells(names: &Names, definitions: &Definitions, token: &[u8], tag: Option<&str>) -> (Cell, Cell) {
     match std::str::from_utf8(token) {
-        Ok(spelling) if !spelling.is_empty() => (Cell::Text(trait_name(names, definitions, spelling, tag)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
+        Ok(spelling) if !spelling.is_empty() => (Cell::Text(trait_name(names, definitions, spelling, tag)), Cell::Art(dataset::art::leader_trait(spelling))),
         _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
     }
 }
@@ -326,6 +332,13 @@ fn training_name(names: &Names, definitions: &Definitions, spelled: Option<Spell
         Some(Spelled::Spelling(spelling)) => trait_name(names, definitions, spelling, tag),
         Some(Spelled::Unspelled(_)) | None => TextValue::NotRecorded(reason(UNSPELLED_TRAINING)),
         Some(Spelled::Unread(why)) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn training_art(spelled: Option<Spelled<'_>>) -> Cell {
+    match spelled {
+        Some(Spelled::Spelling(spelling)) if !spelling.is_empty() => Cell::Art(dataset::art::leader_trait(spelling)),
+        _ => Cell::Empty,
     }
 }
 
@@ -356,7 +369,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
                 NameKey::Code(NO_TOKEN) => None,
                 other => Some(other.spelled()?),
             };
-            vec![Cell::Text(training_name(names, definitions, spelled, tag.text())), Cell::Empty, Cell::Empty, Cell::Empty]
+            vec![Cell::Text(training_name(names, definitions, spelled, tag.text())), training_art(spelled), Cell::Empty, Cell::Empty]
         }
         _ => return None,
     };
@@ -396,7 +409,8 @@ impl LeaderCareerFold {
             trait_token: fold::column(TableId::UnitLeaderTraits, "token"),
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
             trait_exp_fields: TRAIT_EXP_FIELDS.map(|f| fold::column(TableId::UnitLeaderTraitExperience, f)),
-            battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
+            battles: battle_columns(),
+            bank: BattleBank::default(),
             refused: false,
             why: None,
             whole: false,
@@ -571,7 +585,7 @@ impl LeaderCareerFold {
         }
     }
 
-    fn write_leader(&mut self, handle: u64, held: &Holders, at: &Hour<'_>, update_traits: bool, update_training: bool) {
+    fn write_leader(&mut self, handle: u64, held: &Holders, at: &Hour<'_>) {
         let Some(leader) = self.leaders.get(&handle).copied() else {
             return self.drop_rows(handle);
         };
@@ -626,14 +640,7 @@ impl LeaderCareerFold {
                 (integer(level), max_val, req_val)
             }
         };
-        let battles = at.input(8);
-        let [fought, won, lost]: [Value; 3] = if battles.complete() {
-            let slot = battles.find(u128::from(handle));
-            std::array::from_fn(|i| integer(slot.and_then(|s| battles.number(self.battles[i], s)).unwrap_or(0)))
-        } else {
-            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
-        };
+        let [fought, won, lost] = battle_counts(&self.bank, &at.input(8), self.battles, handle);
         let (service_kind, service_hour) = match self.service_starts.get(&handle).copied() {
             Some(ServiceStart::Since { hour }) => (known_text(SERVICE_SINCE), Cell::Value(integer(i64::from(hour)))),
             Some(ServiceStart::Before { hour }) => (known_text(SERVICE_BEFORE), Cell::Value(integer(i64::from(hour)))),
@@ -688,93 +695,92 @@ impl LeaderCareerFold {
             service_hour,
             traits_status,
             training_status,
+            Cell::Value(integer(i64::from(leader.character))),
+            Cell::Value(integer(i64::from(leader.category))),
         ];
         let row = RowKey::new(key.clone());
         self.keyed.set(&row, leader_key);
         self.shown.set((handle, 0, 0), row, cells);
 
-        if update_traits {
-            let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() {
-                self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), tok)| (ord, tok.clone())).collect()
-            } else {
-                Vec::new()
+        let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() {
+            self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), tok)| (ord, tok.clone())).collect()
+        } else {
+            Vec::new()
+        };
+        let trait_ords: Vec<u32> = held_traits.iter().map(|(ord, _)| *ord).collect();
+        for old_ord in self.listed_traits.remove(&handle).unwrap_or_default() {
+            if !trait_ords.contains(&old_ord) {
+                self.shown.remove((handle, 1, old_ord));
+                self.keyed.forget(&RowKey::new(format!("{key}/t/{old_ord}")));
+            }
+        }
+        for (ord, tok) in held_traits {
+            let (tname, tart) = held_trait_cells(&self.names, &self.definitions, &tok, plain_tag.as_deref());
+            let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.as_slice().into()), tag_key(plain_tag.as_deref())]);
+            let (dkind, dhour) = match self.trait_dates.get(&(handle, tok)).copied() {
+                Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
+                None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
             };
-            let trait_ords: Vec<u32> = held_traits.iter().map(|(ord, _)| *ord).collect();
-            for old_ord in self.listed_traits.remove(&handle).unwrap_or_default() {
-                if !trait_ords.contains(&old_ord) {
-                    self.shown.remove((handle, 1, old_ord));
-                    self.keyed.forget(&RowKey::new(format!("{key}/t/{old_ord}")));
-                }
-            }
-            for (ord, tok) in held_traits {
-                let (tname, tart) = held_trait_cells(&self.names, &self.definitions, &tok, plain_tag.as_deref());
-                let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.as_slice().into()), tag_key(plain_tag.as_deref())]);
-                let (dkind, dhour) = match self.trait_dates.get(&(handle, tok)).copied() {
-                    Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
-                    None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
-                };
-                let mut row = vec![Cell::Empty; COLUMNS.len()];
-                row[0] = known_text(&key);
-                row[1] = known_text(ROW_TRAIT);
-                row[2] = tname;
-                row[3] = tart;
-                row[19] = dkind;
-                row[20] = dhour;
-                let trait_row = RowKey::new(format!("{key}/t/{ord}"));
-                self.keyed.set(&trait_row, trait_key);
-                self.shown.set((handle, 1, ord), trait_row, row);
-            }
-            if !trait_ords.is_empty() {
-                self.listed_traits.insert(handle, trait_ords);
-            }
+            let mut row = vec![Cell::Empty; COLUMNS.len()];
+            row[0] = known_text(&key);
+            row[1] = known_text(ROW_TRAIT);
+            row[2] = tname;
+            row[3] = tart;
+            row[19] = dkind;
+            row[20] = dhour;
+            let trait_row = RowKey::new(format!("{key}/t/{ord}"));
+            self.keyed.set(&trait_row, trait_key);
+            self.shown.set((handle, 1, ord), trait_row, row);
+        }
+        if !trait_ords.is_empty() {
+            self.listed_traits.insert(handle, trait_ords);
         }
 
-        if update_training {
-            let held_training: Vec<(u32, TrainingEntry)> = if training_in.complete() {
-                self.training.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), &entry)| (ord, entry)).collect()
-            } else {
-                Vec::new()
-            };
-            let train_ords: Vec<u32> = held_training.iter().map(|(ord, _)| *ord).collect();
-            for old_ord in self.listed_training.remove(&handle).unwrap_or_default() {
-                if !train_ords.contains(&old_ord) {
-                    self.shown.remove((handle, 2, old_ord));
-                    self.keyed.forget(&RowKey::new(format!("{key}/x/{old_ord}")));
-                }
+        let held_training: Vec<(u32, TrainingEntry)> = if training_in.complete() {
+            self.training.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), &entry)| (ord, entry)).collect()
+        } else {
+            Vec::new()
+        };
+        let train_ords: Vec<u32> = held_training.iter().map(|(ord, _)| *ord).collect();
+        for old_ord in self.listed_training.remove(&handle).unwrap_or_default() {
+            if !train_ords.contains(&old_ord) {
+                self.shown.remove((handle, 2, old_ord));
+                self.keyed.forget(&RowKey::new(format!("{key}/x/{old_ord}")));
             }
-            let tokens_in = at.input(9);
-            let mut read_tokens = Vec::new();
-            for (ord, entry) in held_training {
-                let token = u32::try_from(entry.token_id).ok();
-                read_tokens.extend(token);
-                let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
-                let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
-                let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
-                let req = match spelled {
-                    Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
-                        Ok(Some(pts)) => integer(required_experience_raw(pts)),
-                        Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
-                        Err(why) => Value::NotRecorded(reason(&why)),
-                    },
-                    Some(Spelled::Unspelled(_)) | None => Value::NotRecorded(reason(UNSPELLED_TRAINING)),
-                    Some(Spelled::Unread(why)) => Value::NotRecorded(reason(why)),
-                };
-                let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
-                let mut row = vec![Cell::Empty; COLUMNS.len()];
-                row[0] = known_text(&key);
-                row[1] = known_text(ROW_TRAINING);
-                row[2] = Cell::Text(tname);
-                row[14] = Cell::Value(integer(entry.experience));
-                row[15] = Cell::Value(req);
-                let training_row = RowKey::new(format!("{key}/x/{ord}"));
-                self.keyed.set(&training_row, training_key);
-                self.shown.set((handle, 2, ord), training_row, row);
-            }
-            if !train_ords.is_empty() {
-                self.listed_training.insert(handle, train_ords);
-            }
-            self.read(handle, read_tokens);
         }
+        let tokens_in = at.input(9);
+        let mut read_tokens = Vec::new();
+        for (ord, entry) in held_training {
+            let token = u32::try_from(entry.token_id).ok();
+            read_tokens.extend(token);
+            let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
+            let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
+            let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
+            let req = match spelled {
+                Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
+                    Ok(Some(pts)) => integer(required_experience_raw(pts)),
+                    Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
+                    Err(why) => Value::NotRecorded(reason(&why)),
+                },
+                Some(Spelled::Unspelled(_)) | None => Value::NotRecorded(reason(UNSPELLED_TRAINING)),
+                Some(Spelled::Unread(why)) => Value::NotRecorded(reason(why)),
+            };
+            let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
+            let mut row = vec![Cell::Empty; COLUMNS.len()];
+            row[0] = known_text(&key);
+            row[1] = known_text(ROW_TRAINING);
+            row[2] = Cell::Text(tname);
+            row[3] = training_art(spelled);
+            row[14] = Cell::Value(integer(entry.experience));
+            row[15] = Cell::Value(req);
+            let training_row = RowKey::new(format!("{key}/x/{ord}"));
+            self.keyed.set(&training_row, training_key);
+            self.shown.set((handle, 2, ord), training_row, row);
+        }
+        if !train_ords.is_empty() {
+            self.listed_training.insert(handle, train_ords);
+        }
+        self.read(handle, read_tokens);
     }
 
     fn refuse(&mut self, why: &str) {
@@ -877,11 +883,10 @@ impl Fold for LeaderCareerFold {
             at.input(9),
         );
         self.lexicon.hour(&tokens);
+        hold_battles(&mut self.bank, &battles, self.battles);
         let reread = std::mem::take(&mut self.whole);
 
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
-        let mut dirty_traits: BTreeSet<u64> = BTreeSet::new();
-        let mut dirty_training: BTreeSet<u64> = BTreeSet::new();
         if leaders.complete() {
             let whole = leaders.whole || leaders.moved || reread;
             let mut deleted = Vec::new();
@@ -901,18 +906,11 @@ impl Fold for LeaderCareerFold {
                     deleted.push(key as u64);
                 }
                 for (slot, key) in leaders.touched() {
-                    let handle = key as u64;
-                    let prev_owner = self.leaders.get(&handle).map(|l| l.owner);
                     let leader = self.read_leader(&leaders, slot);
-                    let owner_or_new = prev_owner != Some(leader.owner);
-                    if self.insert_leader(handle, leader) {
-                        dirty.insert(handle);
-                        if owner_or_new {
-                            dirty_traits.insert(handle);
-                            dirty_training.insert(handle);
-                        }
+                    if self.insert_leader(key as u64, leader) {
+                        dirty.insert(key as u64);
                     }
-                    touched.push(handle);
+                    touched.push(key as u64);
                 }
             }
             self.step_starts(at.hour, &mut dirty, &deleted, &touched, whole);
@@ -935,28 +933,16 @@ impl Fold for LeaderCareerFold {
             };
         } else if traits.complete() {
             for &(_, key) in traits.deleted() {
-                let leader = (key >> 32) as u64;
-                if self.traits.remove(&(leader, key as u32)).is_some() {
-                    dirty.insert(leader);
-                    dirty_traits.insert(leader);
-                }
+                self.traits.remove(&((key >> 32) as u64, key as u32));
+                dirty.insert((key >> 32) as u64);
             }
             for (slot, key) in traits.touched() {
-                let leader = (key >> 32) as u64;
-                let ord = key as u32;
-                let tok = traits.text(self.trait_token, slot).unwrap_or_default();
-                if self.traits.get(&(leader, ord)).map(Vec::as_slice) != Some(tok) {
-                    self.traits.insert((leader, ord), tok.to_vec());
-                    dirty.insert(leader);
-                    dirty_traits.insert(leader);
-                }
+                self.traits.insert(((key >> 32) as u64, key as u32), traits.text(self.trait_token, slot).unwrap_or_default().to_vec());
+                dirty.insert((key >> 32) as u64);
             }
         }
 
-        let mut trait_date_dirty: BTreeSet<u64> = BTreeSet::new();
-        self.absorb_trait_dates(&trait_dates, &mut trait_date_dirty);
-        dirty.extend(trait_date_dirty.iter().copied());
-        dirty_traits.extend(trait_date_dirty);
+        self.absorb_trait_dates(&trait_dates, &mut dirty);
 
         if training.whole || training.moved || reread {
             self.training.clear();
@@ -978,10 +964,8 @@ impl Fold for LeaderCareerFold {
                 let list = ((key >> 32) & 1) as u8;
                 if trait_experience_kind(list) == TraitExperienceKind::Training {
                     let leader = (key >> 33) as u64;
-                    if self.training.remove(&(leader, key as u32)).is_some() {
-                        dirty.insert(leader);
-                        dirty_training.insert(leader);
-                    }
+                    self.training.remove(&(leader, key as u32));
+                    dirty.insert(leader);
                 }
             }
             for (slot, key) in training.touched() {
@@ -993,12 +977,8 @@ impl Fold for LeaderCareerFold {
                 let ord = key as u32;
                 let token_id = training.number(self.trait_exp_fields[0], slot).unwrap_or(-1) as i32;
                 let experience = training.number(self.trait_exp_fields[1], slot).unwrap_or(0);
-                let entry = TrainingEntry { token_id, experience };
-                if self.training.get(&(leader, ord)) != Some(&entry) {
-                    self.training.insert((leader, ord), entry);
-                    dirty.insert(leader);
-                    dirty_training.insert(leader);
-                }
+                self.training.insert((leader, ord), TrainingEntry { token_id, experience });
+                dirty.insert(leader);
             }
         }
 
@@ -1023,7 +1003,6 @@ impl Fold for LeaderCareerFold {
             return;
         }
 
-        let holders_whole = held.whole() || (held.renamed() && held.changed().is_empty());
         let all = self.refused
             || reread
             || leaders.whole
@@ -1041,7 +1020,8 @@ impl Fold for LeaderCareerFold {
             || battles.moved
             || tokens.whole
             || tokens.moved
-            || holders_whole;
+            || held.renamed()
+            || held.whole();
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -1056,23 +1036,12 @@ impl Fold for LeaderCareerFold {
             self.members = holding.slots().map(|slot| (slot, holding.ids_of_slot(slot).collect())).collect();
         } else {
             for (_, key) in tokens.touched().into_iter().chain(tokens.deleted().iter().copied()) {
-                for &h in self.by_token.get(&(key as u32)).into_iter().flatten() {
-                    dirty.insert(h);
-                    dirty_training.insert(h);
-                }
+                dirty.extend(self.by_token.get(&(key as u32)).into_iter().flatten().copied());
             }
-            let mut moved = BTreeSet::new();
-            self.owners_moved(held, &mut moved);
-            for h in moved {
-                dirty.insert(h);
-                dirty_traits.insert(h);
-                dirty_training.insert(h);
-            }
+            self.owners_moved(held, &mut dirty);
         }
         for handle in dirty {
-            let ut = all || dirty_traits.contains(&handle);
-            let ux = all || dirty_training.contains(&handle);
-            self.write_leader(handle, held, at, ut, ux);
+            self.write_leader(handle, held, at);
         }
         self.shown.populate(Population::default());
     }
@@ -1089,12 +1058,19 @@ impl Fold for LeaderCareerFold {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
+        self.bank.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
         self.keyed.settle();
+        self.bank.settle();
         self.shown.settle()
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.whole = true;
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1124,11 +1100,11 @@ impl Fold for LeaderCareerFold {
                 out(LEADER_RECORD | u128::from(handle), &bytes);
             }
         }
-        self.keyed.export(out)
+        self.bank.export(BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
         for (handle, kind, ordinal) in ids {
@@ -1138,9 +1114,10 @@ impl Fold for LeaderCareerFold {
                 _ => {}
             }
         }
-        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
+        self.bank.import(BANK, records)?;
         self.keyed.import(records)?;
         self.whole = true;
         self.records.clear();
@@ -1150,6 +1127,7 @@ impl Fold for LeaderCareerFold {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let records = std::mem::take(&mut self.records);
         let keyed = self.keyed.changed(out);
+        let bank = self.bank.changed(BANK, out);
         if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
@@ -1157,7 +1135,7 @@ impl Fold for LeaderCareerFold {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
-        keyed
+        keyed && bank
     }
 
     fn keys(&self) -> Option<&Keyed> {

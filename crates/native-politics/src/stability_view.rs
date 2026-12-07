@@ -12,13 +12,13 @@ use crate::stability_markers;
 pub const DETAIL: &str = "politics:stability";
 
 pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
-pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War support", kind: OptionKind::Toggle { default: true } };
+pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War Support", kind: OptionKind::Toggle { default: true } };
 pub const SCALE: OptionSpec = OptionSpec { name: "scale", label: "Scale", kind: OptionKind::Choice { choices: &[("fixed", "0–100%"), ("zoom", "Zoom")], default: "fixed" } };
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::follow(true), chart::days(21), STABILITY_LINE, WAR_SUPPORT_LINE, SCALE];
 
 pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
 
-const LOOK: Look = Look { measure: "Stability & War support", format: Format::RecordedPercent, decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
+const LOOK: Look = Look { measure: "Stability & War Support", format: Format::RecordedPercent, decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
 
 const BOTH: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
 const STABILITY_ONLY: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };
@@ -51,6 +51,8 @@ const READS: &[Read] = &[
     stability_markers::READS[2],
     stability_markers::READS[3],
     stability_markers::READS[4],
+    stability_markers::READS[5],
+    stability_markers::READS[6],
 ];
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -74,7 +76,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "stability",
     view: "default",
-    title: "Stability & War support",
+    title: "Stability & War Support",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

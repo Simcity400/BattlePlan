@@ -291,7 +291,7 @@ fn dossier_campaign(hours: u32) -> Campaign {
 }
 
 fn history_window(camp: &Campaign, registration: Registration, instance: &dataset::Instance) -> Arc<Window> {
-    let baked = bake::testing::history(camp, registration, instance);
+    let baked = dataset_fixtures::history(camp, registration, instance);
     let mut out = HistoryOut::new();
     let mut decoder = Decoder::default();
     let mut prev_keys = std::collections::BTreeSet::<u64>::new();
@@ -338,8 +338,8 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() 
     let army_inst = leaders_ds::LEADERS.instance(leaders_ds::LEADERS.params([("force", "army")]).unwrap());
     let navy_inst = leaders_ds::LEADERS.instance(leaders_ds::LEADERS.params([("force", "navy")]).unwrap());
 
-    let army_states = bake::testing::states(&camp, reg, &army_inst);
-    let navy_states = bake::testing::states(&camp, reg, &navy_inst);
+    let army_states = dataset_fixtures::states(&camp, reg, &army_inst);
+    let navy_states = dataset_fixtures::states(&camp, reg, &navy_inst);
 
     let Program::Stamped(views::Stamped::Table(army_prog)) = LAND.program else { panic!("generals is a table") };
     let Program::Stamped(views::Stamped::Table(navy_prog)) = LAND.program else { panic!("admirals is a table") };
@@ -368,9 +368,9 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() 
 #[test]
 fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switch_choices() {
     let camp = dossier_campaign(60);
-    let career_states = bake::testing::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
-    let choice_states = bake::testing::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
-    let names_states = bake::testing::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
+    let career_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let choice_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
+    let names_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
     let win = history_window(&camp, Registration::Stream(&leader_commands::DATASET), &LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()));
     let slice30 = Slice { window: Arc::clone(&win), through: 30 };
 
@@ -441,9 +441,9 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
 #[test]
 fn commander_dossier_reports_missing_reasons_dark_assignments_and_not_serving_commander() {
     let camp = dossier_campaign(60);
-    let career_states = bake::testing::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
-    let choice_states = bake::testing::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
-    let names_states = bake::testing::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
+    let career_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let choice_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
+    let names_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
     let win = history_window(&camp, Registration::Stream(&leader_commands::DATASET), &LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()));
 
     let two = handle(2).to_string();

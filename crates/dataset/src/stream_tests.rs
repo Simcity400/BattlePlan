@@ -135,36 +135,6 @@ fn a_key_without_a_row_and_every_key_in_the_dark_is_absent_as_a_function_of_the_
     assert_eq!(seen[3].get(&RECORDED), Some(&Held::Dark(Dark::Blind(Arc::from("Scores read only in part")))), "and the darkness keeps its kind and its reason for the chart's gap");
 }
 
-static LEVELLED: crate::Descriptor = crate::Descriptor {
-    name: "test.levelled",
-    version: 1,
-    title: "A made-up series with a parameter named like a store field",
-    shape: crate::Shape::Series,
-    key: "A made-up key",
-    columns: &[],
-    cadence: crate::Cadence::Hourly,
-    content: false,
-    params: &[crate::ParamSpec { name: "level", choices: &["country", "state"], default: "country", meaning: "A made-up choice" }, crate::ParamSpec { name: "chunk", choices: &["a", "b"], default: "a", meaning: "A made-up choice" }],
-    missing: "Made up",
-};
-
-#[test]
-fn a_dataset_parameter_named_level_keeps_all_four_stream_keys_distinct() {
-    let recording = crate::Recording { identity: vec![7; 8], branch: 1, segments: vec![(1, 0, 8_639)], content: None };
-    let chunk = timeline::Span::new(0, 4_319).unwrap();
-    let next = timeline::Span::new(4_320, 8_639).unwrap();
-    let country = LEVELLED.instance(LEVELLED.defaults());
-    let state = LEVELLED.instance(LEVELLED.params([("level", "state"), ("chunk", "b")]).unwrap());
-    let mut files = std::collections::BTreeSet::new();
-    for instance in [&country, &state] {
-        for span in [chunk, next] {
-            for level in crate::Level::all() {
-                assert!(files.insert(crate::stream_key(&recording, instance, span, level).file_name()), "{instance} {}..{} {level:?} has a file of its own", span.first(), span.last());
-            }
-        }
-    }
-}
-
 #[test]
 fn a_present_missing_row_survives_a_reason_equal_to_the_absence_text() {
     use crate::level::{Held, Population};
@@ -246,20 +216,6 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     );
     let fresh = replayed(&hours[6..]);
     assert_eq!(fresh.shown(256), continuous.shown(256), "and a reader starting at the seed shows from it what the continuous reader shows");
-}
-
-#[test]
-fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
-    let recording = crate::Recording { identity: vec![7; 8], branch: 1, segments: vec![(1, 0, 8_639)], content: None };
-    let spans = [timeline::Span::new(0, 4_319).unwrap(), timeline::Span::new(4_320, 8_639).unwrap()];
-    let country = LEVELLED.instance(LEVELLED.defaults());
-    let state = LEVELLED.instance(LEVELLED.params([("level", "state"), ("chunk", "b")]).unwrap());
-    let mut files = std::collections::BTreeSet::new();
-    for instance in [&country, &state] {
-        for span in spans {
-            assert!(files.insert(crate::cache_key(&recording, instance, span).file_name()), "{instance} {}..{} has a chain file of its own", span.first(), span.last());
-        }
-    }
 }
 
 #[test]

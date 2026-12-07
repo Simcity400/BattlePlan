@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit, Window};
 use game_model::production_detail::{
-    CountryProducedSnapshot, FACTORS, LineBreakdownInputs, MEASURES, ProducedAmount, ProducedCount, ProducedDetailView, ProducedMeasure, ProductionLineBreakdown, evaluate_line_breakdown,
+    CountryProducedSnapshot, FACTORS, LineBreakdownInputs, MEASURES, ProducedAmount, ProducedCount, ProducedDetailView, ProducedMeasure, ProducedUnknown, ProductionLineBreakdown, evaluate_line_breakdown,
     evaluate_produced, format_fixed5_exact, format_ic_fixed5, format_units, sort_produced_models, window_back,
 };
 use native_production::detail::{line_breakdown, produced};
@@ -16,7 +16,7 @@ use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyl
 use super::reading::{Handle, Missing};
 use super::{Census, Spec};
 use crate::headless::draw::PixelClip;
-use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
+use crate::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
 
 pub const PRODUCED: &str = native_production::produced_view::DETAIL;
 pub const LINE: &str = native_production::lines_view::DETAIL;
@@ -28,8 +28,8 @@ pub const PRODUCED_SPEC: Spec = Spec { endpoint: PRODUCED, size: PRODUCED_SIZE, 
 pub const LINE_SPEC: Spec = Spec { endpoint: LINE, size: LINE_SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const HEADER: f32 = app_state::details::HEADER;
-pub const PRODUCED_TITLE: &str = "Equipment produced";
-pub const LINE_TITLE: &str = "Production line";
+pub const PRODUCED_TITLE: &str = "Equipment Produced";
+pub const LINE_TITLE: &str = "Production Line";
 pub const CLOSE: &str = "Close";
 pub const ENDPOINTS: [&str; 2] = [PRODUCED, LINE];
 
@@ -646,10 +646,16 @@ fn wrap_lines(input: &str, style: &TypeStyle, max_width: f32, text: &dyn TextMea
 
 fn format_produced_amount(amount: ProducedAmount, count: ProducedCount) -> (String, Option<&'static str>, bool) {
     match amount.value {
-        Some(v) => match count {
-            ProducedCount::Ic => (format!("{} IC", format_ic_fixed5(v)), None, false),
-            ProducedCount::Units => (format_units(v), None, false),
-        },
+        Some(v) => {
+            let shown = match count {
+                ProducedCount::Ic => format!("{} IC", format_ic_fixed5(v)),
+                ProducedCount::Units => format_units(v),
+            };
+            match amount.at_least() {
+                true => (format!("at least {shown}"), amount.reason.map(ProducedUnknown::reason_text), false),
+                false => (shown, None, false),
+            }
+        }
         None => (DASH.to_owned(), None, true),
     }
 }
@@ -740,7 +746,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
         Kind::Produced { measure, from_hour, .. } => {
             let period = match (*measure, from_hour) {
                 (ProducedMeasure::Total, Some(start)) => format!("From {}", widget_core::date::format_date_time(*start)),
-                _ => MEASURES.iter().find(|(m, _, _)| m == measure).map_or("Since recording start", |(_, full, _)| *full).to_owned(),
+                _ => MEASURES.iter().find(|(m, _, _)| m == measure).map_or("Since Recording Start", |(_, full, _)| *full).to_owned(),
             };
             format!("{date_text} · {period}")
         }
@@ -776,7 +782,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
                 &mut b,
                 refit_rect,
                 refit_label,
-                "Include refit output",
+                "Include Refit Output",
                 Hit::ToggleRefits,
                 *refits,
                 held.focus == Some(Hit::ToggleRefits),
@@ -830,7 +836,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
             Load::Loading { .. } => lay_message(&mut b, body, held.scroll, BUSY, ColourRole::TextSecondary, tokens, chrome, text, &mut nodes),
             Load::Error { missing, .. } => lay_message(&mut b, body, held.scroll, &missing_text(missing), ColourRole::Missing, tokens, chrome, text, &mut nodes),
             Load::Ready { data, .. } => match &data.now {
-                None => lay_message(&mut b, body, held.scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, &mut nodes),
+                None => lay_message(&mut b, body, held.scroll, NOT_RECORDED, ColourRole::Missing, tokens, chrome, text, &mut nodes),
                 Some(snap) => {
                     let mut view = evaluate_produced(snap, data.before.as_ref(), *measure, *refits, *from_hour);
                     sort_produced_models(&mut view.models, *count);
@@ -856,7 +862,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
 fn missing_text(missing: &Missing) -> String {
     match missing {
         Missing::Gap { first, last } => format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(*first), widget_core::date::format_date_time(*last)),
-        Missing::Refused(_) => DATA_MISSING.to_owned(),
+        Missing::Refused(_) => NOT_RECORDED.to_owned(),
     }
 }
 
@@ -916,7 +922,7 @@ fn lay_produced_body(
     let transparent = Color::TRANSPARENT;
 
     if !view.recorded {
-        return lay_message(b, body, scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, nodes);
+        return lay_message(b, body, scroll, NOT_RECORDED, ColourRole::Missing, tokens, chrome, text, nodes);
     }
 
     let mut y = body.y0 - scroll;
@@ -1149,7 +1155,7 @@ fn lay_line_body(
             });
             y += row_h;
         }
-        (None, None) => return lay_message(b, body, scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, nodes),
+        (None, None) => return lay_message(b, body, scroll, NOT_RECORDED, ColourRole::Missing, tokens, chrome, text, nodes),
     }
 
     y += pad;

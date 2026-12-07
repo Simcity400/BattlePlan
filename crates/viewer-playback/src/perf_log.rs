@@ -56,53 +56,6 @@ pub fn first_complete() {
     }
 }
 
-pub fn source_admission_probe(source: &dashboard_base::Source, options: &content_reader_layers::ResolveOptions) {
-    let Some(path) = std::env::var_os("BATTLEPLAN_SOURCE_ADMISSION_FILE").or_else(|| std::env::var_os("HOI4_SOURCE_ADMISSION_FILE")) else { return; };
-    let measure = || -> std::io::Result<serde_json::Value> {
-        let content = source.content(options)?;
-        let before = content.layers.content_counts().generation_validations;
-        let mut sequential_us = Vec::new();
-        for _ in 0..100 {
-            let started = Instant::now();
-            let current = source.content(options)?;
-            sequential_us.push(started.elapsed().as_secs_f64() * 1e6);
-            if !std::sync::Arc::ptr_eq(&current, &content) {
-                return Err(std::io::Error::other("admission probe changed content generation"));
-            }
-        }
-        let started = Instant::now();
-        std::thread::scope(|scope| -> std::io::Result<()> {
-            let jobs: Vec<_> = (0..20).map(|_| {
-                let expected = &content;
-                scope.spawn(move || {
-                    let current = source.content(options)?;
-                    if !std::sync::Arc::ptr_eq(&current, expected) {
-                        return Err(std::io::Error::other("concurrent admission changed content generation"));
-                    }
-                    Ok(())
-                })
-            }).collect();
-            for job in jobs {
-                job.join().map_err(|_| std::io::Error::other("admission probe worker panicked"))??;
-            }
-            Ok(())
-        })?;
-        let concurrent_us = started.elapsed().as_secs_f64() * 1e6;
-        let after = content.layers.content_counts().generation_validations;
-        Ok(serde_json::json!({
-            "source_id": source.key().source_id, "revision": source.key().revision,
-            "pid": std::process::id(),
-            "sequential_us": sequential_us, "concurrent_us": concurrent_us,
-            "validations_before": before, "validations_after": after,
-            "scope": "Map Source after its complete frame; 100 cached sequential admissions and 20 concurrent admissions, including thread creation; no transport"
-        }))
-    };
-    let result = measure().unwrap_or_else(|error| serde_json::json!({"error": error.to_string()}));
-    if let Ok(bytes) = serde_json::to_vec(&result) {
-        let _ = std::fs::write(path, bytes);
-    }
-}
-
 pub struct StartupSpan {
     name: &'static str,
     started: Option<(Instant, Option<u64>)>,

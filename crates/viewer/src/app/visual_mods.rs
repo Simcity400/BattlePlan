@@ -15,11 +15,11 @@ impl Viewer {
         ctx: &egui::Context,
     ) {
         if let Some(source) = self.source.clone() {
-            let replay = source.replay();
+            let id = &source.reader.recorded().campaign_id;
             let preferences =
-                self.follow_map_settings(&map.settings(), dashboard_core::map_settings::campaign_key(&replay));
+                self.follow_map_settings(&map.settings(), dashboard_core::map_settings::campaign_key(id));
             let selection = (
-                dashboard_core::map_settings::campaign_key(&replay),
+                dashboard_core::map_settings::campaign_key(id),
                 preferences.visual_mods.clone(),
                 preferences.graphics.samples,
                 preferences.graphics.texture_quality,
@@ -97,15 +97,15 @@ impl Viewer {
 
     pub(super) fn reload_campaign_map(
         &mut self,
-        source: std::sync::Arc<dashboard_base::Source>,
+        source: std::sync::Arc<super::playback_cost::harness_map::Source>,
         ctx: &egui::Context,
     ) {
         if let Some((branch, hour)) = self.document.as_ref().map(|document| self.hour_on_screen(document)) {
             self.options.branch = Some(branch);
             self.options.hour = Some(hour);
         }
-        let path = source.path().canonicalize().unwrap_or_else(|_| source.path().to_path_buf());
-        let revision = source.key().revision.clone();
+        let path = source.path.clone();
+        let revision = source.key.revision.clone();
         if self.options.replay.as_ref() == Some(&path) && self.revision.as_ref() == Some(&revision) {
             self.held_view = Some(HeldView {
                 path,
@@ -119,7 +119,7 @@ impl Viewer {
             });
         }
         self.playing = false;
-        self.open(source.path().to_path_buf(), ctx, Some(revision));
+        self.open(source.path.clone(), ctx, Some(revision));
         self.source = Some(source);
     }
 
@@ -147,7 +147,7 @@ impl Viewer {
                 .filter(|mods| !mods.is_empty())?;
             Some((
                 selected,
-                recorded_mods(document.playback.recording().identity()),
+                recorded_mods(&document.playback.recording().recorded().identity),
                 document.visual_revision.clone(),
             ))
         });

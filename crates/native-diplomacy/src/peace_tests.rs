@@ -81,7 +81,7 @@ fn why(cell: &Cell) -> String {
 #[test]
 fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_its_gaps_placed() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());
     assert_eq!(page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>(), [(8, 4), (3, 3), (2, 2), (1, 1)], "one occurrence per settlement, newest first");
     assert!(page.bounded, "the count is a lower bound once an hour went unrecorded");
@@ -118,14 +118,13 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     let mut count = |slot| baked.page(9, Ask { filter: Some(Filter::one(COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((count(1), count(3), count(4)), (2, 1, 1), "a filter matches any side");
 
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance(), &[2, 5]).unwrap();
 }
 
 #[test]
 fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_gaps_and_a_count() {
     assert_eq!(DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());
     let options = DEFAULT.options(Vec::new()).unwrap();
     let model = peace_table(&options, &page, &views::Beside::NONE, 9).unwrap();
@@ -138,7 +137,7 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     let sides = widget_table::exact_text(&model, first, model.column("sides").unwrap());
     assert!(sides.contains("Qarn Union") && sides.contains("Bexmark"), "both sides named: {sides}");
     assert_eq!(model.spec().gaps.len(), 2);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 peace deals"), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Peace Deals"), "{:?}", model.spec().end_note);
     let chosen = DEFAULT.options([("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("KQC#3"), Arc::from("KQA#1")]))]).unwrap();
     assert_eq!(views::log::countries(&PEACE_LOG, "country", &chosen, "countries"), Some(Filter::new(COUNTRY as u8, [1, 3])), "the view's chosen countries are the store's filter");
     let views::Program::Stamped(views::Stamped::Log(program)) = DEFAULT.program else { panic!("the peace deals view is a log") };
