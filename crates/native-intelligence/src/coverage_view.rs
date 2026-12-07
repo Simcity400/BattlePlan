@@ -26,7 +26,7 @@ pub const BASIS: OptionSpec = OptionSpec {
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 2, max: 1_500, default: Some(12) } };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, views::chart::LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[
     Read { dataset: &COVERAGE, params: &[] },

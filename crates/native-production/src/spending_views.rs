@@ -193,15 +193,13 @@ pub(crate) fn category_of<'a>(cats: &'a HashMap<String, Cat>, keys: &[String]) -
 
 #[derive(Clone, Copy, Default)]
 struct Can {
-    refit: Option<bool>,
-    convert: Option<bool>,
+    reworks: Option<bool>,
 }
 
 impl Can {
     fn allow(self, group: Group) -> bool {
         match group {
-            Group::Refit => self.refit != Some(false),
-            Group::Converted => self.refit != Some(false) || self.convert != Some(false),
+            Group::Refit | Group::Converted => self.reworks != Some(false),
             Group::New | Group::Other | Group::Unrecorded | Group::Repair => true,
         }
     }
@@ -209,12 +207,13 @@ impl Can {
 
 fn can_of(state: &State) -> HashMap<String, Can> {
     let t = &state.table;
-    let (Some(refit), Some(convert)) = (t.column(crate::tree::CAN_REFIT.key), t.column(crate::tree::CAN_CONVERT.key)) else { return HashMap::new() };
-    let said = |i: usize, c: usize| match t.cell(i, c) {
-        Cell::Text(TextValue::Known(text)) => Some(text.as_str() == "Yes"),
-        _ => None,
-    };
-    t.rows().iter().enumerate().filter(|&(i, _)| !matches!(t.cell(i, refit), Cell::Empty)).map(|(i, r)| (r.key.as_str().to_owned(), Can { refit: said(i, refit), convert: said(i, convert) })).collect()
+    let Some(reworks) = t.column(crate::tree::REWORKS.key) else { return HashMap::new() };
+    t.rows()
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| !matches!(t.cell(i, reworks), Cell::Empty))
+        .map(|(i, r)| (r.key.as_str().to_owned(), Can { reworks: t.cell(i, reworks).value().and_then(Value::measured).map(|v| !v.is_zero()) }))
+        .collect()
 }
 
 #[derive(Default)]
@@ -712,7 +711,7 @@ const FACTORY_BASE: View = View {
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
 pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
-pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
+pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
     kind: "dockyard-spending",
@@ -729,7 +728,7 @@ const DOCKYARD_BASE: View = View {
 
 pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
 pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
-pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
+pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
     kind: "construction-spending",
@@ -746,4 +745,4 @@ const BUILDING_BASE: View = View {
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
 pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(building_ring)), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(building_mosaic)), ..BUILDING_BASE };
+pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(building_mosaic)), ..BUILDING_BASE };

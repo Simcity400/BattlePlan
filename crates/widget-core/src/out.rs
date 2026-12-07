@@ -58,6 +58,7 @@ pub struct Ranked {
     pub plate: Key,
     pub up: Key,
     pub down: Key,
+    pub lift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,31 +87,36 @@ pub struct Eased {
     pub to: Tween<scene_marks::Lanes>,
     pub shade: Tween<f32>,
     pub shift: bool,
+    pub enter: Option<scene_marks::Lanes>,
 }
 
 impl Eased {
     pub fn rect(key: Key, within: Key, rect: Tween<Rect>) -> Self {
-        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false, enter: None }
     }
 
     pub fn sector(key: Key, within: Key, radii: (f32, f32), angles: Tween<(f32, f32)>) -> Self {
-        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false, enter: None }
     }
 
     pub fn band(key: Key, within: Key, edges: Tween<BandEdges>) -> Self {
-        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false, enter: None }
     }
 
     pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
-        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false }
+        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false, enter: None }
     }
 
     pub fn shift(key: Key, within: Key, at: Tween<Point>) -> Self {
-        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true }
+        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true, enter: None }
     }
 
     pub fn flip(key: Key, within: Key, about: Point, vertical: f32) -> Self {
-        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true }
+        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true, enter: None }
+    }
+
+    pub fn entering(self, from: Option<Rect>) -> Self {
+        Self { enter: from.map(Rect::to_array), ..self }
     }
 
     pub fn placed(&self, rides: Transform, lanes: scene_marks::Lanes) -> Transform {

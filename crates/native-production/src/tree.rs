@@ -35,15 +35,21 @@ pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnS
     [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key]
 }
 
-pub const CAN_REFIT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-refit", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be refit: Yes when it or its archetype has module slots, No otherwise; only equipment type rows hold it").label("Can Refit");
-pub const CAN_CONVERT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-convert", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be converted: Yes when it or its archetype says is_convertable = yes, lists can_convert_from, or is listed in another type's can_convert_from, No otherwise; only equipment type rows hold it").label("Can Convert");
-const YES: &str = "Yes";
-const NO: &str = "No";
+pub const REWORKS: dataset::ColumnSpec = dataset::ColumnSpec::new(
+    "reworks",
+    dataset::CellKind::Value,
+    "1 when the recorded content lets the equipment type be refit or converted (it, its archetype or a variant of it has module slots, says is_convertable = yes, lists can_convert_from, or is listed in another type's can_convert_from), 0 when it does not; only equipment type rows hold it",
+)
+.label("Refits Or Converts");
+const NO_TYPE: &str = "The recording's equipment definitions hold no such equipment type";
 
-pub(crate) fn moves_cells(definitions: &Definitions, key: &NameKey) -> [Cell; 2] {
-    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] = key.list() else { return [Cell::Empty, Cell::Empty] };
-    let cell = |found: Result<bool, String>| Cell::Text(found.map_or_else(|why| TextValue::NotRecorded(reason(&why)), |yes| known_text(if yes { YES } else { NO })));
-    [cell(definitions.can_refit(spelling)), cell(definitions.can_convert(spelling))]
+pub(crate) fn reworks_cell(definitions: &Definitions, key: &NameKey) -> Cell {
+    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] = key.list() else { return Cell::Empty };
+    Cell::Value(match definitions.equipment_reworkable(spelling) {
+        Ok(Some(yes)) => Value::known(Fixed::integer(i128::from(yes))),
+        Ok(None) => Value::NotRecorded(reason(NO_TYPE)),
+        Err(why) => Value::NotRecorded(reason(&why)),
+    })
 }
 
 pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
@@ -286,7 +292,7 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
     let names = tree.names.as_deref();
     let moves = tree.moves.as_deref();
     let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<&Result<Option<Category>, String>>, ic: Option<Value>| {
-        let moved = moves.map(|definitions| named.as_ref().map_or([Cell::Empty, Cell::Empty], |(_, key)| moves_cells(definitions, key)));
+        let moved = moves.map(|definitions| named.as_ref().map_or(Cell::Empty, |(_, key)| reworks_cell(definitions, key)));
         put(shown, ids, id, row, named, names.map(|names| category_cells(names, category)), moved, ic);
     };
     let owner = country.key.as_str();
@@ -320,14 +326,14 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
 }
 
 #[expect(clippy::too_many_arguments, reason = "a part row is written with its cells, its kept name key, its category and move cells and its IC together")]
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>, moves: Option<[Cell; 2]>, ic: Option<Value>) {
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>, moves: Option<Cell>, ic: Option<Value>) {
     let key: RowKey = row.key();
     if let Some((keyed, named)) = named {
         keyed.set(&key, named.clone());
     }
     let mut cells = row.cells();
     cells.extend(category.into_iter().flatten());
-    cells.extend(moves.into_iter().flatten());
+    cells.extend(moves);
     cells.extend(ic.map(Cell::Value));
     shown.set(id, key, cells);
     ids.push(id);

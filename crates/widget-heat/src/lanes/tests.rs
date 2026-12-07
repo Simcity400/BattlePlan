@@ -1143,3 +1143,47 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
     assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
 }
+
+#[test]
+fn a_lane_that_becomes_active_slides_in_at_the_top_on_the_lifted_plate_and_reduced_motion_snaps() {
+    use widget_core::Clock;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let model = |lanes: &[&str]| {
+        let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+        for k in lanes {
+            b.lane(k, LaneHead::named(&format!("Region {k}"))).run(k, s, None, level(known(5)));
+        }
+        b.build().unwrap()
+    };
+    let frame = widget_core::FrameContent { title: "Lanes".into(), ..widget_core::FrameContent::default() };
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let run = |reduced: bool| {
+        let mut p = Panel::<HeatLanes>::new(frame.clone(), subject.clone(), (640.0, 260.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(model(&["2", "3"]), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        p.set_model(model(&["1", "2", "3"]), None);
+        p.rebuild(&cx, Fades::NONE);
+        let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced, reset: false };
+        p.pose(&cx, &tick);
+        let l = p.layout().unwrap();
+        let rest = l.geo.rows_top + l.placed(&RowKey::from("1")).unwrap().top - l.scroll;
+        let at = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1")).unwrap().translate.y;
+        let lifted = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1").child("plate")).map_or(0.0, |t| t.opacity);
+        let first = at(&p);
+        let mut plate = lifted(&p);
+        for _ in 0..40 {
+            p.pose(&cx, &tick);
+            plate = plate.max(lifted(&p));
+        }
+        (first, rest, plate)
+    };
+    let (y, rest, plate) = run(false);
+    assert!(y < rest - 1.0, "the new lane starts above its place and slides down into it: {y} against {rest}");
+    assert_eq!(plate, 1.0, "it slides over the lanes it passes on the lifted plate");
+    let (y, rest, _) = run(true);
+    assert!((y - rest).abs() < 1.0, "reduced motion puts it in place at once");
+}

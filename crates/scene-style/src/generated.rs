@@ -959,6 +959,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.crumbInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.crumbQuietInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "legend.hiddenInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.wordsInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -2733,6 +2734,9 @@ pub struct LegendStyle {
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
+    pub hidden_ink: ColourRole,
+    pub side_width: f32,
+    pub wide_min: f32,
     pub missing_swatch_mark: ColourRole,
 }
 
@@ -2748,6 +2752,9 @@ impl LegendStyle {
         unit_max_ratio: 0.3,
         font: TypeRole::Label,
         ink: ColourRole::TextSecondary,
+        hidden_ink: ColourRole::TextTertiary,
+        side_width: 132.0,
+        wide_min: 460.0,
         missing_swatch_mark: ColourRole::Missing,
     };
 
@@ -2763,12 +2770,15 @@ impl LegendStyle {
             unit_max_ratio: d.unit_max_ratio,
             font: d.font,
             ink: d.ink,
+            hidden_ink: d.hidden_ink,
+            side_width: scale.px(d.side_width),
+            wide_min: scale.px(d.wide_min),
             missing_swatch_mark: d.missing_swatch_mark,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "missingSwatchMark"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -2780,6 +2790,9 @@ impl LegendStyle {
             unit_max_ratio: t.real("unitMaxRatio")?,
             font: t.role("font", &TypeRole::ALL, TypeRole::name)?,
             ink: t.colour("ink")?,
+            hidden_ink: t.colour("hiddenInk")?,
+            side_width: t.real("sideWidth")?,
+            wide_min: t.real("wideMin")?,
             missing_swatch_mark: t.colour("missingSwatchMark")?,
         })
     }
@@ -5416,7 +5429,6 @@ pub struct HeatLanesStyle {
     pub label_height: f32,
     pub remove_size: f32,
     pub add_height: f32,
-    pub legend_side_width: f32,
     pub legend_lines: f32,
     pub lead_floor_opacity: f32,
     pub status_warn_ratio: f32,
@@ -5482,7 +5494,6 @@ impl HeatLanesStyle {
         label_height: 16.0,
         remove_size: 16.0,
         add_height: 24.0,
-        legend_side_width: 132.0,
         legend_lines: 2.0,
         lead_floor_opacity: 0.25,
         status_warn_ratio: 0.6,
@@ -5548,7 +5559,6 @@ impl HeatLanesStyle {
             label_height: scale.px(d.label_height),
             remove_size: scale.px(d.remove_size),
             add_height: scale.px(d.add_height),
-            legend_side_width: scale.px(d.legend_side_width),
             legend_lines: scale.px(d.legend_lines),
             lead_floor_opacity: d.lead_floor_opacity,
             status_warn_ratio: d.status_warn_ratio,
@@ -5606,7 +5616,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendSideWidth", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "partialTabGap", "legendStepWidth", "hoverMarkOpacity", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "legendRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "partialTabGap", "legendStepWidth", "hoverMarkOpacity", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "legendRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
@@ -5616,7 +5626,6 @@ impl HeatLanesStyle {
             label_height: t.real("labelHeight")?,
             remove_size: t.real("removeSize")?,
             add_height: t.real("addHeight")?,
-            legend_side_width: t.real("legendSideWidth")?,
             legend_lines: t.real("legendLines")?,
             lead_floor_opacity: t.real("leadFloorOpacity")?,
             status_warn_ratio: t.real("statusWarnRatio")?,

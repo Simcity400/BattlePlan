@@ -30,7 +30,7 @@ pub const ROLE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES, ROLE];
+const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES, ROLE, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))

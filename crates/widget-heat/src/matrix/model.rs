@@ -175,6 +175,8 @@ pub struct MatrixSpec {
     pub own: Option<Arc<str>>,
     pub categories: Vec<Category>,
     pub empty: Option<Arc<str>>,
+    pub placed: widget_core::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -455,7 +457,7 @@ impl MatrixBuilder {
         let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
         Self {
             hour,
-            spec: MatrixSpec { scale, corner: None, wide: false, margin: None, own: None, categories: Vec::new(), empty: None },
+            spec: MatrixSpec { scale, corner: None, wide: false, margin: None, own: None, categories: Vec::new(), empty: None, placed: widget_core::legend_at::LegendAt::Top, hidden: Vec::new() },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
@@ -495,6 +497,16 @@ impl MatrixBuilder {
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
         self.spec.empty = Some(message.into());
+        self
+    }
+
+    pub fn placed(&mut self, at: widget_core::legend_at::LegendAt) -> &mut Self {
+        self.spec.placed = at;
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.to_vec();
         self
     }
 
@@ -661,6 +673,8 @@ impl Codec for MatrixSpec {
         w.opt(&self.own, |w, s| w.str(s));
         w.list(&self.categories, |w, c| c.encode(w));
         w.opt(&self.empty, |w, s| w.str(s));
+        self.placed.encode(w);
+        w.list(&self.hidden, |w, id| w.str(id));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -672,6 +686,8 @@ impl Codec for MatrixSpec {
             own: r.opt(Reader::str)?,
             categories: r.list(Category::decode)?,
             empty: r.opt(Reader::str)?,
+            placed: widget_core::legend_at::LegendAt::decode(r)?,
+            hidden: r.list(Reader::str)?,
         })
     }
 }

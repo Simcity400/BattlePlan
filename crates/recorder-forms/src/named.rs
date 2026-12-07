@@ -162,7 +162,7 @@ const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveCh
 
 const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
 const CATEGORISED_PARTS: [&str; 7] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key"];
-const SPENT_PARTS: [&str; 9] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "can-refit", "can-convert"];
+const SPENT_PARTS: [&str; 8] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "reworks"];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
@@ -285,7 +285,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks"],
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks", dataset::ART.key],
         native_production::detail::produced::named,
     ),
 ];

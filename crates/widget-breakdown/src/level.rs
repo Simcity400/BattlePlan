@@ -52,6 +52,7 @@ pub enum Piece {
     Whole,
     Foot,
     Crumb(u16),
+    Legend(RowKey),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

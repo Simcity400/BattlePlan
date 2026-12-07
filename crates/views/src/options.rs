@@ -13,6 +13,7 @@ pub enum OptionKind {
     Countries,
     Row(&'static Choices),
     Rows(&'static Choices),
+    Keys,
     Shown { when: When, kind: Plain },
 }
 
@@ -26,6 +27,7 @@ pub enum Plain {
     Countries,
     Row(&'static Choices),
     Rows(&'static Choices),
+    Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +42,7 @@ pub enum Is {
     OneOf(&'static [&'static str]),
     On,
     Off,
+    OffOrHidden,
 }
 
 impl When {
@@ -59,12 +62,16 @@ impl When {
         When { option, is: Is::Off }
     }
 
+    pub const fn off_or_hidden(option: &'static str) -> When {
+        When { option, is: Is::OffOrHidden }
+    }
+
     pub fn holds(&self, value: &OptionValue) -> bool {
         match (self.is, value) {
             (Is::Equal(wanted), OptionValue::Choice(chosen)) => **chosen == *wanted,
             (Is::OneOf(wanted), OptionValue::Choice(chosen)) => wanted.iter().any(|w| **chosen == **w),
             (Is::On, OptionValue::Toggle(on)) => *on,
-            (Is::Off, OptionValue::Toggle(on)) => !*on,
+            (Is::Off | Is::OffOrHidden, OptionValue::Toggle(on)) => !*on,
             _ => false,
         }
     }
@@ -74,8 +81,8 @@ impl When {
         match (by.kind.plain(), self.is) {
             (OptionKind::Choice { choices, .. }, Is::Equal(value)) => (!choices.iter().any(|(c, _)| *c == value)).then_some("it is shown by a value its option does not offer"),
             (OptionKind::Choice { choices, .. }, Is::OneOf(values)) => (values.is_empty() || values.iter().any(|v| !choices.iter().any(|(c, _)| c == v))).then_some("it is shown by a value its option does not offer"),
-            (OptionKind::Toggle { .. }, Is::On | Is::Off) => None,
-            (OptionKind::Choice { .. }, Is::On | Is::Off) | (OptionKind::Toggle { .. }, Is::Equal(_) | Is::OneOf(_)) => Some("it is shown by a value of another kind than its option holds"),
+            (OptionKind::Toggle { .. }, Is::On | Is::Off | Is::OffOrHidden) => None,
+            (OptionKind::Choice { .. }, Is::On | Is::Off | Is::OffOrHidden) | (OptionKind::Toggle { .. }, Is::Equal(_) | Is::OneOf(_)) => Some("it is shown by a value of another kind than its option holds"),
             _ => Some("it is shown by an option that is neither a choice nor a switch"),
         }
     }
@@ -92,6 +99,7 @@ impl Plain {
             Plain::Countries => OptionKind::Countries,
             Plain::Row(choices) => OptionKind::Row(choices),
             Plain::Rows(choices) => OptionKind::Rows(choices),
+            Plain::Keys => OptionKind::Keys,
         }
     }
 }
@@ -171,7 +179,7 @@ impl OptionKind {
     pub fn choices(&self) -> Option<&'static Choices> {
         match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Shown { .. } => None,
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Shown { .. } => None,
         }
     }
 
@@ -185,6 +193,7 @@ impl OptionKind {
             OptionKind::Countries => Plain::Countries,
             OptionKind::Row(choices) => Plain::Row(choices),
             OptionKind::Rows(choices) => Plain::Rows(choices),
+            OptionKind::Keys => Plain::Keys,
             OptionKind::Shown { .. } => panic!("an option is shown by one rule"),
         };
         OptionKind::Shown { when, kind }
@@ -251,7 +260,7 @@ impl OptionSpec {
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row(_) => OptionValue::Row(None),
-            OptionKind::Rows(_) => OptionValue::Rows(Vec::new()),
+            OptionKind::Rows(_) | OptionKind::Keys => OptionValue::Rows(Vec::new()),
             OptionKind::Shown { .. } => unreachable!("a plain kind is never shown by a rule"),
         }
     }
@@ -274,6 +283,8 @@ impl OptionSpec {
             (OptionKind::Row(_), v @ OptionValue::Row(_)) => Ok(v),
             (OptionKind::Rows(_), OptionValue::Rows(keys)) if keys.iter().any(|k| k.trim().is_empty()) => Err(invalid("a choice needs its row's key")),
             (OptionKind::Rows(_), v @ OptionValue::Rows(_)) => Ok(v),
+            (OptionKind::Keys, OptionValue::Rows(keys)) if keys.iter().any(|k| k.trim().is_empty()) => Err(invalid("an entry needs its key")),
+            (OptionKind::Keys, v @ OptionValue::Rows(_)) => Ok(v),
             _ => Err(invalid("a value of another kind")),
         }
     }
@@ -283,7 +294,10 @@ pub fn shown(schema: &[OptionSpec], values: &[(&'static str, OptionValue)]) -> V
     let mut shown = vec![true; schema.len()];
     for (at, spec) in schema.iter().enumerate() {
         let Some(when) = spec.kind.when() else { continue };
-        shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| if shown[by] { values.get(by).is_some_and(|(_, value)| when.holds(value)) } else { when.holds(&schema[by].default_value()) });
+        shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| match shown[by] {
+            true => values.get(by).is_some_and(|(_, value)| when.holds(value)),
+            false => when.is == Is::OffOrHidden || when.holds(&schema[by].default_value()),
+        });
     }
     shown
 }
@@ -298,7 +312,7 @@ pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static s
 pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>);
+pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_core::drill::Kept>>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Drilled {
@@ -322,11 +336,11 @@ impl Options {
                 }
             }
         }
-        Ok(Options(values, None, None))
+        Ok(Options(values, None, None, None))
     }
 
     pub fn defaults(schema: &'static [OptionSpec]) -> Options {
-        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None, None)
+        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None, None, None)
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -386,6 +400,10 @@ impl Options {
         }
     }
 
+    pub fn same_but(&self, other: &Options, name: &str) -> bool {
+        self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.0 == b.0 && (a.0 == name || a.1 == b.1))
+    }
+
     pub fn rows(&self, name: &str) -> &[Arc<str>] {
         match self.get(name) {
             Some(OptionValue::Rows(keys)) => keys,
@@ -412,11 +430,19 @@ impl Options {
     }
 
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
-        Options(self.0.clone(), Some(held), self.2.clone())
+        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone())
     }
 
     pub fn drilled(&self, drilled: Option<Drilled>) -> Options {
-        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new))
+        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone())
+    }
+
+    pub fn remembering(&self, kept: &widget_core::drill::Kept) -> Options {
+        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())))
+    }
+
+    pub fn kept(&self) -> Option<&widget_core::drill::Kept> {
+        self.3.as_deref()
     }
 
     pub fn drill(&self) -> Option<&Drilled> {

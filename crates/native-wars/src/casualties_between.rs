@@ -35,7 +35,7 @@ pub const BETWEEN: OptionSpec = OptionSpec {
     },
 };
 
-pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES];
+pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
 const MATRIX_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
 const OPPONENT_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }];
 
@@ -340,6 +340,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         .collect();
 
     let mut b = MatrixBuilder::new(hour, scale());
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.corner("Dealt by ↓ · to →").own("—").wide().margin("Dealt in total", Format::Integer);
     for (end, head) in ends.iter().zip(&heads) {
         b.column(&end.key, head.clone());
