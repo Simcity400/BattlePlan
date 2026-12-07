@@ -73,7 +73,8 @@ class Design(unittest.TestCase):
             self.assertEqual(run(root, "generate")[0], 0)
             after = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
             changed = [l for l in difflib.unified_diff(before, after, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
-            self.assertEqual(changed, [f"-            md: scale.px({float(old)!r}),", f"+            md: scale.px({float(new)!r}),"])
+            line = next(l for l in before if l.startswith("pub(crate) const SPACE: Space = "))
+            self.assertEqual(changed, [f"-{line}", "+" + line.replace(f"md: {float(old)!r},", f"md: {float(new)!r},")])
             self.assertEqual(run(root, "check")[0], 0)
 
     def test_a_reference_to_a_missing_role_is_refused_by_name(self):
@@ -252,7 +253,7 @@ class Design(unittest.TestCase):
             self.assertEqual(code, 0, out)
             generated = (root / design.OUTPUT).read_text(encoding="utf-8")
             self.assertIn("1.00000005960464477539062500001", generated)
-            self.assertIn(", 650, ", generated)
+            self.assertIn("weight: 650,", generated)
 
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
@@ -393,7 +394,7 @@ class Design(unittest.TestCase):
         text = design.render(ROOT)
         for family in styles:
             body = text.split(f"impl {design.pascal(family)}Style {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0]
-            exprs = dict(re.findall(r"^\s+([a-z0-9_]+): (.*),$", body, re.M))
+            exprs = dict(re.findall(r"^\s+([a-z0-9_]+): (.*),$", body.split("fn at(", 1)[1].split("fn read(", 1)[0], re.M))
             for key in styles[family]:
                 kind = gen.kind_of(family, key)
                 expr = exprs[design.snake(key)]
@@ -403,7 +404,7 @@ class Design(unittest.TestCase):
                     elif kind == "density":
                         self.assertTrue(expr.endswith(".at(scale)"), expr)
                     else:
-                        self.assertNotIn("scale", expr)
+                        self.assertNotIn("scale", expr.replace(f"d.{design.snake(key)}", "d.value"))
 
     def test_control_density_changes_its_constants_and_refuses_invalid_choices(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -452,10 +453,20 @@ def real(value):
 
 
 def resolved(text):
+    field = re.compile(r"^\s+([a-z0-9_]+): (.*),$", re.M)
+    tables = {ty: dict(re.findall(r"([a-z0-9_]+): ([^,]+)", body)) for ty, body in re.findall(r"^pub\(crate\) const [A-Z_]+: (\w+) = \1 \{ (.*) \};$", text, re.M)}
+    rows = lambda name: [l.strip().rstrip(",") for l in text.split(f"pub(crate) const {name}:", 1)[1].split(chr(10) + "];", 1)[0].splitlines()[1:] if l.strip() not in ("[", "],")]
+    types, shadows = rows("TYPE_SPECS"), rows("ELEVATIONS")
+    element = {"TypeScale": lambda i: types[i], "Elevations": lambda i: f"{shadows[i]} | {shadows[len(shadows) // 2 + i]}"}
     blocks = {}
     for head in [h for h in re.findall(r"^impl (\w+) \{$", text, re.M) if h != "ColourRoles"]:
-        body = text.split(f"impl {head} {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0]
-        blocks |= {(head, k): v for k, v in re.findall(r"^\s+([a-z0-9_]+): (.*),$", body, re.M)}
+        body = text.split(f"impl {head} {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0].split("fn read(", 1)[0]
+        design_values = tables.get(head, {})
+        if "const DESIGN: Self = Self {" in body:
+            design_values = dict(field.findall(body.split("const DESIGN: Self = Self {", 1)[1].split("};", 1)[0]))
+            body = body.split("fn at(", 1)[1]
+        fill = lambda v: re.sub(r"\bd\[(\d+)\]", lambda m: element[head](int(m[1])), re.sub(r"\bd\.([a-z0-9_]+)", lambda m: design_values[m[1]], v))
+        blocks |= {(head, k): fill(v) for k, v in field.findall(body)}
     body = text.split("pub(crate) const MOTIONS: Motions = Motions {", 1)[1].split(chr(10) + "};", 1)[0]
     return blocks | {("MOTIONS", k): v for k, v in re.findall(r"^\s+([a-z0-9_]+): (.*),$", body, re.M)}
 
