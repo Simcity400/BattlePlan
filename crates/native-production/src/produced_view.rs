@@ -10,7 +10,7 @@ use widget_bars::{BarsModel, Bind, Measure, Parts};
 use widget_core::drill::Into;
 use widget_core::frame::Total;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
-use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, NumberFormat, Ratio, Text, TextValue, Value};
+use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_table::TableModel;
 use widget_time_chart::TimeChartModel;
 
@@ -384,6 +384,7 @@ const LOOK_TYPE: TableLook = TableLook { shown: AT_TYPE, ..LOOK_ABOVE };
 const LOOK_DESIGNS: TableLook = TableLook { shown: AT_DESIGNS, ..LOOK_ABOVE };
 const LOOK_PERIOD: TableLook = TableLook { shown: &[Col::Figure("value")], ..LOOK_ABOVE };
 const PER_UNIT: &str = "IC Per Unit";
+const PER_UNIT_DECIMALS: i128 = 100;
 const MAIN_DESIGN: &str = "Main Design";
 
 fn per_unit(f: &produced_tree::Figures) -> Value {
@@ -391,7 +392,11 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
     if units.is_zero() {
         return Value::Zero;
     }
-    Ratio::of(ic, units).ok().flatten().and_then(|q| Fixed::from_ratio(q.numerator() * 100, q.denominator()).and_then(|x| Fixed::new(x.trunc(), 2).ok())).map_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)), Value::known)
+    let scale = |s: u8| 10_i128.checked_pow(u32::from(s));
+    let hundredths = scale(units.scale())
+        .zip(scale(ic.scale()))
+        .and_then(|(su, si)| ic.units().checked_mul(PER_UNIT_DECIMALS)?.checked_mul(su)?.checked_div(units.units().checked_mul(si)?));
+    hundredths.and_then(|h| Fixed::new(h, 2).ok()).map_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)), Value::known)
 }
 
 fn table(w: &Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

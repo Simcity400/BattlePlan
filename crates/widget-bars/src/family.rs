@@ -135,7 +135,7 @@ impl Family for Bars {
 
 fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::drill::Into> {
     let drill = model.spec.0.drill.as_ref()?;
-    drill.part(part).or_else(|| drill.part(&format!("{}{part}", crate::model::col::PART)))
+    drill.part(part).or_else(|| part.strip_prefix(crate::model::col::PART).and_then(|key| drill.part(key)))
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
