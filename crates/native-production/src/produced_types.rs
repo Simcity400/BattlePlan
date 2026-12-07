@@ -337,18 +337,18 @@ impl Fold for ProducedTypes {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export_kept(BANK, out) && self.keyed.export_listed(out)
+        self.bank.export_kept(BANK, out) && self.keyed.export_by_key(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         self.bank.import_kept(BANK, records)?;
-        self.keyed.import_listed(records)
+        self.keyed.import_by_key(records)
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let bank = self.bank.changed_kept(BANK, out);
-        let keyed = self.keyed.changed_listed(out);
+        let keyed = self.keyed.changed_by_key(out);
         bank && keyed
     }
 

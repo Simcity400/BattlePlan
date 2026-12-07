@@ -1570,14 +1570,14 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out) && self.keyed.export_listed(out)
+        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out) && self.keyed.export_by_key(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let banks = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2, COST_BANK, COST_BANK + 1, COST_BANK + 2];
         handover::claimed(records, &[&[handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
-        self.keyed.import_listed(records)?;
+        self.keyed.import_by_key(records)?;
         self.loss_bank.import_kept(LOSS_BANK, records)?;
         self.ship_bank.import_tally(SHIP_BANK, records)?;
         self.costs.import_kept(COST_BANK, records)?;
@@ -1590,7 +1590,7 @@ impl Fold for Losses {
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let keyed = self.keyed.changed_listed(out);
+        let keyed = self.keyed.changed_by_key(out);
         let banks = self.loss_bank.changed_kept(LOSS_BANK, out) & self.ship_bank.changed_tally(SHIP_BANK, out) & self.costs.changed_kept(COST_BANK, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
