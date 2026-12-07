@@ -624,16 +624,16 @@ fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
         PowerCause::Advisor | PowerCause::AdvisorRemoval => ("advisors", "Advisors", 1),
         PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => ("decisions", "Decisions", 2),
         PowerCause::Diplomacy | PowerCause::JoinWar => ("diplomacy", "Diplomacy", 3),
-        PowerCause::WarJustification => ("warJustification", "War justification", 4),
+        PowerCause::WarJustification => ("warJustification", "War Justification", 4),
         PowerCause::Focus | PowerCause::FocusRefund => ("focus", "Focus", 5),
-        PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script effects", 6),
+        PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script Effects", 6),
         PowerCause::Autonomy => ("autonomy", "Autonomy", 7),
-        PowerCause::SpyMaster => ("spyMaster", "Spy master", 8),
+        PowerCause::SpyMaster => ("spyMaster", "Spy Master", 8),
         PowerCause::ScientistRecruitment | PowerCause::ScientistFaction => ("scientists", "Scientists", 9),
-        PowerCause::ScorchedEarth => ("scorchedEarth", "Scorched earth", 0),
-        PowerCause::PrideOfFleet => ("prideOfFleet", "Pride of the fleet", 1),
+        PowerCause::ScorchedEarth => ("scorchedEarth", "Scorched Earth", 0),
+        PowerCause::PrideOfFleet => ("prideOfFleet", "Pride Of The Fleet", 1),
         PowerCause::Blockade => ("blockade", "Blockade", 2),
-        PowerCause::MioPolicy => ("mioPolicy", "Organisation policies", 3),
+        PowerCause::MioPolicy => ("mioPolicy", "Organisation Policies", 3),
         PowerCause::Medal => ("medals", "Medals", 4),
         PowerCause::Console => ("console", "Console", 5),
         PowerCause::ResetSetup => ("setup", "Setup", 6),
@@ -645,14 +645,14 @@ fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
         PowerCause::LeaderAssignment => ("assignments", "Assignments", 5),
         PowerCause::LeaderRecruitment => ("recruitment", "Recruitment", 6),
         PowerCause::Raid => ("raids", "Raids", 7),
-        PowerCause::AirAction => ("airActions", "Air actions", 8),
-        PowerCause::PreferredTactic => ("tactics", "Preferred tactics", 9),
-        PowerCause::OfficerUpgrade => ("officerUpgrades", "Officer upgrades", 7),
-        PowerCause::CaptainUpgrade => ("captainUpgrades", "Captain upgrades", 8),
-        PowerCause::TimedActivity => ("timedActivities", "Timed activities", 9),
-        PowerCause::DailyGain => ("dailyDeficit", "Daily deficit", 4),
-        PowerCause::CapCorrection => ("capCorrection", "Cap correction", 5),
-        PowerCause::NotIdentified => (OTHER_CATEGORY, "Other spending", SERIES_SLOTS),
+        PowerCause::AirAction => ("airActions", "Air Actions", 8),
+        PowerCause::PreferredTactic => ("tactics", "Preferred Tactics", 9),
+        PowerCause::OfficerUpgrade => ("officerUpgrades", "Officer Upgrades", 7),
+        PowerCause::CaptainUpgrade => ("captainUpgrades", "Captain Upgrades", 8),
+        PowerCause::TimedActivity => ("timedActivities", "Timed Activities", 9),
+        PowerCause::DailyGain => ("dailyDeficit", "Daily Deficit", 4),
+        PowerCause::CapCorrection => ("capCorrection", "Cap Correction", 5),
+        PowerCause::NotIdentified => (OTHER_CATEGORY, "Other Spending", SERIES_SLOTS),
     }
 }
 
@@ -812,6 +812,30 @@ impl Said {
     }
 }
 
+const BUILT_IN: &[&str] = &[
+    "Other Spending",
+    "Organisation Upkeep",
+    "Daily Costs",
+    "Ability Upkeep",
+    "Daily Deficit",
+    "War Justification",
+    "Script Effects",
+    "Spy Master",
+    "Scorched Earth",
+    "Pride Of The Fleet",
+    "Organisation Policies",
+    "Air Actions",
+    "Preferred Tactics",
+    "Officer Upgrades",
+    "Captain Upgrades",
+    "Timed Activities",
+    "Cap Correction",
+];
+
+fn retitled(text: &str) -> &str {
+    BUILT_IN.iter().copied().find(|label| label.eq_ignore_ascii_case(text)).unwrap_or(text)
+}
+
 fn put_said(said: &Said, w: &mut Writer) {
     said.text.encode(w);
     said.key.put(w);
@@ -826,11 +850,11 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
         return TextValue::decode(&mut Reader::new(bytes)).ok();
     }
     Some(match key.list() {
-        [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(text),
+        [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(retitled(text)),
         [NameKey::Code(SAID_MISSING), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
         [NameKey::Code(SAID_LOOKED), NameKey::Spelling(key)] => facts.names.text(key),
         [NameKey::Code(SAID_LOOKED_WITH), NameKey::Spelling(key), NameKey::Recorded(arg)] => facts.names.text_with(key, &[("ARG", Arg::Text(arg))]),
-        [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, fallback),
+        [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, retitled(fallback)),
         [NameKey::Code(SAID_COUNTRY), NameKey::Recorded(tag), NameKey::Hour(hour)] => {
             let [name, ..] = facts.identities.at(tag, *hour).cells();
             country_text(&name)
@@ -1239,7 +1263,7 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: Said::known("Other spending"),
+                    category_name: Said::known("Other Spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
@@ -1254,7 +1278,7 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: Said::known("Other spending"),
+                    category_name: Said::known("Other Spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
@@ -1282,9 +1306,9 @@ impl PowerSpending {
         let (category_id, category_name, category_paint) = match cause {
             Some(PowerCause::DailyGain) if kind == PowerItemRow::COST => match component.and_then(|c| PowerDailyCostKind::try_from(c as u8).ok()) {
                 Some(PowerDailyCostKind::MioResearch | PowerDailyCostKind::MioProduction) => {
-                    ("organisationUpkeep".to_owned(), Said::known("Organisation upkeep"), Some(Paint::Series(8)))
+                    ("organisationUpkeep".to_owned(), Said::known("Organisation Upkeep"), Some(Paint::Series(8)))
                 }
-                _ => ("dailyCosts".to_owned(), Said::known("Daily costs"), Some(Paint::Series(7))),
+                _ => ("dailyCosts".to_owned(), Said::known("Daily Costs"), Some(Paint::Series(7))),
             },
             Some(known_cause) => {
                 let (id, fallback, slot_paint) = cause_category(known_cause);
@@ -1327,7 +1351,7 @@ impl PowerSpending {
                     category_paint,
                     kind: None,
                     item_key: None,
-                    item_name: Said::known("Ability upkeep"),
+                    item_name: Said::known("Ability Upkeep"),
                     note: None,
                 },
                 true,
@@ -1373,7 +1397,7 @@ impl PowerSpending {
         };
 
         let item_name = if self.currency == PowerCurrency::Command as u8 && cause == Some(PowerCause::DailyGain) {
-            Said::known("Daily deficit")
+            Said::known("Daily Deficit")
         } else if object_kind == PowerObjectKind::Organisation
             && let Some(reference) = object_reference
         {

@@ -106,9 +106,10 @@ pub enum Width {
     Slim,
     Text,
     Wide,
+    Cut,
 }
 
-const WIDTHS: &[Width] = &[Width::Auto, Width::Slim, Width::Text, Width::Wide];
+const WIDTHS: &[Width] = &[Width::Auto, Width::Slim, Width::Text, Width::Wide, Width::Cut];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Part {
@@ -862,6 +863,11 @@ impl TableModel {
 
     pub fn drilled(mut self, drill: widget_core::Drillable, total: widget_core::frame::Total) -> Self {
         self.spec.0.drill = Some(drill);
+        self.spec.0.total = Some(total);
+        self
+    }
+
+    pub fn totalled(mut self, total: widget_core::frame::Total) -> Self {
         self.spec.0.total = Some(total);
         self
     }

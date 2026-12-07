@@ -3,9 +3,9 @@ use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
+use widget_bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
 use widget_core::model::{Paint, Valid};
-use widget_core::{Format, NumberFormat, TextValue, Value};
+use widget_core::{Format, NumberFormat, Text, TextValue, Value};
 use widget_time_chart::TimeChartModel;
 
 use crate::fuel_branches::{ABSENT, FUEL_BRANCHES, SHARE};
@@ -15,6 +15,8 @@ use crate::trade_view::chosen_slot;
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
 pub const DETAIL: &str = "economy:fuel-branch";
 pub const NONE_REQUESTED: &str = "No fuel requested";
+pub const NO_NEED: &str = "No Need";
+pub const NEED: &str = "Need";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
 pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
@@ -38,8 +40,9 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
-    let mut b = BarsBuilder::race(hour, "Received", fuel_format(options));
-    b.unit("Fuel Per Day");
+    let format = fuel_format(options);
+    let mut b = BarsBuilder::race(hour, "Received", format.clone());
+    b.unit("Fuel Per Day").axis(AxisChoice::Off).tracks();
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }
@@ -49,8 +52,9 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         let Some(consumer) = t.position(&consumer_key(slot, index)) else { continue };
         let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
-        let need = figure(state, consumer, requested);
-        let bar = b.row(consumer_key(slot, index).as_str(), who, figure(state, consumer, received));
+        let (need, used) = (figure(state, consumer, requested), figure(state, consumer, received));
+        let readout = Readout { note: Some(need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
+        let bar = b.row(consumer_key(slot, index).as_str(), who, used).readout(readout);
         if need.measured().is_none_or(|need| !need.is_zero()) {
             bar.target(need);
         }
@@ -58,6 +62,24 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
     widget_bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
+}
+
+fn words(value: &Value, format: &Format) -> TextValue {
+    match value {
+        Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => TextValue::NotRecorded(why.clone()),
+        _ => Text::new(widget_core::fact::printed(value, format).drawn).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_VALUE)), TextValue::Known),
+    }
+}
+
+fn need_words(need: &Value, format: &Format) -> TextValue {
+    match need.measured() {
+        Some(n) if n.is_zero() => TextValue::Known(Text::new(NO_NEED).expect("fixed words")),
+        Some(_) => match words(need, format) {
+            TextValue::Known(figure) => Text::new(format!("{NEED} {}", figure.as_str())).map_or(TextValue::Known(figure), TextValue::Known),
+            other => other,
+        },
+        None => words(need, format),
+    }
 }
 
 pub static BARS_VIEW: View = View {

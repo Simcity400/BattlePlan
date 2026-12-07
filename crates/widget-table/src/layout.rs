@@ -615,7 +615,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         y += st.column_head_height;
         r
     });
-    let end_note_h = if model.is_empty() { 0.0 } else { st.end_note_height };
+    let own_foot = !model.is_empty() && spec.total.is_none();
+    let end_note_h = if own_foot { st.end_note_height } else { 0.0 };
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
     let base = row_height(model, &state.choices, st);
@@ -658,7 +659,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         }
         _ => None,
     };
-    let foot = (!model.is_empty()).then(|| {
+    let foot = own_foot.then(|| {
         let (left, right) = foot_words(model, &order, sorted, top_n);
         let rect = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
         let right_t = right.as_ref().map(|u| cx.fit_whole(u, TypeRole::Label, f32::midpoint(body.width(), 0.0)));
