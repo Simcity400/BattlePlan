@@ -509,6 +509,22 @@ impl Columns {
         }
     }
 
+    pub fn holds_no_country(&self, naming: &Naming, key: &str, cells: &[Cell], asked: i32, identities: &Identities) -> bool {
+        let Some(country) = naming.country.filter(|country| matches!((country.row)(key), Row::Country | Row::Both)) else { return false };
+        let part = match country.part {
+            Part::Key => Some(key),
+            Part::Last => key.rsplit('/').next(),
+            Part::AfterColon => key.split_once(':').map(|(_, part)| part),
+            Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
+        };
+        let hour = match country.hour {
+            When::Asked => Some(asked),
+            When::Cell(_) => self.hour.and_then(|at| hour_of(&cells[at])),
+            When::AtMost(_) => self.hour.and_then(|at| hour_of(&cells[at])).map(|hour| hour.min(asked)),
+        };
+        part.zip(hour).is_some_and(|(part, hour)| vacant(part, hour, identities))
+    }
+
     fn country(&self, country: Country, key: &str, cells: &[Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) -> [Cell; 3] {
         let part = match country.part {
             Part::Key => Some(key),
@@ -526,6 +542,12 @@ impl Columns {
         let Some(hour) = hour else { return unnamed(tag, "The hour this country is named at is not recorded in this row") };
         named(part, hour, asked, country.slots, identities, shared).unwrap_or_else(|why| unnamed(tag, &why))
     }
+}
+
+pub fn vacant(part: &str, hour: i32, identities: &Identities) -> bool {
+    let Some((tag, rest)) = part.split_once('#').filter(|(tag, _)| !tag.is_empty()) else { return false };
+    let at = rest.split_once('@').and_then(|(_, last)| last.split_once('.').map_or(last, |(last, _)| last).parse::<i32>().ok()).unwrap_or(hour);
+    !identities.holds_country(tag, at)
 }
 
 pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identities, shared: Option<&dyn Shared>) -> Result<[Cell; 3], String> {
@@ -548,7 +570,7 @@ mod tests {
     use dataset::{Identities, Identity};
     use widget_core::model::Cell;
 
-    use super::{Shared, named};
+    use super::{Shared, named, vacant};
 
     struct SharedThree;
 
@@ -579,5 +601,17 @@ mod tests {
         assert!(named("#4", 100, 100, true, &identities, Some(&SharedThree)).is_err(), "a slot no country holds is refused, never guessed");
         assert_eq!(named("#7", 100, 100, false, &identities, None), Ok(identities.at("", 100).cells()), "where # numbers an identity, not a slot, the countries table is not read");
         assert!(named("ZZA#3@later", 100, 100, true, &identities, None).is_err(), "a departed key whose hour does not read is refused");
+    }
+
+    #[test]
+    fn a_row_of_a_dynamic_slot_the_game_has_not_given_a_country_is_no_countrys_row() {
+        let mut identities = Identities::default();
+        identities.known(0, 200);
+        identities.vacant("D06", 0);
+        identities.push("D06", 50, Identity::unknown("D06", "a dynamic country"));
+        assert!(vacant("D06#370", 40, &identities), "the placeholder at the hour asked holds no country");
+        assert!(!vacant("D06#370", 100, &identities), "the dynamic country the game made there is a country");
+        assert!(vacant("D06#370@40", 100, &identities), "a departed key is judged at its last hour");
+        assert!(!vacant("ZZA#3", 100, &identities) && !vacant("#3", 100, &identities) && !vacant("no country", 100, &identities), "anything else is left to naming");
     }
 }
