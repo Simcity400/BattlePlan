@@ -1574,7 +1574,7 @@ impl Fold for Losses {
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let banks = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2, COST_BANK, COST_BANK + 1, COST_BANK + 2];
+        let banks: Vec<u8> = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2].into_iter().chain(COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
         handover::claimed(records, &[&[handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.keyed.import_by_key(records)?;
