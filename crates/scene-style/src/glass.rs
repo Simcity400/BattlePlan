@@ -26,6 +26,32 @@ pub struct ShadowLayer {
     pub colour: Colour,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ShadowInk {
+    Literal(Colour),
+    Role { role: ColourRole, alpha: Option<f32> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShadowSpec {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub ink: ShadowInk,
+}
+
+impl ShadowSpec {
+    pub(crate) fn at(self, scale: Scale, colour: &ColourRoles) -> ShadowLayer {
+        let ink = match self.ink {
+            ShadowInk::Literal(ink) => ink,
+            ShadowInk::Role { role, alpha: None } => colour.get(role),
+            ShadowInk::Role { role, alpha: Some(alpha) } => colour.get(role).with_alpha(alpha),
+        };
+        ShadowLayer::new(self.x, self.y, self.blur, self.spread, ink, scale)
+    }
+}
+
 impl ShadowLayer {
     pub(crate) fn new(x: f32, y: f32, blur: f32, spread: f32, colour: Colour, scale: Scale) -> Self {
         Self { x: scale.px(x), y: scale.px(y), blur: scale.px(blur), spread: scale.px(spread), colour }

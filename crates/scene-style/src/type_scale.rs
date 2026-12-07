@@ -37,6 +37,21 @@ pub struct TypeStyle {
     pub family: TypeFamily,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TypeSpec {
+    pub size: f32,
+    pub line: f32,
+    pub weight: u16,
+    pub tracking: f32,
+    pub tabular: bool,
+}
+
+impl TypeSpec {
+    pub(crate) fn at(self, scale: Scale) -> TypeStyle {
+        TypeStyle::new(self.size, self.line, self.weight, self.tracking, self.tabular, scale)
+    }
+}
+
 impl TypeStyle {
     pub(crate) fn new(size: f32, line: f32, weight: u16, tracking_em: f32, tabular: bool, scale: Scale) -> Self {
         let size = scale.px(size);

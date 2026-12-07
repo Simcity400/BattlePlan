@@ -32,6 +32,7 @@ pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's com
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 
 const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
+const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "reworks"];
 
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
@@ -88,7 +89,7 @@ pub const DECLS: &[Decl] = &[
     decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
-    decl("production.spending", Shape::Points, Carry::None, CATEGORY_DISPLAY),
+    decl("production.spending", Shape::Points, Carry::None, SPENDING_DISPLAY),
     decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),

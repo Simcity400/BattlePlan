@@ -145,7 +145,7 @@ pub struct Technologies {
     stopped: Option<String>,
     unplaced: Option<String>,
     pub folders: Vec<FolderDefinition>,
-    untriggered: Vec<ResearchFolder>,
+    shown: Vec<ResearchFolder>,
 }
 
 impl Technologies {
@@ -176,8 +176,12 @@ impl Technologies {
                 }
             }
         }
-        let untriggered = folders.iter().map(|folder| ResearchFolder { key: folder.key.clone(), available: folder.available.is_none().then_some(true) }).collect();
-        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, untriggered })
+        let dlcs = layers.dlc_names().ok();
+        let shown = folders
+            .iter()
+            .map(|folder| ResearchFolder { key: folder.key.clone(), available: dlcs.as_ref().map_or_else(|| folder.available.is_none().then_some(true), |dlcs| folder.shown(dlcs)) })
+            .collect();
+        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, shown })
     }
 
     fn unread(&self, token: &str) -> Option<&str> {
@@ -237,6 +241,7 @@ pub struct Decoded {
     continuous_focuses: Loaded<Focuses>,
     sprites: Loaded<SpriteSet>,
     equipment: Loaded<Arc<Equipment>>,
+    reworks: Loaded<Vec<bool>>,
     sub_units: Loaded<SubUnits>,
     sub_unit_needs: Loaded<SubUnitNeeds>,
     naval_orders: Loaded<BTreeMap<String, u32>>,
@@ -252,6 +257,7 @@ pub struct Decoded {
     states: Loaded<States>,
     buildings: Loaded<Buildings>,
     ideologies: Loaded<Ideologies>,
+    occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
@@ -285,7 +291,7 @@ impl Decoded {
     }
 
     pub fn research_folders(&self, from: &dyn Holder) -> Result<Vec<ResearchFolder>, String> {
-        Ok(self.technologies(from)?.untriggered.clone())
+        Ok(self.technologies(from)?.shown.clone())
     }
 
     pub fn idea_categories(&self, from: &dyn Holder) -> Result<IdeaCategories, String> {
@@ -359,7 +365,7 @@ impl Decoded {
         let Some(entry) = index.lookup(token, database_index)? else {
             return Ok(None);
         };
-        let folder = resolve_folder(&entry.folders, &index.untriggered, |_| FOLDER_BY_TRIGGER.to_owned());
+        let folder = resolve_folder(&entry.folders, &index.shown, |_| FOLDER_BY_TRIGGER.to_owned());
         let name_key = entry.presentation.as_ref().map_err(Clone::clone).and_then(|presentation| {
             presentation.name(
                 |_| Err(NAME_BY_TRIGGER.to_owned()),
@@ -484,12 +490,15 @@ impl Decoded {
         })
     }
 
-    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+    fn bound_text(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
         }
-        let localisation = from.localisation()?;
-        let text = content_reader_politics::faction_templates::bound_name(bound, localisation, |name| token_of(name))?;
+        content_reader_politics::faction_templates::bound_name(bound, from.localisation()?, |name| token_of(name))
+    }
+
+    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+        let text = self.bound_text(from, bound, token_of)?;
         if let Some(open) = text.find('[') {
             let end = text[open..].find(']').map_or(text.len(), |at| open + at + 1);
             return Err(format!("the name holds the scripted expression {:?}, which the game evaluates for the faction and the country viewing it at the hour", &text[open..end]));
@@ -835,7 +844,7 @@ impl Decoded {
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
 pub const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
 pub const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
-pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder with an availability trigger before any folder without one, and the recorder does not read triggers, so the folder is not recorded";
+pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
 
 pub(crate) struct Recorded {
     content: Arc<crate::content::Content>,
@@ -954,7 +963,13 @@ impl Decoded {
         let goals = self.goals(from)?;
         let Some(definition) = goals.get(goal)? else { return Ok(None) };
         let name = self.bound(from, &definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
-        let description = self.bound(from, &definition.description, token_of).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let raw = self.bound_text(from, &definition.description, token_of).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let description_scripted = raw.as_ref().is_ok_and(|text| content_reader_localisation::localisation::scripted(text, content_reader_localisation::localisation::View::Scripted, false).is_err());
+        let description = match raw {
+            Ok(text) if description_scripted => Ok(Some(text)),
+            Ok(text) => content_reader_localisation::localisation::plain_text(&text).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: the text holds {why}")),
+            Err(why) => Err(why),
+        };
         let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
         let term_name = term.as_deref().and_then(|category| {
             let key = category.to_ascii_uppercase();
@@ -962,7 +977,7 @@ impl Decoded {
             localisation.get(&key)?;
             content_reader_localisation::localisation::localised(localisation, &key, content_reader_localisation::localisation::View::Plain).ok().filter(|name| !name.is_empty())
         });
-        Ok(Some(FactionGoalDetails { name, description, term, term_name }))
+        Ok(Some(FactionGoalDetails { name, description, description_scripted, term, term_name }))
     }
 
     pub fn faction_goal_icon(&self, from: &dyn Holder, goal: &str) -> Result<Option<String>, String> {
@@ -1062,6 +1077,44 @@ impl Decoded {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
     }
 
+    pub fn occupation_law(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
+        use content_reader_script::triggers::{decided_by, dlc};
+        use dataset::definitions::Admission;
+        let laws = self.read(from, &self.occupation_laws, "occupation laws", content_reader_politics::occupation_laws::read)?;
+        let Some(law) = laws.definitions.get(token) else { return Ok(None) };
+        if law.visible.is_empty() && law.available.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Always(true) }));
+        }
+        let (Ok(dlcs), Ok(ideologies)) = (from.layers()?.dlc_names(), self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))) else {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        };
+        let admitted = |government: &str| {
+            let leaf = |item: &content_reader_parser::parser::Item| match dlc(item, &dlcs) {
+                Some(owned) => Some(owned),
+                None if item.keyword_is("has_government") => item.value.c_str().ok().map(|group| group.eq_ignore_ascii_case(government)),
+                None => None,
+            };
+            let decide = |items: &[content_reader_parser::parser::Item]| if items.is_empty() { Some(true) } else { decided_by(items, &leaf) };
+            match (decide(&law.visible), decide(&law.available)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        };
+        let (groups, _) = ideologies.groups();
+        if groups.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        }
+        let decided: Option<Vec<(String, bool)>> = groups.iter().map(|group| admitted(&group.token).map(|yes| (group.token.clone(), yes))).collect();
+        let admission = match decided {
+            None => Admission::Undecided,
+            Some(decided) if decided.iter().all(|(_, yes)| *yes) => Admission::Always(true),
+            Some(decided) if decided.iter().all(|(_, yes)| !*yes) => Admission::Always(false),
+            Some(decided) => Admission::Governments(decided.into_iter().filter(|(_, yes)| *yes).map(|(group, _)| group).collect()),
+        };
+        Ok(Some(dataset::definitions::OccupationLaw { admission }))
+    }
+
     pub fn ideology(&self, from: &dyn Holder, token: &str) -> Result<Option<Ideology>, String> {
         let ideologies = self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))?;
         let Some(group) = ideologies.get(token).map_err(|gap| format!("Ideology {token}: {gap}"))? else { return Ok(None) };
@@ -1120,7 +1173,9 @@ impl Decoded {
     }
 
     pub fn equipment_reworkable(&self, from: &dyn Holder, token: &str) -> Result<Option<bool>, String> {
-        Ok(self.equipment(from)?.reworkable(token))
+        let equipment = self.equipment(from)?;
+        let reworks = loaded(&self.reworks, || Ok(equipment.reworkable_all()))?;
+        Ok(equipment.get(token).and_then(|at| reworks.get(at).copied()))
     }
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
@@ -1556,6 +1611,10 @@ mod source {
 
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
             self.decoded.ideology(&*self.content, token)
+        }
+
+        fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
+            self.decoded.occupation_law(&*self.content, token)
         }
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {

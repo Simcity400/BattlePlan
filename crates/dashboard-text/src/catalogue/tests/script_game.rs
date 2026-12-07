@@ -29,14 +29,14 @@ pub fn executable() -> Executable {
         ][..]),
         (0, Assign, &["has_event_target", "has_variable", "round_temp_variable"]),
         (country, Assign, &[
-            "has_defensive_war", "has_elections", "has_focus_tree", "has_idea_with_trait", "has_template",
+            "has_capitulated", "has_defensive_war", "is_major", "has_elections", "has_focus_tree", "has_idea_with_trait", "has_template",
             "has_volunteers", "is_faction_leader", "is_in_tech_sharing_group", "is_neighbor_of",
             "is_subject",
         ]),
         (country, Comparison, &["has_stability", "has_war_support", "surrender_progress"]),
         (country, Body, &[
-            "all_owned_state", "any_controlled_state", "any_neighbor_country", "any_owned_state",
-            "any_scientist",
+            "all_enemy_country", "all_owned_state", "any_controlled_state", "any_enemy_country",
+            "any_neighbor_country", "any_owned_state", "any_scientist",
         ]),
         (state, Body, &["any_country_with_core"]),
         (state, Assign, &[

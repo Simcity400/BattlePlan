@@ -25,7 +25,7 @@ Use these words for these things.
 1. **Commands.** Never run what `tools/agent_guard.py` refuses: killing by name, the shared stash, another Cargo target dir or job count, `cargo check`, test suites, writing to the user's data, a recorder without `--out`, a game launch outside the lock. Claude Code runs it as a hook; elsewhere, run `python tools/agent_guard.py -- <command>` first.
 2. **The user's things.** The game install and the Paradox user folder are the user's: read or copy, never write. Test against a copy in your own capture folder.
 3. **The machine.** Take folders from arguments, settings or the environment (`BATTLEPLAN_CAPTURES` for capture folders), never from this machine.
-4. **Leaving a mess.** Make worktrees with T3 Code, or `git worktree add` beside the existing ones. While `.t3/setup-running` names a live process, wait for it; `.t3/setup-failed` holds the error. When done, delete the worktree, branch, build folder and captures.
+4. **Leaving a mess.** Make worktrees with T3 Code, or `git worktree add` beside the existing ones. When done, delete the worktree, branch, build folder and captures.
 5. **Stale agents.** Never message an agent idle over an hour, except Astra or Sol; brief a fresh one.
 
 ## The game

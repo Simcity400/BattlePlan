@@ -290,18 +290,19 @@ impl Sheeted<'_> {
         let c = self.p.c;
         let s = self.p.s;
         let round = f32::midpoint(rect.height(), 0.0);
+        let ink = |role| if live.dim { faded(self.ink(role), c.disabled_opacity) } else { self.ink(role) };
         let style = if on {
-            RectStyle::fill(self.ink(c.switch_on_band))
+            RectStyle::fill(ink(c.switch_on_band))
         } else {
-            let band = if live.hovered || live.focused { c.button_hover_band } else { c.switch_band };
-            RectStyle::fill(self.ink(band)).stroke(c.control_stroke * s, self.ink(c.switch_line))
+            let band = if (live.hovered || live.focused) && !live.dim { c.button_hover_band } else { c.switch_band };
+            RectStyle::fill(ink(band)).stroke(c.control_stroke * s, ink(c.switch_line))
         };
         b.rect(key, rect, &style.radius(round));
         let knob = f32::midpoint(c.switch_knob_size, 0.0) * s;
         let inset = c.switch_knob_inset * s;
         let x = if on { rect.x1 - inset - knob } else { rect.x0 + inset + knob };
         let y = f32::midpoint(rect.y0, rect.y1);
-        b.rect(key.child("knob"), Rect::new(x - knob, y - knob, x + knob, y + knob), &RectStyle::fill(self.ink(c.switch_knob_tint)).radius(knob));
+        b.rect(key.child("knob"), Rect::new(x - knob, y - knob, x + knob, y + knob), &RectStyle::fill(ink(c.switch_knob_tint)).radius(knob));
         if live.focused {
             self.ring(b, key, rect, round, false);
         }

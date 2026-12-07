@@ -13,7 +13,7 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Standing, read_leader, battle_columns, battle_counts, hold_battles, person, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, hold_battles, person, person_of, portrait_key, portrait_of};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
@@ -46,7 +46,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
-        Input { table: TableId::Characters, columns: &["token"], keyed: true },
+        Input { table: TableId::Characters, columns: &crate::leaders::CHARACTER_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won", "lost"], keyed: true },
     ],
@@ -210,7 +210,7 @@ pub struct LeaderChoices {
     by_character: HashMap<u32, BTreeSet<u64>>,
     remembered: Kept<u64, Remembered>,
     fields: [usize; 12],
-    character: usize,
+    character: [usize; 2],
     portraits: usize,
     battles: [usize; 3],
     bank: BattleBank,
@@ -224,9 +224,14 @@ const NO_CHARACTER_KEY: u8 = 0;
 pub(crate) const NO_PORTRAIT: u8 = 1;
 const UNKEPT: u8 = 2;
 const UNREAD: u8 = 3;
+const STORED: u8 = 4;
 
-pub(crate) fn token_key(token: Option<&[u8]>) -> NameKey {
-    token.map_or(NameKey::Code(NO_CHARACTER_KEY), |token| NameKey::Bytes(token.into()))
+pub(crate) fn token_key(character: Option<Person<'_>>) -> NameKey {
+    match character {
+        None => NameKey::Code(NO_CHARACTER_KEY),
+        Some(Person { name, .. }) if !name.is_empty() => NameKey::List(vec![NameKey::Code(STORED), NameKey::Bytes(name.into())]),
+        Some(Person { token, .. }) => NameKey::Bytes(token.into()),
+    }
 }
 
 pub(crate) fn unread_name(why: &str) -> (TextValue, NameKey) {
@@ -236,9 +241,10 @@ pub(crate) fn unread_name(why: &str) -> (TextValue, NameKey) {
 pub fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
     match key {
         NameKey::Code(NO_CHARACTER_KEY) => Some(person(names, None)),
-        NameKey::Bytes(token) => Some(person(names, Some(token))),
+        NameKey::Bytes(token) => Some(person(names, Some(Person { name: &[], token }))),
         NameKey::List(unread) => match unread.as_slice() {
             [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Some(TextValue::NotRecorded(reason(why))),
+            [NameKey::Code(STORED), NameKey::Bytes(name)] => Some(person(names, Some(Person { name, token: &[] }))),
             _ => None,
         },
         _ => None,
@@ -274,7 +280,7 @@ impl LeaderChoices {
             by_character: HashMap::new(),
             remembered: Kept::new(),
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
-            character: fold::column(TableId::Characters, "token"),
+            character: crate::leaders::character_columns(),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             battles: battle_columns(),
             bank: BattleBank::default(),
@@ -356,8 +362,8 @@ impl LeaderChoices {
         let kept = self.keyed.get(&row).map(|key| key.list().to_vec()).filter(|parts| parts.len() == 2);
         let kept_part = |at: usize| kept.as_ref().map_or(NameKey::Code(UNKEPT), |parts| parts[at].clone());
         let (name, name_key) = if characters.complete() {
-            let token = characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default());
-            (person(&self.names, token), token_key(token))
+            let character = person_of(&characters, self.character, leader.character);
+            (person(&self.names, character), token_key(character))
         } else if let Some(prev) = self.remembered.get(&handle) {
             (prev.name.clone(), kept_part(0))
         } else {

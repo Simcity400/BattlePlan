@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::series::part_key;
 use widget_core::model::{Cell, Column, RowKey};
@@ -52,7 +52,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(PowerBalance::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(PowerBalance::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
 pub fn axis_bounds(ranges: &[PowerBalanceRange]) -> (i64, i64) {
@@ -150,6 +150,9 @@ fn bump_ref(map: &mut HashMap<u32, BTreeMap<u32, u32>>, outer: u32, inner: u32, 
 pub struct PowerBalance {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
+    hour: i32,
+    scripted_parts: BTreeSet<u32>,
     shown: Shown<u32>,
     series: SeriesOut,
     balances: HashMap<u32, BalanceEntry>,
@@ -167,14 +170,13 @@ pub struct PowerBalance {
 }
 
 impl PowerBalance {
-    pub fn new(names: Arc<Names>) -> Self {
-        Self::with_definitions(names, Arc::new(Definitions::default()))
-    }
-
-    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
             names,
             definitions,
+            scripted,
+            hour: 0,
+            scripted_parts: BTreeSet::new(),
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
             balances: HashMap::new(),
@@ -305,7 +307,7 @@ impl PowerBalance {
         }
     }
 
-    fn definition_cells(&self, token: &str) -> [Cell; 5] {
+    fn definition_cells(&mut self, token: &str, part: u32, holder: Option<&str>) -> [Cell; 5] {
         let missing = |why: &str| {
             let r = reason(why);
             [
@@ -321,9 +323,16 @@ impl PowerBalance {
             Ok(None) => return missing(&format!("Power balance {token} is not defined in the recording's content")),
             Err(why) => return missing(&why),
         };
-        let side = |key: Option<&str>, which: &str| match key {
-            Some(key) => Cell::Text(self.names.text(key)),
-            None => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no {which} side")))),
+        let scripted = [def.left.as_deref(), def.right.as_deref()].into_iter().flatten().any(|key| self.names.is_scripted(key));
+        if scripted {
+            self.scripted_parts.insert(part);
+        } else {
+            self.scripted_parts.remove(&part);
+        }
+        let side = |key: Option<&str>, which: &str| match (key, holder) {
+            (Some(key), Some(tag)) => Cell::Text(self.names.text_in(key, &self.scripted, Scope::Tag(tag), self.hour)),
+            (Some(key), None) => Cell::Text(self.names.text(key)),
+            (None, _) => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no {which} side")))),
         };
         let (lo, hi) = axis_bounds(&def.ranges);
         let bound = |raw: i64| {
@@ -339,19 +348,23 @@ impl PowerBalance {
         [side(def.left.as_deref(), "left"), side(def.right.as_deref(), "right"), bound(lo), bound(hi), ranges]
     }
 
-    fn sync_label(&mut self, part: u32) {
+    fn sync_label(&mut self, part: u32, held: &Holders) {
         let Some(entries) = self.label_counts.get(&part) else {
+            self.scripted_parts.remove(&part);
             self.shown.remove(part);
             return;
         };
-        let tokens: Vec<&str> = entries.keys().filter_map(Option::as_deref).collect();
+        let holder = self.emitted_slot_parts.iter().filter(|(_, parts)| parts.contains_key(&part)).map(|(&slot, _)| slot).min();
+        let holder = holder.and_then(|slot| held.country(slot)).and_then(|country| country.key.as_str().split('#').next().filter(|tag| !tag.is_empty()).map(str::to_owned));
+        let tokens: Vec<String> = entries.keys().filter_map(Option::clone).collect();
+        let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
         let (name, tok, extra) = match tokens.as_slice() {
             [] => (
                 TextValue::NotRecorded(reason(TOKEN_NOT_RECORDED)),
                 Cell::Empty,
                 [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             ),
-            [only] => (self.names.text(only), token_cell(only), self.definition_cells(only)),
+            [only] => (self.names.text(only), token_cell(only), self.definition_cells(only, part, holder.as_deref())),
             many => (
                 TextValue::NotRecorded(reason(&format!("Power balance tokens ({}) collide on part id {part}", many.join(", ")))),
                 Cell::Empty,
@@ -365,6 +378,7 @@ impl PowerBalance {
 
 impl Fold for PowerBalance {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
         self.series.begin(at.hour);
         let held = at.holders();
         let holding = held.holding();
@@ -491,8 +505,9 @@ impl Fold for PowerBalance {
             }
         }
 
+        dirty_parts.extend(self.scripted_parts.iter().copied());
         for part in dirty_parts {
-            self.sync_label(part);
+            self.sync_label(part, held);
         }
     }
 

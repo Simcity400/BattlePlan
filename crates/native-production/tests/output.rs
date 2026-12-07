@@ -606,11 +606,11 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err().as_deref(), Some("This recording has no Panther."), "a rooted widget whose part is gone says so by its last-known name");
     assert!(project_at(&at(&[&armor, "t:panther"], 1, &[])).is_ok(), "below the root a part that is gone steps back to the deepest level that exists");
 
-    let held = |m: &Valid<widget_bars::BarsModel>| m.spec.0.drill.as_ref().unwrap().held.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let held = |m: &Valid<widget_bars::BarsModel>| m.spec.0.drill.as_ref().unwrap().held.iter().map(|held| format!("{}: {}", held.option, held.why)).collect::<Vec<_>>();
     let light = project_at(&at(&[&armor, "t:light_tread"], 0, &[])).unwrap();
     assert_eq!((labels(&light), held(&light)), (vec!["New Production".to_owned(), "Conversions".to_owned()], Vec::new()), "a type the definitions let convert shows Conversions, empty until something converts");
     let carbine = project_at(&at(&["c:interface_category_land", "t:zeqq_carbine"], 0, &[])).unwrap();
-    assert_eq!((labels(&carbine), held(&carbine)), (vec!["New Production".to_owned()], vec![produced_view::HELD_REWORKS.to_owned()]), "a type that cannot be converted has New Production alone, and Count Conversions is held");
+    assert_eq!((labels(&carbine), held(&carbine)), (vec!["New Production".to_owned()], vec![format!("conversions: {}", produced_view::NOTHING_CONVERTS)]), "a type that cannot be converted has New Production alone, and Count Conversions is held");
 
     let ships = &produced_view::SHIPS_RACE;
     let Program::BarsAt(project_ships) = ships.program else { panic!("expected bars per hour") };
@@ -619,12 +619,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let hull = ships.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("c:interface_category_capital_ships"), Arc::from("t:big_hull")], root: 0, label: None }));
     let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
     assert_eq!(labels(&m), ["New Ships"], "a hull without module slots cannot be refit, so it has no Refits part");
-    let refits = |path: &str| produced_view::greyed("ships-produced", "refits", None, &|name: &str| match name {
-        produced_view::DRILL_PATH => Some(path.to_owned()),
-        produced_view::HELD_REWORKS => held(&m).first().cloned(),
-        _ => None,
-    });
-    assert_eq!(refits("c:interface_category_capital_ships/t:big_hull"), Some(produced_view::NOTHING_REFITS));
+    assert_eq!(held(&m), [format!("refits: {}", produced_view::NOTHING_REFITS)], "and Count Refits is held with its reason");
 
     let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
     assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));
@@ -741,7 +736,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(-120_000, 5).unwrap())));
 
     assert_eq!(cell(h0, "KQA#0/t#42", stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "stock.max(0) (100k) - balance (80k) = 20k");
-    assert!(matches!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("naval")), "naval line daily output is not established");
+    assert_eq!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "a naval line completes its speed over its cost a day, as the lines table counts it");
     assert!(matches!(cell(h0, "KQB#1/t#42", stockpile::NEED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AI-controlled")));
 
     let h4 = &states[&(BASE_HOUR + 4)];

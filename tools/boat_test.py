@@ -1,10 +1,13 @@
 """Exercise Boat argument validation and interrupted remote commands without a sandbox."""
+import base64
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
 import signal
 import subprocess
+import tarfile
 import tempfile
 import types
 import unittest
@@ -59,6 +62,49 @@ class WindowsCommands(unittest.TestCase):
             event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "deps/foreign.dll",
                                                                   release / "support.rlib", target.parent / "host.exe"]}
             self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
+
+    @mock.patch.dict(bt.os.environ, {}, clear=True)
+    def test_delivered_windows_build_has_both_pinned_dlls_beside_the_executable(self):
+        executable = b"Windows executable"
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:xz") as archive:
+            member = tarfile.TarInfo("battleplan.exe")
+            member.size = len(executable)
+            archive.addfile(member, io.BytesIO(executable))
+        bundle = stream.getvalue()
+        job = {
+            "artifacts": [{"path": member.name, "sha256": hashlib.sha256(executable).hexdigest()}],
+            "bundle": {"path": "build.tar.xz", "size": len(bundle), "sha256": hashlib.sha256(bundle).hexdigest()},
+        }
+        download = (None, [{"stdout": base64.b64encode(bundle).decode("ascii")}])
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bt, "boat", return_value=download):
+            root = Path(temp)
+            libraries = {"dxcompiler.dll": b"pinned compiler", "dxil.dll": b"pinned validator"}
+            out = root / "artifacts"
+            out.mkdir()
+            (out / member.name).write_bytes(b"previous build")
+            with (
+                mock.patch.object(bt.ci.subprocess, "run", return_value=result(1)),
+                self.assertRaisesRegex(bt.Failure, "install-shader-compiler.ps1"),
+            ):
+                bt.deliver("vm", job, out, build_worktree=root)
+            self.assertEqual((out / member.name).read_bytes(), b"previous build")
+
+            def install(command, **_):
+                self.assertEqual(Path(command[command.index("-File") + 1]), root / "tools/install-shader-compiler.ps1")
+                staging = Path(command[command.index("-Destination") + 1])
+                for name, contents in libraries.items():
+                    (staging / name).write_bytes(contents)
+                return result(0)
+
+            with mock.patch.object(bt.ci.subprocess, "run", side_effect=install) as installer:
+                for directory in (out, root / "target" / "release"):
+                    directory.mkdir(parents=True, exist_ok=True)
+                    bt.deliver("vm", job, directory, build_worktree=root)
+                    self.assertEqual((directory / member.name).read_bytes(), executable)
+                    for name, contents in libraries.items():
+                        self.assertEqual((directory / name).read_bytes(), contents)
+                installer.assert_called_once()
 
     def test_named_windows_test_runs_with_the_filter_and_local_package_directory(self):
         source = {"id": {"name": "dataset", "version": "0.1.0", "manifest_path": str(self.ROOT / "crates/dataset/Cargo.toml")}}

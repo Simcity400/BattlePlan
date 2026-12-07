@@ -110,7 +110,7 @@ pub struct Spot {
     pub controls: SpotControls,
     pub table: Option<widget_table::Menu>,
     pub drilled: Option<(Vec<String>, String)>,
-    pub held: Vec<std::sync::Arc<str>>,
+    pub held: Vec<widget_core::HeldOption>,
 }
 
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {

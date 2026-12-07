@@ -102,6 +102,8 @@ pub struct Overrides {
     pub launch: Option<app_state::app::Launch>,
     pub diagnostics: bool,
     pub set_aside: app_state::settings::Folders,
+    pub dev_styles: Option<PathBuf>,
+    pub dev_theme: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,6 +400,8 @@ pub struct Shell {
     system_reduced: bool,
     display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
+    dev: Option<crate::dev_styles::DevStyles>,
+    dev_theme: Option<app_state::settings::Theme>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
     pub(crate) watched: u64,
@@ -713,6 +717,11 @@ impl Shell {
             system_reduced,
             display_rate: None,
             watcher: None,
+            dev: match (&overrides.dev_styles, &overrides.dev_theme) {
+                (None, None) => None,
+                (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
+            },
+            dev_theme: None,
             watching: None,
             refreshes: 0,
             watched: 0,
@@ -1193,8 +1202,42 @@ impl Shell {
                 app_state::settings::Half::Dark => app_state::settings::Scheme::Dark,
                 app_state::settings::Half::Light => app_state::settings::Scheme::Light,
             };
+        } else if let Some(theme) = &self.dev_theme {
+            settings.themes.retain(|saved| saved.id != theme.id);
+            settings.themes.push(theme.clone());
+            settings.appearance.theme = theme.id.clone();
         }
         settings
+    }
+
+    fn follow_dev_styles(&mut self) {
+        use crate::dev_styles::{NOTICE, News, since};
+        let Some(dev) = &self.dev else { return };
+        let news: Vec<News> = dev.news().collect();
+        let about = || About::Fact(NOTICE.into());
+        for news in news {
+            match news {
+                News::Design { result: Ok(design), saved } => {
+                    let stale = design.stale().join(", ");
+                    scene_style::live::install(design);
+                    eprintln!("battleplan: {NOTICE}: restyled from design/*.json {}", since(saved));
+                    if stale.is_empty() {
+                        self.drain([AppEvent::Notice(NoticeEvent::End(about()))].into());
+                    } else {
+                        self.post(about(), format!("tokens.json changed in {stale}, which this build holds compiled in, so that part is not shown: {}.", scene_style::live::REBUILD), Dismissal::ByUser);
+                    }
+                }
+                News::Theme { result: Ok(theme), saved } => {
+                    self.dev_theme = Some(theme);
+                    eprintln!("battleplan: {NOTICE}: restyled from the theme file {}", since(saved));
+                    self.drain([AppEvent::Notice(NoticeEvent::End(about()))].into());
+                }
+                News::Design { result: Err(why), .. } | News::Theme { result: Err(why), .. } => {
+                    eprintln!("battleplan: {NOTICE}: kept the last good styles: {why}");
+                    self.post(about(), format!("The last good styles are kept: {why}"), Dismissal::ByUser);
+                }
+            }
+        }
     }
 
     fn restyle(&mut self, window_ppp: f32) {
@@ -1261,6 +1304,7 @@ impl Shell {
         self.window_ppp = input.pixels_per_point;
         self.pixels_per_point = input.pixels_per_point * zoom(self.app.settings().value());
         self.art.rescale(self.pixels_per_point);
+        self.follow_dev_styles();
         self.restyle(input.pixels_per_point);
         if !self.visible {
             self.visible = true;

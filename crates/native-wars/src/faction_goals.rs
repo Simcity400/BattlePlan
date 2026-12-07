@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::definitions::{self, Definitions, FactionGoalDetails, Lexicon};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::model::Column;
@@ -87,18 +87,25 @@ struct GoalCells {
     name: TextValue,
     art: Cell,
     term: Cell,
-    description: Cell,
+    description: Description,
+}
+
+#[derive(Clone)]
+enum Description {
+    Shown(Cell),
+    Scripted { goal: String, text: String },
 }
 
 impl GoalCells {
     fn missing(name: TextValue) -> Self {
-        Self { name, art: Cell::Empty, term: Cell::Empty, description: Cell::Empty }
+        Self { name, art: Cell::Empty, term: Cell::Empty, description: Description::Shown(Cell::Empty) }
     }
 }
 
 pub struct FactionGoals {
     shown: Shown<u128>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
     lexicon: Lexicon,
     named: HashMap<u32, GoalCells>,
     token: usize,
@@ -114,6 +121,7 @@ impl FactionGoals {
         Self {
             shown: Shown::new(FACTION_GOALS.columns.iter().map(|c| if c.kind == CellKind::Value { Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(1).percent(Percent::Points))) } else { Column::new(c.key, c.label) }).collect()),
             definitions: Arc::clone(&facts.definitions),
+            scripted: Arc::clone(&facts.scripted),
             lexicon: Lexicon::default(),
             named: HashMap::new(),
             token: fold::column(goals, "token"),
@@ -138,7 +146,7 @@ impl FactionGoals {
         };
         let unnamed = |why: &str| TextValue::NotRecorded(reason(why));
         let (name, term, description) = match self.definitions.faction_goal_details(spelling, &mut self.lexicon, tokens) {
-            Ok(Some(FactionGoalDetails { name, description, term, term_name })) => {
+            Ok(Some(FactionGoalDetails { name, description, description_scripted, term, term_name })) => {
                 let name = match name {
                     Ok(name) => Text::new(name).map_or_else(|_| unnamed(NO_NAME), TextValue::Known),
                     Err(why) => unnamed(&why),
@@ -149,14 +157,15 @@ impl FactionGoals {
                     None => Cell::Empty,
                 };
                 let description = match description {
-                    Ok(Some(desc)) => Text::new(desc).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
-                    Ok(None) => Cell::Empty,
-                    Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                    Ok(Some(desc)) if description_scripted => Description::Scripted { goal: spelling.to_owned(), text: desc },
+                    Ok(Some(desc)) => Description::Shown(Text::new(desc).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)))),
+                    Ok(None) => Description::Shown(Cell::Empty),
+                    Err(why) => Description::Shown(Cell::Text(TextValue::NotRecorded(reason(&why)))),
                 };
                 (name, term, description)
             }
-            Ok(None) => (unnamed(&format!("Faction goal {spelling} is not in the recording's content")), Cell::Empty, Cell::Empty),
-            Err(why) => (unnamed(&why), Cell::Empty, Cell::Empty),
+            Ok(None) => (unnamed(&format!("Faction goal {spelling} is not in the recording's content")), Cell::Empty, Description::Shown(Cell::Empty)),
+            Err(why) => (unnamed(&why), Cell::Empty, Description::Shown(Cell::Empty)),
         };
         let art = match self.definitions.faction_goal_icon(spelling) {
             Ok(Some(sprite)) => {
@@ -168,6 +177,16 @@ impl FactionGoals {
         let entry = GoalCells { name, art, term, description };
         self.named.insert(token, entry.clone());
         entry
+    }
+
+    fn described(&self, description: Description, faction: u64, hour: i32) -> Cell {
+        match description {
+            Description::Shown(cell) => cell,
+            Description::Scripted { goal, text } => match self.scripted.expand(Scope::Faction(faction), hour, &goal, &text) {
+                Ok(shown) => Text::new(shown.trim()).map_or(Cell::Empty, |shown| Cell::Text(TextValue::Known(shown))),
+                Err(why) => Cell::Text(TextValue::NotRecorded(reason(&format!("Faction goal {goal:?} description: {why}")))),
+            },
+        }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -208,6 +227,7 @@ impl Fold for FactionGoals {
                 Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
             };
             let goal = self.details(&tokens, goals.number(self.token, row));
+            let description = self.described(goal.description, faction, at.hour);
             let cells = vec![
                 text(&faction_key),
                 Cell::Text(goal.name),
@@ -215,7 +235,7 @@ impl Fold for FactionGoals {
                 state,
                 goal.art,
                 goal.term,
-                goal.description,
+                description,
             ];
             rows.insert(entry, (RowKey::new(format!("{faction_key}/{list}#{ordinal}")), cells));
         }
@@ -236,7 +256,8 @@ impl Fold for FactionGoals {
             let (name, art, term, description) = match manifest {
                 Ok(Some(token)) => {
                     let goal = self.details(&tokens, Some(token));
-                    (goal.name, goal.art, goal.term, goal.description)
+                    let description = self.described(goal.description, faction, at.hour);
+                    (goal.name, goal.art, goal.term, description)
                 }
                 Ok(None) => (TextValue::NotApplicable(reason(NO_MANIFEST)), Cell::Empty, Cell::Empty, Cell::Empty),
                 Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty, Cell::Empty, Cell::Empty),
