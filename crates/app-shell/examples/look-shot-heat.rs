@@ -79,8 +79,6 @@ struct MatrixEntityJson {
     #[serde(default)]
     short: Option<String>,
     #[serde(default)]
-    colour: Option<String>,
-    #[serde(default)]
     flag: Option<Flag>,
 }
 
@@ -107,13 +105,9 @@ struct MatrixMarginJson {
 #[derive(Deserialize)]
 struct MatrixSpecJson {
     #[serde(default)]
-    wide: bool,
-    #[serde(default)]
     diverging: bool,
     #[serde(default)]
     unit: Option<String>,
-    #[serde(default)]
-    corner: Option<String>,
     #[serde(default)]
     margin_header: Option<String>,
     #[serde(default)]
