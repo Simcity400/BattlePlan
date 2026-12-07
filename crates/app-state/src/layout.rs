@@ -758,6 +758,13 @@ impl PagesDocument {
 }
 
 impl PagesDocument {
+    fn cards(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|p| p.view.kind == "war-goals") {
+            placement.options.remove("targetNames");
+        }
+    }
+
     fn produced(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
@@ -782,7 +789,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 10;
+    const VERSION: u32 = 11;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -794,6 +801,9 @@ impl Document for PagesDocument {
         }
         if from < 10 {
             self.produced();
+        }
+        if from < 11 {
+            self.cards();
         }
         self
     }
