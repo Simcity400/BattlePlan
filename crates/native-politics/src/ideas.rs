@@ -27,6 +27,7 @@ pub const NO_SLOT: &str = "The idea fills no slot";
 pub const UNCATEGORISED: &str = "No idea category of the recording's content holds this slot";
 pub const SHARED_KEY: &str = "Two idea tokens share one key in this dataset, so neither is named";
 pub const NOT_UTF8: &str = "A held idea's token is not valid UTF-8";
+pub const BLANK: &str = "The recorded text is blank";
 
 const IDEA_FIELDS: [&str; 1] = ["token"];
 const ADVISOR_FIELDS: [&str; 3] = ["character", "idea", "slot"];
@@ -222,7 +223,7 @@ pub fn is_spirit(kind: &TextValue) -> bool {
 }
 
 fn known(text: &str) -> TextValue {
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NOT_UTF8)), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(BLANK)), TextValue::Known)
 }
 
 fn partial(text: &str, why: &str) -> TextValue {
@@ -357,10 +358,11 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
     let description = description_of(names, definitions, token);
     if let Some(seat_slot) = seat {
         let (_, category, category_key, _) = resolve_category(names, definitions, seat_slot);
-        let resolved_name: Option<TextValue> = read.saved.as_deref().map(|saved| match names.get(saved) {
-            Ok(Some(localised)) => known(&localised),
-            Ok(None) => known(saved),
-            Err(why) => partial(saved, &why),
+        let resolved_name: Option<TextValue> = read.saved.as_deref().filter(|saved| !saved.trim().is_empty()).and_then(|saved| match names.get(saved) {
+            Ok(Some(localised)) if localised.trim().is_empty() => None,
+            Ok(Some(localised)) => Some(known(&localised)),
+            Ok(None) => Some(known(saved)),
+            Err(why) => Some(partial(saved, &why)),
         });
         let mut script_token: Option<String> = read.literal.clone();
         let (chars_refusal, tokens_refusal) = (read.chars_refusal.clone(), read.tokens_refusal.clone());
@@ -404,8 +406,8 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
                             };
                             match definitions.idea_name(query) {
                                 Ok(Some(IdeaName::Key(key))) => names.text(&key),
-                                Ok(Some(IdeaName::Generated(text))) => known(&text),
-                                Ok(None) => names.text(token),
+                                Ok(Some(IdeaName::Generated(text))) if !text.trim().is_empty() => known(&text),
+                                Ok(Some(IdeaName::Generated(_)) | None) => names.text(token),
                                 Err(why) if why == NOT_OPENED => partial(token, NAMED_BY_COUNTRY),
                                 Err(why) => partial(token, &why),
                             }
