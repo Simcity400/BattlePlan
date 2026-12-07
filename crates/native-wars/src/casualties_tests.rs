@@ -222,12 +222,7 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert_eq!(cell(at(65), "W03#3@59", "taken"), Some(&known(summed((3, old_three(ORDINARY)), 65).1)), "departed holder keeps its own totals under TAG#slot@last");
     assert_eq!(cell(at(65), "W03#3@59", "last-hour"), Some(&known(59)), "departed holder carries its last witnessed hour");
     assert_eq!(at_least(cell(at(85), &key(5), "taken")), Some((Fixed::from(taken(5, 85)), PARTIAL.to_owned())), "history lost in a gap makes the totals lower bounds");
-<<<<<<< HEAD
-    assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(50), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is not a sum over relations, so across the gap it is a lower bound");
-=======
-    assert_eq!(at_least(cell(at(85), &key(5), "total")).map(|(v, _)| v), Some(Fixed::from(taken(5, 85) + dealt(5, 85))));
     assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(100), casualty_totals::UNKNOWN_UNREAD.to_owned())), "the share counted again after the gap is added to the one before it, and the gap's own hours make it a lower bound");
->>>>>>> t3/ui-redesign-architecture
     assert!(at(92).table.position(&RowKey::from(key(6).as_str())).is_none(), "a country with no war relation is absent, never zero");
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are not known at this hour")), "got {:?}", at(101).missing);
     assert!(hours.get(&47).is_none_or(|state| state.missing.is_some()), "the gap shows nothing");
