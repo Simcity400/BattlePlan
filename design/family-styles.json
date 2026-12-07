@@ -933,6 +933,7 @@
    "flagGap": 6,
    "flagRadius": 2,
    "marginGap": 12,
+   "figureDigits": 3,
    "ownDot": 4,
    "removeSize": 16,
    "hoverStroke": 1.5,

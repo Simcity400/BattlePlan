@@ -318,13 +318,25 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
     }
 }
 
-pub fn margin_text(m: &MatrixModel, i: usize) -> Option<String> {
+pub fn figure(v: &Value, format: &widget_core::Format, cx: &Ctx<'_>) -> String {
+    let short = match (format, v.measured()) {
+        (widget_core::Format::Number(n), Some(x)) if n.percent == widget_core::format::Percent::No => {
+            let digits = u32::try_from(x.trunc().unsigned_abs().to_string().len()).unwrap_or(u32::MAX);
+            let keep = u8::try_from(cx.styles.heat_matrix.figure_digits.saturating_sub(digits)).unwrap_or(u8::MAX);
+            widget_core::Format::Number(widget_core::NumberFormat { decimals: keep.min(n.decimals), fixed: false, ..n.clone() })
+        }
+        _ => format.clone(),
+    };
+    legend::compact_text(v, &short).0
+}
+
+pub fn margin_text(m: &MatrixModel, i: usize, cx: &Ctx<'_>) -> Option<String> {
     let rf = facts::row(m, i);
     let mg = m.spec.0.margin.as_ref()?;
     match (&rf.margin, &rf.cap, &rf.trailing) {
         (_, _, Some(t)) => Some(t.drawn.clone()),
-        (Some(f), Some(c), None) => Some(format!("{} / {}", legend::compact_text(f.value(), &mg.format).0, legend::compact_text(c.value(), &mg.format).0)),
-        (Some(f), None, None) => Some(legend::compact_text(f.value(), &mg.format).0),
+        (Some(f), Some(c), None) => Some(format!("{} / {}", figure(f.value(), &mg.format, cx), figure(c.value(), &mg.format, cx))),
+        (Some(f), None, None) => Some(figure(f.value(), &mg.format, cx)),
         (None, _, None) => None,
     }
 }
@@ -351,7 +363,7 @@ impl Sums {
         }
         let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font));
         bump(&mut self.names, name.max(0.0).to_bits(), add);
-        if let Some(t) = margin_text(m, i) {
+        if let Some(t) = margin_text(m, i, cx) {
             bump(&mut self.margins, cx.text.width(&t, &cx.ty(st.margin_font)).max(0.0).to_bits(), add);
         }
     }
@@ -538,7 +550,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, 
     }
     let max_w = fits(rect.width() - st.cell_text_pad);
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
-    let (text, _) = legend::compact_text(f.value(), &m.spec.0.scale.format);
+    let text = figure(f.value(), &m.spec.0.scale.format, cx);
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font
     } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
@@ -606,7 +618,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     }
     let margin = g.margin.map(|r| {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);
-        let text = margin_text(m, i).map(|s| {
+        let text = margin_text(m, i, cx).map(|s| {
             let t = cx.fit_whole(&s, st.margin_font, fits(r.width()));
             (r.x1 - t.width, t)
         });
