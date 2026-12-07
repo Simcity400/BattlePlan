@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use scene_marks::{BandEdges, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
@@ -110,7 +110,14 @@ pub struct Placed {
     pub row: Option<RowKey>,
     pub edge: bool,
     pub unshown: Vec<Arc<str>>,
+    pub enter: Option<Enter>,
     pub stamp: Stamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Enter {
+    pub from: Rect,
+    pub tint: Option<scene_marks::Tint>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +148,7 @@ pub struct FlowLayout {
     pub fixed: Fixed,
     pub links: Vec<Placed>,
     pub nodes: Vec<Placed>,
+    pub present: Vec<Key>,
     pub size: Size,
 }
 
@@ -592,6 +600,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         row: row_key,
         edge: false,
         unshown: pen.unshown,
+        enter: None,
         stamp: Stamp::fresh(),
     }
 }
@@ -713,6 +722,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         row: single.map(|e| c.model.edges.rows()[e].key.clone()),
         edge: true,
         unshown: Vec::new(),
+        enter: None,
         stamp: Stamp::fresh(),
     })
 }
@@ -837,7 +847,7 @@ fn aligned(plan: &Plan, now: &Geo, next: &Plan, ngeo: &Geo, nread: &Reading) -> 
 
 fn keep(prev: Option<&HashMap<Arc<str>, &Placed>>, p: &mut Placed, model: &FlowModel, previous: Option<&FlowModel>) {
     let Some(&was) = prev.and_then(|m| m.get(&p.subject)) else { return };
-    let context = was.marks == p.marks && was.area == p.area && was.ring == p.ring && was.sem == p.sem && was.row == p.row && was.unshown == p.unshown;
+    let context = was.marks == p.marks && was.enter == p.enter && was.area == p.area && was.ring == p.ring && was.sem == p.sem && was.row == p.row && was.unshown == p.unshown;
     p.stamp = match (&p.row, previous) {
         (Some(k), Some(pm)) => {
             let (t, pt) = if p.edge { (&model.edges, &pm.edges) } else { (&model.nodes, &pm.nodes) };
@@ -849,6 +859,67 @@ fn keep(prev: Option<&HashMap<Arc<str>, &Placed>>, p: &mut Placed, model: &FlowM
         _ if context => was.stamp,
         _ => Stamp::fresh(),
     };
+}
+
+pub fn collapsed(r: Rect, cx: &Ctx<'_>) -> Rect {
+    let mid = f32::midpoint(r.y0, r.y1);
+    let half = f32::midpoint(cx.hairline(), 0.0);
+    Rect::new(r.x0, mid - half, r.x1, mid + half)
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Same {
+    Node(String),
+    Link(String, String),
+}
+
+fn who(model: &FlowModel, cols: &Cols, end: &End) -> Option<String> {
+    let End::Node(k) = end else { return None };
+    let i = model.nodes.position(k)?;
+    model.nodes.cell(i, cols.country).text().and_then(widget_core::TextValue::text).map(|t| t.as_str().to_owned())
+}
+
+fn same(model: &FlowModel, cols: &Cols, target: &FlowTarget) -> Option<Same> {
+    match target {
+        FlowTarget::Node(e) => who(model, cols, e).map(Same::Node),
+        FlowTarget::Ribbon(a, b) => Some(Same::Link(who(model, cols, a)?, who(model, cols, b)?)),
+        FlowTarget::Legend(_) => None,
+    }
+}
+
+pub fn ink(p: &Placed) -> Option<Color> {
+    p.marks.iter().find_map(|m| match m {
+        Mark::Rect { ink, .. } | Mark::Band { ink, .. } => Some(*ink),
+        _ => None,
+    })
+}
+
+fn clicked(was: &FlowModel, model: &FlowModel) -> Option<Arc<str>> {
+    let last = model.spec.0.drill.as_ref()?.trail.last()?;
+    was.spec.0.drill.as_ref()?.parts.iter().find(|(_, into)| into.ids == last.ids).map(|(key, _)| Arc::clone(key))
+}
+
+fn entering(previous: &Previous<'_, Flow>, model: &FlowModel, cols: &Cols, present: &[Key], placed: &mut [&mut Placed], cx: &Ctx<'_>) {
+    let (was, pl) = (previous.model, &previous.layout);
+    let before: HashSet<Key> = pl.present.iter().copied().collect();
+    let now: HashSet<Key> = present.iter().copied().collect();
+    let clicked = clicked(was, model);
+    let mut gone: HashMap<Same, &Placed> = HashMap::new();
+    for p in pl.links.iter().chain(&pl.nodes).filter(|p| !now.contains(&p.group)) {
+        let Some(s) = same(was, &pl.cols, &p.target) else { continue };
+        if clicked.as_deref().is_some_and(|c| p.row.as_ref().is_some_and(|r| r.as_str() == c)) {
+            gone.insert(s, p);
+        } else {
+            gone.entry(s).or_insert(p);
+        }
+    }
+    for p in placed.iter_mut().filter(|p| !before.contains(&p.group)) {
+        let old = same(model, cols, &p.target).and_then(|s| gone.get(&s).copied());
+        p.enter = Some(match old {
+            Some(o) => Enter { from: o.sem.rect, tint: ink(o).zip(ink(p)).filter(|(a, b)| a != b).map(|(a, b)| a.tint_over(b)) },
+            None => Enter { from: collapsed(p.sem.rect, cx), tint: None },
+        });
+    }
 }
 
 fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
@@ -924,9 +995,14 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     for p in &all_links {
         stops.push(Stop { target: p.target.clone(), span: (p.sem.rect.y0, p.sem.rect.height()), name: p.sem.name.clone() });
     }
+    let present: Vec<Key> = all_links.iter().chain(&all_nodes).map(|p| p.group).collect();
     let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + viewport;
     all_links.retain(|p| visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));
+    if let Some(prev) = &previous {
+        let mut placed: Vec<&mut Placed> = all_links.iter_mut().chain(all_nodes.iter_mut()).collect();
+        entering(prev, model, &cols, &present, &mut placed, cx);
+    }
     let prev_model = previous.as_ref().map(|p| p.model);
     let prev_layout = previous.as_ref().map(|p| &p.layout);
     let prev_map: Option<HashMap<Arc<str>, &Placed>> = prev_layout.map(|l| l.links.iter().chain(&l.nodes).map(|p| (p.subject.clone(), p)).collect());
@@ -960,7 +1036,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, scroll, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, size }
+    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, scroll, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {
