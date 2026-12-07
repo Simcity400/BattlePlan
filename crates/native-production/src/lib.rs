@@ -13,6 +13,7 @@ pub mod organisations_view;
 mod design_costs;
 pub mod losses;
 pub mod losses_view;
+mod priced;
 pub mod produced;
 pub mod produced_types;
 pub mod produced_view;

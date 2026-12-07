@@ -39,6 +39,27 @@ pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
     specs.iter().map(|c| if c.key == parts::VALUE { Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(0))) } else { Column::new(c.key, c.label) }).collect()
 }
 
+fn measured(value: &Value) -> Option<(Fixed, Option<(&Reason, Bound)>)> {
+    match value {
+        Value::Known(v) => Some((v.get(), None)),
+        Value::Zero => Some((Fixed::ZERO, None)),
+        Value::Partial { value, reason, bound } => Some((*value, Some((reason, *bound)))),
+        _ => None,
+    }
+}
+
+pub(crate) fn part_ic(unpriced: &str, ic: &Value) -> Value {
+    match ic {
+        Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => not_recorded(unpriced),
+        ic => ic.clone(),
+    }
+}
+
+pub(crate) fn small(value: &Value) -> bool {
+    const BITS: u32 = 80;
+    measured(value).is_none_or(|(v, _)| v.units().unsigned_abs() < 1 << BITS)
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sum {
     total: Option<Fixed>,
@@ -73,6 +94,23 @@ impl Sum {
         }
         if self.total.is_none() && self.measured > 0 {
             self.missing = Some(reason(TOO_LARGE));
+        }
+    }
+
+    pub(crate) fn shift(&mut self, was: &Value, now: &Value) -> bool {
+        if was == now {
+            return true;
+        }
+        let (Some((was, was_why)), Some((now, now_why)), Some(total)) = (measured(was), measured(now), self.total) else { return false };
+        if was_why != now_why {
+            return false;
+        }
+        match total.checked_sub(was).and_then(|total| total.checked_add(now)) {
+            Ok(total) => {
+                self.total = Some(total);
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -213,11 +251,26 @@ impl Tree {
         self.add_priced(path, value, None);
     }
 
+    pub(crate) fn unpriced(&self) -> &'static str {
+        self.unpriced
+    }
+
+    pub(crate) fn into_sums(self, slot: u32) -> Vec<(Id, Sum, Sum)> {
+        let mut sums = vec![((slot, 0, 0, 0), self.whole, self.whole_ic.unwrap_or_default())];
+        for top in self.tops.into_values() {
+            sums.push(((slot, top.part.code, 0, 0), top.sum, top.ic));
+            for mid in top.kids.into_values() {
+                sums.push(((slot, top.part.code, mid.part.code, 0), mid.sum, mid.ic));
+                for leaf in mid.kids.into_values() {
+                    sums.push(((slot, top.part.code, mid.part.code, leaf.part.code), leaf.sum, leaf.ic));
+                }
+            }
+        }
+        sums
+    }
+
     pub(crate) fn add_priced(&mut self, path: &[Part], value: &Value, ic: Option<&Value>) {
-        let part_ic = ic.map(|ic| match ic {
-            Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => not_recorded(self.unpriced),
-            ic => ic.clone(),
-        });
+        let part_ic = ic.map(|ic| part_ic(self.unpriced, ic));
         self.whole.add(value);
         if let (Some(whole), Some(ic)) = (&mut self.whole_ic, &part_ic) {
             whole.add(ic);

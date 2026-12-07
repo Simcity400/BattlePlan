@@ -917,6 +917,119 @@ fn handed_over(at: Option<i32>) -> Registration {
     Registration::Chain(dataset)
 }
 
+struct War {
+    countries: u32,
+    designs: u32,
+}
+
+impl War {
+    const ARCHETYPES: [&'static [u8]; 4] = [b"zq_carbine_arch", b"zq_cannon_arch", b"zq_skiff_arch", b"zq_glider_arch"];
+
+    fn country(c: u32) -> u32 {
+        1_000 + c
+    }
+
+    fn design(d: u32) -> u32 {
+        100 + d
+    }
+
+    fn hour(&self, s: &mut replay_journal::synthetic::Synthetic, h: u32) {
+        let tag = |c: u32| vec![b'Q', b'A' + u8::try_from(c / 26 % 26).unwrap(), b'A' + u8::try_from(c % 26).unwrap()];
+        let countries = 0..self.countries;
+        let designs = 0..self.designs;
+        snapshot(s, TableId::TagNames, &countries.clone().map(|c| TagNameRow { number: c, tag: tag(c) }).collect::<Vec<_>>());
+        snapshot(s, TableId::TagHolders, &countries.clone().map(|c| TagHolderRow { number: c, epoch: 0, slot: c, id: Self::country(c), tag: tag(c) }).collect::<Vec<_>>());
+        snapshot(s, TableId::CountryLinks, &countries.clone().map(|c| CountryLinkRow { id: Self::country(c), canonical_slot: c }).collect::<Vec<_>>());
+        snapshot(s, TableId::CountryAppearance, &countries.clone().map(|c| CountryAppearanceRow { country: Self::country(c), ..Default::default() }).collect::<Vec<_>>());
+        snapshot(s, TableId::LexicalTokens, &(0..4_u32).map(|a| LexicalTokenRow { token: 41 + a, literal: Self::ARCHETYPES[a as usize].to_vec() }).collect::<Vec<_>>());
+        let domain = |d: u32| match d % 4 {
+            0 | 1 => EquipmentDomain::Land.flags(),
+            2 if d % 50 == 2 => dataset::variant_icons::CONVOY_FLAG,
+            2 => dataset::variant_icons::CAPITAL_FLAG,
+            _ => EquipmentDomain::Air.flags(),
+        };
+        let variants: Vec<VariantDefinitionRow> = designs
+            .clone()
+            .map(|d| VariantDefinitionRow {
+                id: variant_handle(Self::design(d)),
+                equipment_token: 41 + d % 4,
+                archetype_token: 41 + d % 4,
+                creator_link: Self::country(d % self.countries),
+                classifier_flags: domain(d),
+                display_name: format!("Design {d}").into_bytes(),
+                ..Default::default()
+            })
+            .collect();
+        snapshot(s, TableId::VariantDefinitions, &variants);
+        let hour = i64::from(h);
+        let production: Vec<ProductionTotalRow> = designs
+            .clone()
+            .filter(|d| d % 9 != 4 || h >= 4)
+            .flat_map(|d| (0..3_u32).map(move |k| (d, k)))
+            .map(|(d, k)| {
+                let units = 10 * (hour + 1) + i64::from(k);
+                let spent = units * 100_000 + hour * 13_337 + i64::from(d) * 17 + i64::from(k) * 5;
+                let inexact_rows = u32::from(d == 1 && k == 0 && h >= 5);
+                ProductionTotalRow { country: Self::country((d * 7 + k) % self.countries), variant: variant_handle(Self::design(d)), purpose: PURPOSE_NEW, units, inexact_rows, spent: Recorded::Value(spent), ..ProductionTotalRow::default() }
+            })
+            .collect();
+        snapshot(s, TableId::ProductionTotals, &production);
+        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(0), units_unknown_from: None, spending_unknown_from: None, spending_reason: 0 }]);
+        let stats: Vec<VariantStatsRow> = designs
+            .map(|d| {
+                let mut row = VariantStatsRow { variant: variant_handle(Self::design(d)), ..VariantStatsRow::default() };
+                row.values[VariantStatsRow::BUILD_COST_IC] = Some(500_000 + i64::from(d) * 1_000);
+                row
+            })
+            .collect();
+        snapshot(s, TableId::VariantStats, &stats);
+        let causes = [EquipmentDestructionCause::LandCombat, EquipmentDestructionCause::Attrition, EquipmentDestructionCause::AirMissionAa];
+        let mut losses = Vec::new();
+        for c in countries {
+            let grown = if c % 2 == 0 { hour / 2 } else { hour };
+            let lost = if c == 1 && h >= 9 { 21 } else { 20 };
+            for j in 0..lost {
+                let d = (c * 11 + j) % self.designs;
+                let total = if c == 2 && j == 0 && h == 7 { Recorded::NotRecorded } else { Recorded::Value(i64::from(j + 1) * 100_000 * (1 + grown)) };
+                losses.push(EquipmentLossTotalRow {
+                    slot: c,
+                    country: Self::country(c),
+                    source: EquipmentLossTotalRow::DESTRUCTION + causes[(j % 3) as usize] as u8,
+                    variant: Some(Self::design(d)),
+                    total,
+                    incomplete_from: None,
+                    freed: Recorded::Value(0),
+                });
+            }
+            if c % 5 == 0 {
+                losses.push(EquipmentLossTotalRow { slot: c, country: Self::country(c), source: EquipmentLossTotalRow::SUNK_CONVOYS, variant: None, total: Recorded::Value(300_000 * (1 + grown)), incomplete_from: None, freed: Recorded::Value(0) });
+            }
+        }
+        snapshot(s, TableId::EquipmentLossTotals, &losses);
+        let counting = EquipmentLossCoverageRow {
+            slot: EquipmentLossCoverageRow::RUN,
+            country: EquipmentLossCoverageRow::RUN,
+            counted_from: Recorded::Value(Some(0)),
+            withheld_from: Recorded::Value(None),
+            drain_state: Recorded::Value(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE),
+            unread: Recorded::Value(0),
+            ..Default::default()
+        };
+        snapshot(s, TableId::EquipmentLossCoverage, &[counting]);
+        snapshot(s, TableId::ShipLosses, &Vec::<ShipLossRow>::new());
+    }
+
+    fn facts() -> Facts {
+        Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() }
+    }
+
+    fn campaign(self, hours: u32) -> Campaign {
+        let recording = dataset::testing::recording_runs(&[(0, hours)], |synthetic, _, h| self.hour(synthetic, h));
+        let last = i32::try_from(hours).unwrap() - 1;
+        Campaign { recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), facts: Self::facts(), witnessed: BTreeMap::new() }
+    }
+}
+
 fn losses_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
     match dataset_fixtures::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
         dataset_fixtures::shapes::Hours::Chain(states) => states,
@@ -926,8 +1039,8 @@ fn losses_by_hour(campaign: &Campaign, registration: Registration, instance: &In
 
 #[test]
 fn production_losses_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_gives_and_continues_after_a_hand_over() {
-    let campaign = output_campaign();
-    for source in ["destruction", "combat-log"] {
+    let war = || War { countries: 6, designs: 20 }.campaign(12);
+    for (campaign, source) in [(output_campaign(), "destruction"), (output_campaign(), "combat-log"), (war(), "destruction"), (war(), "combat-log")] {
         let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", source)]).unwrap());
         let unbroken = losses_by_hour(&campaign, Registration::Chain(&losses::DATASET), &instance);
         let whole = losses_by_hour(&campaign, handed_over(None), &instance);
