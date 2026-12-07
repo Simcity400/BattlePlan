@@ -32,5 +32,5 @@ pub use matrix::facts::cell_tips;
 pub use matrix::family::HeatMatrix;
 pub use matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedCell, PlacedRow};
 pub use matrix::model::{Entry, Head, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec, TipFact};
-pub use scale::{Category, PER_MILLE, Ramp, Range, Scale};
+pub use scale::{Category, Ramp, Range, Scale};
 pub use span::Span;

@@ -196,17 +196,6 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, tr
                     legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
                 }
                 TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
-                TileLook::Stripes { stripes, rest } => {
-                    let single = stripes.len() == 1 && rest.is_none();
-                    for (i, (y0, y1, c)) in stripes.iter().enumerate() {
-                        let r = rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1));
-                        let style = if single { RectStyle::fill(*c).radius(radius).corners(corners) } else { RectStyle::fill(*c) };
-                        out.b.rect(key.child(i), r, &style);
-                    }
-                    if let Some((y0, y1)) = rest {
-                        out.b.rect(key.child("rest"), rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1)), &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
-                    }
-                }
                 TileLook::Track | TileLook::Nothing => {}
             });
             out.b.select_slot(slot);

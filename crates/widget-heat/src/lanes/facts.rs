@@ -72,9 +72,19 @@ impl TileFacts<'_> {
     pub fn printed(&self) -> String {
         match &self.said {
             Said::Figure(f) => f.text().drawn.clone(),
-            Said::Category(_, label) => category_label(self, label),
-            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
+            Said::Category(Some(c), _) => c.printed().to_owned(),
+            Said::Category(None, label) => (*label).to_owned(),
+            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| p.category.map_or(p.label, |c| c.printed()).to_owned()).unwrap_or_default(),
         }
+    }
+
+    pub fn lead(&self) -> Option<(Option<&Category>, f32)> {
+        let Said::Parts(parts, _) = &self.said else { return None };
+        let mut shares: Vec<(&Part<'_>, f64)> = parts.iter().filter_map(|p| p.share.value().measured().map(|v| (p, v.approx_f64()))).collect();
+        shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let (top, first) = *shares.first()?;
+        let second = shares.get(1).map_or(0.0, |s| s.1);
+        Some((top.category, ((first - second) / first.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0) as f32))
     }
 
     pub fn spoken(&self) -> String {
@@ -295,7 +305,7 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         }
         match &run.tile {
             Tile::Level(v) => {
-                levels = true;
+                levels |= v.measured().is_some();
                 seen.note(v);
                 values.push(v);
             }

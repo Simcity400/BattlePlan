@@ -9,7 +9,7 @@ use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
 use widget_core::paint::{hatch, ramp_id, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
-use crate::scale::{Ramp, STATUS_MIDDLE};
+use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
@@ -57,10 +57,11 @@ pub fn kind_of(ramp: Ramp) -> RampKind {
 }
 
 pub fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
+    let middle = cx.styles.heat_lanes.status_warn_ratio.clamp(f32::EPSILON, 1.0 - f32::EPSILON);
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
     let (bad, warn, good): (Color, Color, Color) = (cx.tokens.colour(ColourRole::StateBad).into(), cx.tokens.colour(ColourRole::StateCaution).into(), cx.tokens.colour(ColourRole::StateGood).into());
-    let (a, b, f) = if t <= STATUS_MIDDLE { (bad, warn, t / STATUS_MIDDLE) } else { (warn, good, (t - STATUS_MIDDLE) / (1.0 - STATUS_MIDDLE)) };
-    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round().clamp(0.0, 255.0) as u8;
+    let (a, b, f) = if t <= middle { (bad, warn, t / middle) } else { (warn, good, (t - middle) / (1.0 - middle)) };
+    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round().clamp(0.0, f32::from(u8::MAX)) as u8;
     Color::rgba(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()), lerp(a.a(), b.a()))
 }
 
@@ -313,8 +314,9 @@ pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Int
 }
 
 fn status_bar<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>) {
-    let mid = rect.x0 + rect.width() * STATUS_MIDDLE;
-    let stops = [(rect.x0, mid, 0.0, STATUS_MIDDLE, Corners::ROUND_LEFT), (mid, rect.x1, STATUS_MIDDLE, 1.0, Corners::ROUND_RIGHT)];
+    let middle = cx.styles.heat_lanes.status_warn_ratio;
+    let mid = rect.x0 + rect.width() * middle;
+    let stops = [(rect.x0, mid, 0.0, middle, Corners::ROUND_LEFT), (mid, rect.x1, middle, 1.0, Corners::ROUND_RIGHT)];
     for (j, (x0, x1, a, b, corners)) in stops.into_iter().enumerate() {
         let style = GradientStyle::new(status_colour(a, cx).into(), status_colour(b, cx).into(), true).radius(radius).corners(corners);
         out.b.gradient(key.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);

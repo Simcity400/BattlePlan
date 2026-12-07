@@ -63,7 +63,7 @@ pub fn header_rows(view: &ViewRef) -> Option<(&'static views::OptionSpec, &'stat
     find(view)?.header_rows()
 }
 
-pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl Fn(&str) -> Option<String>, shown: Option<usize>) -> Option<String> {
     let (spec, many) = header_rows(view)?;
     let choices = spec.kind.choices()?;
     let chosen: Vec<&str> = match options.get(spec.name) {
@@ -71,6 +71,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
         _ => Vec::new(),
     };
     Some(match chosen.as_slice() {
+        [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
         [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),
