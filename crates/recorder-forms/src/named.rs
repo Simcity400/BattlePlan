@@ -53,6 +53,8 @@ pub struct Resolver {
     pub pure: bool,
 }
 
+pub type Hides = fn(&Facts, &NameKey) -> bool;
+
 pub type ChildColumns = fn(&NameKey) -> Option<&'static [&'static str]>;
 pub type ResolveChild = fn(&Facts, &NameKey) -> Option<Vec<Cell>>;
 
@@ -69,6 +71,7 @@ pub struct Naming {
     pub rest: &'static str,
     pub resolver: Option<Resolver>,
     pub child: Option<ChildNaming>,
+    pub hides: Option<Hides>,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -145,7 +148,11 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None, child: None }
+    Naming { dataset, country, rest, resolver: None, child: None, hides: None }
+}
+
+const fn hiding(naming: Naming, hides: Hides) -> Naming {
+    Naming { hides: Some(hides), ..naming }
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
@@ -204,11 +211,14 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::named,
     ),
-    varying(
-        naming("politics.active-ideas", None, IDEA),
-        Some(dataset::NAME.key),
-        &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
-        native_politics::ideas::named,
+    hiding(
+        varying(
+            naming("politics.active-ideas", None, IDEA),
+            Some(dataset::NAME.key),
+            &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
+            native_politics::ideas::named,
+        ),
+        native_politics::ideas::hidden,
     ),
     varying(
         naming("research.technologies", None, TECHNOLOGY),
@@ -256,7 +266,10 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("naval.sinkings-log", None, SINKING), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
     resolved(naming("politics.decisions", None, DECISION), Some("decision"), &["decision", "category", "art", "place", "token"], native_politics::feed_logs::decisions_named),
     with_children(
-        resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
+        hiding(
+            resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
+            native_politics::feed_logs::choice_hidden,
+        ),
         native_politics::feed_logs::child_columns,
         native_politics::feed_logs::child_named,
     ),
@@ -270,7 +283,7 @@ pub const NAMINGS: &[Naming] = &[
         native_diplomacy::peace_log::child_named,
     ),
     with_children(
-        resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named),
+        hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
         native_politics::feed::child_columns,
         native_politics::feed::child_named,
     ),
@@ -339,6 +352,10 @@ pub fn naming_of(name: &str) -> Option<&'static Naming> {
 }
 
 impl Naming {
+    pub fn hidden(&self, facts: &Facts, name_key: Option<&NameKey>) -> bool {
+        !facts.show_hidden && self.hides.zip(name_key).is_some_and(|(hides, key)| hides(facts, key))
+    }
+
     pub fn country_cell(&self, key: &str) -> bool {
         self.country.is_some_and(|country| !key.is_empty() && [country.name, country.paint, country.art].contains(&key))
     }

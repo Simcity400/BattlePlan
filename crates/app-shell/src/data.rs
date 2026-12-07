@@ -16,11 +16,12 @@ use widget_core::{Bound, TextValue, Value};
 pub const COMMAND: &str = "data";
 
 pub const USAGE: &str = "battleplan data datasets [--json]
-battleplan data read RECORDING DATASET [--param NAME=VALUE]... (--hour WHEN | --from WHEN --to WHEN) [--format json|csv] [--out FILE] [--branch ID] [--join SEGMENT:PARENT]...
+battleplan data read RECORDING DATASET [--param NAME=VALUE]... (--hour WHEN | --from WHEN --to WHEN) [--format json|csv] [--out FILE] [--branch ID] [--join SEGMENT:PARENT]... [--show-hidden]
 
 WHEN is one of the recording's game hours, or a game date YEAR.MONTH.DAY or YEAR.MONTH.DAY.HOUR (HOUR 1 to 24; a date without one is its first hour).
 A table or a series is read at every hour asked; a log lists the occurrences born in the hours asked, as known at the last of them; a history lists its runs open at any hour asked, as known at the last of them, with the hours it was not recorded.
 --branch picks a history (the main history when left out, as the app opens a recording); --join SEGMENT:PARENT picks where a history goes on from.
+--show-hidden lists content the game never shows a player (ideas of a hidden category, hidden events, strategic regions with no provinces), named by their raw keys, as the app does with Show Hidden Game Content on.
 Reads come directly from the recording.
 
 exit status: 0 done; 1 the recording could not be read; 2 the request names a dataset, parameter, hour or argument it cannot have";
@@ -136,6 +137,7 @@ struct Asked {
     out: Option<PathBuf>,
     branch: Option<u64>,
     joins: BTreeMap<u64, u64>,
+    show_hidden: bool,
 }
 
 fn parse(args: &[String]) -> Result<Asked, Refused> {
@@ -143,11 +145,17 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
     let mut params = Vec::new();
     let (mut hour, mut from, mut to, mut format, mut out, mut branch) = (None, None, None, Format::Json, None, None);
     let mut joins = BTreeMap::new();
+    let mut show_hidden = false;
     let mut at = 0;
     while at < args.len() {
         let flag = args[at].as_str();
         if !flag.starts_with("--") {
             positional.push(args[at].clone());
+            at += 1;
+            continue;
+        }
+        if flag == "--show-hidden" {
+            show_hidden = true;
             at += 1;
             continue;
         }
@@ -185,7 +193,7 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
         (None, Some(from), Some(to)) => return Err(Refused::asked(format!("--from {from} comes after --to {to}"))),
         _ => return Err(Refused::asked(format!("read takes either --hour, or both --from and --to\n\n{USAGE}"))),
     };
-    Ok(Asked { recording: PathBuf::from(recording), dataset, params, from, to, format, out, branch, joins })
+    Ok(Asked { recording: PathBuf::from(recording), dataset, params, from, to, format, out, branch, joins, show_hidden })
 }
 
 pub fn when(text: &str) -> Result<i32, Refused> {
@@ -375,7 +383,7 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     {
         return Err(Refused::asked(format!("--out {} is the recording; BattlePlan never writes into a recording", file.display())));
     }
-    let opened = reader::open(&asked.recording, asked.branch, &asked.joins).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
+    let opened = reader::open(&asked.recording, asked.branch, &asked.joins, asked.show_hidden).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
     if let Some(hour) = [asked.from, asked.to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)) {
         return Err(outside(hour, opened.branch, opened.span));
     }
