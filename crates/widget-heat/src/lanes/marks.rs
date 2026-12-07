@@ -111,9 +111,18 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
             }
             None => {
                 let below = g.rows_top + p.top + l.drill.shift;
-                let enter = l.drill.entering.contains(&p.key).then(|| (Point::new(0.0, below), UNSCALED));
+                let arrived = l.drill.arrived.contains(&p.key);
+                let enter = match l.drill.entering.contains(&p.key) {
+                    true => Some((Point::new(0.0, below), UNSCALED)),
+                    false => arrived.then(|| (Point::new(0.0, if p.index == 0 { g.rows_top - p.height } else { g.rows_top + g.extent.max(g.viewport) }), UNSCALED)),
+                };
                 let leave = Some(Leave { x: None, y: Some(Exit { member: level_member(false), to: below, along: None }), fit: None });
-                out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, opacity: 1.0 });
+                let plate = slot.child("plate");
+                let lane = out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, lift: Some(plate), opacity: 1.0 });
+                let s = out.b.select_slot(plate);
+                out.b.set_slot(s);
+                widget_core::paint::clipped_lift_plate(out, plate, Rect::new(g.body.x0, 0.0, g.body.x1, p.height), Some(rows_clip(l)), cx);
+                out.b.set_slot(lane);
             }
         }
         if p.lifted {
@@ -164,7 +173,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
     }
     let grid = cx.ink(st.grid_rule);

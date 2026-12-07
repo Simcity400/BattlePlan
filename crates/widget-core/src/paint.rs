@@ -1,4 +1,5 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use scene_marks::motion::Decimal;
 use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, Stamp};
@@ -7,6 +8,7 @@ use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
 use crate::format::{Format, Formatted, format_shown};
+use crate::legend_at::LegendAt;
 use crate::out::Out;
 
 pub fn ramp_id(kind: RampKind) -> RampId {
@@ -41,12 +43,23 @@ pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f
 }
 
 pub fn lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    clipped_lift_plate(out, key, rect, None, cx);
+}
+
+pub fn clipped_lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, clip: Option<Rect>, cx: &Ctx<'_>) {
     let st = &cx.styles.bars;
     let radius = cx.radius(st.lift_radius);
     let layers = cx.tokens.elevation.get(st.lift_shadow);
     let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
     let shadows = layers.map(|s| ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)));
-    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| lift_plate_in(out, key, rect, cx));
+    out.group(key.child("group"), drawn_stamp((rect_bits(rect), clip.map(rect_bits), radius.to_bits(), fill, shadows)), |out| {
+        if let Some(c) = clip {
+            let id = out.b.clip(c);
+            out.b.set_clip(id);
+        }
+        shadow(out, key.child("shadow"), rect, radius, &layers);
+        out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+    });
 }
 
 pub fn lift_plate_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
@@ -136,13 +149,26 @@ pub fn missing<T: Hash + Clone>(out: &mut Out<T>, key: Key, slot: Rect, label: &
     stub.extent
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendEntry {
     pub label: String,
     pub colour: Color,
     pub hatched: bool,
     pub dash: Option<(f32, f32)>,
     pub pattern: Pattern,
+    pub id: Option<Arc<str>>,
+    pub hidden: bool,
+}
+
+impl LegendEntry {
+    pub fn new(label: impl Into<String>, colour: Color) -> Self {
+        Self { label: label.into(), colour, ..Self::default() }
+    }
+
+    pub fn toggles(self, id: Arc<str>, hidden: &[Arc<str>]) -> Self {
+        let hidden = crate::legend_toggle::is_hidden(hidden, &id);
+        Self { id: Some(id), hidden, ..self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -151,10 +177,61 @@ pub enum Pattern {
     Solid,
     Hatched,
     Outlined,
-    Hidden,
+    Words,
+}
+
+pub const MORE: &str = "More";
+pub const FEWER: &str = "Fewer";
+
+fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
+    let l = &cx.styles.legend;
+    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
+}
+
+fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
+    swatch_room(e, cx) + cx.text.width(&e.label, font)
+}
+
+pub fn legend_more(count: usize) -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(format!("+{count} {MORE}"), Color::TRANSPARENT) }
+}
+
+pub fn legend_fewer() -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: false, ..LegendEntry::new(FEWER, Color::TRANSPARENT) }
+}
+
+pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+    let lines = lines.max(1);
+    let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
+    if fits(&entries) {
+        return entries;
+    }
+    if open {
+        let mut all = entries;
+        all.push(legend_fewer());
+        return all;
+    }
+    let with_more = |n: usize| {
+        let mut e = entries[..n].to_vec();
+        e.push(legend_more(entries.len() - n));
+        e
+    };
+    let (mut lo, mut hi) = (0usize, entries.len().saturating_sub(1));
+    while lo < hi {
+        let mid = lo.midpoint(hi + 1);
+        if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }
+    }
+    with_more(lo)
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
+    legend_rows_at(entries, width, note, LegendAt::Top, cx)
+}
+
+pub fn legend_rows_at(entries: &[LegendEntry], width: f32, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
+    if at == LegendAt::Side {
+        return (0..entries.len().max(1)).map(|i| i..(i + 1).min(entries.len())).collect();
+    }
     let l = &cx.styles.legend;
     let font = cx.ty(l.font);
     let reserve = note.map_or(0.0, |n| cx.text.width(n, &font).min(width * l.unit_max_ratio) + l.entry_gap);
@@ -163,7 +240,7 @@ pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: 
     let mut start = 0;
     let mut used = 0.0;
     for (i, e) in entries.iter().enumerate() {
-        let w = l.swatch + l.swatch_gap + cx.text.width(&e.label, &font);
+        let w = entry_width(e, &font, cx);
         let next = if i > start { used + l.entry_gap + w } else { w };
         if i > start && next > limit {
             rows.push(start..i);
@@ -185,16 +262,54 @@ pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Opt
     lines as f32 * l.row_height
 }
 
+pub fn wide(body: Rect, cx: &Ctx<'_>) -> bool {
+    body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x >= cx.styles.legend.wide_min
+}
+
+pub fn legend_split(body: Rect, entries: &[LegendEntry], note: Option<&str>, at: LegendAt, wide: bool, gap: f32, cx: &Ctx<'_>) -> crate::legend_at::Split {
+    let l = &cx.styles.legend;
+    let band = if entries.is_empty() && note.is_none() { 0.0 } else { legend_height(entries, body.width(), body.height(), note, cx) };
+    crate::legend_at::split(body, at, wide, band, l.side_width, if band > 0.0 { gap } else { 0.0 })
+}
+
 pub fn swatch(colour: Color, radius: f32, cx: &Ctx<'_>) -> RectStyle {
     let style = RectStyle::fill(colour).radius(radius);
     if colour == cx.ink(cx.styles.missing.hatch_ground) { style.stroke(cx.hairline(), cx.ink(cx.styles.legend.missing_swatch_mark)) } else { style }
 }
 
-pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: &[LegendEntry], note: Option<&str>, cx: &Ctx<'_>) {
+pub fn legend_places(entries: &[LegendEntry], rect: Rect, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<Rect> {
     let l = &cx.styles.legend;
-    let rows = legend_rows(entries, rect.width(), note, cx);
-    let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
-    let ink = cx.ink(l.ink);
+    let rows = legend_rows_at(entries, rect.width(), note, at, cx);
+    let row_h = legend_row_height(rect, rows.len(), at, cx);
+    let font = cx.ty(l.font);
+    let mut out = Vec::with_capacity(entries.len());
+    for (r, range) in rows.iter().enumerate() {
+        let top = rect.y0 + row_h * r as f32;
+        let mut x = rect.x0;
+        for e in &entries[range.clone()] {
+            let room = swatch_room(e, cx);
+            let w = room + cx.text.width(&e.label, &font).min((rect.x1 - x - room).max(0.0));
+            out.push(Rect::new(x, top, x + w, top + row_h));
+            x += w + l.entry_gap;
+        }
+    }
+    out
+}
+
+fn legend_row_height(rect: Rect, rows: usize, at: LegendAt, cx: &Ctx<'_>) -> f32 {
+    let even = if rows == 0 { rect.height() } else { rect.height() / rows as f32 };
+    if at == LegendAt::Side { even.min(cx.styles.legend.row_height) } else { even }
+}
+
+pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: &[LegendEntry], note: Option<&str>, cx: &Ctx<'_>) {
+    legend_at(out, key, rect, entries, note, LegendAt::Top, cx);
+}
+
+pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: &[LegendEntry], note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) {
+    let l = &cx.styles.legend;
+    let rows = legend_rows_at(entries, rect.width(), note, at, cx);
+    let row_h = legend_row_height(rect, rows.len(), at, cx);
+    let (ink, hidden_ink) = (cx.ink(l.ink), cx.ink(l.hidden_ink));
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     for (r, range) in rows.iter().enumerate() {
         let top = rect.y0 + row_h * r as f32;
@@ -203,11 +318,20 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             let e = &entries[i];
             let k = key.child(i);
             let sw = Rect::from_size(x, (top + f32::midpoint(row_h, -l.swatch)).round(), l.swatch, l.swatch);
-            if e.hatched {
+            if e.pattern == Pattern::Words {
+                if let Some(t) = cx.fit_words(&e.label, l.font, (rect.x1 - x).max(0.0)) {
+                    out.b.text(k.child("label"), Point::new(x.round(), baseline(top, row_h, &t)), &t, hidden_ink);
+                    x += t.width + l.entry_gap;
+                }
+                continue;
+            }
+            if e.hidden {
+                out.b.rect(k, sw, &outline_in(cx, hidden_ink, radius));
+            } else if e.hatched {
                 out.b.hatch(k, sw, &hatch(cx, radius));
             } else if e.pattern == Pattern::Hatched {
                 out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
-            } else if matches!(e.pattern, Pattern::Outlined | Pattern::Hidden) {
+            } else if e.pattern == Pattern::Outlined {
                 out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
             } else if let Some(dash) = e.dash {
                 let y = f32::midpoint(sw.y0, sw.y1);
@@ -216,10 +340,9 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
             let tx = sw.x1 + l.swatch_gap;
-            let ink = if e.pattern == Pattern::Hidden { cx.ink(scene_style::ColourRole::TextTertiary) } else { ink };
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)) {
                 Some(t) => {
-                    out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
+                    out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
                     tx + t.width + l.entry_gap
                 }
                 None => sw.x1 + l.entry_gap,
@@ -254,24 +377,6 @@ pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
     } else {
         colour
     }
-}
-
-pub fn legend_hits(entries: &[LegendEntry], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<Rect> {
-    let l = &cx.styles.legend;
-    let rows = legend_rows(entries, rect.width(), note, cx);
-    let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
-    let mut hits = vec![Rect::default(); entries.len()];
-    for (r, range) in rows.iter().enumerate() {
-        let top = rect.y0 + row_h * r as f32;
-        let mut x = rect.x0;
-        for i in range.clone() {
-            let w = cx.fit_words(&entries[i].label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)).map_or(0.0, |t| t.width);
-            let end = x + l.swatch + l.swatch_gap + w;
-            hits[i] = Rect::new(x, top, end, top + row_h);
-            x = end + l.entry_gap;
-        }
-    }
-    hits
 }
 
 pub fn tick_label(tick: Decimal, format: &Format) -> String {

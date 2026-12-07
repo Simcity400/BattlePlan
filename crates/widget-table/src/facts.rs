@@ -137,7 +137,7 @@ impl<'a> Item<'a> {
     }
 
     fn word(field: Field, label: impl Into<Cow<'a, str>>, word: &str) -> Self {
-        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
+        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
     }
 
     pub fn value(&self) -> Option<&Value> {
@@ -195,7 +195,7 @@ impl<'a> Item<'a> {
         let t = self.text();
         match (&self.of, self.count()) {
             (Of::Figure(_) | Of::Rate(_), None) => TipRow::of(label, t),
-            _ => TipRow::of(label, &Formatted { drawn: t.exact.clone(), ..t.clone() }),
+            _ => TipRow::of(label, &Formatted { drawn: t.exact.clone(), unabbreviated: t.exact.clone(), ..t.clone() }),
         }
     }
 
@@ -261,7 +261,7 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>) -> Formatted {
     if let Some(r) = partial {
         widget_core::missing::met_reason(r, None);
     }
-    Formatted { look: Look::Figure, drawn, exact, spoken, reason: None }
+    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
 }
 
 pub fn heads(look: &crate::model::Look) -> (&str, &str) {

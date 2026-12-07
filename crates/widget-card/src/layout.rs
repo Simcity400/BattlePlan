@@ -231,6 +231,7 @@ pub struct Placed {
     pub focused: bool,
     pub hovered: bool,
     pub folded: bool,
+    pub ruled: bool,
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
@@ -424,7 +425,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&format_day(h), &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
                 }
                 _ => 0.0,
             },
@@ -441,7 +442,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             |&i| {
                 cell(t, i, cols.figure).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "Figure");
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
+                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) + draw::partial_reserve(&f, cx) }
                 })
             },
         )
@@ -458,7 +459,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             |&i| {
                 cell(t, i, cols.state).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "State");
-                    lead + cx.text.width(&f.drawn, &state_style)
+                    lead + cx.text.width(&f.drawn, &state_style) + draw::partial_reserve(&f, cx)
                 })
             },
         )
@@ -468,17 +469,19 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
     Measured { date, figure, state }
 }
 
-fn item_height(t: &Table, cols: &Cols, i: usize, spec: &CardSpec, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
+    let (t, spec) = (&model.rows, &model.spec.0);
     let has_sub = geo.subs && (!matches!(cell(t, i, cols.sub), Cell::Empty) || !matches!(cell(t, i, cols.sub_art), Cell::Empty) || (geo.place && !matches!(cell(t, i, cols.place), Cell::Empty)));
-    let has_meter = !matches!(cell(t, i, cols.meter), Cell::Empty);
+    let has_meter = meter_at(Some(model), meter_key(t, cols, i)).is_some();
     let font = if spec.strong { st.title_strong_font } else { st.title_font };
-    let width = draw::title_width(geo, (has_meter, !matches!(cell(t, i, cols.figure), Cell::Empty)), cx);
+    let width = draw::title_width(geo, has_meter, cx);
     let wrapped = cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), font, width, cx).is_some());
     let base = if has_meter && geo.stacked { st.item_stacked_height } else { geo.item_height };
+    let lift = if has_meter && geo.stacked { st.title_up + st.title_up } else { 0.0 };
     match (wrapped, has_sub) {
-        (true, true) => base.max(st.item_wrapped_sub_height),
-        (true, false) => base.max(st.item_wrapped_height),
+        (true, true) => base.max(st.item_wrapped_sub_height + lift),
+        (true, false) => base.max(st.item_wrapped_height + lift),
         (false, true) => base.max(st.item_height),
         (false, false) => base,
     }
@@ -521,20 +524,14 @@ struct HeadParts {
     profile: Option<Rect>,
     meter: Option<Rect>,
     heroes: Vec<Rect>,
+    narrow: bool,
+    portrait: (f32, f32),
 }
 
 pub fn narrow_profile(body: Rect, cx: &Ctx<'_>) -> bool {
     body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < cx.styles.card.profile_narrow_below
 }
 
-pub fn portrait_size(body: Rect, cx: &Ctx<'_>) -> (f32, f32) {
-    let st = &cx.styles.card;
-    match Size::of(body, cx) {
-        Size::Tiny => (st.portrait_tiny_w, st.portrait_tiny_h),
-        _ if narrow_profile(body, cx) => (st.portrait_compressed_w, st.portrait_compressed_h),
-        _ => (st.portrait_w, st.portrait_h),
-    }
-}
 
 fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_>) -> (f32, f32) {
     let st = &cx.styles.card;
@@ -559,8 +556,6 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let size = Size::of(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
     let right = (body.x1 - st.pad_x).max(left);
-    let (pw, ph) = portrait_size(body, cx);
-    let narrow = narrow_profile(body, cx);
     let profiled = profile_of(&model.head);
     let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
@@ -575,6 +570,17 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let block_h = skill_h + st.profile_row_gap + line_h;
     let meter_h = if has_meter { st.profile_row_gap + line_h } else { 0.0 };
     let badge_size = badge.map_or((0.0, 0.0), |k| sizes[k]);
+    let beside = right - block_w - st.profile_gap - badge.map_or(0.0, |_| badge_size.0 + st.profile_gap);
+    let named = profiled.as_ref().map_or(0.0, |p| {
+        let name = text_of(p.name, "Name");
+        cx.text.width(&name.drawn, &cx.ty(st.profile_font)) + draw::partial_reserve(&name, cx)
+    });
+    let narrow = narrow_profile(body, cx) || beside - (left + st.portrait_w + st.profile_gap) < named;
+    let (pw, ph) = match size {
+        Size::Tiny => (st.portrait_tiny_w, st.portrait_tiny_h),
+        _ if narrow => (st.portrait_compressed_w, st.portrait_compressed_h),
+        _ => (st.portrait_w, st.portrait_h),
+    };
     let top = st.profile_pad_top;
     let mut rects = vec![Rect::default(); heroes.len()];
     let place_skills = |rects: &mut Vec<Rect>, x0: f32, sy: f32| {
@@ -611,7 +617,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
         }
         (Rect::new(left, top, name_right.max(left + pw), top + row_h), meter, top + row_h + st.profile_pad_bottom)
     };
-    HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects }
+    HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects, narrow, portrait: (pw, ph) }
 }
 
 pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
@@ -650,7 +656,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
                 Rect::new(x, line as f32 * st.hero_height, (x + column).round().min(right), (line + 1) as f32 * st.hero_height)
             })
             .collect();
-        HeadParts { height, profile: None, meter: None, heroes }
+        HeadParts { height, profile: None, meter: None, heroes, narrow: false, portrait: (0.0, 0.0) }
     };
     let flag = crate::facts::flag_of(&model.head).filter(|_| profiled.is_none() && right - left >= st.flag_column);
     let flag_rect = Rect::from_size(left, st.flag_top, st.flag_w, st.flag_h);
@@ -664,8 +670,8 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     };
     let (profile, profile_stamp) = match (profiled, parts.profile) {
         (Some(p), Some(rect)) => {
-            let battles = battles_origin(model, &parts.heroes, narrow_profile(body, cx), cx);
-            let mut drawn = draw::profile(&p, rect, battles, portrait_size(body, cx), Size::of(body, cx), cx);
+            let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
+            let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
                 drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
             }
@@ -698,7 +704,6 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
 fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f32, cx: &Ctx<'_>) -> (Vec<Slot>, f32) {
     let st = &cx.styles.card;
     let t = &model.rows;
-    let spec = &model.spec.0;
     let mut tops = Vec::with_capacity(t.len());
     let mut y = start;
     let mut folded = false;
@@ -741,7 +746,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         close(&mut tile, &mut y);
         let h = match (row_kind, item_look) {
             (RowKind::Item, ItemLook::Lead) => lead_height(t, cols, i, geo, cx),
-            (RowKind::Item, _) => item_height(t, cols, i, spec, geo, cx),
+            (RowKind::Item, _) => item_height(model, cols, i, geo, cx),
             (RowKind::List | RowKind::Meter, _) => st.meter_height,
             (RowKind::Section, _) => st.section_height,
         };
@@ -793,6 +798,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         let slot = tops[i];
         let row_kind = kind(t, &cols, i);
         let folded = row_kind == RowKind::Section && state.is_folded(key);
+        let ruled = row_kind == RowKind::Section && (i > 0 || head.height > 0.0);
         let focused = (state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key))
             || matches!(&state.list.pinned, Some(CardTarget::Row(k)) if k == key);
         let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);
@@ -803,7 +809,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let was = at(&pm.rows, p.index, key)?;
             let pk = meter_key(&pm.rows, &cols, was.1);
             let meter_same = pk == mk && unchanged(meter_at(Some(model), mk), meter_at(Some(pm), pk), None) && unchanged(meter_at(next, mk), meter_at(pn, pk), None);
-            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded;
+            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled;
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -818,12 +824,12 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let j = nm.model.rows.position(k)?;
             Some(widget_meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
         });
-        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded), cx);
+        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled), cx);
         let date = match f {
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
     CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, extent, scroll, visible, folding, arrived }

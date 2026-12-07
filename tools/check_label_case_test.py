@@ -39,6 +39,7 @@ fn bars() -> BarsBuilder { BarsBuilder::butterfly(hour, "Taken from them", DEALT
 const DEALT: &str = "Dealt To Them";
 fn log(t: &mut TableBuilder) { t.counted(total, "peace deal", "Peace Deals"); }
 const GO: Named = Named::button("Go to Date"); const PICK: Entry = unset_entry("Follow the Player", Icon::Globe, true); const C: Calendar = Calendar { commit_label: "Go to Date", other: 1 };
+fn foot(m: &mut Menu) { m.button_as(id, Kind::Primary, Size::Regular, None, "Add widget", true); m.button_as(id, Kind::Quiet, Size::Small, None, label, true); matched_line("measure:", names); }
 """
 
 
@@ -67,6 +68,8 @@ class Refusals(unittest.TestCase):
             (27, "button label", "Go to Date"),
             (27, "commit_label", "Go to Date"),
             (27, "unset_entry label", "Follow the Player"),
+            (28, "button_as label", "Add widget"),
+            (28, "matched_line label", "measure:"),
         ])
 
     def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):

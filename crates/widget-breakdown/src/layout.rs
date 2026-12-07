@@ -59,6 +59,7 @@ pub struct BreakdownState {
     pub colours: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
     pub seen: Option<Seen2>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +74,8 @@ pub enum Mark {
     Own(Option<Piece>),
     Area { piece: Piece, rect: Rect },
     Said { key: Key, rect: Rect, name: String, value: String },
+    Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
+    Toggle { key: Key, rect: Rect, name: String, hidden: bool },
     Shown { subject: Arc<str>, fact: &'static str, shown: Seen },
 }
 
@@ -251,6 +254,7 @@ pub fn piece_key(p: &Piece) -> String {
         Piece::Whole => "~whole".to_owned(),
         Piece::Foot => "~foot".to_owned(),
         Piece::Crumb(d) => format!("~crumb:{d}"),
+        Piece::Legend(k) => format!("~legend:{}", k.as_str()),
     }
 }
 
@@ -415,10 +419,22 @@ pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value
     if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
 }
 
+fn drawn_whole(c: &Cx<'_, '_>) -> Value {
+    let whole = shown_whole(c.model, &c.level).clone();
+    let hidden = &c.model.spec.0.hidden;
+    c.level
+        .parts
+        .iter()
+        .filter(|s| !hidden.is_empty() && crate::mosaic::hidden(c.model, s))
+        .try_fold(whole, |left, s| left.difference(&s.value))
+        .unwrap_or_else(|_| Value::NotRecorded(widget_core::Reason::new(facts::UNSUMMED).expect("a fixed reason")))
+}
+
 pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
     let spec = &c.model.spec.0;
     let ink_words = |s: &str| (s.to_owned(), false);
-    let whole = shown_whole(c.model, &c.level);
+    let drawn = drawn_whole(c);
+    let whole = &drawn;
     let mut right = Vec::new();
     let dot = facts::lower(whole).filter(|_| facts::at_least(whole) || matches!(whole, Value::Partial { .. })).map(str::to_owned);
     right.push(ink_words(facts::TOTAL));

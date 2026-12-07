@@ -4,7 +4,7 @@ use scene_marks::{BandStyle, ClipId, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Moving, Out};
-use widget_core::paint::{focus_ring, legend, lift_plate_in};
+use widget_core::paint::{focus_ring, legend_at, legend_places, lift_plate_in};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark};
@@ -62,13 +62,10 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
     }
     if let Some((rect, entries, note, stamp)) = &l.fixed.legend {
         let key = Key::of(("flow", "legend"));
-        out.group(key, *stamp, |out| legend(out, key.child("entries"), *rect, entries, note.as_deref(), cx));
-        for (n, (id, hit)) in l.fixed.toggles.iter().enumerate() {
-            let target = FlowTarget::Legend(id.clone());
-            out.area(target, *hit);
-            let label = entries.iter().zip(&l.fixed.toggles).nth(n).map_or("", |(e, _)| e.label.as_str());
-            out.node(widget_core::legend_toggle::node(key.child(("toggle", n)), *hit, label, widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, id)));
-        }
+        let at = l.fixed.legend_at;
+        out.group(key, *stamp, |out| legend_at(out, key.child("entries"), *rect, entries, note.as_deref(), at, cx));
+        let places = legend_places(entries, *rect, note.as_deref(), at, cx);
+        widget_core::legend_toggle::targets(out, Key::of(("flow", "legend-entry")), entries, &places, FlowTarget::Legend);
     }
     if let Some((marks, stamp)) = &l.fixed.headers {
         let key = Key::of(("flow", "headers"));

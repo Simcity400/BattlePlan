@@ -65,7 +65,7 @@ pub fn text_of(t: &TextValue) -> Formatted {
 }
 
 fn tip_text(f: Formatted, printed: String) -> TipValue {
-    if matches!(f.look, Look::Figure | Look::Zero) && f.reason.is_none() { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), drawn: printed, ..f }) }
+    if matches!(f.look, Look::Figure | Look::Zero) && f.reason.is_none() { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
 }
 
 pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
@@ -332,7 +332,7 @@ impl Facts<'_> {
             Shape::Race { value, target, shortfall, parts } => {
                 rows.push(row_of(value));
                 rows.extend(target.iter().chain(shortfall).map(row_of));
-                for p in parts {
+                for p in parts.iter().filter(|p| p.count.text().look != Look::Zero) {
                     part_rows(p, &mut rows);
                 }
             }

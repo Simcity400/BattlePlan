@@ -327,7 +327,7 @@ impl Trade {
     }
 
     fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) -> bool {
-        if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole {
+        if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole && !mods_in.moved && !links_in.moved {
             return false;
         }
         self.outputs_read = true;
@@ -498,12 +498,20 @@ impl Fold for Trade {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

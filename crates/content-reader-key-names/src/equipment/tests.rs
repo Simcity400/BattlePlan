@@ -64,19 +64,49 @@ fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
 }
 
 #[test]
-fn a_type_can_be_converted_or_refit_when_it_or_its_variants_have_module_slots_or_convert_from_another_type() {
-    let database = read(&[(
-        "reworks.txt",
-        "equipments={zq_hull={is_archetype=yes module_slots={fixed_bow={required=yes}}} zq_hull_1={archetype=zq_hull} zq_barge={is_archetype=yes} zq_barge_1={archetype=zq_barge} \
-         zq_rifle={is_archetype=yes} zq_rifle_1={archetype=zq_rifle} zq_gun={is_archetype=yes} zq_gun_2={archetype=zq_gun can_convert_from={zq_rifle_1}}}",
-    )]);
-    assert!(database.lost.is_none(), "{:?}", database.lost);
-    let reworks = |name: &str| database.reworkable(name);
-    assert_eq!(reworks("zq_hull"), Some(true), "a hull with module slots is designed, so its ships can be refit");
-    assert_eq!(reworks("zq_barge"), Some(false), "a type with no module slots and nothing to convert from cannot be refit, as convoys cannot");
-    assert_eq!(reworks("zq_gun"), Some(true), "a variant that converts from another type makes its archetype convertible");
-    assert_eq!(reworks("zq_rifle"), Some(false), "being a conversion's source does not make the source a conversion's output");
-    assert_eq!(reworks("zq_unknown"), None);
+fn only_the_target_receives_its_listed_or_compatible_conversion_sources() {
+    use game_base::equipment::ReworkTarget::{Archetype, Design};
+    let database = read(&[("reworks.txt", "equipments = {
+        zq_hull = { is_archetype = yes type = capital_ship module_slots = { bow = { required = yes } } }
+        zq_hull_1 = { archetype = zq_hull }
+        zq_carrier = { is_archetype = yes type = carrier }
+        zq_carrier_1 = { archetype = zq_carrier can_convert_from = { zq_hull_1 } }
+        zq_unbuilt = { type = carrier is_buildable = no can_convert_from = { zq_hull_1 } }
+        zq_rifle = { is_archetype = yes is_convertable = yes }
+        zq_rifle_1 = { archetype = zq_rifle }
+        zq_gun = { can_convert_from = { zq_rifle_1 } }
+        zq_unknown_source = { can_convert_from = { zq_absent } }
+        zq_frame = { is_archetype = yes }
+        zq_frame_1 = { archetype = zq_frame }
+    } duplicate_archetypes = { zq_clone = { archetype = zq_frame } }")]);
+    let root = Design { parent: Some(false), shared_ship_root: Some(false), domestic: Some(true) };
+    let derived = Design { parent: Some(true), shared_ship_root: Some(true), domestic: Some(true) };
+    let unshared = Design { parent: Some(true), shared_ship_root: Some(false), domestic: Some(true) };
+    let licensed = Design { parent: Some(true), shared_ship_root: None, domestic: Some(false) };
+    let allows = |name, target| database.reworkable(name, target).unwrap();
+    assert_eq!(allows("zq_rifle_1", root), Some(false), "being listed as a source and is_convertable do not admit a target");
+    assert_eq!(allows("zq_gun", licensed), Some(true), "a resolved source list suffices for military conversion");
+    assert_eq!(allows("zq_unknown_source", root), Some(false));
+    assert_eq!(allows("zq_rifle_1", derived), Some(true));
+    assert_eq!(allows("zq_rifle_1", licensed), Some(false));
+    assert_eq!(allows("zq_rifle", Archetype), None, "with no recorded designs its ancestry cannot be inferred");
+    assert_eq!(allows("zq_carrier", Archetype), Some(true), "a slotless carrier can receive a refit from the hull its member lists");
+    assert_eq!(allows("zq_hull_1", root), Some(false), "slots and appearing in a carrier's source list do not admit a root hull");
+    assert_eq!(allows("zq_hull_1", derived), Some(true));
+    assert_eq!(allows("zq_hull_1", unshared), Some(false));
+    assert_eq!(allows("zq_unbuilt", derived), Some(false));
+    assert_eq!(allows("zq_frame_1", root), Some(true), "generated counterparts are implicit sources");
+    assert_eq!(allows("zq_clone_1", root), Some(true));
+    assert!(database.reworkable("zq_absent", Archetype).is_err_and(|why| why.contains("zq_absent")));
+}
+
+#[test]
+fn conversion_sources_are_copied_when_the_archetype_is_read() {
+    let database = read(&[("copy.txt", "equipments = {
+        gun = { is_archetype = yes can_convert_from = { old } }
+        next = { can_convert_from = { discarded } archetype = gun can_convert_from = { extra } }
+    }")]);
+    assert_eq!(database.named("next").unwrap().can_convert_from, [b"old".to_vec(), b"extra".to_vec()]);
 }
 
 #[test]
