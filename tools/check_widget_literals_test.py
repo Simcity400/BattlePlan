@@ -64,8 +64,8 @@ class Findings(unittest.TestCase):
 
     def test_only_widget_crate_sources_outside_tests_are_checked(self):
         self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
-        self.assertTrue(wl.checked(Path("crates/app-shell/src/popovers.rs")))
-        self.assertTrue(wl.checked(Path("crates/app-shell/src/details/aircraft.rs")))
+        self.assertTrue(wl.checked(Path("crates/app-ui/src/popovers.rs")))
+        self.assertTrue(wl.checked(Path("crates/app-ui/src/aircraft.rs")))
         self.assertFalse(wl.checked(Path("crates/app-shell/src/shell.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/src/layout_tests.rs")))
@@ -106,10 +106,10 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(self.run_in(root)[0], 0)
 
     def test_a_non_visual_module_is_left_out_until_it_draws_or_disappears(self):
-        name = "crates/widget-core/src/format.rs"
+        name = "crates/widget-data/src/format.rs"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            source = root / "crates" / "widget-core" / "src"
+            source = root / "crates" / "widget-data" / "src"
             source.mkdir(parents=True)
             (root / "tools").mkdir()
             (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
