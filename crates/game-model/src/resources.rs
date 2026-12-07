@@ -1,13 +1,6 @@
 pub const DECIMALS: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Balance {
-    pub supply: i128,
-    pub demand: i128,
-    pub net: i128,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceRow {
     pub produced: i64,
     pub adjustment: i64,
@@ -18,13 +11,50 @@ pub struct ResourceRow {
     pub to_export: i64,
 }
 
-pub fn balance(row: ResourceRow) -> Balance {
-    let (adjustment, after_projects) = (i128::from(row.adjustment), i128::from(row.special_total));
-    let production = -i128::from(row.production_demand);
-    Balance {
-        supply: i128::from(row.produced) + adjustment.max(0) + i128::from(row.imported),
-        demand: i128::from(row.used) - after_projects + production + (-adjustment).max(0) + i128::from(row.to_export),
-        net: after_projects - production,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub produced: i64,
+    pub imported: i64,
+    pub exported: i64,
+    pub special_projects: i64,
+    pub production: i64,
+    pub net: i64,
+}
+
+impl Screen {
+    pub fn inflow(&self) -> i64 {
+        self.produced + self.imported
+    }
+
+    pub fn outflow(&self) -> i64 {
+        -(self.exported + self.special_projects + self.production)
+    }
+}
+
+pub fn whole(fixed5: i128) -> i128 {
+    let (quotient, remainder) = (fixed5 / 100_000, fixed5 % 100_000);
+    if remainder >= 50_000 {
+        quotient + 1
+    } else if remainder <= -50_000 {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
+fn whole64(fixed5: i64) -> i64 {
+    whole(i128::from(fixed5)) as i64
+}
+
+pub fn screen(row: ResourceRow, adjustment_total: i128) -> Screen {
+    let adjustment = whole64(row.adjustment);
+    Screen {
+        produced: whole64(row.produced) + if adjustment_total > 0 { adjustment } else { 0 },
+        imported: whole64(row.imported),
+        exported: -whole64(row.to_export) + if adjustment_total < 0 { adjustment } else { 0 },
+        special_projects: whole(i128::from(row.special_total) - i128::from(row.used)) as i64,
+        production: whole64(row.production_demand),
+        net: whole(i128::from(row.special_total) + i128::from(row.production_demand)) as i64,
     }
 }
 
@@ -45,7 +75,7 @@ pub fn name_key(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Balance, DECIMALS, ResourceRow, balance, balance_order, name_key};
+    use super::{DECIMALS, ResourceRow, Screen, balance_order, name_key, screen, whole};
 
     #[test]
     fn a_resource_is_named_by_the_interface_key_of_its_token_in_capitals() {
@@ -56,29 +86,20 @@ mod tests {
     }
 
     #[test]
-    fn resource_balance_computes_supply_demand_net_and_orders_shortages_before_surpluses() {
-        assert_eq!(DECIMALS, 5);
-        let surplus = balance(ResourceRow {
-            produced: 1_000_000,
-            adjustment: 200_000,
-            imported: 300_000,
-            used: 900_000,
-            special_total: 800_000,
-            production_demand: -500_000,
-            to_export: 600_000,
-        });
-        assert_eq!(surplus, Balance { supply: 1_500_000, demand: 1_200_000, net: 300_000 });
+    fn whole_rounds_half_away_from_zero_as_fixed5_round_to_integer_does() {
+        assert_eq!([whole(149_999), whole(150_000), whole(-149_999), whole(-150_000), whole(20_000), whole(-20_000)], [1, 2, -1, -2, 0, 0]);
+    }
 
-        let shortage = balance(ResourceRow {
-            produced: 400_000,
-            adjustment: -100_000,
-            imported: 0,
-            used: 300_000,
-            special_total: 200_000,
-            production_demand: -600_000,
-            to_export: 0,
-        });
-        assert_eq!(shortage, Balance { supply: 400_000, demand: 800_000, net: -400_000 });
+    #[test]
+    fn resource_balance_shows_the_trade_screen_figures_each_rounded_whole_and_orders_shortages_before_surpluses() {
+        assert_eq!(DECIMALS, 5);
+        let tungsten = ResourceRow { produced: 53_500_000, adjustment: 0, imported: 0, used: 53_520_000, special_total: 53_520_000, production_demand: -52_820_000, to_export: 0 };
+        assert_eq!(screen(tungsten, 0), Screen { produced: 535, imported: 0, exported: 0, special_projects: 0, production: -528, net: 7 }, "each figure is rounded on its own, so 528.2 shows 528 and the net of 7 stays 7");
+        let row = ResourceRow { produced: 1_040_000, adjustment: 260_000, imported: 300_000, used: 900_000, special_total: 750_000, production_demand: -449_999, to_export: 600_000 };
+        assert_eq!(screen(row, 1), Screen { produced: 13, imported: 3, exported: -6, special_projects: -2, production: -4, net: 3 }, "a positive adjustment total adds the resource's adjustment to Produced");
+        assert_eq!(screen(row, -1), Screen { produced: 10, imported: 3, exported: -3, special_projects: -2, production: -4, net: 3 }, "a negative adjustment total adds it to Exported, whatever its own sign");
+        assert_eq!(screen(row, 0), Screen { produced: 10, imported: 3, exported: -6, special_projects: -2, production: -4, net: 3 }, "a zero total shows it nowhere");
+        assert_eq!((screen(row, 1).inflow(), screen(row, 1).outflow()), (16, 12));
 
         let mut rows = vec![
             (Some(200_i128), 0usize),

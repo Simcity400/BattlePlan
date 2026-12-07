@@ -114,6 +114,7 @@ class Warmer(unittest.TestCase):
     def test_by_default_the_app_trees_type_check_test_targets_and_release_build_in_its_own_checkout_at_low_priority(self):
         sha = cache_warmer.enqueue(self.repo, "HEAD")
         self.assertEqual(self.step(), "done")
+        self.assertTrue((self.state.root.parent / "cargo-slots" / "gate").is_file())
         calls = self.calls()
         self.assertEqual([call["args"] for call in calls], [
             ["clippy", "-p", "app-shell", "-p", "low", "--all-targets", "--no-deps", "--keep-going"],
