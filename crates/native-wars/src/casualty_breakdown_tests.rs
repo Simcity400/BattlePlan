@@ -438,7 +438,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     let m_no_labels = project(&options, &states[&25], &dataset::rows::population(&states[&25]), &beside_none, 25).unwrap();
     let war_pos = m_no_labels.rows.position(&RowKey::from("10.0")).unwrap();
     let name_col = m_no_labels.rows.column(col::NAME).unwrap();
-    assert!(matches!(m_no_labels.rows.cell(war_pos, name_col), Cell::Text(widget_core::TextValue::NotRecorded(why)) if why.as_str() == "War labels not loaded"));
+    assert_eq!(m_no_labels.rows.cell(war_pos, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("War With Zland 2"), "a war whose overview label is not read is named by its enemies, never Not Recorded");
 }
 
 #[test]
@@ -528,8 +528,21 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     let jap = run(72, "Z11");
     assert_eq!(jap.spec.0.whole, Value::known(Fixed::from(4 * 72 + 10)), "every casualty is counted");
     assert_eq!(value_of(&jap, "own:25.0"), Some(Value::known(Fixed::from(4 * 72))), "a war placed before the war tables went unread keeps its relations");
-    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("Not Recorded"));
+    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("War With Zland 8"), "relations placed in no war are named by their enemies; only the hours note says the war tables went unread");
     assert_eq!(value_of(&jap, &child_key(WAR_NOT_READ, "Z08#8")), Some(Value::known(Fixed::from(10))));
+    let mut older = states.clone();
+    let swap = |text: &str| text.replace(WAR_NOT_READ, "~war:none");
+    let at = older.get_mut(&72).unwrap();
+    let mut table = widget_core::model::Table::new(at.table.columns().to_vec());
+    for row in at.table.rows() {
+        let cells = row.cells.iter().map(|c| match c {
+            Cell::Text(TextValue::Known(t)) => Cell::Text(TextValue::Known(Text::new(swap(t.as_str())).unwrap())),
+            other => other.clone(),
+        });
+        table.push(RowKey::new(swap(row.key.as_str())), cells.collect::<Vec<Cell>>()).unwrap();
+    }
+    at.table = table;
+    assert_eq!(name_of(&projected(&older, &labels, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
     assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
     assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");

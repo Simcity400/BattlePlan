@@ -17,8 +17,6 @@ pub const FORMS: &[Form] = &[Form::Parts, Form::Ring, Form::Mosaic];
 
 pub const PATH: char = '\u{1f}';
 
-pub const MAX_DEPTH: usize = 7;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Part,
@@ -167,7 +165,6 @@ pub enum BuildError {
     MissingColumn(&'static str),
     UnknownParent { row: RowKey, parent: RowKey },
     OutOfOrder { row: RowKey, parent: RowKey },
-    TooDeep(RowKey),
     BadCell { row: RowKey, column: &'static str },
     BlankLabel,
 }
@@ -180,7 +177,6 @@ impl fmt::Display for BuildError {
             BuildError::MissingColumn(c) => write!(f, "a breakdown needs the column {c:?}"),
             BuildError::UnknownParent { row, parent } => write!(f, "row {row:?} names the parent {parent:?}, which the breakdown does not hold"),
             BuildError::OutOfOrder { row, parent } => write!(f, "row {row:?} is not listed under its parent {parent:?}"),
-            BuildError::TooDeep(row) => write!(f, "row {row:?} is nested deeper than {MAX_DEPTH} levels"),
             BuildError::BadCell { row, column } => write!(f, "row {row:?} holds a {column:?} cell of the wrong kind"),
             BuildError::BlankLabel => f.write_str("the breakdown's label is blank"),
         }
@@ -193,7 +189,7 @@ impl From<BuildError> for Refusal {
     fn from(e: BuildError) -> Refusal {
         let said = Refusal::new(e.to_string());
         match e {
-            BuildError::DuplicateKey(row) | BuildError::TooDeep(row) => said.row(row),
+            BuildError::DuplicateKey(row) => said.row(row),
             BuildError::UnknownParent { row, .. } | BuildError::OutOfOrder { row, .. } => said.row(row).column(col::PARENT),
             BuildError::BadCell { row, column } => said.row(row).column(column),
             BuildError::DuplicateColumn(column) => said.column(column),
@@ -245,7 +241,7 @@ pub fn check_spec(spec: &BreakdownSpec) -> Result<(), BuildError> {
 pub fn check(t: &Table) -> Result<(), BuildError> {
     check_columns(t.columns())?;
     let parent = t.column(col::PARENT).expect("checked column");
-    let mut path: Vec<&RowKey> = Vec::with_capacity(MAX_DEPTH + 1);
+    let mut path: Vec<&RowKey> = Vec::new();
     for (i, r) in t.rows().iter().enumerate() {
         check_cells(t.columns(), r)?;
         match t.cell(i, parent).key() {
@@ -265,9 +261,6 @@ pub fn check(t: &Table) -> Result<(), BuildError> {
             }
         }
         path.push(&r.key);
-        if path.len() > MAX_DEPTH {
-            return Err(BuildError::TooDeep(r.key.clone()));
-        }
     }
     Ok(())
 }
@@ -524,24 +517,29 @@ fn form_tag(f: Form) -> u8 {
     FORMS.iter().position(|x| *x == f).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
 }
 
+const TEXT: u8 = 0;
+const FIGURE: u8 = TEXT + 1;
+const OF: u8 = FIGURE + 1;
+const EFFICIENCY: u8 = OF + 1;
+
 impl Codec for DetailCell {
     fn encode(&self, w: &mut Writer) {
         match self {
             DetailCell::Text(t) => {
-                w.u8(0);
+                w.u8(TEXT);
                 t.encode(w);
             }
             DetailCell::Figure(v) => {
-                w.u8(1);
+                w.u8(FIGURE);
                 v.encode(w);
             }
             DetailCell::Of(a, b) => {
-                w.u8(2);
+                w.u8(OF);
                 a.encode(w);
                 b.encode(w);
             }
             DetailCell::Efficiency(v) => {
-                w.u8(3);
+                w.u8(EFFICIENCY);
                 v.encode(w);
             }
         }
@@ -549,10 +547,10 @@ impl Codec for DetailCell {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(match r.u8()? {
-            0 => DetailCell::Text(TextValue::decode(r)?),
-            1 => DetailCell::Figure(Value::decode(r)?),
-            2 => DetailCell::Of(Value::decode(r)?, Value::decode(r)?),
-            3 => DetailCell::Efficiency(Value::decode(r)?),
+            TEXT => DetailCell::Text(TextValue::decode(r)?),
+            FIGURE => DetailCell::Figure(Value::decode(r)?),
+            OF => DetailCell::Of(Value::decode(r)?, Value::decode(r)?),
+            EFFICIENCY => DetailCell::Efficiency(Value::decode(r)?),
             tag => return Err(CodecError::BadTag(tag)),
         })
     }

@@ -9,7 +9,7 @@ use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 
 use crate::facts;
 use crate::family::Breakdown;
-use crate::level::{self, Colour, Level, Memory, Piece, Room, Shade, Shown, Step, Tree};
+use crate::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
 use crate::model::{BreakdownModel, Detail, Form, col};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,7 +23,7 @@ pub enum Size {
 impl Size {
     pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.breakdown;
-        let width = body.width() + cx.styles.frame.body_pad_x * 2.0;
+        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
         if width >= st.wide_min {
             Size::Wide
         } else if width >= st.medium_min {
@@ -55,6 +55,7 @@ pub struct BreakdownState {
     pub path: Vec<Step>,
     pub root: usize,
     pub root_label: Option<String>,
+    pub held: usize,
     pub colours: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
     pub seen: Option<Seen2>,
@@ -131,6 +132,7 @@ pub struct BreakdownLayout {
     pub drilled: Option<Drilled>,
     pub fresh: bool,
     pub missing_root: Option<String>,
+    pub tip_parts: usize,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
@@ -207,8 +209,6 @@ impl Ink {
     }
 }
 
-pub const SHADES: [f32; 7] = [0.0, 0.5, 0.25, 0.7, 0.12, 0.38, 0.6];
-
 pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
     match c {
         Colour::Recorded(col) => col,
@@ -222,7 +222,8 @@ pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
         Some(Shade { base, step }) => {
             let panel: Color = cx.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Panel).tint.into();
-            mix(resolve(base, cx), panel.with_alpha(1.0), SHADES[usize::from(step) % SHADES.len()])
+            let steps = &cx.styles.breakdown.shade_ratios;
+            mix(resolve(base, cx), panel.with_alpha(1.0), steps[usize::from(step) % steps.len()])
         }
         None => resolve(s.colour, cx),
     }
@@ -293,11 +294,11 @@ impl Cx<'_, '_> {
     }
 }
 
-pub fn fresh_memory(model: &BreakdownModel, state: &BreakdownState) -> bool {
+pub fn fresh_memory(model: &BreakdownModel, state: &BreakdownState, jump_hours: u32) -> bool {
     let spec = &model.spec.0;
     match &state.seen {
         None => true,
-        Some(s) => s.basis != spec.basis || s.hierarchy != spec.hierarchy || s.form != spec.form || s.path != state.path || s.hour.abs_diff(model.hour) > level::JUMP_HOURS,
+        Some(s) => s.basis != spec.basis || s.hierarchy != spec.hierarchy || s.form != spec.form || s.path != state.path || s.hour.abs_diff(model.hour) > jump_hours,
     }
 }
 
@@ -322,14 +323,14 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
 fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false });
+        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
         let c = Cx { model, state, cx, tree, size: Size::of(body, cx), level };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
     }
     let size = Size::of(body, cx);
-    let fresh = fresh_memory(model, state);
+    let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
     let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
     let rows = room_rows(body, cx);
     let small = match size {
@@ -337,7 +338,8 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         Size::Compressed => true,
         Size::Tiny => false,
     };
-    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(4), small });
+    let st = &cx.styles.breakdown;
+    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st) });
     let level = fit_small(level, rows, size);
     let c = Cx { model, state, cx, tree, size, level };
     let drilled = drilled(&c);
@@ -396,7 +398,7 @@ pub fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Dril
     let (name, row, _) = crumbs.last()?.clone();
     let title = titled(&name, row);
     let below: Vec<&(String, Option<usize>, usize)> = crumbs.iter().filter(|(_, _, d)| *d > state.root).collect();
-    let parent = (below.len() > 1).then(|| below[below.len() - 2]).map(|(n, r, _)| titled(n, *r));
+    let parent = below.iter().rev().nth(1).map(|(n, r, _)| titled(n, *r));
     let mut path = if state.root == 0 { vec![model.spec.0.title.to_string()] } else { Vec::new() };
     path.extend(below.iter().map(|(n, _, _)| n.clone()));
     Some(Drilled { title, parent, path })
@@ -490,14 +492,14 @@ pub fn foot(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     let gap = st.dot_gap;
     let dot_w = if plan.dot.is_some() { st.dot_size + gap } else { 0.0 };
     x -= dot_w;
-    let total_w: f32 = parts.iter().map(|(t, _)| t.width).sum::<f32>() + gap.max(3.0) * parts.len().saturating_sub(1) as f32;
+    let total_w: f32 = parts.iter().map(|(t, _)| t.width).sum::<f32>() + gap * parts.len().saturating_sub(1) as f32;
     let start = (x - total_w).max(rect.x0);
     let mut at = start;
     marks.push(Mark::Own(Some(Piece::Whole)));
     for (i, (t, colour)) in parts.into_iter().enumerate() {
         let w = t.width;
         marks.push(text_mark(k("total").child(i), at, top, h, t, colour));
-        at += w + gap.max(3.0);
+        at += w + gap;
     }
     marks.push(Mark::Own(None));
     let total_rect = Rect::new(start, top, rect.x1, top + h);
@@ -674,7 +676,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let _ = format;
     let share_x1 = rect.x1;
     let share_w = if cols.share { st.share_width } else { 0.0 };
-    let amount_x1 = if cols.share { share_x1 - share_w - st.value_gap * 0.5 } else { share_x1 };
+    let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
     let mut rows = Vec::with_capacity(specs.len());
     let mut entries = Vec::with_capacity(specs.len());
@@ -689,7 +691,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
         if c.hover() == Some(p) {
-            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - 4.0, 0.0, rect.x1 + 4.0, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
+            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
         }
         let mut x = rect.x0 + if s.sub { st.sub_indent } else { 0.0 };
         let sw = st.swatch;
@@ -731,7 +733,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             && c.size >= Size::Medium
         {
             let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
-            let text = format!("{} {label}", f.drawn);
+            let text = if f.look.is_missing() { format!("{label} {}", facts::NOT_RECORDED) } else { format!("{} {label}", f.drawn) };
             let t = cx.shape(&text, st.share_font, None);
             let ux = amount_x1 - value_w - st.units_gap - t.width;
             if ux > x + st.name_min {
@@ -744,7 +746,8 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
         let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));
-        let name_ink = if s.sub { ink.secondary } else { ink.primary };
+        let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
+        let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;
         marks.push(text_mark(key("name", p), x, 0.0, h, t, name_ink));
         if partial {
@@ -861,6 +864,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         drilled: None,
         fresh: false,
         missing_root: None,
+        tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
     }
 }
 

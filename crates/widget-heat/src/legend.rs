@@ -251,13 +251,13 @@ impl Pen<'_, '_> {
         let l = &self.cx.styles.legend;
         match item {
             Item::Ramp(k) => {
-                let mut x = self.text(x, band, &k.low.0, right - x, self.muted);
+                let mut x = self.text(x, band, &k.low.0, right - x, self.ink);
                 x += l.swatch_gap;
                 let bw = ramp_bar_width(k.ramp, self.step, self.cx);
                 let middle = band.0 + f32::midpoint(band.1, 0.0);
                 self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, radius: self.radius });
                 x += bw + l.swatch_gap;
-                self.text(x, band, &high_label(k, unit), right - x, self.muted)
+                self.text(x, band, &high_label(k, unit), right - x, self.ink)
             }
             Item::Entry(e) => {
                 let look = if e.hidden { Sample::Outline(Color::TRANSPARENT) } else { e.look };
@@ -386,7 +386,10 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     missing_hatch(out, k.child("hatch"), *rect, radius, cx);
                 }
                 Sample::Unaccounted => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
-                Sample::Outline(_) => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(cx.styles.heat_lanes.track_ground))),
+                Sample::Outline(c) => {
+                    let line = if *c == Color::TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { *c };
+                    out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line));
+                }
                 Sample::Own => own_mark(out, k, *rect, radius, cx),
                 Sample::Blank => {}
             },

@@ -282,6 +282,8 @@ pub struct TableSpec {
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
     pub foot_unit: Option<Arc<str>>,
+    pub drill: Option<widget_core::Drillable>,
+    pub total: Option<widget_core::frame::Total>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -316,6 +318,8 @@ impl Default for TableSpec {
             paged: None,
             noun: None,
             foot_unit: None,
+            drill: None,
+            total: None,
         }
     }
 }
@@ -856,6 +860,12 @@ impl TableModel {
         Self { hour, spec: Spec(spec), rows }
     }
 
+    pub fn drilled(mut self, drill: widget_core::Drillable, total: widget_core::frame::Total) -> Self {
+        self.spec.0.drill = Some(drill);
+        self.spec.0.total = Some(total);
+        self
+    }
+
     pub fn hour(&self) -> i32 {
         self.hour
     }
@@ -1209,6 +1219,8 @@ impl Codec for TableSpec {
             w.str(many);
         });
         opt_str(w, &self.foot_unit);
+        w.opt(&self.drill, |w, d| d.encode(w));
+        w.opt(&self.total, |w, t| t.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1236,6 +1248,8 @@ impl Codec for TableSpec {
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
             noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             foot_unit: read_opt_str(r)?,
+            drill: r.opt(widget_core::Drillable::decode)?,
+            total: r.opt(widget_core::frame::Total::decode)?,
         })
     }
 }

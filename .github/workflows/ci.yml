@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -77,7 +78,8 @@ jobs:
           BASE: ${{ steps.tier.outputs.base }}
           EXACT: ${{ steps.tier.outputs.exact }}
           EVERYTHING: ${{ steps.tier.outputs.everything }}
-        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING --github-output "$GITHUB_OUTPUT"
+          DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
+        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT --github-output "$GITHUB_OUTPUT"
 
   run:
     needs: changes

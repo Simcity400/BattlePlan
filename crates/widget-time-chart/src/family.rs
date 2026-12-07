@@ -105,6 +105,14 @@ impl Family for TimeChart {
         ChartState { root: year, drill: year.or(state.drill), ..state.clone() }
     }
 
+    fn holding(state: &ChartState, drill: &[String]) -> ChartState {
+        let year = drill.iter().find_map(|t| t.strip_prefix(months::YEAR)).and_then(|y| y.parse::<i32>().ok());
+        match year {
+            Some(year) if state.root.is_none_or(|root| root == year) => ChartState { drill: Some(year), ..state.clone() },
+            _ => state.clone(),
+        }
+    }
+
     fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
         if state.root.is_some() {
             return None;

@@ -634,7 +634,7 @@ impl Decoded {
                 } else if let Some(name) = found {
                     Ok(Some(name))
                 } else {
-                    match def.icon(None, |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
+                    match def.icon(Some(false), |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
                         Ok(chosen) => {
                             let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
                             match sprites.find(candidate) {
@@ -1076,6 +1076,42 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
+    fn lineage<'e>(equipment: &'e Equipment, token: &str) -> Result<Vec<usize>, String> {
+        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+        let mut chain = vec![at];
+        while let Some(archetype) = equipment.equipment[at].archetype.filter(|&a| !equipment.equipment[at].is_archetype && a != at) {
+            if chain.contains(&archetype) {
+                return Err(format!("Equipment type {token}'s archetypes form a loop"));
+            }
+            chain.push(archetype);
+            at = archetype;
+        }
+        Ok(chain)
+    }
+
+    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        Ok(Self::lineage(equipment, token)?.into_iter().any(|at| !equipment.equipment[at].module_slots.is_empty()))
+    }
+
+    pub fn equipment_can_convert(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        let chain = Self::lineage(equipment, token)?;
+        if let Some(said) = chain.iter().find_map(|&at| equipment.equipment[at].is_convertable) {
+            if said {
+                return Ok(true);
+            }
+        }
+        if chain.iter().any(|&at| !equipment.equipment[at].can_convert_from.is_empty()) {
+            return Ok(true);
+        }
+        Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+    }
+
+    pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
+        Ok(self.equipment(from)?.reworkable(archetype))
+    }
+
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
         let orders = loaded(&self.air_orders, || {
@@ -1381,11 +1417,8 @@ impl Decoded {
     }
 
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let upgrade = self.faction_upgrades(from)?.upgrade(token.as_bytes())?;
-        match upgrade.name.as_deref() {
-            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
-            None => Ok(Some(token.to_owned())),
-        }
+        let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
+        text_of(name, "The faction upgrade's name key").map(Some)
     }
 }
 
@@ -1499,6 +1532,18 @@ mod source {
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_category(&*self.content, token)
+        }
+
+        fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_refit(&*self.content, token)
+        }
+
+        fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_convert(&*self.content, token)
+        }
+
+        fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, archetype)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

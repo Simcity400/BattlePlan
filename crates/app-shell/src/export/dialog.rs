@@ -112,7 +112,7 @@ pub fn crumbs(pages: &Pages, job: &Job) -> Vec<String> {
                 || MISSING.to_owned(),
                 |placement| placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone()),
             );
-            vec![page_label(pages, page), title]
+            vec![page_label(pages, page), job.framed.drill.as_ref().map_or(title, |drill| drill.title.clone())]
         }
     }
 }
@@ -919,6 +919,10 @@ mod tests {
         let shown = crumbs(&pages, &widget);
         assert_eq!(shown[0], page.label);
         assert!(!shown.contains(&page.id.0), "{shown:?} names the raw id");
+        let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+        let drilled = Job { framed: app_state::export::Framed { drill: Some(drill), ..widget.framed.clone() }, ..widget };
+        assert_eq!(crumbs(&pages, &drilled), vec![page.label.clone(), "Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
+        assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));
         assert_eq!(crumbs(&pages, &Job { target: Target::Map, ..job }), vec![crate::catalogue::MAP_TITLE.to_owned()]);
     }
 }

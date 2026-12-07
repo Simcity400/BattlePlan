@@ -902,6 +902,10 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
+    pub fn held(&self, at: usize) -> Vec<std::sync::Arc<str>> {
+        self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
+    }
+
     pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         let panel = self.hosted(at)?.panel().downcast_ref::<Panel<views::lanes::HeatLanes>>()?;
