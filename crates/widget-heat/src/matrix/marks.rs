@@ -83,6 +83,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.clock(m.hour);
     out.node(Node::new(table_key(), Role::Table, g.grid).clocked());
     out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
+    lift(model, l, state, &c, cx, out);
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
     out.group(Key::of(("heat-matrix", "columns")), l.heads, |out| columns(l, &c, cx, out));
     for p in &l.visible {
@@ -91,12 +92,20 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     if let Some((top, text)) = &l.add {
         let hovered = state.list.hover == Some(MatrixTarget::Add);
         let ink = if hovered { cx.ink(cx.styles.heat_matrix.name_ink) } else { cx.ink(cx.styles.heat_matrix.muted_ink) };
-        enter(out, "heads", c.heads);
         let r = Rect::new(g.body.x0, *top, g.body.x0 + text.width, top + g.ch);
-        out.b.text(Key::of(("heat-matrix", "add")), Point::new(g.body.x0, baseline(*top, g.ch, text)), text, ink);
-        out.area(MatrixTarget::Add, r);
-        out.b.node_in(Node::new(Key::of(("heat-matrix", "add-node")), Role::Button, r).name(ADD.to_owned()), table_key());
-        leave(out);
+        let stamp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ([r.x0, r.y0, r.x1, r.y1, c.heads.x0, c.heads.y0, c.heads.x1, c.heads.y1].map(f32::to_bits), ink.0).hash(&mut h);
+            scene_marks::Stamp::of(h.finish())
+        };
+        out.group(Key::of(("heat-matrix", "add-group")), stamp, |out| {
+            enter(out, "heads", c.heads);
+            out.b.text(Key::of(("heat-matrix", "add")), Point::new(g.body.x0, baseline(*top, g.ch, text)), text, ink);
+            out.area(MatrixTarget::Add, r);
+            out.b.node_in(Node::new(Key::of(("heat-matrix", "add-node")), Role::Button, r).name(ADD.to_owned()), table_key());
+            leave(out);
+        });
     }
     out.group(Key::of(("heat-matrix", "over")), l.overlay, |out| over(model, l, state, &c, cx, out));
 }
@@ -219,22 +228,27 @@ fn lit(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> (Option<
     }
 }
 
+fn lift(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+    let g = &l.geo;
+    let Some(d) = state.drag.as_ref().filter(|d| d.drag.moved) else { return };
+    let key = Key::of(("heat-matrix", "lift"));
+    if d.across {
+        if let Some(x) = col_x(model, l, d.drag.key.as_str()) {
+            enter(out, "cols", Rect::new(g.grid.x0, g.top, g.grid.x1, g.grid.y1));
+            lift_plate(out, key, Rect::new(x, g.top, x + g.cw, g.grid.y1), cx);
+        }
+    } else if let Some(y) = row_y(model, l, &d.drag.key) {
+        enter(out, "heads", c.rows);
+        lift_plate(out, key, Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), cx);
+    }
+    leave(out);
+}
+
 fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
     let radius = cell_radius(cx);
-    if let Some(d) = state.drag.as_ref().filter(|d| d.drag.moved) {
-        let key = Key::of(("heat-matrix", "lift"));
-        if d.across {
-            if let Some(x) = col_x(model, l, d.drag.key.as_str()) {
-                enter(out, "cols", Rect::new(g.grid.x0, g.top, g.grid.x1, g.grid.y1));
-                lift_plate(out, key, Rect::new(x, g.top, x + g.cw, g.grid.y1 + l.scroll_y.min(0.0)), cx);
-            }
-        } else if let Some(y) = row_y(model, l, &d.drag.key) {
-            enter(out, "heads", c.rows);
-            lift_plate(out, key, Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), cx);
-        }
-        leave(out);
+    if state.dragging() {
         return;
     }
     let shown = [(state.list.pinned.clone(), st.selected_band), (state.list.hover.clone().filter(|h| state.list.pinned.as_ref() != Some(h)), st.hover_band)];
