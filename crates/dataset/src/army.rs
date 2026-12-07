@@ -332,6 +332,10 @@ fn counted(value: &Result<i64, Arc<str>>) -> Cell {
     }
 }
 
+fn hundred_thousandths_of_ic(items_times_cost: i128) -> i128 {
+    (items_times_cost + 50_000) / 100_000
+}
+
 fn valued(value: &Result<i128, Arc<str>>) -> Cell {
     Cell::Value(match value {
         Ok(raw) => Fixed::new(*raw, EQUIPMENT_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
@@ -486,8 +490,8 @@ impl Army {
             total = sum;
             *types.entry(archetype).or_default() += value;
         }
-        let pieces = if by_type { types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(value))).collect() } else { Vec::new() };
-        (Ok(total), pieces)
+        let pieces = if by_type { types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(hundred_thousandths_of_ic(value)))).collect() } else { Vec::new() };
+        (Ok(hundred_thousandths_of_ic(total)), pieces)
     }
 
     fn figures(&mut self, slot: u32, inputs: &Inputs<'_>) -> Figures {
