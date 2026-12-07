@@ -250,6 +250,26 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
 }
 
 #[test]
+fn a_focus_with_an_alternate_icon_is_drawn_with_the_icon_the_focus_window_shows_by_default() {
+    let root = std::env::temp_dir().join(format!("recording-facts-focus-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/national_focus/zz.txt", "focus_tree = { id = zz_tree focus = { id = ZZ_plan icon = GFX_focus_zz_plan alternate_icon = GFX_focus_zz_plan_historical } }"),
+        ("interface/zz.gfx", "spriteTypes = { spriteType = { name = GFX_focus_zz_plan texturefile = gfx/zz_plan.dds } spriteType = { name = GFX_focus_zz_plan_historical texturefile = gfx/zz_plan_historical.dds } }"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let details = crate::definitions::Decoded::default().focus_details(&held, "ZZ_plan", false, Some("ZZA"));
+    std::fs::remove_dir_all(&root).unwrap();
+    let details = details.expect("the recording's focuses are read").expect("the focus is defined");
+    assert_eq!(details.icon, Ok(Some("GFX_focus_zz_plan".to_owned())), "the alternate icon shows only while a viewer turns on the focus window's alternate-icon toggle, so the icon is the one the window shows with it off");
+}
+
+#[test]
 fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_game_does() {
     let root = std::env::temp_dir().join(format!("recording-facts-categories-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

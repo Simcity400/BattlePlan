@@ -514,6 +514,7 @@ pub struct SubUnitModifiers {
 pub struct TraitEffects {
     pub name: String,
     pub army_only: bool,
+    pub trait_type: Option<String>,
     pub override_tooltips: Vec<String>,
     pub custom_tooltips: Vec<String>,
     pub blocks: [Modifiers; 4],
@@ -880,6 +881,13 @@ impl TraitEffects {
                         self.experience_factors.push((named, read));
                     }
                 }
+                b"trait_type" => match field.value_keyword() {
+                    Some(kind) => self.trait_type = Some(kind),
+                    None => self.ignored.push(format!(
+                        "trait_type value {} is not a keyword",
+                        String::from_utf8_lossy(scalar(field))
+                    )),
+                },
                 b"slot" => match c_string(&name_text, field) {
                     Ok(slot) => self.advisor_slot = Some(slot.to_owned()).filter(|s| !s.is_empty()),
                     Err(reason) => self.unsupported.push(reason),

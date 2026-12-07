@@ -57,25 +57,27 @@ typed_codec!(WargoalTargetRow, 104,
 
 impl WargoalJustificationRow {
     pub const INVALID_HOUR: i32 = 43_791_240;
-    pub fn completion_hour(&self, hour: i32) -> i32 {
-        if self.end != Self::INVALID_HOUR {
-            return self.end;
+    pub const END_OF_TIME: i32 = 919_791_264;
+
+    pub fn dated_end(&self) -> Option<i32> {
+        (self.end != Self::INVALID_HOUR && self.end != Self::END_OF_TIME).then_some(self.end)
+    }
+
+    pub fn completion_hour(&self, hour: i32) -> Option<i32> {
+        if let Some(end) = self.dated_end() {
+            return Some(end);
         }
-        let mut days = i32::MAX;
-        if self.daily_cost_raw > 0 {
-            let remaining = self.total_cost_raw.wrapping_sub(self.progress_raw);
-            let quotient =
-                if (remaining as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
-                    remaining
-                        .wrapping_mul(100_000)
-                        .wrapping_div(self.daily_cost_raw)
-                } else {
-                    u32::MAX as i64
-                };
-            days = (quotient.wrapping_add(if quotient < 0 { -50_000 } else { 50_000 }) / 100_000)
-                as i32;
+        if self.daily_cost_raw <= 0 {
+            return None;
         }
-        hour.wrapping_add(days.wrapping_mul(24))
+        let remaining = self.total_cost_raw.wrapping_sub(self.progress_raw);
+        let quotient = if (remaining as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
+            remaining.wrapping_mul(100_000).wrapping_div(self.daily_cost_raw)
+        } else {
+            u32::MAX as i64
+        };
+        let days = (quotient.wrapping_add(if quotient < 0 { -50_000 } else { 50_000 }) / 100_000) as i32;
+        Some(hour.wrapping_add(days.wrapping_mul(24)))
     }
 }
 
@@ -127,8 +129,12 @@ mod tests {
             ..Default::default()
         };
         replay_rows::rows::round_trip(&progress);
-        assert_eq!(progress.completion_hour(100), 100 + 73 * 24);
+        assert_eq!(progress.completion_hour(100), Some(100 + 73 * 24));
+        progress.end = WargoalJustificationRow::END_OF_TIME;
+        assert_eq!(progress.completion_hour(100), Some(100 + 73 * 24), "the game's end of time is no end date");
+        progress.daily_cost_raw = 0;
+        assert_eq!(progress.completion_hour(100), None, "no end date and no daily cost: the game cannot tell when it completes");
         progress.end = 80;
-        assert_eq!(progress.completion_hour(100), 80);
+        assert_eq!(progress.completion_hour(100), Some(80));
     }
 }
