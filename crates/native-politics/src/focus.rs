@@ -327,11 +327,11 @@ impl Focuses {
         let entry = self.track.get_or_insert_with(id, ProgressTrack::default);
         let same_focus = token.is_some() && entry.token.as_deref() == token;
         if !same_focus || !entry.contiguous {
-            entry.token = token.map(str::to_owned);
-            entry.raw = raw;
-            entry.gain = None;
-            entry.contiguous = token.is_some() && raw.is_some();
-            entry.since = Some(hour);
+            let token = token.map(str::to_owned);
+            let contiguous = token.is_some() && raw.is_some();
+            if entry.since.is_none() || entry.token != token || entry.raw != raw || entry.gain.is_some() || entry.contiguous != contiguous {
+                *entry = ProgressTrack { token, raw, gain: None, contiguous, since: Some(hour) };
+            }
             return;
         }
         if let (Some(prev), Some(now)) = (entry.raw, raw) {
