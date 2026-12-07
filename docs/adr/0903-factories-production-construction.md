@@ -79,6 +79,8 @@ A design with no New Production in the recording is priced at its own build cost
 
 `production.losses` prices each row itself, in an `ic` column beside the units, so the app, `battleplan data read` and every export read one IC and no reader joins production itself. The losses fold keeps the per-design ledger from `ProductionTotals`, the table `production.produced-models` folds, and banks it across loads as it banks the losses.
 
+An average cost moves nearly every hour a design is built, so the fold reprices in place. A changed price or loss total shifts that design's rows and the parts above them, cell by cell, and leaves the rest of the country alone. A loss that appears or goes, a price or loss whose kind changes (known, partial, not recorded), a ship sunk, a load or a change of holder rebuilds the country. Either way the stored rows are the same.
+
 The price keeps what it is built from:
 - A design with neither New Production nor a recorded build cost has no price. Its losses are not recorded with that reason, and every part above them is at least its priced IC.
 - Losses that name no design (lend-lease without one, ships without one) are unpriced the same way.

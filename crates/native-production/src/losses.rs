@@ -19,6 +19,7 @@ use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::design_costs::{self, DesignCosts, priced};
 use crate::organisations::{known_text, spell_token, stirred};
+use crate::priced::{Entry, Leaf, Ledger, Price};
 use crate::tree::{self, Id, Part, Tree};
 
 pub use crate::design_costs::NO_COST;
@@ -416,6 +417,12 @@ struct Loss {
     incomplete_from: Option<i32>,
 }
 
+struct Stale {
+    slot: u32,
+    leaf: u32,
+    lost: Option<Value>,
+}
+
 #[derive(Default)]
 struct Dirty {
     all: bool,
@@ -537,6 +544,16 @@ fn tally(sunk: &mut BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>, pair: Pa
     }
 }
 
+fn put(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[Part], lost: Value, ic: Value, price: Price, entry: Option<(Entry, Option<Arc<str>>)>) {
+    tree.add_priced(path, &lost, Some(&ic));
+    leaves.push(Leaf::new(path.iter().map(|part| part.code), lost, ic, price, entry));
+}
+
+fn unread(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[Part], why: &str) {
+    let unread = Value::NotRecorded(reason(why));
+    put(tree, leaves, path, unread.clone(), unread, Price::Unpriced, None);
+}
+
 fn put_hour(w: &mut Writer, hour: i32) {
     w.i64(i64::from(hour));
 }
@@ -589,6 +606,10 @@ pub struct Losses {
     convoys: BTreeSet<u32>,
     convoy_types: Option<BTreeSet<u32>>,
     imported: bool,
+    ledgers: HashMap<u32, Ledger>,
+    pruned: bool,
+    value_at: usize,
+    ic_at: usize,
 }
 
 fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Result<Option<Category>, String>> {
@@ -643,6 +664,10 @@ impl Losses {
             convoys: BTreeSet::new(),
             convoy_types: None,
             imported: false,
+            ledgers: HashMap::new(),
+            pruned: false,
+            value_at: COLUMNS.iter().position(|column| column.key == parts::VALUE).expect("production.losses has a value column"),
+            ic_at: COLUMNS.iter().position(|column| column.key == IC.key).expect("production.losses has an IC column"),
         }
     }
 
@@ -665,23 +690,35 @@ impl Losses {
         self.loss_bank.banked_keys().map(|&(slot, id, _, _)| (slot, id)).chain(self.ship_bank.banked_keys().map(|&(slot, id, _)| (slot, id))).collect()
     }
 
+    fn banked_pairs_of(&self, slot: u32) -> BTreeSet<Pair> {
+        let losses = self.loss_bank.banked_range((slot, 0, 0, 0)..=(slot, u32::MAX, u8::MAX, u64::MAX)).map(|(&(slot, id, _, _), _)| (slot, id));
+        let ships = self.ship_bank.banked_range((slot, 0, 0)..=(slot, u32::MAX, u64::MAX)).map(|(&(slot, id, _), _)| (slot, id));
+        losses.chain(ships).collect()
+    }
+
     fn ship_counts(&self, pair: Pair) -> Vec<(Option<u32>, i128)> {
         let mut counts: BTreeMap<u64, i128> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant_code(variant), sum)).collect()).unwrap_or_default();
-        for &(slot, id, variant) in self.ship_bank.banked_keys().filter(|&&(slot, id, _)| (slot, id) == pair) {
-            let [before] = self.ship_bank.banked(&(slot, id, variant)).copied().unwrap_or([0]);
+        for (&(_, _, variant), &[before]) in self.ship_bank.banked_range((pair.0, pair.1, 0)..=(pair.0, pair.1, u64::MAX)) {
             *counts.entry(variant).or_default() += i128::from(before);
         }
         counts.into_iter().map(|(variant, sum)| (variant_of(variant), sum)).collect()
     }
 
+    fn with_banked(before: Option<&[i64; 2]>, now: Option<i64>) -> Option<i64> {
+        match before {
+            Some(&[before, lost]) => now.zip((lost == 0).then_some(before)).and_then(|(now, before)| now.checked_add(before)),
+            None => now,
+        }
+    }
+
     fn loss_entries(&self, pair: Pair) -> Vec<Loss> {
         let mut entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
-        for &(slot, id, source, variant) in self.loss_bank.banked_keys().filter(|&&(slot, id, _, _)| (slot, id) == pair) {
-            let [before, lost] = self.loss_bank.banked(&(slot, id, source, variant)).copied().unwrap_or([0; 2]);
-            let before = (lost == 0).then_some(before);
+        for (&(_, _, source, variant), banked) in self.loss_bank.banked_range((pair.0, pair.1, 0, 0)..=(pair.0, pair.1, u8::MAX, u64::MAX)) {
+            let [before, lost] = *banked;
             match entries.iter_mut().find(|loss| loss.source == source && variant_code(loss.variant) == variant) {
-                Some(loss) => loss.total = loss.total.zip(before).and_then(|(now, before)| now.checked_add(before)),
+                Some(loss) => loss.total = Self::with_banked(Some(banked), loss.total),
                 None => {
+                    let before = (lost == 0).then_some(before);
                     let Some(cause) = Cause::from_source(source).filter(|cause| cause.shown_in(self.mode)) else { continue };
                     entries.push(Loss { source, cause, variant: variant_of(variant), total: before, incomplete_from: None });
                 }
@@ -722,17 +759,20 @@ impl Losses {
         self.used.clear();
         self.wakes.clear();
         self.designs.forget();
+        self.ledgers.clear();
         self.whole = true;
         self.records = Records { reset: true, dirty: BTreeSet::new() };
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
+        self.pruned = true;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
         self.emitted.clear();
         self.unplaced.clear();
+        self.ledgers.clear();
         self.refused = true;
         self.keyed.clear();
     }
@@ -948,7 +988,7 @@ impl Losses {
         Some(pair)
     }
 
-    fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty) {
+    fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty, relost: &mut Vec<(u32, Entry, Option<i64>)>) {
         for &(row, key) in totals.deleted() {
             let pair = pair_of_total(key);
             let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
@@ -963,10 +1003,90 @@ impl Losses {
             }
         }
         for (row, key) in totals.touched() {
-            if let Some((slot, _)) = self.index_row(totals, row, key) {
-                dirty.slots.insert(slot);
+            let pair = pair_of_total(key);
+            let was = self.totals.get(&pair).and_then(|rows| rows.get(&row)).copied();
+            if self.index_row(totals, row, key).is_none() {
+                continue;
+            }
+            let Some(now) = self.totals.get(&pair).and_then(|rows| rows.get(&row)).copied() else { continue };
+            match was {
+                Some(was) if (was.source, was.variant, was.incomplete_from) == (now.source, now.variant, now.incomplete_from) => {
+                    relost.push((pair.0, Entry { id: pair.1, source: now.source, variant: variant_code(now.variant) }, now.total));
+                }
+                _ => {
+                    dirty.slots.insert(pair.0);
+                }
             }
         }
+    }
+
+    fn stale(&self, designs: &BTreeSet<u32>, relost: Vec<(u32, Entry, Option<i64>)>, dirty: &mut Dirty) -> Vec<Stale> {
+        let mut stale = Vec::new();
+        let convoys = designs.iter().any(|design| self.convoys.contains(design));
+        let prices = designs.iter().map(|&design| (Price::Design(design), design)).chain(convoys.then_some((Price::Convoys, CONVOYS)));
+        for (price, used) in prices {
+            for &slot in self.uses.get(&used).into_iter().flatten() {
+                if let Some(ledger) = self.ledgers.get(&slot) {
+                    stale.extend(ledger.priced(price).iter().map(|&leaf| Stale { slot, leaf, lost: None }));
+                }
+            }
+        }
+        for (slot, entry, now) in relost {
+            let Some(ledger) = self.ledgers.get(&slot) else {
+                dirty.slots.insert(slot);
+                continue;
+            };
+            match ledger.entry(&entry) {
+                Some(None) => {}
+                Some(Some(leaf)) => {
+                    let Some((_, issue)) = &ledger.leaf(leaf).entry else { unreachable!("a ledger finds a loss by its entry") };
+                    let total = Self::with_banked(self.loss_bank.banked(&(slot, entry.id, entry.source, entry.variant)), now);
+                    match loss_value(total.map(i128::from), issue.as_deref()) {
+                        Some(lost) => stale.push(Stale { slot, leaf, lost: Some(lost) }),
+                        None => {
+                            dirty.slots.insert(slot);
+                        }
+                    }
+                }
+                None => {
+                    dirty.slots.insert(slot);
+                }
+            }
+        }
+        stale.retain(|at| !dirty.slots.contains(&at.slot));
+        stale.sort_unstable_by_key(|at| (at.slot, at.leaf, at.lost.is_none()));
+        stale.dedup_by_key(|at| (at.slot, at.leaf));
+        stale
+    }
+
+    fn reprice(&mut self, stale: Vec<Stale>) -> Vec<u32> {
+        let mut failed = Vec::new();
+        for leaves in stale.chunk_by(|a, b| a.slot == b.slot) {
+            let slot = leaves[0].slot;
+            let Some(mut ledger) = self.ledgers.remove(&slot) else {
+                failed.push(slot);
+                continue;
+            };
+            let mut touched = Vec::new();
+            let updated = leaves.iter().all(|at| {
+                let leaf = ledger.leaf(at.leaf);
+                let lost = at.lost.as_ref().unwrap_or(&leaf.lost).clone();
+                let ic = match leaf.price {
+                    Price::Unpriced => return false,
+                    Price::NoDesign => priced(&lost, Err(NO_DESIGN.to_owned())),
+                    Price::Design(design) => priced(&lost, self.costs.cost([design])),
+                    Price::Convoys => priced(&lost, self.convoy_cost()),
+                };
+                ledger.update(at.leaf, lost, ic, &mut touched)
+            });
+            if updated {
+                ledger.show(&mut self.shown, touched, self.value_at, self.ic_at);
+                self.ledgers.insert(slot, ledger);
+            } else {
+                failed.push(slot);
+            }
+        }
+        failed
     }
 
     fn context(&self, hour: i32) -> Context {
@@ -1064,8 +1184,10 @@ impl Losses {
         }
         self.recount(at.hour);
         self.shown.clear();
+        self.pruned = true;
         self.emitted.clear();
         self.unplaced.clear();
+        self.ledgers.clear();
         self.uses.clear();
         self.used.clear();
         self.wakes.clear();
@@ -1096,7 +1218,7 @@ impl Losses {
                 ids.insert(id);
             }
         }
-        let banked: Vec<Pair> = self.banked_pairs().into_iter().filter(|&(held, _)| held == slot).collect();
+        let banked = self.banked_pairs_of(slot);
         for &(_, id) in self.totals.range(within).map(|(pair, _)| pair).chain(&banked) {
             if placed(id) {
                 ids.insert(id);
@@ -1107,14 +1229,17 @@ impl Losses {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let mut shown_ids = Vec::new();
         let mut variants = Vec::new();
+        self.ledgers.remove(&slot);
         if let Some(country) = country.filter(|_| !ids.is_empty()) {
-            let tree = self.tree(at, ctx, slot, &ids, &mut variants);
+            let (tree, leaves, inert) = self.tree(at, ctx, slot, &ids, &mut variants);
             tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
+            self.ledgers.insert(slot, Ledger::new(slot, tree, leaves, inert));
         }
         for id in old {
             if shown_ids.binary_search(&id).is_err() {
                 self.shown.remove(id);
+                self.pruned = true;
             }
         }
         if !shown_ids.is_empty() {
@@ -1142,10 +1267,12 @@ impl Losses {
         }
     }
 
-    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
+    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> (Tree, Vec<Leaf>, Vec<Entry>) {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
         let mut tree = Tree::priced(Arc::clone(&self.names), UNPRICED_PARTS);
+        let mut leaves = Vec::new();
+        let mut inert = Vec::new();
         let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
@@ -1162,8 +1289,7 @@ impl Losses {
 
             if let Some(why) = self.retention.clone() {
                 for n in 0..=3_u8 {
-                    let unread = Value::NotRecorded(reason(&why));
-                    tree.add_priced(&[self.cause_part(Cause::CombatLog(n))], &unread, Some(&unread));
+                    unread(&mut tree, &mut leaves, &[self.cause_part(Cause::CombatLog(n))], &why);
                     combat_log_qualified = true;
                 }
             }
@@ -1181,34 +1307,36 @@ impl Losses {
                         let tpart = self.type_part(&defs, &lexical, handle);
                         let dpart = self.design_part(at, holders, v);
                         let ic = priced(&val, self.costs.cost([v]));
-                        tree.add_priced(&[ship_part.clone(), tpart, dpart], &val, Some(&ic));
+                        put(&mut tree, &mut leaves, &[ship_part.clone(), tpart, dpart], val, ic, Price::Design(v), None);
                     } else {
                         let ic = priced(&val, Err(NO_DESIGN.to_owned()));
-                        tree.add_priced(std::slice::from_ref(&ship_part), &val, Some(&ic));
+                        put(&mut tree, &mut leaves, std::slice::from_ref(&ship_part), val, ic, Price::NoDesign, None);
                     }
                 }
             }
             if !had_ship
                 && let Some(why) = ctx.ships_unread
             {
-                let unread = Value::NotRecorded(reason(why));
-                tree.add_priced(&[ship_part], &unread, Some(&unread));
+                unread(&mut tree, &mut leaves, &[ship_part], why);
             }
 
             let entries = self.loss_entries(pair);
             let mut domain_unresolved_causes: BTreeSet<Cause> = BTreeSet::new();
             let mut emitted_convoys = false;
             let mut emitted_lend = false;
-            for Loss { cause, variant, total, incomplete_from, .. } in entries {
+            for Loss { source, cause, variant, total, incomplete_from } in entries {
                 if let Some(from) = incomplete_from.filter(|&from| from > ctx.hour) {
                     self.wakes.insert((from, slot));
                 }
                 variants.extend(variant);
+                let entry = Entry { id: country_id, source, variant: variant_code(variant) };
                 let is_destruction = matches!(cause, Cause::Destruction(_));
                 if is_destruction && (!ctx.destruction_counting || ctx.destruction_withheld) {
+                    inert.push(entry);
                     continue;
                 }
                 if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
+                    inert.push(entry);
                     continue;
                 }
                 if self.mode == Mode::CombatLog && cause.mixed() {
@@ -1225,6 +1353,7 @@ impl Losses {
                         if !(stockpile && domain == Some(EquipmentDomain::Land)) {
                             domain_unresolved_causes.insert(cause);
                         }
+                        inert.push(entry);
                         continue;
                     }
                 }
@@ -1250,45 +1379,41 @@ impl Losses {
                     emitted_lend = true;
                 }
                 let cpart = if cause == Cause::SunkConvoys { self.convoy_part(&defs, &lexical) } else { self.cause_part(cause) };
+                let entry = Some((entry, leaf_issue.map(Arc::from)));
                 if let Some(v) = variant {
                     let handle = self.variant_handles.get(&v).copied();
                     let tpart = self.type_part(&defs, &lexical, handle);
                     let dpart = self.design_part(at, holders, v);
                     let ic = priced(&val, self.costs.cost([v]));
-                    tree.add_priced(&[cpart, tpart, dpart], &val, Some(&ic));
+                    put(&mut tree, &mut leaves, &[cpart, tpart, dpart], val, ic, Price::Design(v), entry);
                 } else if cause == Cause::SunkConvoys {
                     variants.push(CONVOYS);
                     let ic = priced(&val, self.convoy_cost());
-                    tree.add_priced(&[cpart], &val, Some(&ic));
+                    put(&mut tree, &mut leaves, &[cpart], val, ic, Price::Convoys, entry);
                 } else {
                     let ic = priced(&val, Err(NO_DESIGN.to_owned()));
-                    tree.add_priced(&[cpart], &val, Some(&ic));
+                    put(&mut tree, &mut leaves, &[cpart], val, ic, Price::NoDesign, entry);
                 }
             }
             for cause in domain_unresolved_causes {
-                let unread = Value::NotRecorded(reason(DOMAIN_UNKNOWN));
-                tree.add_priced(&[self.cause_part(cause)], &unread, Some(&unread));
+                unread(&mut tree, &mut leaves, &[self.cause_part(cause)], DOMAIN_UNKNOWN);
                 destruction_qualified = true;
             }
             if !emitted_convoys
                 && let Some(why) = ctx.convoys_unread
             {
-                let unread = Value::NotRecorded(reason(why));
-                tree.add_priced(&[self.convoy_part(&defs, &lexical)], &unread, Some(&unread));
+                unread(&mut tree, &mut leaves, &[self.convoy_part(&defs, &lexical)], why);
             }
             if !emitted_lend
                 && let Some(ref why) = lend_issue
             {
-                let unread = Value::NotRecorded(reason(why));
-                tree.add_priced(&[self.cause_part(Cause::LendLeaseSunk)], &unread, Some(&unread));
+                unread(&mut tree, &mut leaves, &[self.cause_part(Cause::LendLeaseSunk)], why);
             }
             if self.mode == Mode::CombatLog
                 && let Some(ref why) = land_issue
                 && !combat_log_qualified
             {
-                let part = Part::named(901, "~combat-log-unread", "Unread land losses", None);
-                let unread = Value::NotRecorded(reason(why));
-                tree.add_priced(&[part], &unread, Some(&unread));
+                unread(&mut tree, &mut leaves, &[Part::named(901, "~combat-log-unread", "Unread land losses", None)], why);
                 combat_log_qualified = true;
             }
         }
@@ -1296,14 +1421,18 @@ impl Losses {
         if let Some(ref why) = ctx.destruction_reason
             && !destruction_qualified
         {
-            let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
-            let unread = Value::NotRecorded(reason(why));
-            tree.add_priced(&[part], &unread, Some(&unread));
+            unread(&mut tree, &mut leaves, &[Part::named(900, "~destruction-unread", "Unread destruction losses", None)], why);
         }
         if self.loss_bank.missed() || self.ship_bank.missed() {
             tree.at_least(MISSED_HOURS);
         }
-        tree
+        (tree, leaves, inert)
+    }
+
+    fn prune(&mut self) {
+        if std::mem::take(&mut self.pruned) || self.shown.fault().is_some() {
+            tree::kept_to_shown(&mut self.keyed, &self.shown);
+        }
     }
 
     fn populate(&mut self, holders: &Holders) {
@@ -1440,20 +1569,21 @@ impl Fold for Losses {
         } else {
             let mut variants = self.handles_delta(&defs);
             variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
-            if cost_changes.designs.iter().any(|design| self.convoys.contains(design)) {
-                variants.insert(CONVOYS);
-            }
-            variants.extend(cost_changes.designs);
             for variant in variants {
                 if let Some(slots) = self.uses.get(&variant) {
                     dirty.slots.extend(slots.iter().copied());
                 }
             }
-            self.index_delta(&totals, &mut dirty);
-            if dirty.slots.is_empty() {
+            let mut relost = Vec::new();
+            self.index_delta(&totals, &mut dirty, &mut relost);
+            let stale = self.stale(&cost_changes.designs, relost, &mut dirty);
+            if dirty.slots.is_empty() && stale.is_empty() {
                 return;
             }
             for slot in std::mem::take(&mut dirty.slots) {
+                self.build(at, &ctx, slot);
+            }
+            for slot in self.reprice(stale) {
                 self.build(at, &ctx, slot);
             }
         }
@@ -1475,7 +1605,7 @@ impl Fold for Losses {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.prune();
         self.keyed.settle();
         self.loss_bank.settle();
         self.ship_bank.settle();
@@ -1485,7 +1615,7 @@ impl Fold for Losses {
 
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.prune();
         self.keyed.settle();
         self.loss_bank.settle();
         self.ship_bank.settle();
