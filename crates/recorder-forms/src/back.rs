@@ -1301,6 +1301,9 @@ impl FormedRead {
         let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
         for (_, key, mut held, name_key) in ordered {
             let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+            if self.naming.is_some_and(|naming| naming.hidden(facts, name_key.as_ref())) {
+                continue;
+            }
             if let Some(lookup) = lookup.as_ref().filter(|_| named.iter().any(Option::is_some)) {
                 lookup.into_row(&key, &named, &mut held);
             }

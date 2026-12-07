@@ -64,6 +64,7 @@ pub struct Facts {
     pub commands: Arc<crate::commands::Commands>,
     pub tenures: Arc<crate::tenures::Tenures>,
     pub resolved: Arc<crate::keyed::Resolved>,
+    pub show_hidden: bool,
 }
 
 impl Facts {

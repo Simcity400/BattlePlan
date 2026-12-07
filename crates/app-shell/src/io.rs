@@ -61,7 +61,7 @@ impl Reader {
     }
 
     pub fn superseded(&self) -> bool {
-        self.native.reader().superseded()
+        self.native.reader().superseded() || self.native.shows_other_hidden_content()
     }
 
     pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
