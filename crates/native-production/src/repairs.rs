@@ -422,6 +422,14 @@ impl Fold for Repairs {
         taken
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.held.settle();
+        let taken = self.shown.take_changed(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        taken
+    }
+
     fn settle(&mut self) -> bool {
         self.held.settle();
         let settled = self.shown.settle();
@@ -432,6 +440,10 @@ impl Fold for Repairs {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

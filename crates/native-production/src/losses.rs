@@ -1993,6 +1993,10 @@ impl Fold for Losses {
         self.shown.take_day(out)
     }
 
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
     fn fault(&self) -> Option<&str> {
         self.shown.fault()
     }

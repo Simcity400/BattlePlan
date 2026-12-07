@@ -233,6 +233,7 @@ pub struct ProductionLines {
     banked: Kept<u64, OutputSummary>,
     stale: bool,
     missed: bool,
+    kept_held: bool,
     told: Scalars,
     keyed: Keyed,
 }
@@ -253,6 +254,7 @@ impl ProductionLines {
             banked: Kept::new(),
             stale: false,
             missed: false,
+            kept_held: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -471,6 +473,11 @@ impl Fold for ProductionLines {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.settle_kept();
         self.shown.settle()
@@ -478,6 +485,10 @@ impl Fold for ProductionLines {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -535,6 +546,59 @@ impl Fold for ProductionLines {
         let banked = self.banked.changed(BANKED, out, put_summary);
         let keyed = self.keyed.changed(out);
         own && shown && held && banked && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        let need_held = self.stale || self.refused;
+        self.banked.export_packed(BANKED, out, put_summary) && (!need_held || self.held.export_packed(HELD, out, put_summary))
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, BANKED, HELD])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the production lines' loose fields are not one record".to_owned());
+        };
+        let (stale, missed) = handover::read("production lines' fields", bytes, |r| Ok((r.bool()?, r.bool()?)))?;
+        self.stale = stale;
+        self.missed = missed;
+        self.banked.import_packed(BANKED, records, summary_of)?;
+        let has_held = handover::of(records, HELD).next().is_some();
+        if has_held {
+            self.held.import_packed(HELD, records, summary_of)?;
+        }
+        self.kept_held = has_held;
+        self.told.import();
+        self.refused = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let banked = self.banked.changed_packed(BANKED, out, put_summary);
+        let need_held = self.stale || self.refused;
+        let held = if need_held {
+            if self.kept_held {
+                self.held.changed_packed(HELD, out, put_summary)
+            } else {
+                self.kept_held = true;
+                let _ = self.held.changed_packed(HELD, &mut |_, _| {}, put_summary);
+                self.held.export_packed(HELD, &mut |k, v| out(k, Some(v)), put_summary)
+            }
+        } else {
+            let _ = self.held.changed_packed(HELD, &mut |_, _| {}, put_summary);
+            if self.kept_held {
+                self.kept_held = false;
+                out(handover::key(HELD, 0), None);
+            }
+            true
+        };
+        own && banked && held
     }
 
     fn keys(&self) -> Option<&Keyed> {

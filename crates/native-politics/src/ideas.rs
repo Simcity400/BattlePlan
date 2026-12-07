@@ -1019,6 +1019,7 @@ pub struct IdeaTable {
     members: HashMap<u32, Vec<u32>>,
     unplaced: BTreeSet<u32>,
     records: Records,
+    rebuilding: bool,
     keyed: Keyed,
 }
 
@@ -1241,6 +1242,7 @@ impl IdeaTable {
             members: HashMap::new(),
             unplaced: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
+            rebuilding: false,
             keyed: Keyed::default(),
         }
     }
@@ -1696,6 +1698,11 @@ impl IdeaTable {
 
 impl Fold for IdeaTable {
     fn hour(&mut self, at: &Hour<'_>) {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
+        let saved_opening = self.opening;
+        if rebuilding {
+            self.refused = None;
+        }
         if at.fresh {
             self.rejoin();
         }
@@ -1704,12 +1711,20 @@ impl Fold for IdeaTable {
         if let Some(why) = holding.refused() {
             self.book.stale = true;
             self.refuse(why.to_owned());
+            if rebuilding {
+                self.opening = saved_opening;
+                self.records = Records::default();
+            }
             return;
         }
         let (ideas, advisors) = (at.input(IDEAS_IN), at.input(ADVISORS_IN));
         if let Some(why) = Book::refusal(&ideas, &advisors) {
             self.book.stale = true;
             self.refuse(why);
+            if rebuilding {
+                self.opening = saved_opening;
+                self.records = Records::default();
+            }
             return;
         }
         let mut changed = self.book.read(&ideas, &advisors);
@@ -1747,7 +1762,7 @@ impl Fold for IdeaTable {
         }
         let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
         self.seen = holding.version();
-        if !changed.any() && !holders_changed && !was_refused && reread.is_empty() {
+        if !rebuilding && !changed.any() && !holders_changed && !was_refused && reread.is_empty() {
             return;
         }
         match self.mode {
@@ -1756,8 +1771,12 @@ impl Fold for IdeaTable {
                 self.names_hour(holders, &appearance, &aux, &changed, changed.all || holders_changed, reread, at.hour);
             }
             Mode::Held => {
-                let whole = changed.all || was_refused || holders.renamed() || holders.whole();
+                let whole = rebuilding || changed.all || was_refused || holders.renamed() || holders.whole();
                 self.held_hour(at, &changed, whole, reread);
+                if rebuilding {
+                    self.opening = saved_opening;
+                    self.records = Records::default();
+                }
             }
         }
     }
@@ -1777,10 +1796,33 @@ impl Fold for IdeaTable {
         }
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.keyed.settle();
+        match self.mode {
+            Mode::Names => self.shown_names.take_changed(out),
+            Mode::Held => self.shown_held.take_changed(out),
+        }
+    }
+
+    fn settle(&mut self) -> bool {
+        self.keyed.settle();
+        match self.mode {
+            Mode::Names => self.shown_names.settle(),
+            Mode::Held => self.shown_held.settle(),
+        }
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         match self.mode {
             Mode::Names => self.shown_names.take_day(out),
             Mode::Held => self.shown_held.take_day(out),
+        }
+    }
+
+    fn settle_day(&mut self) {
+        match self.mode {
+            Mode::Names => self.shown_names.settle_day(),
+            Mode::Held => self.shown_held.settle_day(),
         }
     }
 
@@ -1862,6 +1904,60 @@ impl Fold for IdeaTable {
             out(key, self.record(key).as_deref());
         }
         shown && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        (self.mode == Mode::Held).then_some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.mode != Mode::Held {
+            return self.export(out);
+        }
+        out(HEADER, &self.header());
+        let ideas: BTreeSet<u32> = self.tokens.keys().copied().collect();
+        for idea in ideas {
+            if let Some(bytes) = self.token_bytes(idea) {
+                out(token_key(idea), &bytes);
+            }
+        }
+        for (&id, tokens) in &self.since {
+            let ideas: BTreeSet<u32> = tokens.keys().map(|token| idea_of(token)).collect();
+            for idea in ideas {
+                if let Some(bytes) = self.since_bytes(id, idea) {
+                    out(since_key(id, idea), &bytes);
+                }
+            }
+        }
+        true
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if self.mode != Mode::Held {
+            return self.import(records);
+        }
+        handover::claimed(records, &[handover::OWN, handover::OWN + 1, handover::OWN + 2])?;
+        for (key, bytes) in records {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.records = Records::default();
+        self.book.stale = true;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        if self.mode != Mode::Held {
+            return self.changed(out);
+        }
+        if std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            out(key, self.record(key).as_deref());
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {
@@ -1957,6 +2053,10 @@ impl Fold for IdeaCategoriesFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -1966,6 +2066,10 @@ impl Fold for IdeaCategoriesFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

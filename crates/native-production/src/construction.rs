@@ -438,6 +438,12 @@ impl Fold for Construction {
         taken
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        let taken = self.shown.take_changed(out);
+        self.settle_kept();
+        taken
+    }
+
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
         self.settle_kept();
@@ -529,6 +535,10 @@ impl Fold for Construction {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -340,8 +340,7 @@ impl RecordedForms {
             (Folding::Chain(fold), Writer::Charted(series)) => {
                 fold.settle();
                 if first || hour.rem_euclid(24) == 23 {
-                    bytes.clear();
-                    fold.take_day(bytes);
+                    fold.settle_day();
                 }
                 let fault = fold.fault().map(str::to_owned);
                 match (fault, fold.series()) {
@@ -367,8 +366,7 @@ impl RecordedForms {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
                         if first || hour.rem_euclid(24) == 23 {
-                            bytes.clear();
-                            fold.take_day(bytes);
+                            fold.settle_day();
                         }
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
