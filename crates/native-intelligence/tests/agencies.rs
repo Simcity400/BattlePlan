@@ -8,8 +8,8 @@ use native_intelligence::agency_comparison;
 use replay_data::rows::{AgencyUpgradeLevelRow, IntelligenceAgencyRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Direction, Fixed, Format, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Direction, Fixed, Format, Reason, Text, TextValue, Value};
 
 fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = AGENCIES.instance(AGENCIES.defaults());
@@ -349,17 +349,17 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
 
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
-    let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    let order: Vec<String> = widget_models::table::default_sorted_keys(&model).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
     assert!(
-        matches!(model.rows().cell(row_k, ops_col), widget_table::TableCell::Figure(f) if f.value.measured() == Some(Fixed::integer(3)) && f.of.as_ref().and_then(Value::measured) == Some(Fixed::integer(5))),
+        matches!(model.rows().cell(row_k, ops_col), widget_models::table::TableCell::Figure(f) if f.value.measured() == Some(Fixed::integer(3)) && f.of.as_ref().and_then(Value::measured) == Some(Fixed::integer(5))),
         "active out of maximum: {:?}",
         model.rows().cell(row_k, ops_col)
     );
     let by_maximum = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("maximum")))]).unwrap();
     let by_max = program(&by_maximum, &state, &Population::default(), &Beside::NONE, 10).unwrap();
-    let order: Vec<String> = widget_table::sorted_keys(&by_max, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    let order: Vec<String> = widget_models::table::default_sorted_keys(&by_max).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "VXX#3", "ZYY#4"], "ranked by maximum operatives, drawn in the paired column");
     let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -368,7 +368,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
     assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");
     let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
-    assert!(matches!(model.rows().cell(row_v, def_col), widget_table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
+    assert!(matches!(model.rows().cell(row_v, def_col), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
 
     let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("VXX"))))]).unwrap();
     let model_f = program(&followed, &state, &Population::default(), &Beside::NONE, 10).unwrap();

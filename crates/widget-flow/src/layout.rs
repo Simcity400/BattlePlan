@@ -470,7 +470,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                     None => {}
                 }
             }
-            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
+            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
             (name, None, spoken, figure)
         }
         End::Node(k) => {
@@ -678,15 +678,15 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            entries.push(LegendEntry { label, colour, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
+            entries.push(LegendEntry::new(label, colour));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry { label: widget_core::missing::NOT_RECORDED.into(), colour: ground, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
+        entries.push(LegendEntry::new(widget_core::missing::NOT_RECORDED, ground));
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
-        entries.push(LegendEntry { label: crate::facts::UNACCOUNTED.into(), colour: ground, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
+        entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
     }
     entries
 }

@@ -66,7 +66,6 @@ pub enum PagesEvent {
     Save(SaveAs),
     #[serde(skip)]
     Change(PlacementId, Change),
-    AddBelow { source: PlacementId, view: ViewRef },
     AddRooted { source: PlacementId, root: Vec<String>, title: String },
     #[serde(skip)]
     CommitAll,
@@ -103,7 +102,6 @@ impl Kind for PagesEvent {
             PagesEvent::Name(_) => "name",
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
-            PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::AddRooted { .. } => "add-rooted",
             PagesEvent::CommitAll => "commit-all",
             PagesEvent::AddPreset(_) => "add-preset",
@@ -389,14 +387,10 @@ impl Pages {
         }
     }
 
-    fn added_below(&mut self, source: PlacementId, view: ViewRef) -> Outcome<PagesEffect> {
-        let catalogue = self.catalogue.clone();
-        let below = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
-            let placement = catalogue.placement(&view, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::not_installed(&view.kind)))?;
-            layout::add_below(placements.to_vec(), source, placement).ok_or_else(|| Refusal::new(NO_WIDGET))
-        };
+    fn added(&mut self, make: impl Fn(&[Placement]) -> Result<Placement, Refusal>) -> Outcome<PagesEffect> {
+        let place = |placements: &[Placement]| make(placements).map(|placement| layout::add(placements.to_vec(), placement));
         if let Some((draft, _)) = self.draft_mut() {
-            return match below(draft) {
+            return match place(draft) {
                 Err(refusal) => Outcome::Refused(refusal),
                 Ok(next) => {
                     *draft = next;
@@ -406,7 +400,7 @@ impl Pages {
         }
         let mut doc = self.document().clone();
         let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
-        match below(&layout.placements) {
+        match place(&layout.placements) {
             Err(refusal) => Outcome::Refused(refusal),
             Ok(next) => {
                 layout.placements = next;
@@ -415,30 +409,23 @@ impl Pages {
         }
     }
 
+    fn added_view(&mut self, view: ViewRef) -> Outcome<PagesEffect> {
+        let catalogue = self.catalogue.clone();
+        self.added(|placements| catalogue.placement(&view, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::not_installed(&view.kind))))
+    }
+
+    fn added_preset(&mut self, id: PresetId) -> Outcome<PagesEffect> {
+        let catalogue = self.catalogue.clone();
+        self.added(|placements| catalogue.preset_placement(&id, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::unknown_preset(&id))))
+    }
+
     fn added_rooted(&mut self, source: PlacementId, root: Vec<String>, title: String) -> Outcome<PagesEffect> {
-        let below = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
+        let catalogue = self.catalogue.clone();
+        self.added(|placements| {
             let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
-            let placement = Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), ..from.clone() };
-            layout::add_below(placements.to_vec(), source, placement).ok_or_else(|| Refusal::new(NO_WIDGET))
-        };
-        if let Some((draft, _)) = self.draft_mut() {
-            return match below(draft) {
-                Err(refusal) => Outcome::Refused(refusal),
-                Ok(next) => {
-                    *draft = next;
-                    Outcome::none()
-                }
-            };
-        }
-        let mut doc = self.document().clone();
-        let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
-        match below(&layout.placements) {
-            Err(refusal) => Outcome::Refused(refusal),
-            Ok(next) => {
-                layout.placements = next;
-                self.save(doc)
-            }
-        }
+            let cell = catalogue.default_cell(&from.view).unwrap_or(from.cell);
+            Ok(Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), cell, ..from.clone() })
+        })
     }
 
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
@@ -579,7 +566,6 @@ impl Pages {
                 | PagesEvent::DeletePage(_)
                 | PagesEvent::ResetPages
                 | PagesEvent::Change(..)
-                | PagesEvent::AddBelow { .. }
                 | PagesEvent::AddRooted { .. }
         );
         if panel_open && structural {
@@ -587,7 +573,6 @@ impl Pages {
         }
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
-            (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
             (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
@@ -621,18 +606,8 @@ impl Pages {
                 }
                 self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(view) } })
             }
-            (Edit::Editing { draft, panel: panel @ Panel::Picker { .. } }, PagesEvent::Add(view)) => {
-                let Some(placement) = self.catalogue.placement(&view, layout::fresh_placement(&draft), None) else {
-                    return Outcome::Refused(Refusal(layout::not_installed(&view.kind)));
-                };
-                self.set_edit(Edit::Editing { draft: layout::add(draft, placement), panel })
-            }
-            (Edit::Editing { draft, panel: panel @ Panel::Picker { .. } }, PagesEvent::AddPreset(id)) => {
-                let Some(placement) = self.catalogue.preset_placement(&id, layout::fresh_placement(&draft), None) else {
-                    return Outcome::Refused(Refusal(layout::unknown_preset(&id)));
-                };
-                self.set_edit(Edit::Editing { draft: layout::add(draft, placement), panel })
-            }
+            (Edit::Viewing | Edit::Editing { panel: Panel::Closed | Panel::Picker { .. }, .. }, PagesEvent::Add(view)) => self.added_view(view),
+            (Edit::Editing { panel: Panel::Picker { .. }, .. }, PagesEvent::AddPreset(id)) => self.added_preset(id),
             (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { x, y, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { w, h, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Remove(id)) => self.arranged(|draft, _| layout::remove(draft, id)),
@@ -660,8 +635,10 @@ const PAGES_TABLE: &[Transition] = table! {
     "confirming-delete", "confirm" => "editing" ["save"];
     "confirming-delete", "back" => "viewing";
     "confirming-delete", "back" => "editing";
-    "viewing", "add-below" => "viewing" ["save"];
-    "editing", "add-below" => "editing";
+    "viewing", "add" => "viewing" ["save"];
+    "editing", "add" => "editing";
+    "viewing", "add-rooted" => "viewing" ["save"];
+    "editing", "add-rooted" => "editing";
     "confirming-discard", "back" => "editing";
     "confirming-discard", "confirm" => "viewing";
     "confirming-reset", "back" => "editing";

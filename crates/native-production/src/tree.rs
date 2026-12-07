@@ -71,15 +71,16 @@ pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnS
     [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key]
 }
 
-pub const CAN_REFIT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-refit", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be refit: Yes when it or its archetype has module slots, No otherwise; only equipment type rows hold it").label("Can Refit");
-pub const CAN_CONVERT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-convert", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be converted: Yes when it or its archetype says is_convertable = yes, lists can_convert_from, or is listed in another type's can_convert_from, No otherwise; only equipment type rows hold it").label("Can Convert");
-const YES: &str = "Yes";
-const NO: &str = "No";
+pub const REWORKS: dataset::ColumnSpec = dataset::ColumnSpec::new(
+    "reworks",
+    dataset::CellKind::Value,
+    "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions",
+)
+.label("Refits Or Converts");
 
-pub(crate) fn moves_cells(definitions: &Definitions, key: &NameKey) -> [Cell; 2] {
-    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] = key.list() else { return [Cell::Empty, Cell::Empty] };
-    let cell = |found: Result<bool, String>| Cell::Text(found.map_or_else(|why| TextValue::NotRecorded(reason(&why)), |yes| known_text(if yes { YES } else { NO })));
-    [cell(definitions.can_refit(spelling)), cell(definitions.can_convert(spelling))]
+pub(crate) fn reworks_cell(definitions: &Definitions, key: &NameKey) -> Cell {
+    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling), targets @ ..] = key.list() else { return Cell::Empty };
+    Cell::Value(crate::rework::reading(definitions, spelling, targets.first()))
 }
 
 pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
@@ -266,7 +267,7 @@ type Categorised = Option<Result<Option<Category>, String>>;
 fn named_cells(facts: &Facts, key: &NameKey) -> Option<(Vec<Cell>, Categorised)> {
     Some(match key.list() {
         [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => (vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty], None),
-        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
+        [NameKey::Code(LOOKED), NameKey::Spelling(spelling), ..] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
         [NameKey::Code(MISSING), NameKey::Recorded(why)] => (vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty], None),
         [NameKey::Code(DESIGNED), query] => {
             let design = designs::design_of_key(&facts.names, &facts.definitions, query)?;
@@ -427,7 +428,7 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
     let palette = tree.palette.as_deref().or(built_palette.as_ref());
     let moves = tree.moves.as_deref();
     let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &Arc<SharedKey>)>, category: Option<&Result<Option<Category>, String>>, ic: Option<Value>| {
-        let moved = moves.map(|definitions| named.as_ref().map_or([Cell::Empty, Cell::Empty], |(_, key)| moves_cells(definitions, key.key())));
+        let moved = moves.map(|definitions| named.as_ref().map_or(Cell::Empty, |(_, key)| reworks_cell(definitions, key.key())));
         put(shown, ids, id, row, named, palette.map(|palette| palette.cells(category)), moved, ic);
     };
     let owner = country.key.as_str();
@@ -469,29 +470,29 @@ pub(crate) fn emit_part(shown: &mut Shown<Id>, keyed: &mut Keyed, palette: &Cate
     if let Some(named) = part.named.as_ref() {
         keyed.set_shared(&key, named);
     }
-    let mut cells = Vec::with_capacity(13 + usize::from(moves.is_some()) * 2);
+    let mut cells = Vec::with_capacity(13 + usize::from(moves.is_some()));
     row.write_cells(&mut cells);
     cells.extend(palette.cells(part.category.as_ref()));
     if let Some(definitions) = moves {
-        cells.extend(part.named.as_ref().map_or([Cell::Empty, Cell::Empty], |named| moves_cells(definitions, named.key())));
+        cells.push(part.named.as_ref().map_or(Cell::Empty, |named| reworks_cell(definitions, named.key())));
     }
     cells.push(Cell::Value(ic));
     shown.set(id, key, cells);
 }
 
 #[expect(clippy::too_many_arguments, reason = "a part row is written with its cells, its kept name key, its category and move cells and its IC together")]
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &Arc<SharedKey>)>, category: Option<[Cell; 4]>, moves: Option<[Cell; 2]>, ic: Option<Value>) {
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &Arc<SharedKey>)>, category: Option<[Cell; 4]>, moves: Option<Cell>, ic: Option<Value>) {
     let key: RowKey = row.key();
     if let Some((keyed, named)) = named {
         keyed.set_shared(&key, named);
     }
-    let mut cells = Vec::with_capacity(8 + usize::from(category.is_some()) * 4 + usize::from(moves.is_some()) * 2 + usize::from(ic.is_some()));
+    let mut cells = Vec::with_capacity(8 + usize::from(category.is_some()) * 4 + usize::from(moves.is_some()) + usize::from(ic.is_some()));
     row.write_cells(&mut cells);
     if let Some(category) = category {
         cells.extend(category);
     }
     if let Some(moves) = moves {
-        cells.extend(moves);
+        cells.push(moves);
     }
     if let Some(ic) = ic {
         cells.push(Cell::Value(ic));

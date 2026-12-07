@@ -280,6 +280,11 @@ impl Fold for ProducedTypes {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_all();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.settle_all();
         self.shown.settle()
@@ -287,6 +292,10 @@ impl Fold for ProducedTypes {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -330,6 +339,26 @@ impl Fold for ProducedTypes {
         let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
         scalars && shown && bank && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.bank.export_kept(BANK, out) && self.keyed.export_by_key(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, handover::KEYS])?;
+        self.bank.import_kept(BANK, records)?;
+        self.keyed.import_by_key(records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let bank = self.bank.changed_kept(BANK, out);
+        let keyed = self.keyed.changed_by_key(out);
+        bank && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

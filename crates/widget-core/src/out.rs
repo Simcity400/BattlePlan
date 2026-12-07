@@ -54,6 +54,7 @@ pub struct Slide {
     pub offset: Point,
     pub enter: Option<(Point, Point)>,
     pub leave: Option<Leave>,
+    pub lift: Option<Key>,
     pub opacity: f32,
 }
 
@@ -61,6 +62,33 @@ pub struct Slide {
 pub struct Leave {
     pub x: Option<Exit>,
     pub y: Option<Exit>,
+    pub fit: Option<Fit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub scale: Point,
+    pub content: Rect,
+}
+
+impl Fit {
+    pub fn rests(&self, sx: f32, sy: f32) -> bool {
+        let c = self.content;
+        (sx - self.scale.x).abs() * c.x0.abs().max(c.x1.abs()) < 1.0 && (sy - self.scale.y).abs() * c.y0.abs().max(c.y1.abs()) < 1.0
+    }
+}
+
+impl Leave {
+    pub fn into_rect(member: Key, rect: Rect, content: Rect) -> Self {
+        let (at, scale) = fitted(rect, content);
+        let exit = |to| Some(Exit { member, to, along: None });
+        Self { x: exit(at.x), y: exit(at.y), fit: Some(Fit { scale, content }) }
+    }
+}
+
+fn fitted(rect: Rect, content: Rect) -> (Point, Point) {
+    let scale = Point::new(if content.width() > 0.0 { rect.width() / content.width() } else { 1.0 }, if content.height() > 0.0 { rect.height() / content.height() } else { 1.0 });
+    (Point::new(rect.x0 - content.x0 * scale.x, rect.y0 - content.y0 * scale.y), scale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,9 +102,7 @@ pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
 
 impl Slide {
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
-        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
-        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), leave: None, opacity: 1.0 }
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, lift: None, opacity: 1.0 }
     }
 }
 
@@ -91,6 +117,7 @@ pub struct Ranked {
     pub plate: Key,
     pub up: Key,
     pub down: Key,
+    pub lift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,31 +146,50 @@ pub struct Eased {
     pub to: Tween<scene_marks::Lanes>,
     pub shade: Tween<f32>,
     pub shift: bool,
+    pub enter: Option<scene_marks::Lanes>,
+    pub phases: Option<Phases>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phases {
+    pub via: scene_marks::Lanes,
+    pub tint: scene_marks::Tint,
+    pub tint_first: bool,
+    pub first: scene_style::Motion,
+    pub second: scene_style::Motion,
 }
 
 impl Eased {
     pub fn rect(key: Key, within: Key, rect: Tween<Rect>) -> Self {
-        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false, enter: None, phases: None }
     }
 
     pub fn sector(key: Key, within: Key, radii: (f32, f32), angles: Tween<(f32, f32)>) -> Self {
-        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false, enter: None, phases: None }
     }
 
     pub fn band(key: Key, within: Key, edges: Tween<BandEdges>) -> Self {
-        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false }
+        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false, enter: None, phases: None }
     }
 
     pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
-        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false }
+        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false, enter: None, phases: None }
     }
 
     pub fn shift(key: Key, within: Key, at: Tween<Point>) -> Self {
-        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true }
+        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true, enter: None, phases: None }
     }
 
     pub fn flip(key: Key, within: Key, about: Point, vertical: f32) -> Self {
-        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true }
+        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true, enter: None, phases: None }
+    }
+
+    pub fn entering(self, from: Option<Rect>) -> Self {
+        Self { enter: from.map(Rect::to_array), ..self }
+    }
+
+    pub fn phased(self, phases: Option<Phases>) -> Self {
+        Self { phases, ..self }
     }
 
     pub fn placed(&self, rides: Transform, lanes: scene_marks::Lanes) -> Transform {
@@ -669,6 +715,9 @@ impl<T: Hash + Clone> Out<T> {
     pub fn slide(&mut self, slide: Slide) -> SlotId {
         self.record(Declaration::Slide(slide));
         let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: UNSCALED, opacity: slide.opacity * self.dim };
+        if let Some(plate) = slide.lift {
+            self.b.slot(plate, transform.with_opacity(0.0));
+        }
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot

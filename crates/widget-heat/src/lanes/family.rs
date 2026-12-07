@@ -95,6 +95,7 @@ impl Family for HeatLanes {
                     intents.push(Intent::Rows { option: PICKS, keys: arcs(keys) });
                 }
                 ListEvent::Activate(LaneTarget::Add) => intents.push(Intent::Control(FrameControl::Measure)),
+                ListEvent::Activate(LaneTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => s.legend_open = !s.legend_open,
                 ListEvent::Activate(LaneTarget::Legend(id)) => {
                     let ids: Vec<Arc<str>> = model.spec.0.categories.iter().map(|c| c.key.clone()).collect();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));

@@ -18,9 +18,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, View};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, Text, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, Text, TextValue, Value};
+use widget_models::table::TableCell;
 
 const BLIND_HOUR: u32 = 15;
 const KRR: u32 = 100;
@@ -344,7 +344,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
 
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division service record is a log view") };
     let unset = view.options(Vec::new()).unwrap();
-    assert!(matches!(view.prompt(&unset), Some(widget_core::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose A Division"));
+    assert!(matches!(view.prompt(&unset), Some(widget_data::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose A Division"));
     assert_eq!((program.filter)(&unset), Some(Filter::new(service_record::DIVISION as u8, Vec::new())));
 
     let campaign = service_record_campaign();

@@ -1174,7 +1174,7 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
 #[test]
 fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view() {
     app_shell::install();
-    use app_shell::add_widgets::{ADD_TO_PAGE, NOT_IN_RECORDING, cards, view_label};
+    use app_shell::add_widgets::{NOT_IN_RECORDING, cards, view_label};
     use app_shell::arrange::*;
     let run = Run::new("picker");
     let recording = run.recording("campaign");
@@ -1192,7 +1192,7 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
         vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("found.json") })],
         choose,
-        vec![json!({ "press": ADD_TO_PAGE }), frames(2), json!({ "snapshot": run.path("added.json") })],
+        vec![json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("added.json") })],
         vec![json!({ "press": app_shell::menu::build::CLEAR_SEARCH }), frames(1), json!({ "press": app_shell::add_widgets::GALLERY }), frames(2)],
         vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("slashed.json") })],
         vec![json!({ "key": { "name": "Escape" } }), frames(2), json!({ "snapshot": run.path("cleared.json") }), json!({ "press": CLOSE_PICKER }), frames(2)],
@@ -1259,7 +1259,7 @@ fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_wit
         if app_shell::catalogue::kin(&entry.view.kind).len() > 1 {
             steps.extend([json!({ "press": app_shell::add_widgets::view_label(entry) }), frames(1)]);
         }
-        steps.extend([json!({ "press": app_shell::add_widgets::ADD_TO_PAGE }), frames(2)]);
+        steps.extend([json!({ "press": app_shell::arrange::ADD_WIDGET }), frames(2)]);
         steps
     };
     let steps = |recording: &str| vec![

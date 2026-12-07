@@ -24,7 +24,7 @@ pub const BASIS: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled States"), ("core", "Core States")], default: "controlled" },
 };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, ORDER, views::chart::LEGEND];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[
     Read { dataset: &COVERAGE, params: &[] },

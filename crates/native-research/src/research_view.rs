@@ -24,7 +24,7 @@ pub(crate) const NOT_HISTORY: &str = "This timeline reads a history window, and 
 const UNREASONED: &str = "The recording gives no reason.";
 
 pub const BY_CATEGORY: OptionSpec = OptionSpec { name: views::chart::BY_CATEGORY, label: "Colour By Category", kind: OptionKind::Toggle { default: false } };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW, views::chart::legend_with(BY_CATEGORY.name), views::chart::HIDDEN];
 pub(crate) const READS: &[Read] = &[
     Read { dataset: &HISTORY, params: &[] },
     HOLDERS,
@@ -486,6 +486,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }

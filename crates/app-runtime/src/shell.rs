@@ -2675,6 +2675,10 @@ impl Shell {
         let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
         let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
+        for (placement, kind) in self.dashboard.moves() {
+            let Some(view) = self.app.pages().placement(placement).filter(|placed| placed.view.kind != kind).map(|placed| app_state::layout::ViewRef { kind, view: placed.view.view.clone() }) else { continue };
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::View(view))));
+        }
         if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
@@ -3667,7 +3671,7 @@ impl Shell {
             }
             Ok(plan) => {
                 let next_id = app_state::layout::fresh_placement(self.app.pages().placements());
-                self.act(AppEvent::Pages(app_state::pages::PagesEvent::AddBelow { source: plan.source, view: plan.view.clone() }));
+                self.act(AppEvent::Pages(app_state::pages::PagesEvent::Add(plan.view.clone())));
                 if let Some(added) = self.app.pages().placement(next_id).cloned() {
                     let configured = crate::details::leaders::configure_pinned(&added, &plan);
                     self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(next_id, app_state::layout::Change::Settings(Box::new(configured)))));

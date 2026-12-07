@@ -86,11 +86,15 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn retune(&mut self, options: views::Options);
+
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
     fn folded(&self) -> Option<Vec<String>>;
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
+
+    fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;
 
@@ -253,7 +257,6 @@ impl Work {
         }
     }
 }
-
 
 pub type HostFactory = fn(Placement, SourceId) -> Box<dyn Hosted>;
 

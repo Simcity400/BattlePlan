@@ -38,6 +38,10 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
         Mark::Said { key, rect, name, value } => {
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
+        Mark::Outline { key, rect, colour, radius } => out.b.rect(*key, *rect, &widget_core::paint::outline_in(cx, *colour, *radius)),
+        Mark::Toggle { key, rect, name, hidden } => {
+            out.node(widget_core::legend_toggle::node(*key, *rect, name, *hidden));
+        }
         Mark::Shown { .. } | Mark::Own(_) | Mark::Area { .. } => {}
     }
 }
@@ -50,7 +54,7 @@ fn draw<T: Hash + Clone>(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Ou
             Mark::Area { piece, rect } => {
                 out.area(wrap(piece.clone()), *rect);
             }
-            Mark::Said { .. } | Mark::Shown { .. } | Mark::Band { .. } => emit(m, within, cx, out),
+            Mark::Said { .. } | Mark::Shown { .. } | Mark::Band { .. } | Mark::Toggle { .. } => emit(m, within, cx, out),
             drawn => match owner {
                 Some(piece) => {
                     out.owned(wrap(piece.clone()), Reach::EXACT, |out| emit(drawn, within, cx, out));
@@ -110,7 +114,7 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     for i in paint {
         let row = &list.rows[i];
         let plate = row.slot.child("plate");
-        let ranked = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, reach: row.height, plate, up: row.slot.child("up"), down: row.slot.child("down") });
+        let ranked = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, reach: row.height, plate, up: row.slot.child("up"), down: row.slot.child("down"), lift: false });
         out.b.set_slot(ranked.plate);
         lift_plate(out, plate, Rect::new(list.rect.x0 - cx.styles.breakdown.lift_outset, 0.0, list.rect.x1 + cx.styles.breakdown.lift_outset, row.height), cx);
         out.b.set_slot(slots[i]);

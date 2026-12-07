@@ -9,7 +9,7 @@ use crate::raids::{self, ABSENT, RAIDS};
 
 pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[("both", "Both"), ("launched", "Launched"), ("succeeded", "Succeeded")], default: "both" } };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[] }, HOLDERS];
 
 const LAUNCHED: Look = Look { measure: "Raids Launched", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };

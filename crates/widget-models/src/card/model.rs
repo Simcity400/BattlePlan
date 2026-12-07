@@ -181,7 +181,6 @@ pub struct Hero {
     pub change: Option<Format>,
     pub look: HeroLook,
     pub art: Option<Art>,
-    pub numeral: Option<Art>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -898,11 +897,6 @@ impl HeroMut<'_> {
         self
     }
 
-    pub fn numeral(self, art: Art) -> Self {
-        self.hero.0.numeral = Some(art);
-        self
-    }
-
     pub fn tip_row(self, label: TextValue, value: TextValue, tone: widget_data::Tone) -> Self {
         self.tips.push((tip::hero(&self.hero.0.key), label, value, tone));
         self
@@ -1008,7 +1002,7 @@ impl CardBuilder {
     }
 
     pub fn hero(&mut self, key: &str, label: &str, format: Format, value: Value) -> HeroMut<'_> {
-        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None, look: HeroLook::Figure, art: None, numeral: None }, value, None));
+        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None, look: HeroLook::Figure, art: None }, value, None));
         HeroMut { hero: self.heroes.last_mut().expect("just pushed"), tips: &mut self.tips }
     }
 
@@ -1184,7 +1178,6 @@ impl Codec for Hero {
         w.opt(&self.change, |w, f| f.encode(w));
         w.u8(tag(HERO_LOOKS, &self.look));
         w.opt(&self.art, |w, a| a.encode(w));
-        w.opt(&self.numeral, |w, a| a.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1195,7 +1188,6 @@ impl Codec for Hero {
             change: r.opt(Format::decode)?,
             look: pick(HERO_LOOKS, r)?,
             art: r.opt(Art::decode)?,
-            numeral: r.opt(Art::decode)?,
         })
     }
 }

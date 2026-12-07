@@ -14,9 +14,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side, View};
-use widget_breakdown::{BreakdownModel, child_key};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, child_key};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -91,12 +91,21 @@ impl DefinitionSource for BuildingDefs {
         })
     }
 
-    fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
-        Ok(token == "zq_hull_light")
-    }
-
-    fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
-        Ok(token == "zq_fighter_frame")
+    fn equipment_reworkable(&self, token: &str, target: dataset::definitions::ReworkTarget) -> Result<Option<bool>, String> {
+        use dataset::definitions::ReworkTarget;
+        Ok(match token {
+            "zq_fighter_frame" => Some(true),
+            "zq_hull_light" => match target {
+                ReworkTarget::Archetype => None,
+                ReworkTarget::Design { shared_ship_root, .. } => shared_ship_root,
+            },
+            "zq_rifle_kit" => match target {
+                ReworkTarget::Archetype => None,
+                ReworkTarget::Design { parent, domestic: Some(true), .. } => parent,
+                ReworkTarget::Design { domestic, .. } => domestic,
+            },
+            _ => Some(false),
+        })
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -163,11 +172,25 @@ fn campaign_with(extra: &[ProductionTotalRow]) -> Campaign {
             s,
             TableId::VariantDefinitions,
             &[
-                variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel"),
+                VariantDefinitionRow {
+                    design: if h == 6 {
+                        Recorded::NotRecorded
+                    } else {
+                        Recorded::Value(replay_data::rows::VariantDesignState { parent: (h != 2).then_some(1007), ..Default::default() })
+                    },
+                    origin_link: if h == 1 { MNN } else { 0 },
+                    ..variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")
+                },
                 variant(FIGHTER, EquipmentDomain::Air, 8, "Quillet"),
-                variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok"),
+                VariantDefinitionRow {
+                    design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (h != 1).then_some(CONVOY), ..Default::default() }),
+                    ..variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok")
+                },
                 variant(COMET, EquipmentDomain::Air, 10, "Ostrin"),
-                variant(CONVOY, EquipmentDomain::Naval, 12, "Haulet"),
+                VariantDefinitionRow {
+                    design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (h == 3).then_some(SKIFF), ..Default::default() }),
+                    ..variant(CONVOY, EquipmentDomain::Naval, 12, "Haulet")
+                },
             ],
         );
         if h != REFUSED_HOUR {
@@ -287,14 +310,21 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
         assert!(matches!(cell(h2, key, "category-art"), Cell::Art(_)));
     }
     assert_eq!(text("KRR#0/air/t8/v1002", "category-key").as_deref(), Some("interface_category_air"));
-    for (key, refit, convert) in [("KRR#0/land/t7", "No", "No"), ("KRR#0/air/t8", "No", "Yes")] {
-        assert_eq!((text(key, "can-refit").as_deref(), text(key, "can-convert").as_deref()), (Some(refit), Some(convert)), "{key} says what its recorded definition allows");
+    for (key, reworks) in [("KRR#0/land/t7", 0), ("KRR#0/air/t8", 1)] {
+        assert_eq!(cell(h2, key, "reworks").value().and_then(Value::measured), Some(Fixed::integer(reworks)), "{key} says what its recorded definition allows");
     }
-    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", "can-refit"), Cell::Empty), "a design leaves it to its equipment type");
+    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", "reworks"), Cell::Empty), "a design leaves it to its equipment type");
     assert!(matches!(cell(h2, "KRR#0/land", "category"), Cell::Empty), "a source part has no category");
     assert!(says(value(h2, "MNN#1/land/t7/v1001"), "Final production output was not recorded"));
     assert!(matches!(value(h2, "MNN#1"), Value::NotRecorded(_)), "a whole of nothing but unrecorded parts is not recorded");
     assert_eq!(h2.population.unplaced, 1, "the stray country's production is counted as unplaced");
+
+    let models = states(&campaign, &native_production::detail::produced::QUERY, &[]);
+    for (hour, allowed) in [(1, Some(false)), (2, Some(false)), (3, Some(true)), (6, None)] {
+        let produced = cell(&models[&hour], "M/KRR#0/d:1001", "reworks").value().and_then(Value::measured).map(|v| !v.is_zero());
+        let spending = cell(&by_hour[&hour], "KRR#0/land/t7", "reworks").value().and_then(Value::measured).map(|v| !v.is_zero());
+        assert_eq!((produced, spending), (allowed, allowed), "hour {hour}: root, derived, licensed and unrecorded designs agree across datasets");
+    }
 
     let h3 = &by_hour[&UNRESOLVED_HOUR];
     assert!(matches!(value(h3, "KRR#0/~unresolved/~type/v1004"), Value::Known(_)), "a design without a definition sits under Type not resolved");
@@ -314,7 +344,7 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
     bare.facts.definitions = Arc::new(Definitions::default());
     let bare_h2 = &scope(&bare, "military")[&2];
     assert!(!keys(bare_h2).iter().any(|k| k.contains("/rocket")), "no rocket part, with or without the recorded definitions");
-    assert!(matches!(cell(bare_h2, "KRR#0/land/t7", "can-refit"), Cell::Text(TextValue::NotRecorded(_))), "without the recorded definitions whether a type refits is not recorded");
+    assert!(matches!(cell(bare_h2, "KRR#0/land/t7", "reworks"), Cell::Value(Value::NotRecorded(_))), "without the recorded definitions whether a type refits is not recorded");
 }
 
 #[test]
@@ -418,10 +448,22 @@ fn loaded_campaign(missed: bool) -> Campaign {
         snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
         let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(11, "zq_plant_civil")]);
-        snapshot(s, TableId::VariantDefinitions, &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")]);
+        let mut rifles = vec![VariantDefinitionRow {
+            design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (run > 0).then_some(1007), ..Default::default() }),
+            ..variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")
+        }];
         let step = if run == 0 { 100_000 } else { 10_000 };
         let spent = step * (i64::from(ordinal) + 1);
-        snapshot(s, TableId::ProductionTotals, &[line(KRR, RIFLE, OutputPurpose::New, Recorded::Value(spent))]);
+        let mut totals = vec![line(KRR, RIFLE, OutputPurpose::New, Recorded::Value(spent))];
+        if run == 0 {
+            rifles.push(VariantDefinitionRow {
+                design: Recorded::Value(Default::default()),
+                ..variant(1007, EquipmentDomain::Land, 7, "Zarvel prototype")
+            });
+            totals.push(ProductionTotalRow { units: 1, ..line(KRR, 1007, OutputPurpose::New, Recorded::Value(0)) });
+        }
+        snapshot(s, TableId::VariantDefinitions, &rifles);
+        snapshot(s, TableId::ProductionTotals, &totals);
         let country = ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(spent), spent_without_refits: Recorded::Value(spent), ..Default::default() };
         snapshot(s, TableId::ProductionCountryTotals, &[country]);
         snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, None), coverage(ProductionCoverageRow::ROCKET, None)]);
@@ -469,6 +511,11 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
     assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "after the load the recorder counts again from zero, and the branch's total so far is carried on");
     assert_eq!(value(&military[&9], "KRR#0"), &ic(640_000));
+    let produced = states(&carried, &native_production::detail::produced::QUERY, &[]);
+    for (hour, allowed) in [(5, false), (9, true)] {
+        let model = cell(&produced[&hour], "M/KRR#0/d:1007", "reworks");
+        assert_eq!(model.value().and_then(Value::measured).map(|v| !v.is_zero()), Some(allowed), "the carried prototype uses the current type's eligibility");
+    }
     let built = states(&carried, &construction::DATASET, &[]);
     assert_eq!(value(&built[&5], "KRR#0/new/b11"), &ic(600_000));
     assert_eq!(value(&built[&9], "KRR#0/new/b11"), &ic(640_000), "construction carries the same way");
@@ -523,17 +570,17 @@ fn project(view: &'static View, options: &views::Options, state: &State, beside:
 fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
     let rows = &model.rows;
     let at = rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key:?} missing; have {:?}", rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-    rows.cell(at, rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()
+    rows.cell(at, rows.column(widget_models::breakdown::col::VALUE).unwrap()).value().unwrap()
 }
 
 fn model_keys(model: &BreakdownModel) -> Vec<String> {
-    model.rows.rows().iter().map(|r| r.key.as_str().replace(widget_breakdown::PATH, "/")).collect()
+    model.rows.rows().iter().map(|r| r.key.as_str().replace(widget_models::breakdown::PATH, "/")).collect()
 }
 
 fn title(model: &BreakdownModel, key: &str) -> Option<String> {
     let rows = &model.rows;
     let at = rows.position(&RowKey::from(key))?;
-    rows.cell(at, rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned())
+    rows.cell(at, rows.column(widget_models::breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned())
 }
 
 #[test]
@@ -566,12 +613,12 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     let got = model_keys(&all);
     assert!(got.iter().any(|k| k.ends_with("/t7/new/v1001")), "scope All holds land equipment: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t8/new/v1002")), "and air equipment: {got:?}");
-    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
+    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_models::breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
     assert_eq!(all.spec.0.whole, Value::sum(tops).unwrap(), "the whole is every category together");
     assert_eq!(all.spec.0.unit.as_deref(), Some("IC"));
-    assert_eq!(all.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole IC by default");
+    assert_eq!(all.spec.0.format, widget_data::Format::Number(widget_data::NumberFormat::new(0)), "whole IC by default");
     let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(3)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
-    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_core::Format::Number(widget_core::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
+    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_data::Format::Number(widget_data::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
     let without = project(view, &options(view, &[country("KRR"), ("refits", OptionValue::Toggle(false))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/conversions")), "Count Conversions off leaves conversions out");
     assert!(held(&without, &[]).is_empty(), "turned off, Count Conversions can still be turned on again");
@@ -584,7 +631,7 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert!(!got.iter().any(|k| k.ends_with("/t7/conversions")), "an equipment type the recorded content cannot convert has no Conversions: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t8/conversions")), "one that can keeps them: {got:?}");
     assert!(held(&all, &[]).is_empty(), "Count Conversions is open while any type shown can be converted");
-    let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert_eq!(held(&all, &[&rifle]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "drilled into a type that cannot be converted, Count Conversions is held with its reason");
     let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
     assert_eq!(held(&only_land, &[]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "and so is a scope where nothing can be converted");
@@ -606,14 +653,25 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     use native_production::spending_views::DOCKYARD_PARTS as view;
     let campaign = campaign();
     let built = scope(&campaign, "dockyard-purposes");
+    let produced = states(&campaign, &native_production::detail::produced::QUERY, &[]);
+    for (hour, allowed) in [(1, Some(false)), (2, Some(true)), (3, None)] {
+        let ships = cell(&produced[&hour], "M/KRR#0/d:1003", "reworks").value().and_then(Value::measured).map(|v| !v.is_zero());
+        let spending = cell(&built[&hour], "KRR#0/new/t9", "reworks").value().and_then(Value::measured).map(|v| !v.is_zero());
+        assert_eq!((ships, spending), (allowed, allowed), "hour {hour}: distinct, shared and cyclic ship roots agree");
+    }
     let repaired = states(&campaign, &repairs::DATASET, &[]);
     let options = options(&view, &[country("KRR")]);
     let sides = [Side::Read(Arc::new(repaired[&2].clone()))];
+    for hour in [1, 3] {
+        let model = project(&view, &options, &built[&hour], &Beside::NONE, hour).unwrap();
+        let refits = model_keys(&model).into_iter().find(|key| key.ends_with("/t9/refits")).expect("the skiff's measured refits");
+        assert_eq!(row_value(&model, &refits.replace('/', &widget_models::breakdown::PATH.to_string())), &ic(200_000));
+    }
     let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
     let got = model_keys(&model);
     let leaf = got.iter().find(|k| k.ends_with("/t9/repairs/v1003")).unwrap_or_else(|| panic!("repairs sit inside the ship type, under its category: {got:?}"));
-    assert_eq!(row_value(&model, &leaf.replace('/', &widget_breakdown::PATH.to_string())), &ic(22_500));
+    assert_eq!(row_value(&model, &leaf.replace('/', &widget_models::breakdown::PATH.to_string())), &ic(22_500));
     assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the purpose is never the first level");
     let without = project(&view, &view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("refits".to_owned(), OptionValue::Toggle(false))]).unwrap(), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/refits")), "Count Refits off leaves refits out");
@@ -626,16 +684,14 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     assert!(!got.iter().any(|k| k.contains("/t12/refits")), "a type the recorded content cannot refit, such as a convoy, has no Refits: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t9/refits")), "a type that can keeps them: {got:?}");
     assert!(held(&model, &[]).is_empty());
-    let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), native_production::produced_view::NOTHING_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
-    let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert!(held(&model, &[&skiff]).is_empty(), "drilled into a type that can be refit, it is open");
 }
 
 fn held(model: &BreakdownModel, path: &[&str]) -> Vec<(String, String)> {
-    use widget_core::Family as _;
-    let state = widget_breakdown::BreakdownState { path: path.iter().map(|key| widget_breakdown::Step::Row(RowKey::from(*key))).collect(), ..Default::default() };
-    widget_breakdown::Breakdown::held_options(model, &state).into_iter().map(|held| (held.option.to_string(), held.why.to_string())).collect()
+    widget_models::breakdown::held_options_at(model, path.last().copied()).into_iter().map(|held| (held.option.to_string(), held.why.to_string())).collect()
 }
 
 #[test]
@@ -665,7 +721,7 @@ fn project_row(id: u64, date: i64, slot: i64, building: &str, levels: &str, stat
 fn construction_spending_drills_from_a_building_type_into_its_projects() {
     use native_production::construction_log::LOG;
     use native_production::spending_views::{BUILDING_PARTS as view, PROJECTS};
-    use widget_breakdown::{Detail, DetailCell};
+    use widget_models::breakdown::{Detail, DetailCell};
     let campaign = campaign();
     let construction = states(&campaign, &construction::DATASET, &[]);
     let page = dataset::log_read::Page {

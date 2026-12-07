@@ -430,6 +430,26 @@ fn a_waving_slot_dims_by_the_renderer_clock_with_no_patch_and_two_renderers_agre
 }
 
 #[test]
+fn a_tinted_slot_draws_its_marks_in_their_colour_plus_the_tint() {
+    use scene_marks::record::{Record, SlotRecord};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let shoot = |colour: u32, slot: SlotRecord| {
+        let square = Record { slot: 1, ..hand::square(10.0, Color::hex(colour)) };
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        off.renderer.apply(id, &hand::whole(vec![Record::default(), square], vec![1], vec![SlotRecord::IDENTITY, slot])).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    let tinted = shoot(0x40_40_40, SlotRecord { tint: [0.25, 0.0, -0.25], ..SlotRecord::IDENTITY });
+    let own = shoot(0x80_40_00, SlotRecord::IDENTITY);
+    let off = tinted.compare(&own, 1).expect("the same size");
+    assert!(off.max <= 1, "a grey square tinted towards red draws as the red-brown it is tinted to: {off:?}");
+    assert!(tinted != shoot(0x40_40_40, SlotRecord::IDENTITY), "and not in its own colour");
+}
+
+#[test]
 fn a_turning_arc_turns_by_the_renderer_clock_with_no_patch_and_keeps_its_host_drawing_while_shown() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());

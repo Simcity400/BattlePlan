@@ -754,6 +754,11 @@ impl Fold for CasualtyTotals {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.settle_kept();
         self.shown.settle()
@@ -761,6 +766,10 @@ impl Fold for CasualtyTotals {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

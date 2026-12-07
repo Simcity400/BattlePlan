@@ -16,7 +16,7 @@ pub const DIRECTION: OptionSpec = OptionSpec {
 
 const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, LABELS_ON_BAR];
 const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, LABELS_ON_RING];
-const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION];
+const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, views::chart::LEGEND, views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &BOMBING, params: &[("direction", Param::Option("direction"))] }];
 const CHOOSE: &str = "Choose a country to see its bombing damage.";
 const NONE: &str = "The recording holds no bombing damage for";

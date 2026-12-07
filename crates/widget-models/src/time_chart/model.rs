@@ -109,6 +109,9 @@ pub struct ChartSpec {
     pub subject: Option<Arc<str>>,
     pub ruled: bool,
     pub soft: bool,
+    pub placed: widget_data::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
+    pub moved: Option<Arc<str>>,
 }
 
 pub mod col {
@@ -355,6 +358,14 @@ impl TimeChartModel {
 
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &RowKey> + Clone {
         self.series.lines().iter().map(|l| &l.key)
+    }
+
+    pub fn listed(&self) -> impl Iterator<Item = &RowKey> + Clone {
+        self.looks.rows().iter().map(|r| &r.key)
+    }
+
+    pub fn hidden(&self, key: &RowKey) -> bool {
+        widget_data::legend_toggle::is_hidden(&self.spec().hidden, key.as_str())
     }
 
     pub fn has_line(&self, key: &RowKey) -> bool {
@@ -1374,6 +1385,9 @@ impl TimeChartBuilder {
                 subject: None,
                 ruled: false,
                 soft: false,
+                placed: widget_data::legend_at::LegendAt::Top,
+                hidden: Vec::new(),
+                moved: None,
             },
             origin,
             hour,
@@ -1486,6 +1500,16 @@ impl TimeChartBuilder {
 
     pub fn log(&mut self, on: bool) -> &mut Self {
         self.spec.log = on;
+        self
+    }
+
+    pub fn placed(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
+        self.spec.placed = at;
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.to_vec();
         self
     }
 
@@ -1621,8 +1645,14 @@ impl TimeChartBuilder {
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
         let mut given: Vec<(RowKey, i32, Value)> = Vec::new();
         let mut windows = self.windows;
-        for (li, (key, readings)) in self.lines.into_iter().enumerate() {
-            match windows.remove(&li) {
+        let hidden = self.spec.hidden.clone();
+        let mut li = 0;
+        for (at, (key, readings)) in self.lines.into_iter().enumerate() {
+            let window = windows.remove(&at);
+            if widget_data::legend_toggle::is_hidden(&hidden, key.as_str()) {
+                continue;
+            }
+            match window {
                 Some((shift, first, sums, exact, enter)) => series.add_window(key.clone(), shift, first, sums, exact, enter.as_ref().map(|(h, v)| (*h, v))).map_err(BuildError::Series)?,
                 None => series.add_line(key.clone()).map_err(BuildError::Series)?,
             };
@@ -1633,6 +1663,7 @@ impl TimeChartBuilder {
             }
             given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
             all.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
+            li += 1;
         }
         invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, false, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
@@ -1682,7 +1713,8 @@ impl ChartStep<'_> {
     }
 
     pub fn order(&mut self, keys: Vec<RowKey>) -> &mut Self {
-        self.series.order(keys);
+        let hidden = &self.model.spec().hidden;
+        self.series.order(keys.into_iter().filter(|k| !widget_data::legend_toggle::is_hidden(hidden, k.as_str())).collect());
         self
     }
 
@@ -1812,6 +1844,8 @@ impl ChartStep<'_> {
             shares(&model.series, &self.readings, false)?;
         }
         outside(&bands, &self.readings)?;
+        let hidden = &model.spec().hidden;
+        self.readings.retain(|(key, ..)| !widget_data::legend_toggle::is_hidden(hidden, key.as_str()));
         hourly_in_held(&model.spec().partly, &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {
@@ -1900,6 +1934,9 @@ impl Codec for ChartSpec {
         w.opt(&self.subject, |w, s| w.str(s));
         w.bool(self.ruled);
         w.bool(self.soft);
+        self.placed.encode(w);
+        w.list(&self.hidden, |w, id| w.str(id));
+        w.opt(&self.moved, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1931,7 +1968,10 @@ impl Codec for ChartSpec {
         let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;
         let soft = r.bool()?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft })
+        let placed = widget_data::legend_at::LegendAt::decode(r)?;
+        let hidden = r.list(Reader::str)?;
+        let moved = r.opt(Reader::str)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft, placed, hidden, moved })
     }
 }
 

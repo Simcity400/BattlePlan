@@ -4564,6 +4564,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-heap",
+ "game-base",
  "replay-identity",
  "replay-spool",
  "serde",

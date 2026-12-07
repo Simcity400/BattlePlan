@@ -89,14 +89,14 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
     let leaves_down = |row: &str, along| Exit { member: row_member(row), to: below, along };
     for p in &l.columns {
         let enter = l.entered_columns.contains(&p.key).then(|| (Point::new(beyond_cols, 0.0), widget_core::out::UNSCALED));
-        let leave = Some(Leave { x: Some(leaves_right(&p.key, None)), y: None });
-        out.slide(Slide { key: column_slot(&p.key), at: Point::new(p.x, 0.0), offset: Point::new(left - p.x, 0.0), enter, leave, opacity: 1.0 });
+        let leave = Some(Leave { x: Some(leaves_right(&p.key, None)), y: None, fit: None });
+        out.slide(Slide { key: column_slot(&p.key), at: Point::new(p.x, 0.0), offset: Point::new(left - p.x, 0.0), enter, leave, lift: None, opacity: 1.0 });
     }
     for p in &l.visible {
         let new_row = l.entered_rows.contains(&p.key);
         let enter = new_row.then(|| (Point::new(0.0, beyond_rows), widget_core::out::UNSCALED));
-        let leave = Some(Leave { x: None, y: Some(leaves_down(p.key.as_str(), None)) });
-        out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, leave, opacity: 1.0 });
+        let leave = Some(Leave { x: None, y: Some(leaves_down(p.key.as_str(), None)), fit: None });
+        out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, leave, lift: None, opacity: 1.0 });
         for (c, cell) in l.columns.iter().zip(&p.cells) {
             let shrink = l.shrink.as_ref().filter(|(r, col, _)| *r == p.key && *col == cell.column).map(|(.., bar)| {
                 let grown = Slide::growing(cell_slot(p.key.as_str(), &cell.column), *bar, cell.rect);
@@ -107,8 +107,8 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
                 None if new_row => Some((Point::new(c.x, beyond_rows), widget_core::out::UNSCALED)),
                 None => l.entered_columns.contains(&cell.column).then(|| (Point::new(beyond_cols, p.y), widget_core::out::UNSCALED)),
             };
-            let leave = Some(Leave { x: Some(leaves_right(&cell.column, Some(column_slot(&cell.column)))), y: Some(leaves_down(p.key.as_str(), Some(row_slot(p.key.as_str())))) });
-            out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, leave, opacity: 1.0 });
+            let leave = Some(Leave { x: Some(leaves_right(&cell.column, Some(column_slot(&cell.column)))), y: Some(leaves_down(p.key.as_str(), Some(row_slot(p.key.as_str())))), fit: None });
+            out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, leave, lift: None, opacity: 1.0 });
         }
     }
     out.still();
@@ -186,7 +186,7 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-matrix", "legend-entry", &**id));
         out.area(MatrixTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
     }
 }

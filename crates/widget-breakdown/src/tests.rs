@@ -433,6 +433,53 @@ fn a_mosaic_lays_the_largest_part_top_left_whatever_the_recordings_order() {
 }
 
 #[test]
+fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_opens_it_to_every_entry() {
+    use widget_core::legend_toggle::{MORE_ID, OTHER_ID};
+    let kit = Kit::new();
+    let model = |hidden: &[&str]| {
+        let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
+        b.unit("IC").whole(known(2_100));
+        for i in 0..20i64 {
+            b.part(&format!("p{i:02}"), plain(&format!("Part Number {i}")), known(200 - i * 10));
+        }
+        b.hidden(&hidden.iter().map(|h| std::sync::Arc::from(*h)).collect::<Vec<_>>());
+        b.build().unwrap()
+    };
+    let foot = |p: &Panel<Breakdown>| p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect::<Vec<_>>();
+    let toggles = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::Mark::Toggle { name, hidden, .. } => Some((name.clone(), *hidden)), _ => None }).collect::<Vec<_>>();
+    let all = panel(&kit, model(&[]), (640.0, 320.0));
+    assert_eq!(foot(&all), ["Total 2,100 IC"]);
+    let other: i64 = all.layout().unwrap().level.parts.iter().filter(|s| matches!(s.piece, Piece::Other { .. })).filter_map(|s| s.value.measured()).map(|f| i64::try_from(f.approx_f64() as i128).unwrap()).sum();
+    assert!(other > 0, "twenty parts fold their smallest into Other");
+    let p = panel(&kit, model(&["p00"]), (640.0, 320.0));
+    assert_eq!(foot(&p), ["Total 1,900 IC"], "a hidden part leaves the total");
+    assert!(!p.layout().unwrap().anchors.get(&row("p00")).is_some_and(|r| r.width() > 0.0 && r.height() > 0.0), "and its tile");
+    let p = panel(&kit, model(&[OTHER_ID]), (640.0, 320.0));
+    let left = 2_100 - other;
+    let grouped = if left >= 1_000 { format!("{},{:03}", left / 1_000, left % 1_000) } else { left.to_string() };
+    assert_eq!(foot(&p), [format!("Total {grouped} IC")], "hiding Other takes what it folds out of the total");
+    assert!(toggles(&p).iter().any(|(_, hidden)| *hidden), "and Other stays in the legend, dimmed");
+
+    let mut p = panel(&kit, model(&[]), (360.0, 320.0));
+    let shut = toggles(&p);
+    let (more, _) = shut.last().cloned().unwrap();
+    assert!(more.starts_with('+') && more.ends_with(crate::facts::MORE), "a full legend folds behind +N More: {more}");
+    let more_at = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::Mark::Area { piece: Piece::Legend(k), rect } if k.as_str() == MORE_ID => Some(rect.centre()), _ => None }).expect("More is a target");
+    let press = |p: &mut Panel<Breakdown>| {
+        let (cx, at) = (kit.cx(), more_at(p));
+        let _ = p.press(&cx, at, widget_core::Button::Primary);
+        let _ = p.release(&cx, at, widget_core::Button::Primary);
+        p.rebuild(&cx, Fades::NONE);
+    };
+    press(&mut p);
+    assert!(p.state().legend_open, "More opens the legend");
+    let open = toggles(&p);
+    assert!(open.len() > shut.len() && open.last().is_some_and(|(n, _)| n == crate::facts::FEWER), "every entry is listed, each a toggle, and Fewer folds it: {open:?}");
+    press(&mut p);
+    assert!(!p.state().legend_open, "Fewer folds it back");
+}
+
+#[test]
 fn a_part_with_a_detail_drills_into_its_table_or_its_two_way_row() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
