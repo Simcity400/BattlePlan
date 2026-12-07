@@ -13,8 +13,8 @@ use crate::layout::{Cell, Change, Countries, Group, OptionValue, PageId, Placeme
 use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{EditsEvent, Entry, Finished, Flags, Job as EditJob, LibraryEvent};
 use crate::machine::{Kind, Token};
-use crate::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles, PopOutEvent};
-use crate::map_settings::{Counters, MapChange, MapChoices, MapScope, Sound, Switch, Texture, VisualMod};
+use crate::map::{Camera, CameraMode, MapEvent, MapSurface, PopOutEvent};
+use crate::map_settings::{MapChange, Sound, Switch, Texture, VisualMod};
 use crate::notice::{About, Dismissal, NoticeEvent};
 use crate::pages::{PagesEvent, SaveAs, Shift};
 use crate::playback::{PlaybackEvent, Speed, Step};
@@ -59,14 +59,13 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Leave(Leave::Close),
         AppEvent::Leave(Leave::Restart),
         AppEvent::Settings(Settings::default()),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Switch(Switch::Rivers, Some(false))),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Samples(Some(8))),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Texture(Some(Texture::Low))),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Volume(Sound::Music, Some(40))),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(false))),
-        AppEvent::MapChoice(MapScope::Global, MapChange::Inherit),
-        AppEvent::MapChoice(MapScope::Campaign(RecordingId("r1".into())), MapChange::Counters(Some(Counters::Countries(vec!["GER".into()])))),
-        AppEvent::MapChoice(MapScope::Tile(id), MapChange::VisualMods(Some(vec![VisualMod { id: "mod/a.mod".into(), name: "A".into() }]))),
+        AppEvent::MapChoice(MapChange::Switch(Switch::Rivers, Some(false))),
+        AppEvent::MapChoice(MapChange::Samples(Some(8))),
+        AppEvent::MapChoice(MapChange::Texture(Some(Texture::Low))),
+        AppEvent::MapChoice(MapChange::Volume(Sound::Music, Some(40))),
+        AppEvent::MapChoice(MapChange::Fog(false)),
+        AppEvent::MapChoice(MapChange::Inherit),
+        AppEvent::MapChoice(MapChange::VisualMods(Some(vec![VisualMod { id: "mod/a.mod".into(), name: "A".into() }]))),
         AppEvent::FoldersChecked { token: token(3), refused: Some("The data folder is inside it.".into()) },
         AppEvent::Visible(true),
         AppEvent::Visible(false),
@@ -172,10 +171,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             NoteEdit::Rename(recording_id.clone(), "Plan Z".into()),
             NoteEdit::Flag(recording_id.clone(), Some("GER".into())),
             NoteEdit::Faction(recording_id.clone(), "axis".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Axis".into()) }),
-            NoteEdit::Counter(recording_id.clone(), "land".into(), vec!["GER".into()]),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
-            NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), choices: Box::new(MapChoices { switches: BTreeMap::from([(Switch::ShowAlliedPlans, true)]), ..MapChoices::default() }) }),
-            NoteEdit::MapChoice(recording_id.clone(), MapChange::Switch(Switch::DayNight, Some(false))),
             NoteEdit::Aircraft(recording_id, None),
             NoteEdit::Shared("axis".into(), Some(Rgb(9, 9, 9))),
             NoteEdit::ColourSet(ColourSet { id: "c1".into(), name: "Classic".into(), entries: vec![SetEntry { faction: "axis".into(), colour: Rgb(4, 5, 6), name: None }] }),
@@ -260,8 +256,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Zoom(150),
         Change::Reads(Reads::Shown),
         Change::Reads(Reads::Role(role)),
-        Change::Map(MapToggles::default()),
-        Change::MapChoice(MapChange::Fog(Some(false))),
         Change::Table(crate::table::TableChoices {
             height: Some(crate::table::RowHeight::Compact),
             bars: Some(crate::table::Bars::Sorted),

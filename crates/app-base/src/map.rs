@@ -7,24 +7,31 @@ use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, Kept, Ma
 use app_state::session::RecordingId;
 use viewer::embed;
 
-pub const IN_POPOUT: &str = "In the pop-out window";
-pub const IN_BATTLE: &str = "In the battle window";
-pub const IN_TILE: &str = "In another tile";
+pub const IN_POPOUT: &str = "In The Pop-Out Window";
+pub const IN_BATTLE: &str = "In The Battle Window";
+pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
-pub const CLOSE_POP_OUT: &str = "Close Pop-out Map";
-pub const NEXT_MONITOR: &str = "Move Pop-out to Next Monitor";
+pub const NEXT_MONITOR: &str = "Move To Next Monitor";
 pub const RESTART: &str = "Restart Map";
 pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
 pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
-pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
+pub const COULD_NOT_OPEN: &str = "The Map Couldn’t Open This Campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
+
+pub fn loading_parts(parts: &[&str]) -> String {
+    let title = |part: &str| part.split(' ').map(|word| {
+        let mut letters = word.chars();
+        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+    }).collect::<Vec<_>>().join(" ");
+    parts.iter().map(|part| title(part)).collect::<Vec<_>>().join(", ")
+}
 
 pub struct Folders {
     pub game: Option<PathBuf>,
@@ -38,7 +45,7 @@ struct Held {
     map: Box<embed::Map>,
     camera: Camera,
     shown: Option<embed::Shown>,
-    loading: bool,
+    loading: Option<Vec<&'static str>>,
     followed: bool,
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
@@ -142,7 +149,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, sent: None, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -193,7 +200,11 @@ impl MapView {
     }
 
     pub fn loading(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| held.loading && held.shown.is_some())
+        self.loading_parts().is_some()
+    }
+
+    pub fn loading_parts(&self) -> Option<&[&'static str]> {
+        self.held.as_ref().filter(|held| held.shown.is_some()).and_then(|held| held.loading.as_deref())
     }
 
     pub fn input(&mut self, event: egui::Event) {

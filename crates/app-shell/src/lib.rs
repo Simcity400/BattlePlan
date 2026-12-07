@@ -8,7 +8,7 @@ pub use app_runtime::{
 #[cfg(target_os = "linux")]
 pub use app_runtime::reveal;
 pub use app_ui::{
-    add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, menu, popovers, recording_diagnostics, settings_page, table_menu, theme_editor, theme_library, update_entry,
+    add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, menu, popovers, recording_diagnostics, settings_map, settings_page, table_menu, theme_editor, theme_library, update_entry,
 };
 
 pub mod details {

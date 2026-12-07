@@ -40,6 +40,7 @@ pub struct Painter<'a> {
     pub c: &'a ChromeStyle,
     pub s: f32,
     pub tier: GlassTier,
+    pub reduced: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +229,13 @@ impl Painter<'_> {
         }
         match &placed.kind {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Slider | Kind::Timeline => {}
+            Kind::Spinner => {
+                let f = &self.cx.styles.frame;
+                let r = pose.rect(self.r(placed.rect));
+                let outer = half(r.width());
+                let turn = if self.reduced { 0.0 } else { widget_core::pose::seconds(f.spinner_turn_ms) };
+                out.b.turning_arc(key, r.centre(), (outer - f.spinner_stroke * self.s, outer), std::f32::consts::PI + std::f32::consts::FRAC_PI_2, turn, self.colour(self.c.primary_band));
+            }
             Kind::Joined | Kind::Split => {
                 let r = self.r(placed.rect);
                 let (face, radius) = if placed.kind == Kind::Split { (Face::Tint, self.c.bar_chip_radius) } else { (Face::Plain, self.cx.tokens.radius.get(RadiusRole::Round) + self.c.bar_joined_pad) };

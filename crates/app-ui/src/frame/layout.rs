@@ -94,6 +94,7 @@ pub enum Kind {
     Hidden(Ctl),
     Slider,
     Timeline,
+    Spinner,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -454,7 +455,7 @@ impl Builder<'_> {
         (zoned(side_el, Zone::Side), pages_content, library_content)
     }
 
-    fn bar(&self, model: &Model, fold: usize) -> El {
+    fn bar(&self, model: &Model, fold: Fold) -> El {
         let c = self.c;
         let bar = &model.bar;
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
@@ -498,16 +499,28 @@ impl Builder<'_> {
             kids.push(el(Style { size: tall(c.bar_joined_height), padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..row(c.bar_joined_gap) }, Kind::Joined, vec![play, sep, speed]));
         }
         let mut right = Vec::new();
+        if bar.map_loading.is_some() {
+            let spinner = el(Style { size: sq(c.bar_zoom_glyph_size, c.bar_zoom_glyph_size), flex_shrink: 0.0, ..Default::default() }, Kind::Spinner, vec![]);
+            let mut chip = self.chip(Ctl::MapLoading, vec![spinner, self.fill_text(crate::map::LOADING_MAP, c.bar_chip_font, Ink::Text)]);
+            chip.style.flex_shrink = 0.0;
+            right.push(chip);
+        }
         let list = bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
-        let keep = list.len() - fold.min(list.len());
-        for &tool in &list[..keep] {
-            let icon = if tool == Tool::Mute && bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) { Icon::VolumeOff } else { super::tool_icon(tool) };
+        let keep = list.len() - fold.tools.min(list.len());
+        for (at, &tool) in list[..keep].iter().enumerate() {
+            if at > 0 && list[at - 1].group() != tool.group() {
+                right.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
+            }
+            let icon = match tool {
+                Tool::Mute if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Icon::VolumeOff,
+                _ => super::tool_icon(tool),
+            };
             right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_zoom_glyph_size));
         }
-        if fold > 0 {
+        if fold.tools > 0 || fold.aircraft {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_zoom_glyph_size));
         }
-        if let Some(chip) = bar.aircraft.as_ref().filter(|_| fold <= list.len()) {
+        if let Some(chip) = bar.aircraft.as_ref().filter(|_| !fold.aircraft) {
             let mut kids = vec![self.icon(Icon::Plane, c.bar_zoom_glyph_size, Ink::Quiet), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)];
             if let Some(dot) = chip.dot {
                 kids.push(el(Style { size: sq(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(dot), vec![]));
@@ -652,7 +665,13 @@ fn place(mut e: El, origin: (f32, f32), size: (f32, f32), zone: Zone, clip: Opti
     placed
 }
 
-fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: usize) -> (Vec<Placed>, (f32, f32)) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fold {
+    pub tools: usize,
+    pub aircraft: bool,
+}
+
+fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: Fold) -> (Vec<Placed>, (f32, f32)) {
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
     if let Some(side) = model.side.as_ref().filter(|side| !side.peeking) {
@@ -684,22 +703,23 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
     let mut b = Builder { tokens, c, text, squeezed: false };
     let docked = model.side.as_ref().filter(|side| !side.peeking);
-    let (mut items, mut contents) = shell(&b, model, size, 0);
+    let (mut items, mut contents) = shell(&b, model, size, Fold::default());
     if docked.is_some() && settings_below(&items, 0, size.1) {
         b.squeezed = true;
-        (items, contents) = shell(&b, model, size, 0);
+        (items, contents) = shell(&b, model, size, Fold::default());
     }
     let mut folded = Vec::new();
     let mut aircraft_folded = false;
-    let over = deficit(&items, c);
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
-    let most = list.len() + usize::from(model.bar.aircraft.is_some());
-    if over >= 1.0 && most > 0 {
-        let step = c.bar_ghost_size + c.bar_stub_gap;
-        let fold = (((over + step) / step).ceil() as usize).min(most);
+    if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
+        let mut fold = Fold { tools: list.len().saturating_sub(1), aircraft: false };
         (items, contents) = shell(&b, model, size, fold);
-        folded = list[list.len() - fold.min(list.len())..].to_vec();
-        aircraft_folded = fold > list.len();
+        if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
+            fold.aircraft = true;
+            (items, contents) = shell(&b, model, size, fold);
+        }
+        folded = list[list.len() - fold.tools..].to_vec();
+        aircraft_folded = fold.aircraft;
     }
     let mut laid = Laid { size, folded, aircraft_folded, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
@@ -713,10 +733,6 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         laid.rule = Some(rule);
     }
     centre_joined(&mut items);
-    if model.bar.map_loading {
-        let role = c.bar_chip_font;
-        note_beside_transport(&mut items, crate::map::LOADING_MAP, (b.width(crate::map::LOADING_MAP, role), b.line_height(role)), c.bar_left_gap, role);
-    }
     if let (Some(side), Some(at)) = (docked, side_box) {
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
@@ -766,24 +782,6 @@ fn centre_joined(items: &mut [Placed]) {
             items[at].rect = items[at].rect.translate(off, 0.0);
         }
     }
-}
-
-fn note_beside_transport(items: &mut Vec<Placed>, text: &str, (w, h): (f32, f32), gap: f32, role: TypeRole) {
-    let Some(joined) = items.iter().position(|p| p.kind == Kind::Joined && p.zone == Zone::Bar) else { return };
-    let Some(row_at) = items[joined].parent else { return };
-    let (row, j) = (items[row_at].rect, items[joined].rect);
-    let shown: Vec<Rect> = items.iter().enumerate().filter(|(at, q)| *at != joined && !matches!(q.kind, Kind::Box | Kind::Region(_)) && !ancestor(items, *at, joined) && ancestor(items, *at, row_at)).map(|(_, q)| q.rect).collect();
-    let left_end = shown.iter().filter(|r| r.x1 <= j.x0).map(|r| r.x1).fold(row.x0, f32::max);
-    let right_start = shown.iter().filter(|r| r.x0 >= j.x1).map(|r| r.x0).fold(row.x1, f32::min);
-    let x = if right_start - j.x1 >= w + gap + gap {
-        j.x1 + gap
-    } else if j.x0 - left_end >= w + gap + gap {
-        j.x0 - gap - w
-    } else {
-        return;
-    };
-    let y = (super::mid(j.y0, j.y1) - super::mid(0.0, h)).round();
-    items.push(Placed { kind: Kind::Text { text: text.to_owned(), role, ink: Ink::Quiet }, rect: Rect::new(x.round(), y, x.round() + w, y + h), zone: Zone::Bar, owner: None, parent: Some(row_at), clip: None });
 }
 
 fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
@@ -894,8 +892,8 @@ mod tests {
                 aircraft: None,
                 exporting: None,
                 notices: None,
-                map_loading: false,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
+                map_loading: None,
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, gaps: Vec::new(), marks: Vec::new(), enabled: true, playing: false, key: 1 }),
             maximised: false,
@@ -1017,6 +1015,7 @@ mod tests {
     fn map_tools_sit_in_the_bar_before_zoom_and_fold_into_more_only_when_the_bar_runs_out_of_room() {
         let m = model(Location::Map, 3, 3, false);
         let all = m.bar.tools.as_ref().expect("map tools").list();
+        assert_eq!(all, [Tool::Settings, Tool::PopOut, Tool::FullScreen, Tool::Camera(0), Tool::Camera(1), Tool::Camera(2), Tool::Overlays, Tool::Export, Tool::Mute], "Map Settings, Pop Out Map, Full Screen, then the camera, then Export Map and Mute");
         let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
         assert!(wide.folded.is_empty() && wide.find(Ctl::More).is_none(), "a wide bar shows every tool");
         let rects: Vec<Rect> = all.iter().map(|tool| wide.rect_of(Ctl::Tool(*tool)).expect("each tool is in the bar")).collect();
@@ -1024,7 +1023,9 @@ mod tests {
         let zoom = wide.rect_of(Ctl::ZoomOut).expect("zoom");
         assert!(rects.iter().all(|rect| rect.x1 <= zoom.x0 && rect.y1 <= wide.line.expect("timeline").y0), "every tool sits in the bar row before zoom, never on the map");
         assert!(rects.iter().all(|rect| rect.y0 < wide.main.y0), "nothing rests on the map");
-        let narrow = laid(&m, (1000.0, 700.0), &Scroll::default());
+        let rules = wide.items.iter().filter(|p| p.kind == Kind::Rule && p.zone == Zone::Bar && p.rect.x0 >= rects[0].x0 && p.rect.x1 <= rects[rects.len() - 1].x1).count();
+        assert_eq!(rules, 2, "a rule sets the camera apart from the window tools and from export and mute");
+        let narrow = laid(&m, (800.0, 700.0), &Scroll::default());
         assert!(!narrow.folded.is_empty(), "a narrow bar folds tools into More");
         let more = narrow.rect_of(Ctl::More).expect("a More button");
         let speed = narrow.rect_of(Ctl::Speed).expect("speed");
@@ -1032,7 +1033,8 @@ mod tests {
         for tool in &narrow.folded {
             assert!(narrow.find(Ctl::Tool(*tool)).is_none(), "{tool:?} lives in More, not the bar");
         }
-        assert_eq!(&all[all.len() - narrow.folded.len()..], narrow.folded.as_slice(), "tools fold from the end");
+        assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
+        assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
     }
 
     #[test]
@@ -1050,7 +1052,7 @@ mod tests {
         for width in (700..=2400).rev().step_by(25) {
             let l = laid(&m, (width as f32, 900.0), &Scroll::default());
             assert_eq!(l.aircraft_folded, l.find(Ctl::Aircraft).is_none(), "{width}: the chip is either in the bar or in More");
-            assert!(!l.aircraft_folded || l.folded == all, "{width}: the chip folds only once every tool has");
+            assert!(!l.aircraft_folded || l.folded == all[1..], "{width}: the chip folds only once every tool but Map Settings has");
             if let (Some(chip), Some(speed)) = (l.rect_of(Ctl::Aircraft), l.rect_of(Ctl::Speed)) {
                 assert!(chip.x0 >= speed.x1, "{width}: the chip never slides under play and speed");
             }
@@ -1060,23 +1062,25 @@ mod tests {
     }
 
     #[test]
-    fn a_loading_map_says_so_in_the_bar_and_nothing_sits_over_the_map() {
+    fn a_loading_map_shows_its_chip_leading_the_map_tools_and_nothing_sits_over_the_map() {
         let mut m = model(Location::Map, 3, 3, false);
-        let label = |l: &Laid| l.items.iter().find(|p| matches!(&p.kind, Kind::Text { text, .. } if text == crate::map::LOADING_MAP)).map(|p| p.rect);
-        assert_eq!(label(&laid(&m, (1600.0, 900.0), &Scroll::default())), None, "a drawn map says nothing");
-        for width in [1600.0, 1100.0, 900.0] {
-            m.bar.map_loading = false;
+        assert_eq!(laid(&m, (1600.0, 900.0), &Scroll::default()).rect_of(Ctl::MapLoading), None, "a drawn map shows no chip");
+        assert!(laid(&m, (1600.0, 900.0), &Scroll::default()).items.iter().all(|p| !matches!(&p.kind, Kind::Text { text, .. } if text == crate::map::LOADING_MAP)), "and no bare label");
+        for width in [2400.0, 1600.0, 1100.0, 800.0] {
+            m.bar.map_loading = None;
             let still = laid(&m, (width, 900.0), &Scroll::default()).rect_of(Ctl::Play).expect("play");
-            m.bar.map_loading = true;
+            m.bar.map_loading = Some("Rivers, Trees".into());
             let l = laid(&m, (width, 900.0), &Scroll::default());
-            assert_eq!(l.rect_of(Ctl::Play).expect("play"), still, "{width}: play and speed never move when the label comes and goes");
-            let Some(at) = label(&l) else {
-                assert!(width < 1600.0, "a wide bar has room to say the map is loading");
-                continue;
-            };
-            assert!(at.y1 <= l.main.y0, "{width}: the label sits in the bar, above the map: {at:?} {:?}", l.main);
-            let apart = |r: Rect| r.x1 <= at.x0 || r.x0 >= at.x1 || r.y1 <= at.y0 || r.y0 >= at.y1;
-            assert!(l.items.iter().filter(|p| p.zone == Zone::Bar && !matches!(p.kind, Kind::Box | Kind::Region(_) | Kind::Joined | Kind::Text { .. })).all(|p| apart(p.rect)), "{width}: and covers no control");
+            let speed = l.rect_of(Ctl::Speed).expect("speed");
+            if width >= 2400.0 {
+                assert_eq!(l.rect_of(Ctl::Play).expect("play"), still, "{width}: with room, play and speed never move when the chip comes and goes");
+            }
+            let chip = l.rect_of(Ctl::MapLoading).expect("the chip is in the bar");
+            assert!(chip.x0 >= speed.x1, "{width}: the chip never slides under play and speed");
+            assert!(chip.y1 <= l.main.y0, "{width}: the chip sits in the bar, above the map");
+            let first = l.rect_of(Ctl::Tool(Tool::Settings)).expect("Map Settings");
+            assert!(chip.x1 <= first.x0, "{width}: the chip leads the map tools");
+            assert!(l.items.iter().any(|p| p.kind == Kind::Spinner && p.rect.x0 >= chip.x0 && p.rect.x1 <= chip.x1), "{width}: a turning arc leads the chip");
         }
     }
 

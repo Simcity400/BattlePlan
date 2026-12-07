@@ -64,6 +64,7 @@ pub enum SurfaceLevel {
 pub enum PopoverAlign {
     Start,
     End,
+    Centre,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -565,6 +566,7 @@ pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewpo
         match align {
             PopoverAlign::Start => anchor.rect.left(),
             PopoverAlign::End => anchor.rect.right() - size.x,
+            PopoverAlign::Centre => anchor.rect.center().x - size.x / 2.0,
         }
     };
     let top = if fits_below {

@@ -16,8 +16,7 @@ pub const SEARCH: &str = "Find A Campaign";
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No campaign open";
 pub const NO_CAMPAIGN_DETAIL: &str = "Choose a campaign from the library in the sidebar to explore it hour by hour.";
-pub const OPENING: &str = "Opening the campaign";
-pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
+pub const OPENING: &str = "Opening The Campaign";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
@@ -662,7 +661,7 @@ impl Chrome {
                         ui,
                         &kit,
                         egui::Id::new("pop-out map creating"),
-                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
                     );
                 }
                 Some(_) => {
@@ -849,7 +848,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
             return None;
         };
         let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
-        let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier };
+        let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced };
         let peeking = laid.peeking;
         let mut wants = Vec::new();
         let mut planes = Vec::with_capacity(Plane::ALL.len());
@@ -1357,7 +1356,6 @@ fn frame_timeline(shown: &Shown<'_>) -> Option<crate::frame::Timeline> {
 
 fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     use app_state::map::{MapSurface, Window};
-    use crate::frame::Tool;
     let app = shown.app;
     if app.page() != Location::Map || app.campaigns().shown().is_none() {
         return None;
@@ -1365,27 +1363,20 @@ fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     let place = app.map_place();
     let controlled = matches!(place, Some(MapSurface::Page | MapSurface::PopOut));
     let failed = matches!(app.map().state(), app_state::map::MapView::Failed { .. });
-    let mut popout = Vec::new();
-    if controlled && shown.map.is_some() {
-        match app.popout().state() {
-            Window::Open { .. } => {
-                if failed && place == Some(MapSurface::PopOut) {
-                    popout.push(Tool::Restart);
-                }
-                popout.push(Tool::NextMonitor);
-                popout.push(Tool::ClosePopOut);
-            }
-            Window::Opening { .. } => popout.push(Tool::ClosePopOut),
-            Window::Closed | Window::Failed { .. } if place == Some(MapSurface::Page) => popout.push(Tool::PopOut),
-            Window::Closed | Window::Failed { .. } => {}
-        }
-    }
+    let (restart, popout) = match app.popout().state() {
+        _ if !controlled || shown.map.is_none() => (false, None),
+        Window::Open { .. } => (failed && place == Some(MapSurface::PopOut), Some(true)),
+        Window::Opening { .. } => (false, Some(true)),
+        Window::Closed | Window::Failed { .. } if place == Some(MapSurface::Page) => (false, Some(false)),
+        Window::Closed | Window::Failed { .. } => (false, None),
+    };
     let ready = match shown.map.filter(|_| controlled) {
         Some(app_state::map::MapView::Ready { camera, .. }) => Some(camera),
         _ => None,
     };
     let camera = ready.map(|camera| (crate::map_controls::MODES.iter().position(|option| option.mode == camera.mode).unwrap_or_default(), camera.mode != app_state::map::CameraMode::Map));
-    Some(crate::frame::Tools { popout, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted) })
+    let full_screen = ready.is_some() && place == Some(MapSurface::Page);
+    Some(crate::frame::Tools { restart, popout, full_screen, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted) })
 }
 
 fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
@@ -1460,7 +1451,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         },
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
-        map_loading: location == Location::Map && shown.map_loading,
+        map_loading: shown.map_loading.clone().filter(|_| location == Location::Map),
         tools: frame_tools(shown),
         notices: notice_lines(app).first().map(|line| line.tone),
     };
@@ -1836,7 +1827,7 @@ pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, a
         ui,
         kit,
         egui::Id::new("map plate"),
-        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title, detail: "", action: action.map(|label| (None, label)), error: false, dashed: false },
+        kit_ui::EmptyState { icon: if at == app_state::map::MapSurface::PopOut { crate::icons::Icon::External } else { crate::icons::Icon::Map }, title, detail: "", action: action.map(|label| (None, label)), error: false, dashed: false },
     );
     if pressed && let Some(event) = crate::popout::plate_act(at, None) {
         acts.push(Act::app(event));
@@ -1908,7 +1899,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                     ui,
                     kit,
                     egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
                 );
             }
             Some(app_state::map::MapView::Creating { .. }) => {
@@ -1916,7 +1907,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                     ui,
                     kit,
                     egui::Id::new("empty map creating"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
                 );
             }
             _ if !open => {
@@ -2024,7 +2015,7 @@ mod tests {
             app,
             map: None,
             map_refused: None,
-            map_loading: false,
+            map_loading: None,
             map_tile: None,
             grid_height: 0.0,
             semantics: &[],

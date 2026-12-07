@@ -1,7 +1,6 @@
-use app_state::map::MapScopes;
-use app_state::map_settings::{Counters, MapChoices, MapScope, Sound, Switch, Texture, VisualMod};
+use app_state::map_settings::{MapChoices, Sound, Switch, Texture, VisualMod};
 use dashboard_core::map_settings::Game;
-use dashboard_core::protocol::{CampaignMapSettings, CounterFilter, MapAudio, MapAudioOverrides, MapGraphics, MapGraphicsOverrides, ResolvedMapSettings};
+use dashboard_core::protocol::{CampaignMapSettings, MapAudio, MapAudioOverrides, MapGraphics, MapGraphicsOverrides, ResolvedMapSettings};
 
 macro_rules! switch_fields {
     ($($variant:ident => $field:ident),* $(,)?) => {
@@ -79,22 +78,6 @@ pub fn texture(quality: u8) -> Texture {
     }
 }
 
-pub fn filter(counters: &Counters) -> CounterFilter {
-    match counters {
-        Counters::All => CounterFilter::All,
-        Counters::Players => CounterFilter::Players,
-        Counters::Countries(tags) => CounterFilter::Countries { tags: tags.clone() },
-    }
-}
-
-pub fn counters(filter: &CounterFilter) -> Counters {
-    match filter {
-        CounterFilter::All => Counters::All,
-        CounterFilter::Players => Counters::Players,
-        CounterFilter::Countries { tags } => Counters::Countries(tags.clone()),
-    }
-}
-
 pub fn chosen_mods(mods: &[content_reader_layers::content::visual::Choice]) -> Vec<VisualMod> {
     mods.iter().map(|choice| VisualMod { id: choice.id.clone(), name: choice.name.clone() }).collect()
 }
@@ -113,7 +96,6 @@ pub fn overrides(choices: &MapChoices) -> CampaignMapSettings {
     CampaignMapSettings {
         graphics,
         audio,
-        counters: choices.counters.as_ref().map(filter),
         visual_mods: choices.visual_mods.as_ref().map(|mods| {
             mods.iter().map(|chosen| content_reader_layers::content::visual::Choice { id: chosen.id.clone(), name: chosen.name.clone() }).collect()
         }),
@@ -132,30 +114,8 @@ fn settled(mut settings: ResolvedMapSettings) -> ResolvedMapSettings {
     settings
 }
 
-pub fn resolve(game: &Game, scopes: MapScopes<'_>) -> ResolvedMapSettings {
-    let global = root(game).child(&overrides(scopes.global));
-    let campaign = scopes.campaign.map_or_else(|| global.clone(), |choices| global.child(&overrides(choices)));
-    settled(scopes.tile.map_or(campaign.clone(), |choices| campaign.child(&overrides(choices))))
-}
-
-pub fn parent(game: &Game, scopes: MapScopes<'_>, scope: &MapScope) -> ResolvedMapSettings {
-    let global = root(game);
-    settled(match scope {
-        MapScope::Global => global,
-        MapScope::Campaign(_) => global.child(&overrides(scopes.global)),
-        MapScope::Tile(_) => {
-            let global = global.child(&overrides(scopes.global));
-            scopes.campaign.map_or_else(|| global.clone(), |choices| global.child(&overrides(choices)))
-        }
-    })
-}
-
-pub fn own_choices<'a>(scopes: MapScopes<'a>, scope: &MapScope) -> Option<&'a MapChoices> {
-    match scope {
-        MapScope::Global => Some(scopes.global),
-        MapScope::Campaign(_) => scopes.campaign,
-        MapScope::Tile(_) => scopes.tile,
-    }
+pub fn resolve(game: &Game, global: &MapChoices) -> ResolvedMapSettings {
+    settled(root(game).child(&overrides(global)))
 }
 
 pub fn flipped(change: &app_state::map::ViewerChange, shown: &ResolvedMapSettings) -> Option<app_state::map_settings::MapChange> {

@@ -290,6 +290,7 @@ pub enum WindowAsk {
     Restore,
     Drag,
     Resize(winit::window::ResizeDirection),
+    FullScreen(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]

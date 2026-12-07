@@ -160,7 +160,6 @@ pub struct Placement {
     pub countries: Countries,
     pub time: TimeMode,
     pub reads: Reads,
-    pub map: crate::map::MapToggles,
     #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
     pub table: Box<crate::table::TableChoices>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -291,8 +290,6 @@ pub enum Change {
     Title(Option<String>),
     Zoom(u16),
     Reads(Reads),
-    Map(crate::map::MapToggles),
-    MapChoice(crate::map_settings::MapChange),
     Table(crate::table::TableChoices),
     Folded(Vec<String>),
     Settings(Box<Placement>),
@@ -429,7 +426,6 @@ impl Catalogue {
                 _ => TimeMode::Follow,
             },
             reads: Reads::Shown,
-            map: crate::map::MapToggles::default(),
             table: Box::default(),
             folded: Vec::new(),
         })
@@ -606,12 +602,6 @@ impl Catalogue {
             Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()),
             Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
-            Change::Map(toggles) => next.map = toggles,
-            Change::MapChoice(change) => {
-                let map = next.map.changed(&change);
-                map.choices.check()?;
-                next.map = map;
-            }
             Change::Table(table) => {
                 if !table.widths_fit() {
                     return Err(Refusal::new(crate::table::COLUMN_WIDTH));
@@ -625,7 +615,7 @@ impl Catalogue {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table), Change::Folded(settings.folded)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
                     if changed != next {
@@ -827,7 +817,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 15;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
