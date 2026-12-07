@@ -46,7 +46,7 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
                 && let Some(text) = layout::share_drawn(s)
             {
                 let t = cx.shape(&text, st.segment_label_font, None);
-                if t.width <= seg.width() - st.segment_label_pad * 2.0 {
+                if t.width <= seg.width() - st.segment_label_pad - st.segment_label_pad {
                     let tx = seg.centre().x - f32::midpoint(t.width, 0.0);
                     marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx)));
                 }

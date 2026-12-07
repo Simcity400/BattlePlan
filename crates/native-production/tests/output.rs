@@ -50,6 +50,14 @@ impl DefinitionSource for LossDefs {
         Ok((self.type_icons && archetype == "zq_cannon_arch").then(|| "GFX_zq_cannon_type".to_owned()))
     }
 
+    fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        match token {
+            "zq_skiff_arch" => Ok(Some("interface_category_other_ships".to_owned())),
+            "zq_glider_arch" => Ok(Some("interface_category_air".to_owned())),
+            _ => Err(dataset::definitions::NOT_OPENED.to_owned()),
+        }
+    }
+
     fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
         Ok(None)
     }
@@ -746,6 +754,20 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     assert_eq!(ic(h2, "KQA#0/sunk-ships/t43/v14"), ic_of(600_000), "2 ships lost at the 120 IC every country spent on New Production of 40 of the design, refits left out, are 6 IC");
     assert_eq!(ic(h2, "KQA#0/destruction-land_combat/t41/v11"), ic_of(12_000_000), "120 rifles lost at 1 IC each");
     assert_eq!(ic(h2, "KQA#0/sunk-convoys"), ic_of(250_000), "sunk convoys are priced at what New Production of every convoy design cost");
+    let text = |state: &State, key: &str, column: &str| {
+        let t = &state.table;
+        t.cell(t.position(&RowKey::new(key)).unwrap(), t.column(column).unwrap()).text().cloned()
+    };
+    assert_eq!((text(h2, "KQA#0/sunk-convoys", "factory"), text(h2, "KQA#0/sunk-convoys", "category-key")), (Some(TextValue::Known(Text::new("Dockyards").unwrap())), Some(TextValue::Known(Text::new("interface_category_other_ships").unwrap()))), "sunk convoys take their convoy designs' production category");
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    let convoys_of = |types: &[&str]| {
+        let types = types.iter().map(|t| dataset::keyed::NameKey::Spelling(Arc::from(*t))).collect();
+        let key = dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(16), dataset::keyed::NameKey::Code(2), dataset::keyed::NameKey::Code(0), dataset::keyed::NameKey::List(types)]);
+        let Some(dataset::keyed::Named::Cells(cells)) = losses::named(&facts, "", Some(&key), 0) else { panic!("the sunk convoys cause is named") };
+        cells[6].text().cloned()
+    };
+    assert_eq!(convoys_of(&["zq_skiff_arch"]), Some(TextValue::Known(Text::new("interface_category_other_ships").unwrap())), "a stored form names the same category");
+    assert_eq!(convoys_of(&["zq_skiff_arch", "zq_glider_arch"]), Some(TextValue::NotRecorded(Reason::new(losses::CONVOYS_MIXED).unwrap())), "convoy designs in two categories say so rather than pick one");
     assert!(
         matches!(ic(h2, "KQA#0/destruction-air_mission_aa/t44/v15"), Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::new(15_000_000, 5).unwrap()),
         "a design some of whose production has no recorded IC is priced at what was recorded, and says so"
@@ -785,6 +807,8 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     let by_cause = project(vec![kqa(), ("splitBy".to_owned(), OptionValue::Choice(Arc::from("cause")))], h2).unwrap();
     assert!(by_cause.rows.position(&RowKey::new(child_key(&child_key("sunk-ships", "t43"), "v14").as_str())).is_some(), "Split By Cause regroups the same IC by cause");
     assert_eq!(by_cause.spec.0.whole, m.spec.0.whole, "one whole either way");
+    let convoys = child_key(&child_key(&child_key("Dockyards", "interface_category_other_ships"), "convoy"), "convoy");
+    assert!(m.rows.position(&RowKey::new(convoys.as_str())).is_some(), "sunk convoys sit under their category, never Category Not Recorded");
     let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], h2).unwrap();
     assert!(naval.rows.rows().iter().all(|r| r.key.as_str().starts_with("Dockyards")), "one branch holds only its own factories' losses");
     assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
