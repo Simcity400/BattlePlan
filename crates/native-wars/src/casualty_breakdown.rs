@@ -34,7 +34,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 5,
+    version: 6,
     title: "Casualties breakdown",
     shape: Shape::Table,
     key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
@@ -125,8 +125,11 @@ fn place(previous: WarBucket, client: Option<&[(i32, WarBucket)]>, own: Option<&
     }
 }
 
-fn not_read(first: i32, last: i32) -> String {
-    format!("The war tables were not read while these relations were fought, from {} to {}", format_day(first), format_day(last))
+fn not_read(first: i32, last: Option<i32>) -> String {
+    match last {
+        Some(last) => format!("The war tables were not read while these relations were fought, from {} to {}", format_day(first), format_day(last)),
+        None => format!("The war tables were not read while these relations were fought, from {}", format_day(first)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -700,7 +703,7 @@ impl CasualtyBreakdownFold {
 
             type PairAcc = (Result<i128, String>, Option<i32>, bool);
             let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
-            let mut fought: HashMap<WarBucket, (i32, i32)> = HashMap::new();
+            let mut fought: HashMap<WarBucket, (i32, Option<i32>)> = HashMap::new();
             for &(_, enemy_id, is_a, state) in &by_owner[&owner_id] {
                 let raw = if state.unwitnessed_now {
                     Err(self.truncated.clone().unwrap_or_else(|| COUNTER_NOT_RECORDED.to_owned()))
@@ -715,9 +718,9 @@ impl CasualtyBreakdownFold {
                     continue;
                 }
                 let bucket = state.placed[usize::from(!is_a)];
-                let last = if state.living { hour } else { state.last_hour };
+                let last = (!state.living).then_some(state.last_hour);
                 let span = fought.entry(bucket).or_insert((state.first_hour, last));
-                *span = (span.0.min(state.first_hour), span.1.max(last));
+                *span = (span.0.min(state.first_hour), span.1.zip(last).map(|(a, b)| a.max(b)));
                 let enemies = wars.entry(bucket).or_default();
                 let entry = enemies.entry(enemy_id).or_insert((Ok(0), None, false));
                 match (&mut entry.0, raw) {
