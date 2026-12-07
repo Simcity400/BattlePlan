@@ -209,6 +209,21 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
     arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name))
 }
 
+pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>> {
+    let mut group = 0u32;
+    let mut last: Option<f64> = None;
+    ends.iter()
+        .map(|e| {
+            let s = score(e)?;
+            if last != Some(s) {
+                group += 1;
+                last = Some(s);
+            }
+            Some(group)
+        })
+        .collect()
+}
+
 pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let fast_owners = if ranking == Ranking::Look && look.total.is_none() && look.drill.is_none() { pairs::indexed_owners(state, look.value, look.unread)? } else { None };
     let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread)?) } else { None };
@@ -285,8 +300,16 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
     for end in &ends {
         b.column(&end.key, end.head.clone());
     }
-    for from in &ends {
+    let manual = !options.rows(ORDER.name).is_empty();
+    let tied = ties(&ends, |e| match e.axis {
+        Axis::Held(slot) if !manual => Some(score.get(&slot).copied().unwrap_or(0.0)),
+        _ => None,
+    });
+    for (from, tie) in ends.iter().zip(tied) {
         let mut row = b.row(&from.key, from.head.clone());
+        if let Some(t) = tie {
+            row = row.tie(t);
+        }
         let absent = match &from.axis {
             Axis::Held(slot) => owners.get(slot).cloned().unwrap_or(Value::Zero),
             Axis::Unheld(_) => Value::NotRecorded(reason(look.unheld)),

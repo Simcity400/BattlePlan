@@ -2,7 +2,7 @@ use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
-use widget_core::out::{Eased, Moving, Out};
+use widget_core::out::{Eased, Moving, Out, Slide};
 use widget_core::paint::{focus_ring, lift_plate, ramp_id};
 use widget_core::states::{Nothing, nothing};
 
@@ -50,6 +50,50 @@ fn enter(out: &mut Out<MatrixTarget>, name: &'static str, clip: Rect) {
     out.b.set_clip(c);
 }
 
+fn row_slot(row: &str) -> Key {
+    Key::of(("heat-matrix", "row-slot", row))
+}
+
+fn cell_slot(row: &str, column: &str) -> Key {
+    Key::of(("heat-matrix", "cell-slot", row, column))
+}
+
+fn column_slot(column: &str) -> Key {
+    Key::of(("heat-matrix", "column-slot", column))
+}
+
+fn enter_slot(out: &mut Out<MatrixTarget>, key: Key, clip: Rect) {
+    let s = out.b.select_slot(key);
+    out.b.set_slot(s);
+    let c = out.b.clip(clip);
+    out.b.set_clip(c);
+}
+
+fn slides(l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
+    let g = &l.geo;
+    let (left, top) = (g.grid.x0 - l.scroll_x, g.grid.y0 - l.scroll_y);
+    let beyond_rows = g.rows_extent;
+    let beyond_cols = g.extent_x;
+    for p in &l.columns {
+        let enter = l.entered_columns.contains(&p.key).then(|| Point::new(beyond_cols, 0.0));
+        out.slide(Slide { key: column_slot(&p.key), at: Point::new(p.x, 0.0), offset: Point::new(left - p.x, 0.0), enter, opacity: 1.0 });
+    }
+    for p in &l.visible {
+        let new_row = l.entered_rows.contains(&p.key);
+        let enter = new_row.then(|| Point::new(0.0, beyond_rows));
+        out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, opacity: 1.0 });
+        for (c, cell) in l.columns.iter().zip(&p.cells) {
+            let enter = if new_row {
+                Some(Point::new(c.x, beyond_rows))
+            } else {
+                l.entered_columns.contains(&cell.column).then(|| Point::new(beyond_cols, p.y))
+            };
+            out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, opacity: 1.0 });
+        }
+    }
+    out.still();
+}
+
 fn leave(out: &mut Out<MatrixTarget>) {
     let s = out.b.select_slot(body_slot());
     out.b.set_slot(s);
@@ -85,6 +129,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
     lift(model, l, state, &c, cx, out);
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
+    slides(l, out);
     out.group(Key::of(("heat-matrix", "columns")), l.heads, |out| columns(l, &c, cx, out));
     for p in &l.visible {
         out.group(Key::of(("heat-matrix", "row", p.key.as_str())), p.stamp, |out| row(l, p, &c, cx, out));
@@ -129,8 +174,8 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
 fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
-    enter(out, "cols", c.cols);
     for p in &l.columns {
+        enter_slot(out, column_slot(&p.key), c.cols);
         let k = Key::of(("heat-matrix", "col", &*p.key));
         if let Some((r, a)) = &p.art {
             art(out, k.child("art"), *r, a, st.flag_radius, cx);
@@ -164,7 +209,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     let k = |part: &'static str| Key::of(("heat-matrix", rk, part));
     let radius = cell_radius(cx);
     let row_band = (p.y, g.ch);
-    enter(out, "heads", c.heads);
+    enter_slot(out, row_slot(rk), c.heads);
     if let Some((r, a)) = &p.art {
         art(out, k("art"), *r, a, st.flag_radius, cx);
     }
@@ -184,15 +229,16 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         }
         out.area(MatrixTarget::Margin(p.key.clone()), Rect::new(clip.x0, p.y, clip.x1, p.y + g.ch));
     }
-    enter(out, "cells", c.cells);
     for cell in &p.cells {
         let ck = Key::of(("heat-matrix", rk, "cell", &*cell.column));
+        let within = cell_slot(rk, &cell.column);
+        enter_slot(out, within, c.cells);
         let target = MatrixTarget::Cell(p.key.clone(), cell.column.clone());
         if let Some(style) = cell_style(&cell.look, l, radius, cx) {
             if let CellLook::Ramp { t } = cell.look {
-                out.eased(Eased::shade(ck.child("eased"), slot("cells"), t));
+                out.eased(Eased::shade(ck.child("eased"), within, t));
                 out.b.rect(ck, cell.rect, &style);
-                out.b.select_slot(slot("cells"));
+                out.b.select_slot(within);
             } else {
                 out.b.rect(ck, cell.rect, &style);
             }
