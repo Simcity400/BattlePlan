@@ -763,7 +763,7 @@ impl Ledger {
         let (name, art, design) = named.as_ref().map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty, None), |(name, art, key)| (name.clone(), art.clone(), Some(key.clone())));
         let another = event.variant.is_some_and(|variant| !contract.designs.contains_key(&variant) && !contract.contracted.iter().flatten().any(|&(listed, _)| listed == variant));
         if contract.named.is_none() || another {
-            with_design(&mut contract.named, named.clone());
+            with_design(&mut contract.named, named);
         }
         match event.variant {
             None => contract.refused = Some(Arc::from(unavailable.unwrap_or(NO_DESIGN))),
