@@ -424,6 +424,7 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
     }
 
     fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {

@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 1,
+    version: 2,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -41,7 +41,7 @@ pub static MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[SCOPE],
-    missing: "Each value is the spending from the game month's first hour to the hour, so it starts again at every month. The hour is dark while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A part is not recorded with its reason for the rest of the month when the month began before the stretch and the recording was already counting, when the totals at the month's last hour before were not recorded, when the recording restarted counting during the month, while the recording marks spending unknown, when a design's spending is not recorded, or when a design whose equipment kind the recording does not hold spent IC with that purpose. A country without a ProductionCountryTotals row is not recorded. Repairs are counted from the first hour a country's total repair rate is recorded in the month or stretch, and are not recorded for the rest of the month after an hour whose rate, row or DockyardRepairRates is not recorded. A part with no spending row is absent, never zero",
+    missing: "Each value is the spending from the game month's first hour to the hour, so it starts again at every month. A month a carried load crosses with no hour missed goes on from the month so far, since the recorder counts its totals again from zero after a load. The hour is dark while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A part is not recorded with its reason for the rest of the month when the month began before the stretch and the recording was already counting, when the totals at the month's last hour before were not recorded, when the recording restarted counting during the month, while the recording marks spending unknown, when a design's spending is not recorded, or when a design whose equipment kind the recording does not hold spent IC with that purpose. A country without a ProductionCountryTotals row is not recorded. Repairs are counted from the first hour a country's total repair rate is recorded in the month or stretch, and are not recorded for the rest of the month after an hour whose rate, row or DockyardRepairRates is not recorded. A part with no spending row is absent, never zero",
 };
 
 pub const SCOPE: ParamSpec = ParamSpec {
@@ -57,6 +57,7 @@ const RESTARTED: &str = "The recording restarted counting spending during the mo
 const BASE_MISSING: &str = "Spending at the end of the month before was not recorded, so this month's spending is not known";
 const UNRESOLVED: &str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly";
 const REPAIRS_LOST: &str = "Repair spending was not recorded at some hours this month";
+const TOO_LARGE: &str = "The month's spending is too large to hold";
 const COUNTED_LATE: &str = "The recording began counting spending after the month began, so the month's total is not known";
 
 const DEFINITIONS: usize = HOLDER_TABLES.len();
@@ -79,7 +80,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &MONTHS,
     inputs: INPUTS,
     kind: Kind::Series,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |instance, _| Box::new(Months { counting: Counting::new(Scope::of(instance)), out: SeriesOut::new(ABSENT) }),
 };
 
@@ -165,7 +166,7 @@ impl Acc {
         match (&self.why, i64::try_from(self.sum)) {
             (Some(why), _) => Err(Arc::clone(why)),
             (None, Ok(v)) => Ok(v),
-            (None, Err(_)) => Err(Arc::from("The month's spending is too large to hold")),
+            (None, Err(_)) => Err(Arc::from(TOO_LARGE)),
         }
     }
 }
@@ -193,6 +194,10 @@ pub struct Counting {
     base_all: Option<Arc<str>>,
     repairs: Kept<u32, Result<i128, Arc<str>>>,
     repairs_all: Option<Arc<str>>,
+    carried: Kept<u128, Amount>,
+    carried_all: Option<Arc<str>>,
+    continued: Option<i64>,
+    joining: bool,
     told: Scalars,
 }
 
@@ -202,8 +207,9 @@ const LAST_CTX: u8 = handover::OWN + 2;
 const BASE: u8 = handover::OWN + 3;
 const BASE_CTX: u8 = handover::OWN + 4;
 const REPAIRS: u8 = handover::OWN + 5;
-pub const CLAIMED: [u8; 6] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS];
-pub const FIRST_FREE: u8 = handover::OWN + 6;
+const CARRIED: u8 = handover::OWN + 6;
+pub const CLAIMED: [u8; 7] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS, CARRIED];
+pub const FIRST_FREE: u8 = handover::OWN + 7;
 
 pub type Tally = BTreeMap<(u32, u32), Amount>;
 
@@ -290,15 +296,26 @@ impl Counting {
             base_all: Some(Arc::from(STRETCH_START)),
             repairs: Kept::new(),
             repairs_all: None,
+            carried: Kept::new(),
+            carried_all: None,
+            continued: None,
+            joining: false,
             told: Scalars::default(),
         }
     }
 
     fn reset(&mut self) {
-        self.holding = Holding::default();
-        self.kinds.forget();
+        self.restart();
         self.month = None;
         self.month_first = 0;
+        self.repairs.clear();
+        self.repairs_all = None;
+        self.forget_carried();
+    }
+
+    fn restart(&mut self) {
+        self.holding = Holding::default();
+        self.kinds.forget();
         self.observed = None;
         self.last.clear();
         self.last_ctx.clear();
@@ -306,8 +323,39 @@ impl Counting {
         self.base.clear();
         self.base_ctx.clear();
         self.base_all = Some(Arc::from(STRETCH_START));
-        self.repairs.clear();
-        self.repairs_all = None;
+        self.joining = false;
+    }
+
+    fn forget_carried(&mut self) {
+        self.carried.clear();
+        self.carried_all = None;
+        self.continued = None;
+    }
+
+    pub fn joining(&self) -> bool {
+        self.joining
+    }
+
+    pub fn joined(&mut self, missed: bool) {
+        if missed || self.month.is_none() {
+            return;
+        }
+        if self.carried_all.is_none() {
+            self.carried_all = self.last_all.clone().or_else(|| self.base_all.clone());
+        }
+        let mut carried: HashMap<u128, Amount> = self.carried.iter().map(|(&key, amount)| (key, amount.clone())).collect();
+        for (&key, now) in self.last.iter() {
+            let so_far = match (now, self.base_of(key, (key >> 72) as u32)) {
+                (Ok(now), Ok(base)) => now.checked_sub(base).ok_or_else(|| Arc::from(TOO_LARGE)),
+                (Err(why), _) => Err(Arc::clone(why)),
+                (_, Err(why)) => Err(why),
+            };
+            let before = carried.remove(&key).unwrap_or(Ok(0));
+            carried.insert(key, before.and_then(|before| so_far.and_then(|so_far| before.checked_add(so_far).ok_or_else(|| Arc::from(TOO_LARGE)))));
+        }
+        merge(&mut self.carried, carried);
+        self.continued = self.continued.or(self.observed);
+        self.joining = true;
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -318,6 +366,8 @@ impl Counting {
             w.opt(&self.last_all, |w, why| w.str(why));
             w.opt(&self.base_all, |w, why| w.str(why));
             w.opt(&self.repairs_all, |w, why| w.str(why));
+            w.opt(&self.carried_all, |w, why| w.str(why));
+            w.opt(&self.continued, |w, continued| w.i64(*continued));
         })
     }
 
@@ -341,10 +391,11 @@ impl Counting {
         self.base_all = self.last_all.clone().map(|why| if why.as_ref() == STRETCH_START { why } else { Arc::from(BASE_MISSING) });
         self.repairs.clear();
         self.repairs_all = None;
+        self.forget_carried();
     }
 
     fn base_of(&self, key: u128, id: u32) -> Amount {
-        if let Some(why) = &self.base_all {
+        if let Some(why) = self.base_all.as_ref().or(self.carried_all.as_ref()) {
             return Err(Arc::clone(why));
         }
         if let Some(amount) = self.base.get(&key) {
@@ -447,11 +498,23 @@ impl Counting {
         let domain = self.scope.domain();
         let mut accs: BTreeMap<(u32, u32), Acc> = BTreeMap::new();
         let mut unresolved: BTreeSet<(u32, u32)> = BTreeSet::new();
-        for line in lines {
-            let change = match (&line.spent, self.base_of(line.key, line.id)) {
-                (Ok(now), Ok(base)) => Ok(i128::from(*now) - i128::from(base)),
-                (Err(why), _) => Err(Arc::clone(why)),
-                (_, Err(why)) => Err(why),
+        let read: BTreeSet<u128> = lines.iter().map(|line| line.key).collect();
+        let only_carried: Vec<Line> = self
+            .carried
+            .iter()
+            .filter(|(key, _)| !read.contains(key))
+            .map(|(&key, amount)| Line { key, id: (key >> 72) as u32, variant: (key >> 8) as u64, part: part_of(OutputPurpose::from_raw(key as u8).unwrap_or_default()), spent: amount.clone() })
+            .collect();
+        for (line, carried_only) in lines.iter().map(|line| (line, false)).chain(only_carried.iter().map(|line| (line, true))) {
+            let change = if carried_only {
+                line.spent.clone().map(i128::from)
+            } else {
+                let carried = self.carried.get(&line.key).cloned().unwrap_or(Ok(0));
+                match (&line.spent, self.base_of(line.key, line.id), carried) {
+                    (Ok(now), Ok(base), Ok(carried)) => Ok(i128::from(*now) - i128::from(base) + i128::from(carried)),
+                    (Err(why), _, _) => Err(Arc::clone(why)),
+                    (_, Err(why), _) | (_, _, Err(why)) => Err(why),
+                }
             };
             let kind = self.kinds.domain(definitions, line.variant);
             let slots: Vec<u32> = self.holding.slots_of_id(line.id).filter(|&slot| self.holding.held(slot)).collect();
@@ -488,7 +551,7 @@ impl Counting {
 
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Tally, Arc<str>> {
         if at.fresh {
-            self.reset();
+            if self.joining { self.restart() } else { self.reset() }
         }
         let _ = self.kinds.touched_definitions(&at.input(DEFINITIONS));
         let (month, first) = month_of(at.hour);
@@ -526,10 +589,10 @@ impl Counting {
     }
 
     pub fn unknown_month(&self) -> Option<Arc<str>> {
-        if let Some(why) = self.base_all.as_ref().or(self.last_all.as_ref()) {
+        if let Some(why) = self.base_all.as_ref().or(self.carried_all.as_ref()).or(self.last_all.as_ref()) {
             return Some(Arc::clone(why));
         }
-        self.observed.is_some_and(|since| since > self.month_first).then(|| Arc::from(COUNTED_LATE))
+        self.continued.or(self.observed).is_some_and(|since| since > self.month_first).then(|| Arc::from(COUNTED_LATE))
     }
 
     pub fn settle(&mut self) {
@@ -538,6 +601,7 @@ impl Counting {
         self.base.settle();
         self.base_ctx.settle();
         self.repairs.settle();
+        self.carried.settle();
     }
 
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -547,6 +611,7 @@ impl Counting {
             && self.base.export(BASE, out, put_amount)
             && self.base_ctx.export(BASE_CTX, out, put_why)
             && self.repairs.export(REPAIRS, out, put_repair)
+            && self.carried.export(CARRIED, out, put_amount)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
@@ -554,8 +619,8 @@ impl Counting {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the spending months' loose fields are not one record".to_owned());
         };
-        let (month, month_first, observed, last_all, base_all, repairs_all) = handover::read("spending months' fields", bytes, |r| {
-            Ok((r.opt(|r| r.i64())?, r.i64()?, r.opt(|r| r.i64())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?))
+        let (month, month_first, observed, last_all, base_all, repairs_all, carried_all, continued) = handover::read("spending months' fields", bytes, |r| {
+            Ok((r.opt(|r| r.i64())?, r.i64()?, r.opt(|r| r.i64())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.i64())?))
         })?;
         self.month = month;
         self.month_first = month_first;
@@ -563,12 +628,15 @@ impl Counting {
         self.last_all = last_all;
         self.base_all = base_all;
         self.repairs_all = repairs_all;
+        self.carried_all = carried_all;
+        self.continued = continued;
         self.told.import();
         self.last.import(LAST, records, amount_of)?;
         self.last_ctx.import(LAST_CTX, records, why_of)?;
         self.base.import(BASE, records, amount_of)?;
         self.base_ctx.import(BASE_CTX, records, why_of)?;
-        self.repairs.import(REPAIRS, records, repair_of)
+        self.repairs.import(REPAIRS, records, repair_of)?;
+        self.carried.import(CARRIED, records, amount_of)
     }
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -578,7 +646,8 @@ impl Counting {
         let base = self.base.changed(BASE, out, put_amount);
         let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
         let repairs = self.repairs.changed(REPAIRS, out, put_repair);
-        scalars && last && last_ctx && base && base_ctx && repairs
+        let carried = self.carried.changed(CARRIED, out, put_amount);
+        scalars && last && last_ctx && base && base_ctx && repairs && carried
     }
 }
 
@@ -634,6 +703,10 @@ impl Stream for Months {
         handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SERIES]].concat())?;
         self.counting.import(records)?;
         self.out.import(handover::SERIES, records)
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.counting.joined(missed);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

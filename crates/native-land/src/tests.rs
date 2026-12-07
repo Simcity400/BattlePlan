@@ -306,12 +306,12 @@ fn summary(division: u64, available: u8, amount: i32) -> Arc<replay_data::rows::
 }
 
 fn decorated_campaign(hours: u32) -> Campaign {
-    let recording = recording(hours.div_ceil(720), |synthetic, h| write_divisions(synthetic, h, 1_234_567));
+    let recording = recording(hours.div_ceil(720), |synthetic, h| write_divisions(synthetic, h, Some(1_234_567), false));
     let last = i32::try_from(hours).unwrap() - 1;
     Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
-fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, killed_raw: i64) {
+fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, killed_raw: Option<i64>, departing: bool) {
     use replay_data::rows::{
         DivisionHistoryRow, DivisionKillsRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow, LexicalTokenRow,
         NameOperands, Recorded,
@@ -322,7 +322,7 @@ fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32,
     snapshot(synthetic, TableId::TagNames, &names);
     snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 77, literal: b"zz_star".to_vec() }]);
     let division = |id: u64, owner: u32, template: u64| DivisionRow { id, roster_owner: owner, template, ..Default::default() };
-    let divisions = [
+    let mut divisions = vec![
         division(1, COUNTRY, 500),
         DivisionRow { expeditionary_owner: COUNTRY + 2, ..division(2, COUNTRY + 1, 501) },
         division(3, COUNTRY + 1, 500),
@@ -330,6 +330,9 @@ fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32,
         division(5, COUNTRY + 3, 500),
         division(6, 9999, 500),
     ];
+    if departing {
+        divisions.push(division(7, COUNTRY, 500));
+    }
     snapshot(synthetic, TableId::Divisions, &divisions);
     let award = |ordinal: u32| {
         Arc::new(DivisionHistoryRow {
@@ -371,8 +374,10 @@ fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32,
         TableId::DivisionLandInputs,
         &[DivisionLandInputsRow { division: 1, manpower: vec![DivisionManpowerContributor { country: COUNTRY, amount: 1_000 }], ..Default::default() }],
     );
-    let kills = [DivisionKillsRow { division: 1, killed_raw, incomplete_from: None }, DivisionKillsRow { division: 2, killed_raw: 10, incomplete_from: Some(5) }];
-    snapshot(synthetic, TableId::DivisionKills, &kills);
+    if let Some(killed_raw) = killed_raw {
+        let kills = [DivisionKillsRow { division: 1, killed_raw, incomplete_from: None }, DivisionKillsRow { division: 2, killed_raw: 10, incomplete_from: Some(5) }];
+        snapshot(synthetic, TableId::DivisionKills, &kills);
+    }
     let templates = [DivisionTemplateRow { template: 500, name: b"Zed Rifles".to_vec(), ..Default::default() }, DivisionTemplateRow { template: 501, name_key: Recorded::Value(b"ZZ_TEMPLATE_KEY".to_vec()), ..Default::default() }];
     snapshot(synthetic, TableId::DivisionTemplates, &templates);
     let icon = |template: u64, custom_icon: i32| DivisionTemplateIconRow { template, priority_unit: 3, priority_unit_name: b"zinfantry".to_vec(), custom_icon, ..Default::default() };
@@ -389,7 +394,7 @@ fn decorated_facts() -> Facts {
 }
 
 fn loaded_divisions(missed: bool) -> Campaign {
-    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, _, ordinal| write_divisions(synthetic, 30 + ordinal, i64::from(ordinal + 1) * 100_000));
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, _, ordinal| write_divisions(synthetic, 30 + ordinal, Some(i64::from(ordinal + 1) * 100_000), false));
     let first_run_last = if missed { 8 } else { 9 };
     Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, first_run_last), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() }
 }
@@ -410,6 +415,16 @@ fn enemy_killed_carries_across_a_load() {
     let missed = dataset_fixtures::states(&loaded_divisions(true), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
     let killed = cell(&missed[&19], "1", "enemy-killed").value().cloned().unwrap();
     assert!(matches!(&killed, Value::Partial { value, bound: widget_core::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
+}
+
+#[test]
+fn a_division_gone_before_kills_were_first_read_has_the_kills_read_when_it_left() {
+    let recording = recording(1, |synthetic, h| write_divisions(synthetic, 30 + h, (h > 0).then_some(100_000), h == 0));
+    let campaign = Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
+    let choices_instance = crate::division_choices::DIVISION_CHOICES_DESC.instance(crate::division_choices::DIVISION_CHOICES_DESC.defaults());
+    let choices = dataset_fixtures::states(&campaign, Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
+    assert!(missing(cell(&choices[&0], "7", "enemy-killed")).is_some(), "kills are not known before the kills table is first read");
+    assert_eq!(number(cell(&choices[&4], "7", "enemy-killed")), whole(0), "a division that left before the recording saw it kill anyone killed no one the recording counted: {:?}", cell(&choices[&4], "7", "enemy-killed"));
 }
 
 fn decorated_defaults() -> Instance {
