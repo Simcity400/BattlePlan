@@ -430,19 +430,19 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     custom_table
         .push(
             RowKey::from("KAA#0"),
-            vec![text("KAA"), Cell::Empty, Cell::Empty, text("KAA"), known(100), known(9_000), known(0), known(9_100), Cell::Empty],
+            vec![text("KAA"), Cell::Empty, Cell::Empty, text("KAA"), known(100), known(9_000), known(0), Cell::Empty],
         )
         .unwrap();
     custom_table
         .push(
             RowKey::from("KBB#1"),
-            vec![text("KBB"), Cell::Empty, Cell::Empty, text("KBB"), known(500), known(100), known(0), known(600), Cell::Empty],
+            vec![text("KBB"), Cell::Empty, Cell::Empty, text("KBB"), known(500), known(100), known(0), Cell::Empty],
         )
         .unwrap();
     custom_table
         .push(
             RowKey::from("KCC#2"),
-            vec![text("KCC"), Cell::Empty, Cell::Empty, text("KCC"), known(300), known(0), known(1_000), known(300), Cell::Empty],
+            vec![text("KCC"), Cell::Empty, Cell::Empty, text("KCC"), known(300), known(0), known(1_000), Cell::Empty],
         )
         .unwrap();
     let custom = State::new(custom_table);
@@ -453,7 +453,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1"], "butterfly ranks by dealt (9,000 > 100), and a top list leaves out KCC, which dealt none");
     let mut fresh_table = widget_core::model::Table::new(casualty_totals::table_columns());
     for key in ["KAA#0", "KBB#1"] {
-        fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), known(0), Cell::Empty]).unwrap();
+        fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), Cell::Empty]).unwrap();
     }
     let fresh = State::new(fresh_table);
     let b_fresh = butterfly(&top(&crate::casualties::BUTTERFLY), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
@@ -636,7 +636,7 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
     let at = |r: &str| model.rows.position(&RowKey::from(r)).unwrap();
     let parts = model.rows.get(at(&a), model.rows.column("parts").unwrap()).unwrap().parts();
     let wars = parts.iter().find(|(c, _)| **c == *b).map(|(_, p)| p.iter().map(|p| (p.name.text().unwrap().as_str().to_owned(), p.value.clone())).collect::<Vec<_>>());
-    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first, by the names the breakdown gives them");
+    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first, each named by the casualty dataset");
     let tips = widget_heat::cell_tips(&model, at(&b), &a);
     assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_core::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
     assert!(model.rows.get(at(&b), model.rows.column("parts").unwrap()).unwrap().parts().is_empty());

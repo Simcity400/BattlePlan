@@ -860,7 +860,7 @@ fn with_path(options: &std::collections::BTreeMap<String, OptionValue>, drilled:
 }
 
 fn greyed(view: &ViewRef, option: &str, choice: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
-    views::greyed(&view.kind, option, choice, lookup).or_else(|| native_production::produced_view::greyed(&view.kind, option, choice, lookup))
+    [native_production::losses_view::greyed, native_wars::casualty_breakdown::greyed, native_production::produced_view::greyed].into_iter().find_map(|rule| rule(&view.kind, option, choice, lookup))
 }
 
 fn zoom_row(m: &mut Menu<'_>, placement: &Placement) -> Option<u16> {
