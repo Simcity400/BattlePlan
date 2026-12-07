@@ -609,3 +609,50 @@ fn production_spending_stored_bytes_and_version_pins() {
         }
     }
 }
+
+fn project_row(id: u64, date: i64, slot: i64, building: &str, levels: &str, status: &str) -> dataset::log_read::Row {
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    let cells = vec![Cell::Int(date), text(building), Cell::Empty, Cell::Int(slot), text("Zeqq Heights"), text(levels), Cell::Value(Value::known(Fixed::from(5))), text(status)];
+    dataset::log_read::Row { position: id, occurrence: dataset::log::Occurrence::of(date as i32, dataset::log::Birth { id, index: vec![(3, slot as u64)], cells, children: Vec::new() }) }
+}
+
+#[test]
+fn construction_spending_drills_from_a_building_type_into_its_projects() {
+    use native_production::construction_log::LOG;
+    use native_production::spending_views::{BUILDING_PARTS as view, PROJECTS};
+    use widget_breakdown::{Detail, DetailCell};
+    let campaign = campaign();
+    let construction = states(&campaign, &construction::DATASET, &[]);
+    let page = dataset::log_read::Page {
+        hour: 2,
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 4,
+        bounded: false,
+        rows: vec![
+            project_row(0, 1, 0, "Zeqq civil works", "1 of 2", "Building"),
+            project_row(1, 2, 0, "Zeqq civil works", "0 of 1", "Repairing"),
+            project_row(2, 2, 1, "Zeqq civil works", "0 of 3", "Building"),
+            project_row(3, 0, 0, "Zeqq Iron Way", "0 of 1", "Waiting"),
+        ],
+        gaps: Vec::new(),
+        light: None,
+        cost: dataset::log_read::Cost::default(),
+    };
+    let reads = [views::Read { dataset: &LOG, params: &[] }];
+    let windows = [views::WindowSide::Read(views::Slice { window: views::Window::new(views::Base::Log(Box::new(page)), 0, 2, Vec::new()), through: 2 })];
+    let beside = Beside::with_windows(&[], &[], &reads, &windows);
+    let model = project(&view, &options(&view, &[country("KRR")]), &construction[&2], &beside, 2).unwrap();
+    let projects = |key: &str| match model.spec.0.detail(Some(&RowKey::from(key))) {
+        Some(Detail::Table(table)) => {
+            assert_eq!(&*table.title, PROJECTS);
+            table.rows.iter().map(|row| row.iter().filter_map(|cell| match cell { DetailCell::Text(t) => t.text().map(|t| t.as_str().to_owned()), _ => None }).collect::<Vec<_>>()).collect::<Vec<_>>()
+        }
+        other => panic!("{key}: {other:?}"),
+    };
+    let built = projects(&child_key("new", "b11"));
+    assert_eq!(built.len(), 1, "a building type drills into the chosen country's projects that build it: {built:?}");
+    assert!(built[0].contains(&"1 of 2".to_owned()) && built[0].contains(&"Building".to_owned()), "{built:?}");
+    let repaired = projects(&child_key("repair", "b11"));
+    assert!(repaired.len() == 1 && repaired[0].contains(&"Repairing".to_owned()), "repairs drill into the projects that repair it: {repaired:?}");
+    assert_eq!(projects(&child_key("new", "railway")).len(), 1, "a railway drills into its lines");
+}
