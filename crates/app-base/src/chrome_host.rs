@@ -71,8 +71,8 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
         .iter()
         .map(|branch| match (branch.main, branch.fork) {
             (true, _) => "Main History".to_owned(),
-            (false, Some(fork)) => format!("Left behind {}", format_day(fork)),
-            (false, None) => format!("Separate, from {}", format_day(branch.extent.first)),
+            (false, Some(fork)) => format!("Left Behind {}", format_day(fork)),
+            (false, None) => format!("Separate From {}", format_day(branch.extent.first)),
         })
         .collect();
     branches
@@ -90,6 +90,7 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
 pub enum Dot {
     Busy,
     Refused,
+    Unsaved,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -48,10 +48,6 @@ impl TryFrom<u8> for Speed {
     }
 }
 
-pub fn custom_range() -> String {
-    format!("Between {SLOWEST} and {FASTEST} game hours per second")
-}
-
 impl Speed {
     pub const DEFAULT: Speed = Speed(SPEEDS[1]);
 

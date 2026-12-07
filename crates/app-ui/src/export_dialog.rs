@@ -163,6 +163,10 @@ pub fn progress_text(progress: &Progress) -> (&'static str, String) {
     (phase, format!("{} of {} frames", grouped(u64::from(progress.frame)), grouped(u64::from(progress.frames))))
 }
 
+pub fn fraction(progress: &Progress) -> Option<f32> {
+    (progress.phase == Phase::Rendering && progress.frames > 0).then(|| (f64::from(progress.frame) / f64::from(progress.frames)).clamp(0.0, 1.0) as f32)
+}
+
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
         Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", (f64::from(progress.frame) * 100.0 / f64::from(progress.frames)).floor()),

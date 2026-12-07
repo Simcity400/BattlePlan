@@ -40,6 +40,7 @@ const DEALT: &str = "Dealt To Them";
 fn log(t: &mut TableBuilder) { t.counted(total, "peace deal", "Peace Deals"); }
 const GO: Named = Named::button("Go to Date"); const PICK: Entry = unset_entry("Follow the Player", Icon::Globe, true); const C: Calendar = Calendar { commit_label: "Go to Date", other: 1 };
 fn foot(m: &mut Menu) { m.button_as(id, Kind::Primary, Size::Regular, None, "Add widget", true); m.button_as(id, Kind::Quiet, Size::Small, None, label, true); matched_line("measure:", names); }
+fn shell(m: &mut Menu) { let e = EmptyState { icon: Icon::File, title: "No campaign open", detail: "a sentence", action: None, error: false, dashed: false }; let i = MenuItem::new("Use the shown country’s flag"); m.field(id, text, "Custom Speed", "Custom speed", None); let p = PickerConfig { search_label: "Find A Country", search_placeholder: "Search countries or tags", empty_message: "a sentence" }; }
 """
 
 
@@ -70,6 +71,10 @@ class Refusals(unittest.TestCase):
             (27, "unset_entry label", "Follow the Player"),
             (28, "button_as label", "Add widget"),
             (28, "matched_line label", "measure:"),
+            (29, "EmptyState title", "No campaign open"),
+            (29, "PickerConfig search_placeholder", "Search countries or tags"),
+            (29, "field label", "Custom speed"),
+            (29, "new label", "Use the shown country’s flag"),
         ])
 
     def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):
