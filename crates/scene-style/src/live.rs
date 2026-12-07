@@ -718,7 +718,7 @@ fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2]) -> Result<&'static 
         }
         let fonts = object(field(st, "fonts", &sat)?, &sat)?;
         let fat = format!("{sat}.fonts");
-        let kept = |now: String, built: &'static str| if now == built { built } else { &*Box::leak(now.into_boxed_str()) };
+        let kept = |now: String, built: &'static str| if now == built { built } else { String::leak(now) };
         out.push(BuiltInTheme {
             id: built.id,
             name: kept(word(e, "name", &at)?, built.name),
