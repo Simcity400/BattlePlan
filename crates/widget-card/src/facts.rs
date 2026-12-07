@@ -468,6 +468,19 @@ pub fn tip_rows(tips: &Table, target: &str) -> Vec<TipRow> {
         .collect()
 }
 
+pub fn tip_rows_of(model: &crate::model::CardModel, target: &str) -> Vec<(String, String)> {
+    tip_rows(&model.tips, target)
+        .into_iter()
+        .map(|row| {
+            let value = match row.value {
+                TipValue::Figure(text) | TipValue::Text(text) => text,
+                other => format!("{other:?}"),
+            };
+            (row.label, value)
+        })
+        .collect()
+}
+
 pub fn shown_text(t: &TextValue, label: &str) -> TipValue {
     match t {
         TextValue::Known(text) => TipValue::Text(text.as_str().to_owned()),
