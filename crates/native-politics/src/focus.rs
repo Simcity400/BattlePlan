@@ -136,7 +136,7 @@ fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous:
             let art = match details.icon {
                 Ok(Some(sprite)) => Some(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(&sprite, short))),
                 Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
-                Err(why) => Some(widget_core::Art::missing(short, &why)),
+                Err(why) => Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why)),
             };
             FocusLook { name, duration: details.duration_fixed5, art }
         }
@@ -147,10 +147,10 @@ fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous:
                 Ok(None) | Err(_) => names.text(token),
             };
             let short = name.text().map_or(token, |t| t.as_str());
-            let art = Some(widget_core::Art::missing(short, &why));
+            let art = Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why));
             FocusLook { name, duration: Ok(None), art }
         }
-        Err(why) => FocusLook { name: names.text(token), art: Some(widget_core::Art::missing(token, &why)), duration: Err(why) },
+        Err(why) => FocusLook { name: names.text(token), art: Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, token, &why)), duration: Err(why) },
     }
 }
 

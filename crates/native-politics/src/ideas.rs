@@ -485,7 +485,7 @@ fn idea_art(definitions: &Definitions, token: &str, character: Option<&str>, tag
     match definitions.idea_icon(token, character, tag) {
         Ok(Some(asset)) => Some(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, asset.art(short))),
         Ok(None) => Some(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, short)),
-        Err(why) => Some(widget_core::Art::missing(short, &why)),
+        Err(why) => Some(dataset::art::unknown(dataset::art::IDEA_UNKNOWN, short, &why)),
     }
 }
 
