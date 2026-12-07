@@ -151,10 +151,20 @@ fn golden(name: &str, path: &Path, failures: &mut Vec<String>) {
     }
 }
 
+fn first_card() -> String {
+    use app_shell::add_widgets::{Filter, cards, listing};
+    let catalogue = app_shell::catalogue::build();
+    let all = cards(&catalogue);
+    let first = listing(&all, "", &Filter::All, &[])[0].1[0];
+    assert!(VIEWS.iter().all(|(kind, _)| *kind != first.kind), "the first card names no widget the page already shows, so its press reaches the card");
+    first.title.to_owned()
+}
+
 #[test]
-fn first_run_dashboard_and_settings_match_their_goldens_in_both_themes_and_widths() {
+fn first_run_dashboard_settings_and_the_widget_picker_match_their_goldens_in_both_themes_and_widths() {
     let run = Run::new("whole");
     let recording = run.recording("campaign");
+    let card = first_card();
     let mut failures = Vec::new();
 
     for (scheme, mode) in [(Scheme::Dark, "dark"), (Scheme::Light, "light")] {
@@ -188,6 +198,9 @@ fn first_run_dashboard_and_settings_match_their_goldens_in_both_themes_and_width
         let dash_narrow = run.path(&format!("dashboard_narrow_{mode}.png"));
         let settings_narrow = run.path(&format!("settings_narrow_{mode}.png"));
         let settings_wide = run.path(&format!("settings_wide_{mode}.png"));
+        let picker_wide = run.path(&format!("picker_wide_{mode}.png"));
+        let picker_narrow = run.path(&format!("picker_narrow_{mode}.png"));
+        let picker_details = run.path(&format!("picker_narrow_details_{mode}.png"));
         run.play(
             &open_sub,
             WIDE,
@@ -217,12 +230,32 @@ fn first_run_dashboard_and_settings_match_their_goldens_in_both_themes_and_width
                 json!("settle"),
                 frames(3),
                 shot_step(&settings_wide),
+                app(json!({ "Go": "Analytics" })),
+                frames(1),
+                app(json!({ "Pages": "Picker" })),
+                frames(3),
+                json!("settle"),
+                frames(3),
+                shot_step(&picker_wide),
+                json!({ "resize": NARROW }),
+                frames(3),
+                json!("settle"),
+                frames(3),
+                shot_step(&picker_narrow),
+                json!({ "press": card }),
+                frames(3),
+                json!("settle"),
+                frames(3),
+                shot_step(&picker_details),
             ],
         );
         golden(&format!("dashboard_wide_{mode}"), &dash_wide, &mut failures);
         golden(&format!("dashboard_narrow_{mode}"), &dash_narrow, &mut failures);
         golden(&format!("settings_narrow_{mode}"), &settings_narrow, &mut failures);
         golden(&format!("settings_wide_{mode}"), &settings_wide, &mut failures);
+        golden(&format!("picker_wide_{mode}"), &picker_wide, &mut failures);
+        golden(&format!("picker_narrow_{mode}"), &picker_narrow, &mut failures);
+        golden(&format!("picker_narrow_details_{mode}"), &picker_details, &mut failures);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

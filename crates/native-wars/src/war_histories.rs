@@ -21,8 +21,9 @@ pub const COLOUR: OptionSpec = OptionSpec { name: views::chart::COLOUR, label: "
 pub const ATTACKER_PAINT: Paint = Paint::Series(1);
 pub const DEFENDER_PAINT: Paint = Paint::Series(0);
 pub const SIDE: &str = "Side";
-const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW];
-const COUNTRY_OPTIONS: &[OptionSpec] = &[COLOUR, views::chart::WINDOW];
+const SIDE_LEGEND: OptionSpec = views::chart::legend_when(views::When::equal(COLOUR.name, BY_SIDE));
+const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW, SIDE_LEGEND, views::chart::HIDDEN];
+const COUNTRY_OPTIONS: &[OptionSpec] = &[COLOUR, views::chart::WINDOW, SIDE_LEGEND, views::chart::HIDDEN];
 
 fn side_paint(position: usize) -> Paint {
     if position == 0 { ATTACKER_PAINT } else { DEFENDER_PAINT }
@@ -330,6 +331,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     let chosen = chosen_keys(options, &countries);
     let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }
@@ -442,6 +444,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     let mut lanes: Vec<CountryLane> = lanes.into_values().collect();
     lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }

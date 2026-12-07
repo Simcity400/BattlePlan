@@ -93,6 +93,15 @@ pub trait Family {
         None
     }
 
+    fn moved(model: &Self::Model) -> Option<&str> {
+        Self::drillable(model).and_then(|d| d.moved.as_deref())
+    }
+
+    fn kept(model: &Self::Model) -> Option<(i32, &crate::drill::Kept)> {
+        let _ = model;
+        None
+    }
+
     fn leave(state: &Self::State) -> Self::State {
         state.clone()
     }

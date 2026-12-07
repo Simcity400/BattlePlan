@@ -1,7 +1,7 @@
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{FramesEvent, Popover};
-use app_state::layout::{Cell, Placement, PlacementId, ViewEntry, ViewRef};
+use app_state::layout::{Cell, Placement, PlacementId, ViewRef};
 use app_state::pages::{PagesEvent, Panel};
 use egui::{Id, Order, Ui, Vec2};
 
@@ -36,7 +36,6 @@ pub const NAME: &str = "Name";
 pub const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset Widget";
 pub const REMOVE: &str = "Remove Widget";
-pub const ADD_BELOW: &str = "Add Below";
 pub const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom";
@@ -583,13 +582,6 @@ pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
     crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned(), crate::catalogue::view_icon(view))).collect()
 }
 
-pub fn view_name(entry: &ViewEntry) -> String {
-    match crate::catalogue::find(&entry.view).map(|view| view.label).filter(|label| !label.is_empty()) {
-        Some(label) => format!("{} · {label}", entry.title),
-        None => entry.title.clone(),
-    }
-}
-
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
 pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
@@ -617,7 +609,7 @@ mod tests {
 
     #[test]
     fn the_row_picker_offers_only_the_rows_within_the_scope_and_always_a_chosen_one() {
-        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), art: None, group: None };
+        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), missing: None, art: None, group: None };
         let rows = RowChoices {
             placement: PlacementId(4),
             options: BTreeMap::new(),

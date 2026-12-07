@@ -1,8 +1,14 @@
 use std::sync::Arc;
 
 pub const OPTION: &str = "hidden";
+pub const OTHER_ID: &str = "@other";
+pub const MORE_ID: &str = "@more";
 pub const SHOWN: &str = "Shown";
 pub const HIDDEN: &str = "Hidden";
+
+pub fn is_more(id: &str) -> bool {
+    id == MORE_ID
+}
 
 pub fn is_hidden(hidden: &[Arc<str>], id: &str) -> bool {
     hidden.iter().any(|h| &**h == id)

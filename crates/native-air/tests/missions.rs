@@ -10,8 +10,8 @@ use native_air::missions_view;
 use replay_data::rows::{AirMissionCountRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
@@ -206,5 +206,5 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     assert_eq!(&col_keys[1..], &["region", "m0", "m1", "m4", "wings"]);
     assert_eq!(model.len(), 2);
     let wings_idx = model.column("wings").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_data::Direction::Descending)));
 }

@@ -37,8 +37,8 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
         let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.top - p.height), UNSCALED));
-        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }) });
-        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
+        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }), fit: None });
+        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter, leave, lift: None, opacity: 1.0 });
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
             let row = p.target(l.body);

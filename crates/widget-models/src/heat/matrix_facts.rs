@@ -53,7 +53,7 @@ pub fn row_head(m: &MatrixModel, i: usize) -> Head<'_> {
 }
 
 pub enum Said<'a> {
-    Figure(Fact<'a>),
+    Figure(Box<Fact<'a>>),
     Word(&'a str),
     Category(&'a Category),
 }
@@ -151,7 +151,7 @@ pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
     let spec = &m.spec.0;
     let own = m.rows.rows()[row].key.as_str() == column;
     let said = match entry_of(m, row, column) {
-        Entry::Value(v) => Said::Figure(Fact::new("", Cow::Borrowed(v), &spec.scale.format)),
+        Entry::Value(v) => Said::Figure(Box::new(Fact::new("", Cow::Borrowed(v), &spec.scale.format))),
         Entry::Word(w) => Said::Word(w),
         Entry::Category(k) => match spec.categories.iter().find(|c| c.key == *k) {
             Some(c) => Said::Category(c),

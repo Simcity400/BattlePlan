@@ -85,6 +85,11 @@ pub struct BarsSpec {
     pub balance: bool,
     pub drill: Option<widget_data::Drillable>,
     pub total: Option<widget_data::frame::Total>,
+    pub legend: widget_data::legend_at::LegendAt,
+    pub hidden: Arc<[Arc<str>]>,
+    pub own_parts: bool,
+    pub part_art: Vec<(Arc<str>, Art)>,
+    pub kept: Option<widget_data::drill::Kept>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -534,6 +539,11 @@ impl BarsBuilder {
                 balance: false,
                 drill: None,
                 total: None,
+                legend: widget_data::legend_at::LegendAt::Top,
+                hidden: Arc::from([]),
+                own_parts: false,
+                part_art: Vec::new(),
+                kept: None,
             },
             table: Table::new(columns),
             error: None,
@@ -864,6 +874,27 @@ impl BarsBuilder {
         self
     }
 
+    pub fn legend(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
+        self.spec.legend = at;
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.into();
+        self
+    }
+
+    pub fn kept(&mut self, kept: widget_data::drill::Kept) -> &mut Self {
+        self.spec.kept = Some(kept);
+        self
+    }
+
+    pub fn own_parts(&mut self, art: Vec<(Arc<str>, Art)>) -> &mut Self {
+        self.spec.own_parts = true;
+        self.spec.part_art = art;
+        self
+    }
+
     pub fn unsplit(&mut self, why: &str) -> &mut Self {
         self.spec.unsplit = Some(why.into());
         self
@@ -1030,6 +1061,20 @@ impl Codec for BarsSpec {
         w.bool(self.balance);
         w.opt(&self.drill, |w, d| d.encode(w));
         w.opt(&self.total, |w, t| t.encode(w));
+        self.legend.encode(w);
+        w.list(&self.hidden, |w, id| w.str(id));
+        w.bool(self.own_parts);
+        w.list(&self.part_art, |w, (key, art)| {
+            w.str(key);
+            art.encode(w);
+        });
+        w.opt(&self.kept, |w, k| {
+            w.list(&k.opened, |w, id| w.str(id));
+            w.list(&k.colours, |w, (id, c)| {
+                w.str(id);
+                w.u8(*c);
+            });
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1064,6 +1109,11 @@ impl Codec for BarsSpec {
         let balance = r.bool()?;
         let drill = r.opt(widget_data::Drillable::decode)?;
         let total = r.opt(widget_data::frame::Total::decode)?;
+        let legend = widget_data::legend_at::LegendAt::decode(r)?;
+        let hidden = r.list(Reader::str)?.into();
+        let own_parts = r.bool()?;
+        let part_art = r.list(|r| Ok((r.str()?, Art::decode(r)?)))?;
+        let kept = r.opt(|r| Ok(widget_data::drill::Kept { opened: r.list(Reader::str)?, colours: r.list(|r| Ok((r.str()?, r.u8()?)))? }))?;
         Ok(BarsSpec {
             form,
             axis,
@@ -1094,6 +1144,11 @@ impl Codec for BarsSpec {
             balance,
             drill,
             total,
+            legend,
+            hidden,
+            own_parts,
+            part_art,
+            kept,
         })
     }
 }

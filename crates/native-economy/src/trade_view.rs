@@ -32,7 +32,7 @@ const UNHELD: &str = "No country holds this tag at this hour.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const TABLE_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND];
+const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 struct Measure {
     value: &'static str,

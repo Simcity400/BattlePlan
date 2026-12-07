@@ -16,7 +16,7 @@ use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_C
 use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
-pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::lanes::hidden(&crate::choices::STRATEGIC_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
+pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY_SIDES, params: &[] },
     HOLDERS,
@@ -286,7 +286,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
-    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
+    b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }

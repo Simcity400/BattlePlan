@@ -53,6 +53,7 @@ pub struct LanesState {
     pub at: Option<Point>,
     pub drag: Option<Drag>,
     pub order: Option<Vec<RowKey>>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -189,9 +190,8 @@ pub struct Tick {
 
 #[derive(Clone, Debug)]
 pub struct DrillMotion {
-    pub leaving: Vec<(PlacedLane, f32)>,
-    pub leaving_detail: Option<(crate::lanes::scores::Detail, Stamp)>,
     pub entering: Vec<RowKey>,
+    pub arrived: Vec<RowKey>,
     pub grow: Option<Rect>,
     pub shift: f32,
     pub clip: Rect,
@@ -200,7 +200,7 @@ pub struct DrillMotion {
 
 impl DrillMotion {
     fn at_rest(shift: f32, clip: Rect, detail_stamp: Stamp) -> Self {
-        Self { leaving: Vec::new(), leaving_detail: None, entering: Vec::new(), grow: None, shift, clip, detail_stamp }
+        Self { entering: Vec::new(), arrived: Vec::new(), grow: None, shift, clip, detail_stamp }
     }
 }
 
@@ -335,7 +335,7 @@ fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
     let unit = spec.scale.unit.as_deref().filter(|_| ends.is_none()).map(str::to_owned);
-    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true }
+    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true, open: false }
 }
 
 pub struct Said2 {
@@ -408,7 +408,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
-        let split = legend_at::split(body, at, wide, band, st.legend_side_width, st.plot_top_pad);
+        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
         (Some((split.legend, split.at)), split.plot)
     };
     let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };
@@ -775,6 +775,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         other => other,
     };
     let st = &cx.styles.heat_lanes;
+    let seen_lanes: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.model.lanes.is_empty()).map(|p| p.model.lanes.rows().iter().map(|r| r.key.clone()).collect());
     let index = Index::of(model, previous.as_ref().map(|p| (&p.layout.index, p.model)));
     let census = match &previous {
         Some(p) if p.model.runs == model.runs && p.model.spec == model.spec && p.model.lanes == model.lanes && p.model.hour == model.hour => p.layout.census.clone(),
@@ -789,7 +790,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
             said_at(model, &runs, &census, cx)
         })
         .collect();
-    let legend = legend_of(model, &census, cx);
+    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
     let mut geo = geometry(model, body, &legend, &saids, cx);
     geo.start = axis_start(model, &census);
     let drilled = model.spec.0.drilled();
@@ -827,10 +828,10 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let mut old: HashMap<RowKey, PlacedLane> = HashMap::new();
     let mut prior: Option<(&LanesModel, bool)> = None;
     let mut prev_index: Option<Index> = None;
-    let mut was: Option<(bool, f32, f32, Option<crate::lanes::scores::Detail>, DrillMotion, bool)> = None;
+    let mut was: Option<(bool, Option<crate::lanes::scores::Detail>, DrillMotion, bool)> = None;
     if let Some(p) = previous {
         let mut pl = p.layout;
-        was = Some((p.model.spec.0.drilled(), pl.geo.rows_top, pl.scroll, pl.detail.take(), pl.drill, lane_keys(p.model) == lane_keys(model)));
+        was = Some((p.model.spec.0.drilled(), pl.detail.take(), pl.drill, lane_keys(p.model) == lane_keys(model)));
         let same_ctx = pl.geo == geo && pl.census == census && p.model.spec == model.spec;
         if same_ctx && pl.legend_marks == legend_marks && pl.ticks == ticks && pl.playhead_chip == playhead_chip {
             chrome = pl.chrome;
@@ -879,21 +880,21 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
     let clip = Rect::new(geo.body.x0, geo.rows_top, geo.body.x1, geo.axis.y0);
     let mut drill = DrillMotion::at_rest(clip.height(), clip, Stamp::fresh());
-    if let Some((was_drilled, rows_top, prev_scroll, prev_detail, carried, same_lanes)) = was {
+    if let Some((was_drilled, prev_detail, carried, same_lanes)) = was {
         if prev_detail.is_some() && prev_detail == detail {
             drill.detail_stamp = carried.detail_stamp;
         }
         if was_drilled == drilled && same_lanes {
-            drill = DrillMotion { shift: clip.height(), clip, detail_stamp: drill.detail_stamp, ..carried };
-        } else if !was_drilled && drilled {
-            drill.leaving = old.into_values().filter(|l| l.section.is_none() && model.lanes.position(&l.key).is_none()).map(|l| {
-                let y = rows_top + l.top - prev_scroll;
-                (l, y)
-            }).collect();
-            drill.leaving.sort_by(|a, b| a.1.total_cmp(&b.1));
+            drill.entering = carried.entering;
+            drill.arrived = carried.arrived;
         } else if was_drilled && !drilled {
-            drill.leaving_detail = prev_detail.map(|d| (d, Stamp::fresh()));
             drill.entering = visible.iter().map(|p| p.key.clone()).collect();
+        }
+    }
+    if let Some(seen) = seen_lanes.as_ref().filter(|_| !drilled && drill.entering.is_empty()) {
+        let fresh: Vec<RowKey> = visible.iter().filter(|p| p.section.is_none() && !seen.contains(&p.key)).map(|p| p.key.clone()).collect();
+        if !fresh.is_empty() {
+            drill.arrived = fresh;
         }
     }
     if drilled {

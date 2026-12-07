@@ -8,8 +8,8 @@ use native_politics::governments_in_exile;
 use replay_data::rows::{CountryDeployedManpowerRow, CountryStabilityInputRow, Recorded, SliceReadRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Reason, Text, TextValue, Value};
 
 fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = EXILES.instance(EXILES.defaults());
@@ -260,10 +260,10 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     let leg_col = model.column("legitimacy").unwrap();
     let mp_col = model.column("manpower").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(mp_col).unwrap(), Direction::Descending)), "manpower first, as the old table sorted");
-    assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_table::Kind::Track, widget_table::Kind::OutOf, true));
+    assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_models::table::Kind::Track, widget_models::table::Kind::OutOf, true));
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
     let figure = |row: usize, col: usize| match model.rows().cell(row, col) {
-        widget_table::TableCell::Figure(f) => (**f).clone(),
+        widget_models::table::TableCell::Figure(f) => (**f).clone(),
         other => panic!("not a figure: {other:?}"),
     };
     assert_eq!(figure(row_k, leg_col).bar.as_ref().and_then(Value::measured).map(Fixed::approx_f64), Some(0.75), "75% legitimacy fills three quarters of its track");
@@ -273,12 +273,12 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     assert_eq!(model.rows().cell(row_p, mp_col).value(), Some(&Value::NotRecorded(missing)));
     assert_eq!(figure(row_p, mp_col).of.as_ref().and_then(Value::measured), Some(Fixed::from(20_000i64)), "a cap is kept where the manpower was not read");
     let tips = |row: usize| match model.rows().cell(row, 0) {
-        widget_table::TableCell::Info(info) => info.tips.iter().map(|tip| (tip.label.to_string(), tip.figure.clone())).collect::<Vec<_>>(),
+        widget_models::table::TableCell::Info(info) => info.tips.iter().map(|tip| (tip.label.to_string(), tip.figure.clone())).collect::<Vec<_>>(),
         other => panic!("no row info: {other:?}"),
     };
     assert_eq!(
         tips(row_k),
-        [("Resources last read".to_owned(), widget_table::TipFigure::Text(TextValue::Known(Text::new(widget_core::date::format_day(4)).unwrap())))],
+        [("Resources last read".to_owned(), widget_models::table::TipFigure::Text(TextValue::Known(Text::new(widget_data::date::format_day(4)).unwrap())))],
         "figures read before the shown hour say when"
     );
     assert!(tips(row_p).is_empty(), "figures read at the shown hour say nothing more");

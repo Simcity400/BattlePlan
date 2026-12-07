@@ -443,14 +443,6 @@ pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
     crate::OptionSpec { name: widget_models::heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
 }
 
-pub const fn hidden(choices: &'static crate::Choices) -> crate::OptionSpec {
-    crate::OptionSpec { name: widget_data::legend_toggle::OPTION, label: "Hidden", kind: crate::OptionKind::Rows(choices) }
-}
-
-pub fn hidden_ids(options: &crate::Options) -> Vec<Arc<str>> {
-    options.rows(widget_data::legend_toggle::OPTION).iter().map(|key| Arc::from(key.as_ref())).collect()
-}
-
 pub fn manual(options: &crate::Options) -> Vec<String> {
     options.rows(widget_models::heat::ORDER).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
 }

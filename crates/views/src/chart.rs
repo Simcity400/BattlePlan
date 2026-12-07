@@ -83,11 +83,27 @@ pub const LEGEND: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[(widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::TOP },
 };
 
+pub const fn legend_when(when: When) -> OptionSpec {
+    OptionSpec { kind: LEGEND.kind.shown_when(when), ..LEGEND }
+}
+
+pub const fn legend_with(split: &'static str) -> OptionSpec {
+    legend_when(When::on(split))
+}
+
+pub const LINES_LEGEND: OptionSpec = legend_when(When::off_or_hidden(END_LABELS.name));
+
 pub fn legend_at(options: &Options) -> widget_data::legend_at::LegendAt {
     match options.get(LEGEND.name) {
         Some(OptionValue::Choice(at)) => widget_data::legend_at::LegendAt::of(at),
         _ => widget_data::legend_at::LegendAt::Top,
     }
+}
+
+pub const HIDDEN: OptionSpec = OptionSpec { name: widget_data::legend_toggle::OPTION, label: "Hidden", kind: OptionKind::Keys };
+
+pub fn hidden(options: &Options) -> Vec<Arc<str>> {
+    options.rows(HIDDEN.name).to_vec()
 }
 
 pub const CHART: &[&str] = &[LEGEND.name, SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, COLUMNS.name, MONTH_AXIS.name];
@@ -123,6 +139,8 @@ pub struct Asked {
     pub unit: Option<Arc<str>>,
     pub share: Option<bool>,
     pub months: Option<Months>,
+    pub placed: widget_data::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
 }
 
 impl Asked {
@@ -147,6 +165,8 @@ impl Asked {
             unit: None,
             share,
             months: months(options),
+            placed: legend_at(options),
+            hidden: hidden(options),
         }
     }
 
@@ -159,6 +179,8 @@ impl Asked {
         }
         b.log(self.log);
         b.split(self.split);
+        b.placed(self.placed);
+        b.hidden(&self.hidden);
         if let Some(unit) = &self.unit {
             b.unit(unit);
         }

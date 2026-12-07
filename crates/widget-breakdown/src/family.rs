@@ -6,7 +6,7 @@ use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Ou
 use crate::facts;
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::level::{self, Piece, Shown, Step, Tree};
-use crate::model::{BreakdownDelta, BreakdownModel, PATH, col};
+use crate::model::{BreakdownDelta, BreakdownModel, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -66,7 +66,7 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
             }
             path.push(Step::Other { parent: parent.clone(), from: *from });
         }
-        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) => return None,
+        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_) => return None,
     }
     Some(path)
 }
@@ -124,6 +124,11 @@ impl Family for Breakdown {
                     next.path.truncate(usize::from(depth).max(state.root));
                     next.list = widget_core::ListState::default();
                 }
+                ListEvent::Activate(Piece::Legend(k)) if widget_core::legend_toggle::is_more(k.as_str()) => next.legend_open = !next.legend_open,
+                ListEvent::Activate(Piece::Legend(k)) => {
+                    let ids = crate::mosaic::toggled_ids(&layout.level);
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, k.as_str()));
+                }
                 ListEvent::Activate(piece) => {
                     if let Some(path) = drill_to(model, layout, state, &piece) {
                         next.path = path;
@@ -157,7 +162,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
+        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_) | Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
         held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
@@ -183,7 +188,7 @@ impl Family for Breakdown {
         if let Some(h) = s.list.hover.clone()
             && !layout.index.contains_key(&h)
             && !layout.anchors.contains_key(&h)
-            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_))
+            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_))
         {
             s.list.hover = None;
         }
@@ -218,8 +223,7 @@ impl Family for Breakdown {
             Step::Row(key) => Some(key.clone()),
             Step::Other { parent, .. } => parent.clone(),
         });
-        let within = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with(PATH));
-        model.spec.0.holds.iter().filter_map(|hold| hold.held(|open| level.as_ref().is_none_or(|level| within(open.as_str(), level.as_str()) || within(level.as_str(), open.as_str())))).collect()
+        widget_models::breakdown::held_options_at(model, level.as_ref().map(|k| k.as_str()))
     }
 
     fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {
@@ -325,7 +329,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
-        Piece::Crumb(_) => None,
+        Piece::Crumb(_) | Piece::Legend(_) => None,
         Piece::Foot => {
             let plan_left = layout.level.skipped.first().map(|&i| (level::plain_name(&model.rows, i), level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)));
             let (title, why) = match plan_left {

@@ -164,6 +164,12 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
             });
         }
         match entry.name {
+            Some(name) if entry.tag.is_none() && entry.name_missing.is_some() => {
+                if let Some(why) = entry.name_missing {
+                    crate::missing::met("Choice Names", why, None);
+                }
+                m.label(name, TypeRole::Body, c.row_ink, true);
+            }
             Some(name) => m.label(name, TypeRole::Body, c.row_ink, false),
             None => {
                 if let Some(why) = entry.name_missing {

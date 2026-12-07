@@ -359,6 +359,25 @@ pub trait Stream: Send {
         false
     }
 
+    fn reach(&self) -> Option<u32> {
+        None
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let _ = records;
+        Err("this stream is handed over only whole".to_owned())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let _ = out;
+        false
+    }
+
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         let _ = out;
     }

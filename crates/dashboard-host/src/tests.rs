@@ -468,6 +468,38 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     assert_eq!(asks(&page.requests(&later)), [(2, 800, 0)], "a source shown again reads again, under an id never given before");
 }
 
+#[test]
+fn hiding_a_legend_entry_keeps_the_widget_so_its_bars_ease_and_any_other_change_makes_a_new_one() {
+    crate::install();
+    widget_frame::install();
+    use dashboard_engine::page::Input;
+    use widget_core::{Mods, Nav};
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let view = crate::tests::view("army-size", "race");
+    let with = |extra: Vec<(String, views::OptionValue)>| {
+        let options = view.options([("byType".to_owned(), views::OptionValue::Toggle(true))].into_iter().chain(extra)).unwrap();
+        Placement { key: 7, view, options, rect }
+    };
+    let mut page = Page::new(vec![with(Vec::new())], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &paused);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    page.input(0, &kit.cx(), Input::Key { nav: Nav::Down, mods: Mods::default(), time_ms: 0 });
+    let focused = page.panel(0).state().list.focus.clone();
+    assert!(focused.is_some());
+
+    let hidden: Arc<str> = Arc::from("part:part:infantry");
+    page.arrange(vec![with(vec![(widget_core::legend_toggle::OPTION.to_owned(), views::OptionValue::Rows(vec![hidden.clone()]))])]).unwrap();
+    assert!(page.requests(&paused).is_empty(), "the source is unchanged, so nothing is read again");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).model().map(|m| m.spec.0.hidden.to_vec()), Some(vec![hidden]), "the widget projects again with the entry hidden");
+    assert_eq!(page.panel(0).state().list.focus, focused, "and it is the same widget, whose pose carries the bars from where they were");
+
+    page.arrange(vec![with(vec![("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))])]).unwrap();
+    assert_eq!(page.panel(0).state().list.focus, None, "another option makes a new widget, which redraws at once");
+}
+
 fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
     let (w, h) = panel.size();
     (0..(w as i32 / 4)).flat_map(|x| (0..(h as i32 / 4)).map(move |y| scene_marks::Point::new(x as f32 * 4.0, y as f32 * 4.0))).find(|p| panel.over(*p).is_some_and(|t| wanted(&t))).expect("a point over the target")

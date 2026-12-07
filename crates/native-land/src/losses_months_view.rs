@@ -50,7 +50,7 @@ pub static DEFAULT: View = View {
     label: "Manpower",
     family: Family::TimeChart,
     reads: &[Read { dataset: &LOSSES_MONTHS, params: &[] }, HOLDERS, Read { dataset: &LOSSES_MONTH_TOTALS, params: &[(STACK.name, Param::Option(MANPOWER_STACK.name))] }],
-    options: &[COUNTRY, MANPOWER_STACK, WINDOW, COLUMNS, TIME_AXIS],
+    options: &[COUNTRY, MANPOWER_STACK, WINDOW, COLUMNS, TIME_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
@@ -104,7 +104,7 @@ pub static EQUIPMENT: View = View {
         HOLDERS,
         Read { dataset: &EQUIPMENT_LOSSES_MONTHS, params: &[(EQUIPMENT_LEDGER.name, Param::Option(LEDGER.name)), (EQUIPMENT_STACK_PARAM.name, Param::Option(EQUIPMENT_STACK.name))] },
     ],
-    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, WINDOW, COLUMNS, TIME_AXIS],
+    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, WINDOW, COLUMNS, TIME_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project: project_equipment, step: step_equipment, trailing: views::chart::trailing }),
 };

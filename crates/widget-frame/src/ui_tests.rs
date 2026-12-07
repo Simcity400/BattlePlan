@@ -968,7 +968,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
             for slot in [slots.plate, slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
@@ -1077,7 +1077,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1427,7 +1427,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down"), lift: false });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {
@@ -2945,4 +2945,101 @@ fn an_exported_header_draws_no_controls_and_only_the_parts_the_export_keeps() {
     assert!(none.title.is_none() && none.controls.is_empty() && none.icon.is_none(), "with Title and Country off there is no header");
     assert!(none.body.y0 < both.body.y0, "and the body takes its room");
     assert!(shown(true, false).controls.is_empty());
+}
+
+#[test]
+fn a_mark_that_appears_inside_another_starts_from_the_span_it_names_and_reduced_motion_places_it() {
+    use widget_core::out::Eased;
+    let k = kit();
+    let (row, old, new) = (scene_marks::Key::of("row"), scene_marks::Key::of("old"), scene_marks::Key::of("new"));
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let parent = Rect::new(60.0, 2.0, 100.0, 8.0);
+    let child = Rect::new(10.0, 2.0, 50.0, 8.0);
+    let build = |drilled: bool| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        if drilled {
+            out.eased(Eased::rect(new, row, Tween::from(child)).entering(Some(parent)));
+            out.b.rect(new.child("rect"), child, &fill);
+        } else {
+            out.eased(Eased::rect(old, row, Tween::from(parent)));
+            out.b.rect(old.child("rect"), parent, &fill);
+        }
+        out.finish()
+    };
+    let nudge = |scene: &Scene| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == 10.0).expect("the new mark is drawn").1.nudge;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let run = |clock: Clock| {
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let (b, p) = build(false);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let (b, p) = build(true);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &clock, &k.tokens, &mut scene);
+        nudge(&scene)
+    };
+    let started = run(tick);
+    assert!(started[0] > 40.0 && started[2] > 40.0, "the new mark starts where the span it came from was and is on its way out of it: {started:?}");
+    assert_eq!(run(Clock { reduced: true, ..tick }), [0.0; 4], "reduced motion draws it in place at once");
+}
+
+#[test]
+fn a_phased_mark_widens_over_one_motion_then_splits_over_the_next_with_its_colour_easing_from_the_one_it_came_from() {
+    use widget_core::out::{Eased, Phases};
+    let k = kit();
+    let (row, old, new) = (scene_marks::Key::of("row"), scene_marks::Key::of("old"), scene_marks::Key::of("new"));
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let parent = Rect::new(60.0, 2.0, 100.0, 8.0);
+    let child = Rect::new(10.0, 2.0, 50.0, 8.0);
+    let whole = Rect::new(0.0, 2.0, 100.0, 8.0);
+    let m = &k.tokens.motion;
+    let phases = Phases { via: whole.to_array(), tint: [0.5, -0.25, 0.0], tint_first: false, first: m.widen, second: m.split };
+    let build = |drilled: bool| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        if drilled {
+            out.eased(Eased::rect(new, row, Tween::from(child)).entering(Some(parent)).phased(Some(phases)));
+            out.b.rect(new.child("rect"), child, &fill);
+        } else {
+            out.eased(Eased::rect(old, row, Tween::from(parent)));
+            out.b.rect(old.child("rect"), parent, &fill);
+        }
+        out.finish()
+    };
+    let slot = |scene: &Scene| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == 10.0).expect("the new mark is drawn").1;
+    let dt = 1.0 / 100.0;
+    let frames = |reduced: bool, n: usize| {
+        let tick = Clock { dt, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced, reset: false };
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let (b, p) = build(false);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let mut seen = Vec::new();
+        for i in 0..n {
+            let (b, p) = build(true);
+            if i == 0 {
+                scene.reconcile(b, Fades::NONE);
+            }
+            pose.apply(&p, &tick, &k.tokens, &mut scene);
+            let s = slot(&scene);
+            seen.push((s.nudge, s.tint));
+        }
+        seen
+    };
+    let (widen, split) = (m.widen.seconds(), m.split.seconds());
+    let seen = frames(false, 50);
+    let at = |t: f32| seen[(t / dt).round() as usize - 1];
+    let (lanes, tint) = at(widen * 0.5);
+    let drawn = |n: [f32; 4]| [child.x0 + n[0], child.x1 + n[2]];
+    assert!(drawn(lanes)[0] < parent.x0 && drawn(lanes)[1] > parent.x1 - 1.0 && drawn(lanes)[0] > whole.x0, "half way through the first motion the part is widening from its old span to the whole bar: {:?}", drawn(lanes));
+    assert_eq!(tint, phases.tint, "its colour is still the part it came from");
+    let (lanes, _) = at(widen);
+    assert!((drawn(lanes)[0] - whole.x0).abs() < 1.0 && (drawn(lanes)[1] - whole.x1).abs() < 1.0, "at the end of the first motion it fills the bar: {:?}", drawn(lanes));
+    let (_, tint) = at(widen + split * 0.5);
+    assert!(tint[0] > 0.0 && tint[0] < 0.5 && tint[1] < 0.0 && tint[1] > -0.25, "half way through the second its colour is between: {tint:?}");
+    assert_eq!(at(widen + split + 2.0 * dt), ([0.0; 4], [0.0; 3]), "after both motions it is its own span and colour");
+    assert_eq!(frames(true, 1)[0], ([0.0; 4], [0.0; 3]), "reduced motion draws it in place and in its colour at once");
 }

@@ -104,8 +104,8 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     out.members(model.rows.rows().iter().map(|r| Ids::row(&r.key).slot));
     for p in &l.visible {
         let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.slot.top - p.slot.height), UNSCALED));
-        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }) });
-        let _ = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.slot.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
+        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }), fit: None });
+        let _ = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.slot.top), offset: Point::new(0.0, offset), enter, leave, lift: None, opacity: 1.0 });
         out.group(p.ids.group, p.stamp, |out| {
             let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
             if p.hovered && !p.focused {

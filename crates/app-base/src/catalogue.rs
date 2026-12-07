@@ -17,6 +17,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
+        views::OptionKind::Keys => OptionKind::Keys,
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -26,6 +27,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
             views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
             views::Is::On => Is::Toggle(true),
             views::Is::Off => Is::Toggle(false),
+            views::Is::OffOrHidden => Is::OffOrHidden,
         },
     });
     OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }
@@ -77,7 +79,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
         [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
-        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
+        [one] => name_of(one).unwrap_or_else(|| widget_data::missing::NOT_RECORDED.to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
 }
@@ -439,6 +441,45 @@ static KIN: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'st
     kin
 });
 
+#[derive(Debug, Default)]
+pub struct Names {
+    pub measures: Vec<&'static str>,
+    pub figures: Vec<&'static str>,
+}
+
+fn kept(list: &mut Vec<&'static str>, name: &'static str) {
+    if !name.is_empty() && !list.contains(&name) {
+        list.push(name);
+    }
+}
+
+static NAMES: std::sync::LazyLock<std::collections::HashMap<&'static str, Names>> = std::sync::LazyLock::new(|| {
+    KIN.iter()
+        .map(|(kind, views)| {
+            let mut names = Names::default();
+            for view in views {
+                for spec in view.options.iter().filter(|spec| spec.label == views::MEASURE) {
+                    if let views::OptionKind::Choice { choices, .. } = spec.kind.plain() {
+                        for &(_, label) in choices {
+                            kept(&mut names.measures, label);
+                        }
+                    }
+                }
+                for column in view.reads.iter().flat_map(|read| read.dataset.columns) {
+                    if column.kind == dataset::CellKind::Value && column.label != column.key {
+                        kept(&mut names.figures, column.label);
+                    }
+                }
+            }
+            (*kind, names)
+        })
+        .collect()
+});
+
+pub fn names(kind: &str) -> Option<&'static Names> {
+    NAMES.get(kind)
+}
+
 pub fn kin(kind: &str) -> Vec<&'static views::View> {
     KIN.get(kind).cloned().unwrap_or_default()
 }
@@ -646,6 +687,15 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, category, place};
+
+    #[test]
+    fn a_chosen_commander_whose_name_is_not_known_reads_not_recorded_on_its_chip_never_its_raw_key() {
+        use app_state::layout::{OptionValue, ViewRef};
+        let dossier = ViewRef { kind: "general-career".to_owned(), view: "dossier".to_owned() };
+        let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
+    }
 
     #[test]
     fn a_saved_option_the_view_no_longer_offers_is_dropped_instead_of_refusing_the_widget() {

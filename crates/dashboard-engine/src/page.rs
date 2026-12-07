@@ -279,9 +279,12 @@ impl Page {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
             let switched = |w: &Box<dyn Hosted>| w.placement().view.kind == placement.view.kind && w.placement().view.view != placement.view.view;
             let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
-            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION));
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
+                    if widget.placement().options != placement.options {
+                        widget.retune(placement.options.clone());
+                    }
                     let zoom = widget.zoom();
                     let rows = widget.rows();
                     let held = self.engine.scope(widget.source());

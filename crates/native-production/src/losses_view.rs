@@ -296,4 +296,4 @@ const BASE: View = View {
 
 pub static PARTS: View = BASE;
 pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, SPLIT_BY, LAND_SOURCE, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(ring_form)), ..BASE };
-pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, SPLIT_BY, LAND_SOURCE], program: Program::Stamped(views::Stamped::Breakdown(mosaic_form)), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, SPLIT_BY, LAND_SOURCE, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(mosaic_form)), ..BASE };

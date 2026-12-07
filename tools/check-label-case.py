@@ -21,7 +21,8 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `find` field of a `Choices` literal and every `commit_label` field;
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
-  buttons, picker entries, search fields, a table's counted end note) and of every `.unit(...)`.
+  buttons, picker entries, search fields, the head of a catalogue card's match
+  line, a table's counted end note) and of every `.unit(...)`.
 
 A label written as a string is read; one written as a constant is read when the same file defines
 that constant as a string or a list of pairs, when its `crate::` path names the module of the same
@@ -59,6 +60,8 @@ CALLS = {
     (None, "unit"): (0,),
     (".", "counted"): (1, 2),
     (".", "search"): (2, 3),
+    (".", "button_as"): (4,),
+    (None, "matched_line"): (0,),
 }
 PENDING = {}
 NAMED = frozenset(("label", "title"))
