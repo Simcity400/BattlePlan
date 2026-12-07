@@ -11,7 +11,7 @@ use crate::resource_series::{ABSENT, NET, RESOURCE_SERIES};
 pub const PROMPT: &str = "Choose a country to see its resources over time";
 
 fn look() -> Look {
-    Look { measure: "Net A Day", format: Format::Number(NumberFormat::new(2).signed()), decimals: NET.decimals, step: true, absent: ABSENT }
+    Look { measure: NET.label, format: Format::Number(NumberFormat::new(0).signed()), decimals: NET.decimals, step: true, absent: ABSENT }
 }
 
 const PARTS: Parts = Parts::lines(Names::Labels(&RESOURCE_NAMES));

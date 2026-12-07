@@ -129,6 +129,7 @@ impl DefinitionSource for Content {
             "synth_spirit_mill" => idea(None, false, "synth_country"),
             "synth_hidden_flag" => idea(Some("synth_hidden_flag_name"), false, "synth_hidden_cat"),
             "synth_idea_design" => idea(Some("synth_design_name"), false, "synth_slot_design"),
+            "synth_hidden_unnamed" => idea(None, false, "synth_hidden_cat"),
             _ => Ok(None),
         }
     }
@@ -145,6 +146,9 @@ impl DefinitionSource for Content {
     fn idea_name(&self, query: definitions::IdeaNameQuery<'_>) -> Result<Option<definitions::IdeaName>, String> {
         if query.token == "synth_spirit_mill" && query.cosmetic_tag == "KRR_REFORM" {
             return Ok(Some(definitions::IdeaName::Key("KRR_REFORM_synth_spirit_mill".to_owned())));
+        }
+        if query.token == "synth_hidden_unnamed" {
+            return Ok(Some(definitions::IdeaName::Generated(String::new())));
         }
         Ok(None)
     }
@@ -225,6 +229,7 @@ fn ideas_at(hour: u32) -> Vec<ActiveIdeaRow> {
         held(KRR, 0, "synth_law_open"),
         held(KRR, 3, "synth_mystery"),
         held(KRR, 5, "synth_hidden_flag"),
+        held(KRR, 6, "synth_hidden_unnamed"),
         held(MNN, 0, "synth_idea_design"),
     ];
     if hour < 5 {
@@ -397,6 +402,8 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let held = |hour: i32, token: &str| format!("{}#0/{}", if hour >= 12 { "QRR" } else { "KRR" }, idea_of(token));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
+    let unnamed = cell(&active[&4], &held(4, "synth_hidden_unnamed"), ideas::NAME_AT);
+    assert_eq!((words(unnamed).as_deref(), why(unnamed)), (Some("synth_hidden_unnamed"), None), "an idea the game names blank is shown by its key, as the game shows an unlocalised key");
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");

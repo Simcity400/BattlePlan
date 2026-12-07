@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import base64
-import re
 import zlib
 import fcntl
 import gzip
@@ -24,14 +23,15 @@ CLAIM = ROOT / 'claim'
 STRANDED = ROOT / 'stranded'
 MANIFEST = ROOT / 'source-manifest.json'
 
-TARGET = ROOT / 'target-linux'
-METADATA = ROOT / 'linux-cache-mtimes.json.gz'
-BOOT_MARKER = ROOT / 'linux-cache-mtimes-boot'
+TARGET = ROOT / 'target'
+HEADLESS_TARGET = ROOT / 'target-linux'
+METADATA = ROOT / 'cache-mtimes.json.gz'
+BOOT_MARKER = ROOT / 'cache-mtimes-boot'
 
 
 def checkpoint():
     mtimes = {}
-    for root in (SRC, TARGET, Path('/usr/local/cargo/registry/src')):
+    for root in (SRC, TARGET, HEADLESS_TARGET, Path('/usr/local/cargo/registry/src')):
         for base, dirs, files in os.walk(root, followlinks=False):
             if root == SRC:
                 dirs[:] = [name for name in dirs if name not in {'.git', 'node_modules', '.cargo-target'}]
@@ -221,6 +221,17 @@ def prepare(mode):
     for key in list(os.environ):
         if key.startswith('MBX_') or key in {'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_BUILD_TARGET'}:
             del os.environ[key]
+    channel = tomllib.loads((SRC / 'rust-toolchain.toml').read_text())['toolchain']['channel']
+    os.environ['RUSTUP_TOOLCHAIN'] = channel
+    if mode != 'headless':
+        os.environ.update(PATH=f"{ROOT}/tools/bin:/usr/lib/llvm-19/bin:" + os.environ['PATH'],
+                          XWIN_CACHE_DIR=str(ROOT / 'xwin'), XWIN_ARCH='x86_64')
+        if not shutil.which('cargo-xwin') or not (ROOT / 'xwin/xwin/DONE').is_file():
+            setup = (SRC / 'tools/boat_setup.sh').read_bytes().replace(b'\r\n', b'\n')
+            subprocess.run(['bash', '-s'], input=setup, cwd=SRC, check=True)
+        subprocess.run(['rustup', 'target', 'add', boat_xwin.TARGET], cwd=SRC, check=True)
+        return
+    os.environ['CARGO_TARGET_DIR'] = str(HEADLESS_TARGET)
     setup = (SRC / 'tools/linux-setup.sh').read_bytes().replace(b'\r\n', b'\n')
     stamp = ROOT / 'linux-packages.sha256'
     digest = hashlib.sha256(setup).hexdigest()
@@ -229,69 +240,50 @@ def prepare(mode):
         if not shutil.which('xauth'):
             subprocess.run(['sudo', 'apt-get', 'install', '-y', 'xauth'], check=True)
         stamp.write_text(digest)
-    channel = tomllib.loads((SRC / 'rust-toolchain.toml').read_text())['toolchain']['channel']
-    os.environ['RUSTUP_TOOLCHAIN'] = channel
     if subprocess.run(['cargo', 'clippy', '--version'], cwd=SRC).returncode:
         subprocess.run(['rustup', 'toolchain', 'install', channel, '--profile', 'minimal', '--component', 'clippy'], check=True)
 
 
-def run_job(mode, args, artifacts):
-    command = ['cargo', *args]
-    shader = None
+def run_job(mode, args, artifacts, result):
+    command = boat_xwin.cargo_command(mode, args)
     if mode == 'headless':
         command = ['cargo', 'run', '--release', '-p', 'app-shell', '--bin', 'battleplan', '--',
                    '--headless', '--data', str(artifacts / 'data'), '--shot', str(artifacts / 'shot.png'),
                    '--snapshot', str(artifacts / 'snapshot.json'), *args]
-    if mode in {'test', 'headless'}:
         command = ['xvfb-run', '--auto-servernum', '--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset', *command]
-    if mode == 'headless' or mode in {'test', 'build', 'artifacts'} and needs_shader_compiler(args):
-        profile = args[args.index('--profile') + 1] if '--profile' in args else 'release' if '--release' in args or mode == 'headless' else 'debug'
-        directory = {'dev': 'debug', 'test': 'debug', 'bench': 'release'}.get(profile, profile)
-        stage = ['--cargo-profile', directory]
+        stage = ['--cargo-profile', 'release']
         log = artifacts / 'dxc.log'
         if ci.stage_shader_compiler(stage, log, root=SRC):
             raise RuntimeError(log.read_text(errors='replace'))
-        shader = TARGET / directory / 'libdxcompiler.so'
+        shader = HEADLESS_TARGET / 'release' / 'libdxcompiler.so'
         shutil.copy2(shader.parent / 'deps' / shader.name, shader)
-    if mode == 'artifacts':
-        command.insert(2, '--message-format=json-render-diagnostics')
     print('Remote command: ' + ' '.join(command), flush=True)
     process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
-    matched = 0
+    events = []
     outputs = []
     try:
         for line in process.stdout:
-            if mode == 'artifacts':
+            if mode in {'test', 'artifacts'}:
                 event = json.loads(line)
-                if event.get('executable'):
-                    outputs.append(Path(event['executable']))
-                elif event.get('reason') == 'compiler-artifact' and set(event['target']['kind']) & {'cdylib', 'staticlib'}:
-                    outputs.extend(Path(path) for path in event['filenames'])
+                if mode == 'test':
+                    if event['reason'] in {'compiler-artifact', 'build-script-executed'}:
+                        events.append(event)
+                    continue
+                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET))
             else:
                 print(line, end='', flush=True)
-                if mode == 'test' and (summary := re.match(r'^test result: ok\. (\d+) passed;', line)):
-                    matched += int(summary[1])
         code = process.wait()
     finally:
         if not drain(process):
             STRANDED.write_text(f'{token}\n{boot_id()}')
-    if not code and mode == 'test' and not matched:
-        print('The named test did not run.', file=sys.stderr)
-        code = 1
+    if not code and mode == 'test':
+        listing = subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--offline'], cwd=SRC)
+        packages = {p['id']: p for p in json.loads(listing)['packages']}
+        files, result['tests'], result['binaries'] = boat_xwin.test_programs(events, packages, SRC)
+        outputs = [Path(name) for name in files]
     if mode == 'headless':
         outputs = [artifacts / 'shot.png', artifacts / 'snapshot.json']
-    elif mode == 'artifacts' and shader:
-        outputs.append(shader)
     return code, outputs
-
-
-def needs_shader_compiler(args):
-    crates = ci.crates_from_manifests(SRC)
-    platform = ci.load_pipeline((SRC / 'tools/ci.toml').read_text()).platforms['linux']
-    graph = ci.platform_graph(crates, platform)
-    packages = {args[index + 1] for index, arg in enumerate(args[:-1]) if arg == '-p'}
-    reach = ci.test_reach(graph, packages) | packages if args[0] == 'test' else ci.library_reach(graph, packages)
-    return 'shader-pipeline' in reach
 
 
 mode = sys.argv[1]
@@ -365,11 +357,12 @@ elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
                 apply(incoming)
             finally:
                 shutil.rmtree(incoming)
-            prepare(mode)
             sys.path.insert(0, str(SRC / 'tools'))
+            import boat_xwin
             import ci
+            prepare(mode)
             with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
-                code, outputs = run_job(mode, args, Path(scratch))
+                code, outputs = run_job(mode, args, Path(scratch), result)
                 if not code and outputs:
                     if len({path.name for path in outputs}) != len(set(outputs)):
                         raise RuntimeError('The selected Cargo targets produce duplicate artifact names')
