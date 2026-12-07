@@ -810,6 +810,60 @@ fn politics_idea_names_gives_an_advisor_idea_the_seat_of_its_first_recorded_advi
     }
 }
 
+fn loaded(last_before_load: i32) -> Campaign {
+    let rec = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |s, run, ordinal| {
+        let hour = run * 5 + ordinal;
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..CountryAppearanceRow::default() }]);
+        snapshot(s, TableId::Characters, &[CharacterRow { id: 7, country: KRR, name_token_id: 42, ..CharacterRow::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        snapshot(s, TableId::ActiveIdeas, &[held(KRR, 0, "synth_law_open")]);
+        let seated = if hour >= 2 { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
+        snapshot(s, TableId::HiredAdvisors, &seated);
+    });
+    let stretches = vec![(0, 0, last_before_load), (1, 5, 9)];
+    let tenures = dataset::tenures::Tenures::read(&rec, &stretches);
+    Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 9).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn politics_active_ideas_keep_a_seat_and_its_since_across_a_load_the_recording_carried() {
+    let seat = format!("KRR#0/{}", idea_of("synth_adv_kestrel"));
+    let since = |states: &BTreeMap<i32, State>, hour: i32| (number(cell(&states[&hour], &seat, ideas::SINCE_AT)), number(cell(&states[&hour], &seat, ideas::HELD_BEFORE_AT)));
+    let carried = states(&loaded(4), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert_eq!(since(&carried, 4), (Some(2), Some(0)), "the seat is filled at hour 2");
+    assert_eq!(since(&carried, 9), (Some(2), Some(0)), "a load the recording carried without missing hours does not start the seat again");
+    let missed = states(&loaded(3), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert_eq!(since(&missed, 9), (Some(5), Some(1)), "a load that missed hours may have ended the seat unseen, so it is held before the load's first hour");
+
+    let campaign = loaded(4);
+    let instance = ACTIVE.instance(ACTIVE.defaults());
+    let mut fold = (ACTIVE_DATASET.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, ACTIVE_DATASET.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))));
+    let mut next = (ACTIVE_DATASET.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(false);
+    let mut cursor = campaign.recording.cursor(1, ACTIVE_DATASET.inputs);
+    for hour in 5..=9 {
+        next.hour(&cursor.at(hour, hour == 5));
+        next.take(&mut Vec::new());
+    }
+    assert_eq!((number(cell(next.shown(), &seat, ideas::SINCE_AT)), number(cell(next.shown(), &seat, ideas::HELD_BEFORE_AT))), (Some(2), Some(0)), "the recorder's fold, handed the run before and told of the join, keeps the seat's since");
+}
+
 #[test]
 fn politics_advisor_modifiers_list_each_role_cache_entry_by_its_recorded_definition_and_name_what_was_not_recorded() {
     let rec = recording(1, |s, _| {
