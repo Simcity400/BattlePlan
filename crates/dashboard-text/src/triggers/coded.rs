@@ -25,7 +25,7 @@ fn country_core(name: &str) -> Option<&'static [replay_data::rows::TableId]> {
     use replay_data::rows::TableId::{Countries, CountryLinks};
     Some(match name {
         "has_stability" | "has_war_support" | "has_defensive_war" | "surrender_progress"
-        | "num_of_controlled_states" | "exists" | "has_focus_tree" => &[Countries],
+        | "has_capitulated" | "num_of_controlled_states" | "exists" | "has_focus_tree" => &[Countries],
         "is_neighbor_of" | "has_template" | "has_civil_war" | "has_dynamic_modifier"
         | "is_ally_with" => &[Countries, CountryLinks],
         "has_tech" | "has_war" | "is_ai" | "has_idea_with_trait" | "is_in_tech_sharing_group"
@@ -191,6 +191,7 @@ impl Evaluator<'_, '_> {
                 is(row.defensive_war != 0)
             }
             "is_ai" => is(self.country_is_ai(slot)?),
+            "has_capitulated" => is(self.capitulated(slot)?),
             "has_idea_with_trait" => Some(Eval::from_bool(
                 self.idea_has_trait(slot, scalar.ok_or("has_idea_with_trait needs a trait")?)?,
             )),
