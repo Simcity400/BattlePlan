@@ -11,6 +11,7 @@ pub mod power_balance;
 pub mod power_spending;
 pub mod power_spending_breakdown;
 pub mod power_spending_table;
+pub mod ruling_parties;
 pub mod ruling_party_view;
 pub mod stability;
 pub mod stability_markers;
@@ -33,6 +34,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&exiles::DATASET),
     dataset::Registration::Chain(&parties::DATASET),
     dataset::Registration::Stream(&government_changes::DATASET),
+    dataset::Registration::Stream(&ruling_parties::DATASET),
     dataset::Registration::Chain(&power_balance::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
     dataset::Registration::Stream(&stability::DATASET),

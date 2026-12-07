@@ -1,7 +1,7 @@
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, Names, Parts};
-use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View, WindowSide};
 use widget_core::Format;
 use widget_core::model::{Cell, Paint, Table, Valid};
 use widget_core::{Bound, Text, TextValue};
@@ -9,6 +9,7 @@ use widget_time_chart::{Form, TimeChartModel};
 
 use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVERNMENT_CHANGES};
 use crate::parties::{ABSENT, PARTIES, TOKEN};
+use crate::ruling_parties::{RULING_PARTIES, run_part, run_slot};
 
 const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
 
@@ -19,6 +20,7 @@ pub const NOT_LISTED: &str = "The parties table holds no ideology with this toke
 pub const ELECTION: &str = "Election markers: the recording keeps each country's last election (Politics.last_election), which no dataset keeps as a history; politics.elections holds the next election";
 pub const LEADER_CHANGE: &str = "Leader change markers: the recording keeps each country's leader (CountryAppearance.leader_character), which no dataset reads";
 pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
+pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
@@ -28,6 +30,7 @@ const READS: &[Read] = &[
     HOLDERS,
     Read { dataset: &PARTIES, params: &[] },
     Read { dataset: &GOVERNMENT_CHANGES, params: &[] },
+    Read { dataset: &RULING_PARTIES, params: &[] },
 ];
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -41,6 +44,28 @@ fn party(parties: Option<&Table>, token: &str) -> (TextValue, Option<Paint>) {
         Some((t.cell(row, name).text().cloned()?, t.cell(row, paint).paint()))
     });
     found.unwrap_or_else(|| (Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(NOT_LISTED)), |text| TextValue::Partial { text, reason: reason(NOT_LISTED), bound: Bound::Partial }), None))
+}
+
+fn party_of_part(parties: Option<&Table>, part: u32) -> Option<(TextValue, Option<Paint>)> {
+    let t = parties?;
+    let row = t.position(&widget_core::model::RowKey::new(format!("#{part}")))?;
+    Some((t.cell(row, t.column(dataset::NAME.key)?).text().cloned()?, t.cell(row, t.column(dataset::PAINT.key)?).paint()))
+}
+
+fn ruling_markers(beside: &Beside<'_>, parties: Option<&Table>, stints: &[(u64, i32, i32)], first: i32, hour: i32, named: &[MarkerEntry]) -> Vec<MarkerEntry> {
+    let Some(WindowSide::Read(slice)) = beside.window(&RULING_PARTIES) else { return Vec::new() };
+    let (runs, _) = crate::idea_timelines::replay(slice, hour);
+    let mut out = Vec::new();
+    for run in runs {
+        let slot = u64::from(run_slot(run.key));
+        let Some(at) = stints.iter().filter(|&&(held, a, z)| held == slot && a <= hour && z >= first).map(|&(_, a, _)| run.start.max(a).max(first)).filter(|&at| at <= hour && run.end.is_none_or(|end| end >= at)).min() else { continue };
+        let Some((title, paint)) = party_of_part(parties, run_part(run.key)) else { continue };
+        if named.iter().any(|marker| marker.hour == at && marker.title == title) {
+            continue;
+        }
+        out.push(MarkerEntry { key: format!("ruling:{slot}:{}:{at}", run_part(run.key)), hour: at, title, detail: Text::new(RULING).ok().map(TextValue::Known), art: None, paint });
+    }
+    out
 }
 
 pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> MarkerSet {
@@ -68,6 +93,8 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         };
         out.push(MarkerEntry { key: format!("government:{}", row.occurrence.id), hour: at, title, detail: None, art: None, paint });
     }
+    let ruling = ruling_markers(beside, parties, &stints, first, hour, &out);
+    out.extend(ruling);
     let covered = page.gaps.iter().any(|run| run.first <= first && run.last >= hour) || page.light.is_some() && page.gaps.is_empty() && out.is_empty();
     let gaps = if covered { Vec::new() } else { series::log_marker_gaps(&page) };
     MarkerSet { markers: out, gaps }
