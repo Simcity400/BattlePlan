@@ -6,7 +6,7 @@ use dataset::categories::Category;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
 use dataset::handover;
 use dataset::parts;
 use dataset::rows::{Population, reason};
@@ -18,9 +18,9 @@ use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::design_costs::{self, DesignCosts, priced};
-use crate::organisations::{known_text, spell_token, stirred};
+use crate::organisations::{known_text, spell_token};
 use crate::priced::{Entry, Leaf, Ledger, Price};
-use crate::tree::{self, Id, Part, Tree};
+use crate::tree::{self, CategoryPalette, Id, Part, Tree};
 
 pub use crate::design_costs::NO_COST;
 
@@ -149,7 +149,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Cause {
     CombatLog(u8),
     SunkShips,
@@ -409,6 +409,13 @@ struct CountryCoverage {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct VariantMeta {
+    handle: u64,
+    archetype: u32,
+    flags: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Loss {
     source: u8,
     cause: Cause,
@@ -544,12 +551,12 @@ fn tally(sunk: &mut BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>, pair: Pa
     }
 }
 
-fn put(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[Part], lost: Value, ic: Value, price: Price, entry: Option<(Entry, Option<Arc<str>>)>) {
-    tree.add_priced(path, &lost, Some(&ic));
+fn put(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[&Arc<Part>], lost: Value, ic: Value, price: Price, entry: Option<(Entry, Option<Arc<str>>)>) {
+    tree.add_priced_shared(path, &lost, Some(&ic));
     leaves.push(Leaf::new(path.iter().map(|part| part.code), lost, ic, price, entry));
 }
 
-fn unread(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[Part], why: &str) {
+fn unread(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[&Arc<Part>], why: &str) {
     let unread = Value::NotRecorded(reason(why));
     put(tree, leaves, path, unread.clone(), unread, Price::Unpriced, None);
 }
@@ -591,12 +598,14 @@ pub struct Losses {
     pending: BTreeSet<(i32, Pair, (u64, u64))>,
     run_cov: RunCoverage,
     country_cov: BTreeMap<Pair, CountryCoverage>,
-    variant_handles: HashMap<u32, u64>,
+    variant_meta: HashMap<u32, VariantMeta>,
     totals: BTreeMap<Pair, BTreeMap<u32, Loss>>,
     emitted: HashMap<u32, Vec<Id>>,
     unplaced: BTreeSet<Pair>,
     uses: HashMap<u32, BTreeSet<u32>>,
     used: HashMap<u32, Vec<u32>>,
+    token_uses: HashMap<u32, BTreeSet<u32>>,
+    token_used: HashMap<u32, Vec<u32>>,
     wakes: BTreeSet<(i32, u32)>,
     records: Records,
     keyed: Keyed,
@@ -605,6 +614,15 @@ pub struct Losses {
     costs: DesignCosts,
     convoys: BTreeSet<u32>,
     convoy_types: Option<BTreeSet<u32>>,
+    convoy_part_cache: Option<Arc<Part>>,
+    type_parts: HashMap<u32, Arc<Part>>,
+    no_type_part: Arc<Part>,
+    cause_parts: HashMap<Cause, Arc<Part>>,
+    design_parts: HashMap<u32, Arc<Part>>,
+    design_part_memo: HashMap<u32, (Arc<SharedKey>, Arc<Part>)>,
+    palette: Arc<CategoryPalette>,
+    unread_combat_log_part: Arc<Part>,
+    unread_destruction_part: Arc<Part>,
     ledgers: HashMap<u32, Ledger>,
     pruned: bool,
     value_at: usize,
@@ -631,6 +649,7 @@ fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Resul
 
 impl Losses {
     fn new(mode: Mode, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let palette = Arc::new(CategoryPalette::new(&names));
         Self {
             mode,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
@@ -648,12 +667,14 @@ impl Losses {
             pending: BTreeSet::new(),
             run_cov: RunCoverage::default(),
             country_cov: BTreeMap::new(),
-            variant_handles: HashMap::new(),
+            variant_meta: HashMap::new(),
             totals: BTreeMap::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
             uses: HashMap::new(),
             used: HashMap::new(),
+            token_uses: HashMap::new(),
+            token_used: HashMap::new(),
             wakes: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
             keyed: Keyed::default(),
@@ -662,6 +683,15 @@ impl Losses {
             costs: DesignCosts::new(),
             convoys: BTreeSet::new(),
             convoy_types: None,
+            convoy_part_cache: None,
+            type_parts: HashMap::new(),
+            no_type_part: Arc::new(Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None)),
+            cause_parts: HashMap::new(),
+            design_parts: HashMap::new(),
+            design_part_memo: HashMap::new(),
+            palette,
+            unread_combat_log_part: Arc::new(Part::named(901, "~combat-log-unread", "Unread land losses", None)),
+            unread_destruction_part: Arc::new(Part::named(900, "~destruction-unread", "Unread destruction losses", None)),
             ledgers: HashMap::new(),
             pruned: false,
             value_at: COLUMNS.iter().position(|column| column.key == parts::VALUE).expect("production.losses has a value column"),
@@ -669,15 +699,21 @@ impl Losses {
         }
     }
 
-    fn convoy_cost(&self) -> Result<design_costs::Cost, String> {
-        if self.convoys.is_empty() {
+    fn convoy_cost_of(costs: &DesignCosts, convoys: &BTreeSet<u32>) -> Result<design_costs::Cost, String> {
+        if convoys.is_empty() {
             return Err(NO_CONVOY_DESIGN.to_owned());
         }
-        self.costs.cost(self.convoys.iter().copied())
+        costs.cost(convoys.iter().copied())
     }
 
-    fn convoy(&self, defs: &In<'_>, slot: u32) -> bool {
-        defs.number(self.fields.flags, slot).is_some_and(|flags| flags as u64 & dataset::variant_icons::CONVOY_FLAG != 0)
+    fn convoy_cost(&self) -> Result<design_costs::Cost, String> {
+        Self::convoy_cost_of(&self.costs, &self.convoys)
+    }
+
+    fn variant_meta_of(&self, defs: &In<'_>, slot: u32, handle: u64) -> VariantMeta {
+        let archetype = defs.number(self.fields.archetype, slot).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
+        let flags = defs.number(self.fields.flags, slot).map_or(0, |v| v as u64);
+        VariantMeta { handle, archetype, flags }
     }
 
     fn mirror_ships(&mut self) {
@@ -711,14 +747,28 @@ impl Losses {
 
     fn loss_entries(&self, pair: Pair) -> Vec<Loss> {
         let mut entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+        if !self.loss_bank.carried() {
+            return entries;
+        }
+        let mut by_key: Option<HashMap<(u8, u64), usize>> = (entries.len() >= 8).then(|| {
+            entries.iter().enumerate().map(|(at, loss)| ((loss.source, variant_code(loss.variant)), at)).collect()
+        });
         for (&(_, _, source, variant), banked) in self.loss_bank.banked_range((pair.0, pair.1, 0, 0)..=(pair.0, pair.1, u8::MAX, u64::MAX)) {
             let [before, lost] = *banked;
-            match entries.iter_mut().find(|loss| loss.source == source && variant_code(loss.variant) == variant) {
-                Some(loss) => loss.total = Self::with_banked(Some(banked), loss.total),
+            let hit = match &by_key {
+                Some(index) => index.get(&(source, variant)).copied(),
+                None => entries.iter().position(|loss| loss.source == source && variant_code(loss.variant) == variant),
+            };
+            match hit {
+                Some(at) => entries[at].total = Self::with_banked(Some(banked), entries[at].total),
                 None => {
                     let before = (lost == 0).then_some(before);
                     let Some(cause) = Cause::from_source(source).filter(|cause| cause.shown_in(self.mode)) else { continue };
+                    let at = entries.len();
                     entries.push(Loss { source, cause, variant: variant_of(variant), total: before, incomplete_from: None });
+                    if let Some(index) = by_key.as_mut() {
+                        index.insert((source, variant), at);
+                    }
                 }
             }
         }
@@ -733,13 +783,18 @@ impl Losses {
         self.pending.clear();
         self.run_cov = RunCoverage::default();
         self.country_cov.clear();
-        self.variant_handles.clear();
+        self.variant_meta.clear();
         self.convoys.clear();
         self.convoy_types = None;
+        self.convoy_part_cache = None;
+        self.type_parts.clear();
+        self.design_parts.clear();
         self.costs.forget();
         self.totals.clear();
         self.uses.clear();
         self.used.clear();
+        self.token_uses.clear();
+        self.token_used.clear();
         self.wakes.clear();
         self.designs.forget();
         self.ledgers.clear();
@@ -753,6 +808,7 @@ impl Losses {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.design_parts.clear();
         self.emitted.clear();
         self.unplaced.clear();
         self.ledgers.clear();
@@ -890,8 +946,10 @@ impl Losses {
                     }
                 }
                 if fresh || *entry != before {
-                    dirty.slots.insert(pair.0);
                     self.records.dirty.insert(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1));
+                    if fresh || self.mode == Mode::CombatLog || entry.ended_from != before.ended_from {
+                        dirty.slots.insert(pair.0);
+                    }
                 }
             }
         }
@@ -915,14 +973,16 @@ impl Losses {
         if !defs.complete() {
             return;
         }
-        self.variant_handles.clear();
+        self.variant_meta.clear();
         self.convoys.clear();
         self.convoy_types = None;
+        self.convoy_part_cache = None;
         for (slot, key) in defs.rows() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
-                self.variant_handles.insert(id, handle);
-                if self.convoy(defs, slot) {
+                let meta = self.variant_meta_of(defs, slot, handle);
+                self.variant_meta.insert(id, meta);
+                if meta.flags & dataset::variant_icons::CONVOY_FLAG != 0 {
                     self.convoys.insert(id);
                 }
             }
@@ -938,7 +998,7 @@ impl Losses {
         let mut convoys_changed = false;
         for &(_, key) in defs.deleted() {
             if let Some(id) = EquipmentLossTotalRow::variant_id(key as u64) {
-                self.variant_handles.remove(&id);
+                self.variant_meta.remove(&id);
                 convoys_changed |= self.convoys.remove(&id);
                 changed.insert(id);
             }
@@ -946,20 +1006,22 @@ impl Losses {
         for (slot, key) in defs.touched() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
-                self.variant_handles.insert(id, handle);
-                convoys_changed |= if self.convoy(defs, slot) { self.convoys.insert(id) } else { self.convoys.remove(&id) };
+                let meta = self.variant_meta_of(defs, slot, handle);
+                self.variant_meta.insert(id, meta);
+                convoys_changed |= if meta.flags & dataset::variant_icons::CONVOY_FLAG != 0 { self.convoys.insert(id) } else { self.convoys.remove(&id) };
                 convoys_changed |= self.convoys.contains(&id);
                 changed.insert(id);
             }
         }
         if convoys_changed || self.convoys.len() != convoys {
             self.convoy_types = None;
+            self.convoy_part_cache = None;
             changed.insert(CONVOYS);
         }
         changed
     }
 
-    fn index_row(&mut self, totals: &In<'_>, row: u32, key: u128) -> Option<Pair> {
+    fn index_row_only(&mut self, totals: &In<'_>, row: u32, key: u128) -> Option<((u32, u32, u8, u64), [i64; 2])> {
         let source_code = (key >> 33) as u8;
         let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
         let cause = Cause::from_source(source_code).filter(|cause| cause.shown_in(self.mode))?;
@@ -967,11 +1029,29 @@ impl Losses {
         let total = totals.number(self.fields.total, row);
         let incomplete_from = totals.number(self.fields.incomplete_from, row).and_then(|v| i32::try_from(v).ok());
         self.totals.entry(pair).or_default().insert(row, Loss { source: source_code, cause, variant, total, incomplete_from });
-        self.loss_bank.hold((pair.0, pair.1, source_code, variant_code(variant)), [total.unwrap_or(0), i64::from(total.is_none())]);
-        Some(pair)
+        Some(((pair.0, pair.1, source_code, variant_code(variant)), [total.unwrap_or(0), i64::from(total.is_none())]))
     }
 
-    fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty, relost: &mut Vec<(u32, Entry, Option<i64>)>) {
+    fn sync_totals_delta(&mut self, totals: &In<'_>) {
+        for &(row, key) in totals.deleted() {
+            let pair = pair_of_total(key);
+            let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
+            self.loss_bank.release(&(pair.0, pair.1, (key >> 33) as u8, variant_code(variant)));
+            if let Some(rows) = self.totals.get_mut(&pair) {
+                rows.remove(&row);
+                if rows.is_empty() {
+                    self.totals.remove(&pair);
+                }
+            }
+        }
+        for (row, key) in totals.touched() {
+            if let Some((bank_key, counts)) = self.index_row_only(totals, row, key) {
+                self.loss_bank.hold(bank_key, counts);
+            }
+        }
+    }
+
+    fn index_delta(&mut self, totals: &In<'_>, hour: i32, dirty: &mut Dirty, relost: &mut Vec<(u32, Entry, Option<i64>)>, added: &mut Vec<(Pair, Loss)>) {
         for &(row, key) in totals.deleted() {
             let pair = pair_of_total(key);
             let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
@@ -986,15 +1066,36 @@ impl Losses {
             }
         }
         for (row, key) in totals.touched() {
+            let source_code = (key >> 33) as u8;
+            let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
+            let Some(cause) = Cause::from_source(source_code).filter(|cause| cause.shown_in(self.mode)) else { continue };
             let pair = pair_of_total(key);
-            let was = self.totals.get(&pair).and_then(|rows| rows.get(&row)).copied();
-            if self.index_row(totals, row, key).is_none() {
-                continue;
-            }
-            let Some(now) = self.totals.get(&pair).and_then(|rows| rows.get(&row)).copied() else { continue };
+            let total = totals.number(self.fields.total, row);
+            let incomplete_from = totals.number(self.fields.incomplete_from, row).and_then(|v| i32::try_from(v).ok());
+            let now = Loss { source: source_code, cause, variant, total, incomplete_from };
+            let was = self.totals.entry(pair).or_default().insert(row, now);
+            let variant_id = variant_code(variant);
+            self.loss_bank.hold((pair.0, pair.1, source_code, variant_id), [total.unwrap_or(0), i64::from(total.is_none())]);
             match was {
                 Some(was) if (was.source, was.variant, was.incomplete_from) == (now.source, now.variant, now.incomplete_from) => {
-                    relost.push((pair.0, Entry { id: pair.1, source: now.source, variant: variant_code(now.variant) }, now.total));
+                    relost.push((pair.0, Entry { id: pair.1, source: source_code, variant: variant_id }, total));
+                }
+                None if incomplete_from.is_none_or(|from| from > hour) => {
+                    let entry = Entry { id: pair.1, source: source_code, variant: variant_id };
+                    match self.ledgers.get(&pair.0) {
+                        Some(ledger) if ledger.entry(&entry).is_some() => {
+                            if let Some(from) = incomplete_from {
+                                self.wakes.insert((from, pair.0));
+                            }
+                            relost.push((pair.0, entry, total));
+                        }
+                        Some(ledger) if ledger.can_insert() => {
+                            added.push((pair, now));
+                        }
+                        _ => {
+                            dirty.slots.insert(pair.0);
+                        }
+                    }
                 }
                 _ => {
                     dirty.slots.insert(pair.0);
@@ -1004,17 +1105,23 @@ impl Losses {
     }
 
     fn stale(&self, designs: &BTreeSet<u32>, relost: Vec<(u32, Entry, Option<i64>)>, dirty: &mut Dirty) -> Vec<Stale> {
-        let mut stale = Vec::new();
+        let mut stale = Vec::with_capacity(relost.len() + designs.len() * 4);
         let convoys = designs.iter().any(|design| self.convoys.contains(design));
         let prices = designs.iter().map(|&design| (Price::Design(design), design)).chain(convoys.then_some((Price::Convoys, CONVOYS)));
         for (price, used) in prices {
             for &slot in self.uses.get(&used).into_iter().flatten() {
-                if let Some(ledger) = self.ledgers.get(&slot) {
+                if !dirty.slots.contains(&slot)
+                    && let Some(ledger) = self.ledgers.get(&slot)
+                {
                     stale.extend(ledger.priced(price).iter().map(|&leaf| Stale { slot, leaf, lost: None }));
                 }
             }
         }
+        let carried = self.loss_bank.carried();
         for (slot, entry, now) in relost {
+            if dirty.slots.contains(&slot) {
+                continue;
+            }
             let Some(ledger) = self.ledgers.get(&slot) else {
                 dirty.slots.insert(slot);
                 continue;
@@ -1023,7 +1130,8 @@ impl Losses {
                 Some(None) => {}
                 Some(Some(leaf)) => {
                     let Some((_, issue)) = &ledger.leaf(leaf).entry else { unreachable!("a ledger finds a loss by its entry") };
-                    let total = Self::with_banked(self.loss_bank.banked(&(slot, entry.id, entry.source, entry.variant)), now);
+                    let banked = carried.then(|| self.loss_bank.banked(&(slot, entry.id, entry.source, entry.variant))).flatten();
+                    let total = Self::with_banked(banked, now);
                     match loss_value(total.map(i128::from), issue.as_deref()) {
                         Some(lost) => stale.push(Stale { slot, leaf, lost: Some(lost) }),
                         None => {
@@ -1036,7 +1144,9 @@ impl Losses {
                 }
             }
         }
-        stale.retain(|at| !dirty.slots.contains(&at.slot));
+        if !dirty.slots.is_empty() {
+            stale.retain(|at| !dirty.slots.contains(&at.slot));
+        }
         stale.sort_unstable_by_key(|at| (at.slot, at.leaf, at.lost.is_none()));
         stale.dedup_by_key(|at| (at.slot, at.leaf));
         stale
@@ -1044,28 +1154,42 @@ impl Losses {
 
     fn reprice(&mut self, stale: Vec<Stale>) -> Vec<u32> {
         let mut failed = Vec::new();
+        let mut touched = Vec::new();
+        let mut design_costs: HashMap<u32, Result<design_costs::Cost, String>> = HashMap::new();
+        let mut convoy_cost: Option<Result<design_costs::Cost, String>> = None;
+        let (costs, convoys, shown, value_at, ic_at) = (&self.costs, &self.convoys, &mut self.shown, self.value_at, self.ic_at);
         for leaves in stale.chunk_by(|a, b| a.slot == b.slot) {
             let slot = leaves[0].slot;
-            let Some(mut ledger) = self.ledgers.remove(&slot) else {
+            let Some(ledger) = self.ledgers.get_mut(&slot) else {
                 failed.push(slot);
                 continue;
             };
-            let mut touched = Vec::new();
+            ledger.begin_batch();
+            touched.clear();
             let updated = leaves.iter().all(|at| {
-                let leaf = ledger.leaf(at.leaf);
-                let lost = at.lost.as_ref().unwrap_or(&leaf.lost).clone();
-                let ic = match leaf.price {
-                    Price::Unpriced => return false,
-                    Price::NoDesign => priced(&lost, Err(NO_DESIGN.to_owned())),
-                    Price::Design(design) => priced(&lost, self.costs.cost([design])),
-                    Price::Convoys => priced(&lost, self.convoy_cost()),
+                let (price, leaf_lost) = {
+                    let leaf = ledger.leaf(at.leaf);
+                    (leaf.price, &leaf.lost)
                 };
-                ledger.update(at.leaf, lost, ic, &mut touched)
+                let lost_ref = at.lost.as_ref().unwrap_or(leaf_lost);
+                let ic = match price {
+                    Price::Unpriced => return false,
+                    Price::NoDesign => priced(lost_ref, Err(NO_DESIGN)),
+                    Price::Design(design) => {
+                        let cost = design_costs.entry(design).or_insert_with(|| costs.cost_one(design));
+                        priced(lost_ref, cost.as_ref().copied().map_err(String::as_str))
+                    }
+                    Price::Convoys => {
+                        let cost = convoy_cost.get_or_insert_with(|| Self::convoy_cost_of(costs, convoys));
+                        priced(lost_ref, cost.as_ref().copied().map_err(String::as_str))
+                    }
+                };
+                ledger.update(at.leaf, at.lost.clone(), ic, &mut touched)
             });
             if updated {
-                ledger.show(&mut self.shown, touched, self.value_at, self.ic_at);
-                self.ledgers.insert(slot, ledger);
+                ledger.show(shown, &mut touched, value_at, ic_at);
             } else {
+                self.ledgers.remove(&slot);
                 failed.push(slot);
             }
         }
@@ -1096,19 +1220,20 @@ impl Losses {
         }
     }
 
-    fn type_token(&self, defs: &In<'_>, handle: Option<u64>) -> u32 {
-        handle
-            .filter(|_| defs.complete())
-            .and_then(|h| defs.find(u128::from(h)))
-            .and_then(|s| defs.number(self.fields.archetype, s))
-            .and_then(|t| u32::try_from(t).ok())
-            .unwrap_or(0)
+    fn type_token(&self, defs: &In<'_>, variant: u32) -> u32 {
+        if !defs.complete() {
+            return 0;
+        }
+        self.variant_meta.get(&variant).map_or(0, |meta| meta.archetype)
     }
 
-    fn convoy_part(&mut self, defs: &In<'_>, lexical: &In<'_>) -> Part {
+    fn convoy_part(&mut self, defs: &In<'_>, lexical: &In<'_>) -> Arc<Part> {
+        if let Some(part) = &self.convoy_part_cache {
+            return Arc::clone(part);
+        }
         let tokens = match self.convoy_types.take() {
             Some(tokens) => tokens,
-            None => self.convoys.iter().map(|v| self.type_token(defs, self.variant_handles.get(v).copied())).collect(),
+            None => self.convoys.iter().map(|&v| self.type_token(defs, v)).collect(),
         };
         let types: Vec<NameKey> = tokens
             .iter()
@@ -1124,66 +1249,191 @@ impl Losses {
             })
             .collect();
         self.convoy_types = Some(tokens);
-        let mut part = self.cause_part(Cause::SunkConvoys);
+        let mut part = (*self.cause_part(Cause::SunkConvoys)).clone();
         part.category = convoy_category(&self.definitions, &types);
-        let Some(NameKey::List(mut key)) = part.named.take() else { unreachable!("a cause is named by a list") };
+        let NameKey::List(mut key) = Cause::SunkConvoys.name_key() else { unreachable!("a cause is named by a list") };
         key.push(NameKey::List(types));
-        part.named = Some(NameKey::List(key));
+        part.named = Some(SharedKey::new(NameKey::List(key)));
+        let part = Arc::new(part);
+        self.convoy_part_cache = Some(Arc::clone(&part));
         part
     }
 
-    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
-        let token = self.type_token(defs, handle);
+    fn type_part(&mut self, defs: &In<'_>, lexical: &In<'_>, variant: u32, tokens: &mut Vec<u32>) -> Arc<Part> {
+        let token = self.type_token(defs, variant);
         if token == 0 {
-            return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
+            return Arc::clone(&self.no_type_part);
+        }
+        tokens.push(token);
+        if let Some(part) = self.type_parts.get(&token) {
+            return Arc::clone(part);
         }
         let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
-        match spell_token(lexical, self.fields.literal, token) {
+        let part = Arc::new(match spell_token(lexical, self.fields.literal, token) {
             Ok(Some(spelled)) => Part::looked(code, key, &self.names, &self.definitions, &spelled),
             Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
             Err(why) => Part::missing(code, key, &why),
-        }
+        });
+        self.type_parts.insert(token, Arc::clone(&part));
+        part
     }
 
-    fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Part {
-        if let Some(&handle) = self.variant_handles.get(&variant) {
-            Part::designed(u64::from(variant) + 1, format!("v{variant}"), self.designs.design_keyed(at, holders, handle))
+    fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Arc<Part> {
+        if let Some(part) = self.design_parts.get(&variant) {
+            return Arc::clone(part);
+        }
+        let part = if let Some(meta) = self.variant_meta.get(&variant) {
+            let handle = meta.handle;
+            let (design, shared) = self.designs.design_shared(at, holders, handle);
+            if let Some((prev_key, prev_part)) = self.design_part_memo.get(&variant)
+                && Arc::ptr_eq(prev_key, &shared)
+            {
+                Arc::clone(prev_part)
+            } else {
+                let part = Arc::new(Part::designed(u64::from(variant) + 1, format!("v{variant}"), (design, shared.key().clone())));
+                self.design_part_memo.insert(variant, (shared, Arc::clone(&part)));
+                part
+            }
         } else {
-            Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED)
+            Arc::new(Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED))
+        };
+        self.design_parts.insert(variant, Arc::clone(&part));
+        part
+    }
+
+    fn cause_part(&mut self, cause: Cause) -> Arc<Part> {
+        if let Some(part) = self.cause_parts.get(&cause) {
+            return Arc::clone(part);
+        }
+        let part = Arc::new(Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(SharedKey::new(cause.name_key())), category: None });
+        self.cause_parts.insert(cause, Arc::clone(&part));
+        part
+    }
+
+    fn note_use(uses: &mut HashMap<u32, BTreeSet<u32>>, used: &mut HashMap<u32, Vec<u32>>, slot: u32, item: u32) {
+        if uses.entry(item).or_default().insert(slot) {
+            used.entry(slot).or_default().push(item);
         }
     }
 
-    fn cause_part(&self, cause: Cause) -> Part {
-        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()), category: None }
+    fn try_insert_leaf(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, lexical: &In<'_>, pair: Pair, loss: Loss, touched: &mut Vec<u32>) -> bool {
+        let (slot, country_id) = pair;
+        let holders = at.holders();
+        let Some(country) = holders.country(slot) else { return false };
+        if !holders.holding().ids_of_slot(slot).any(|held_id| held_id == country_id) {
+            return false;
+        }
+        let Loss { source, cause, variant, total, incomplete_from } = loss;
+        if let Some(from) = incomplete_from {
+            if from <= ctx.hour {
+                return false;
+            }
+            self.wakes.insert((from, slot));
+        }
+        let is_destruction = matches!(cause, Cause::Destruction(_));
+        if is_destruction && (!ctx.destruction_counting || ctx.destruction_withheld) {
+            return false;
+        }
+        if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
+            return false;
+        }
+        if self.mode == Mode::CombatLog && cause.mixed() {
+            let domain = variant.filter(|_| defs.complete()).and_then(|v| self.variant_meta.get(&v)).map(|meta| EquipmentDomain::of(meta.flags));
+            let stockpile = cause.destruction_cause() == Some(EquipmentDestructionCause::ScriptedStockpileFraction);
+            let wanted = if stockpile { EquipmentDomain::Naval } else { EquipmentDomain::Land };
+            if !(domain == Some(EquipmentDomain::Air) || domain == Some(wanted)) {
+                return false;
+            }
+        }
+        let ccov = self.country_cov.get(&pair);
+        let land_issue = if self.mode == Mode::CombatLog { ctx.combat_log_unread.map(str::to_owned).or_else(|| ccov.and_then(|c| c.land_issue.clone())) } else { None };
+        let lend_issue = ctx.lend_unread.map(str::to_owned).or_else(|| {
+            ccov.and_then(|c| c.ended_from).filter(|&from| from <= ctx.hour).map(|_| "A lend-lease exchange ended after its last read".to_owned())
+        });
+        let cause_issue: Option<&str> = match cause {
+            Cause::Destruction(_) => ctx.destruction_reason.as_deref(),
+            Cause::CombatLog(_) => land_issue.as_deref(),
+            Cause::SunkConvoys => ctx.convoys_unread,
+            Cause::LendLeaseSunk => lend_issue.as_deref(),
+            Cause::SunkShips => ctx.ships_unread,
+        };
+        let Some(val) = loss_value(total.map(i128::from), cause_issue) else { return false };
+        let cpart = if cause == Cause::SunkConvoys { self.convoy_part(defs, lexical) } else { self.cause_part(cause) };
+        let entry = (Entry { id: country_id, source, variant: variant_code(variant) }, cause_issue.map(Arc::from));
+        let owner = country.key.as_str();
+        let mut new_tokens = Vec::new();
+        let (path_parts, ic, price, tracked_variant): (Vec<Arc<Part>>, Value, Price, Option<u32>) = if let Some(v) = variant {
+            let tpart = self.type_part(defs, lexical, v, &mut new_tokens);
+            let dpart = self.design_part(at, holders, v);
+            let cost = self.costs.cost_one(v);
+            let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+            (vec![cpart, tpart, dpart], ic, Price::Design(v), Some(v))
+        } else if cause == Cause::SunkConvoys {
+            let cost = self.convoy_cost();
+            let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+            (vec![cpart], ic, Price::Convoys, Some(CONVOYS))
+        } else {
+            let ic = priced(&val, Err(NO_DESIGN));
+            (vec![cpart], ic, Price::NoDesign, None)
+        };
+        let path_refs: Vec<&Arc<Part>> = path_parts.iter().collect();
+        let (Some(ledger), Some(emitted)) = (self.ledgers.get_mut(&slot), self.emitted.get_mut(&slot)) else { return false };
+        let ok = ledger.insert_leaf(slot, owner, &path_refs, val, ic, price, entry, &mut self.shown, &mut self.keyed, &self.palette, emitted, touched, self.value_at, self.ic_at);
+        if ok {
+            if cause == Cause::SunkConvoys {
+                Self::note_use(&mut self.uses, &mut self.used, slot, CONVOYS);
+            }
+            if let Some(v) = tracked_variant {
+                Self::note_use(&mut self.uses, &mut self.used, slot, v);
+            }
+            for token in new_tokens {
+                Self::note_use(&mut self.token_uses, &mut self.token_used, slot, token);
+            }
+        }
+        ok
     }
 
-    fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
-        self.handles_whole(defs);
-        self.totals.clear();
+    fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>, reindex_defs: bool, reindex_totals: bool, reindex_ships: bool) {
+        if reindex_defs {
+            self.handles_whole(defs);
+        } else {
+            for variant in self.handles_delta(defs) {
+                self.design_parts.remove(&variant);
+            }
+        }
         self.loss_bank.fresh();
-        self.loss_bank.clear_held();
-        for (row, key) in totals.rows() {
-            self.index_row(totals, row, key);
+        if reindex_totals {
+            self.totals.clear();
+            let mut held = Vec::new();
+            for (row, key) in totals.rows() {
+                if let Some(item) = self.index_row_only(totals, row, key) {
+                    held.push(item);
+                }
+            }
+            self.loss_bank.hold_all(held);
+        } else {
+            self.sync_totals_delta(totals);
         }
-        self.sunk.clear();
-        self.pending.clear();
-        for (&pair, by_sig) in &mut self.ships {
-            for (&listing, entry) in by_sig.iter_mut() {
-                entry.counted = entry.visible_hour <= at.hour;
-                if entry.counted {
-                    tally(&mut self.sunk, pair, entry, true);
-                } else {
-                    self.pending.insert((entry.visible_hour, pair, listing));
+        if reindex_ships {
+            self.sunk.clear();
+            self.pending.clear();
+            for (&pair, by_sig) in &mut self.ships {
+                for (&listing, entry) in by_sig.iter_mut() {
+                    entry.counted = entry.visible_hour <= at.hour;
+                    if entry.counted {
+                        tally(&mut self.sunk, pair, entry, true);
+                    } else {
+                        self.pending.insert((entry.visible_hour, pair, listing));
+                    }
                 }
             }
         }
-        self.shown.clear();
-        self.pruned = true;
-        self.emitted.clear();
         self.unplaced.clear();
         self.ledgers.clear();
         self.uses.clear();
         self.used.clear();
+        self.token_uses.clear();
+        self.token_used.clear();
         self.wakes.clear();
         for from in [self.run_cov.counted_from, self.run_cov.withheld_from].into_iter().flatten() {
             if from > at.hour {
@@ -1192,6 +1442,19 @@ impl Losses {
         }
         let banked = self.banked_pairs();
         let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).chain(&banked).map(|&(slot, _)| slot).collect();
+        if reindex_ships {
+            self.shown.clear();
+            self.emitted.clear();
+            self.pruned = true;
+        } else {
+            let gone_slots: Vec<u32> = self.emitted.keys().copied().filter(|slot| !slots.contains(slot)).collect();
+            for slot in gone_slots {
+                for id in self.emitted.remove(&slot).unwrap_or_default() {
+                    self.shown.remove(id);
+                    self.pruned = true;
+                }
+            }
+        }
         for slot in slots {
             self.build(at, ctx, slot);
         }
@@ -1223,12 +1486,13 @@ impl Losses {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let mut shown_ids = Vec::new();
         let mut variants = Vec::new();
+        let mut tokens = Vec::new();
         self.ledgers.remove(&slot);
         if let Some(country) = country.filter(|_| !ids.is_empty()) {
-            let (tree, leaves, inert) = self.tree(at, ctx, slot, &ids, &mut variants);
+            let (tree, leaves, inert, has_placeholder) = self.tree(at, ctx, slot, &ids, &mut variants, &mut tokens);
             tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
-            self.ledgers.insert(slot, Ledger::new(slot, tree, leaves, inert));
+            self.ledgers.insert(slot, Ledger::new(slot, tree, leaves, inert, has_placeholder));
         }
         for id in old {
             if shown_ids.binary_search(&id).is_err() {
@@ -1239,34 +1503,36 @@ impl Losses {
         if !shown_ids.is_empty() {
             self.emitted.insert(slot, shown_ids);
         }
-        self.track(slot, variants);
+        Self::track_into(&mut self.uses, &mut self.used, slot, variants);
+        Self::track_into(&mut self.token_uses, &mut self.token_used, slot, tokens);
     }
 
-    fn track(&mut self, slot: u32, mut variants: Vec<u32>) {
-        variants.sort_unstable();
-        variants.dedup();
-        for variant in self.used.remove(&slot).unwrap_or_default() {
-            if let Some(slots) = self.uses.get_mut(&variant) {
+    fn track_into(uses: &mut HashMap<u32, BTreeSet<u32>>, used: &mut HashMap<u32, Vec<u32>>, slot: u32, mut items: Vec<u32>) {
+        items.sort_unstable();
+        items.dedup();
+        for item in used.remove(&slot).unwrap_or_default() {
+            if let Some(slots) = uses.get_mut(&item) {
                 slots.remove(&slot);
                 if slots.is_empty() {
-                    self.uses.remove(&variant);
+                    uses.remove(&item);
                 }
             }
         }
-        for &variant in &variants {
-            self.uses.entry(variant).or_default().insert(slot);
+        for &item in &items {
+            uses.entry(item).or_default().insert(slot);
         }
-        if !variants.is_empty() {
-            self.used.insert(slot, variants);
+        if !items.is_empty() {
+            used.insert(slot, items);
         }
     }
 
-    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> (Tree, Vec<Leaf>, Vec<Entry>) {
+    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>, tokens: &mut Vec<u32>) -> (Tree, Vec<Leaf>, Vec<Entry>, bool) {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let mut tree = Tree::priced(Arc::clone(&self.names), UNPRICED_PARTS);
+        let mut tree = Tree::priced_with(Arc::clone(&self.palette), UNPRICED_PARTS);
         let mut leaves = Vec::new();
         let mut inert = Vec::new();
+        let mut has_placeholder = false;
         let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
@@ -1283,8 +1549,10 @@ impl Losses {
 
             if let Some(why) = self.retention.clone() {
                 for n in 0..=3_u8 {
-                    unread(&mut tree, &mut leaves, &[self.cause_part(Cause::CombatLog(n))], &why);
+                    let part = self.cause_part(Cause::CombatLog(n));
+                    unread(&mut tree, &mut leaves, &[&part], &why);
                     combat_log_qualified = true;
+                    has_placeholder = true;
                 }
             }
 
@@ -1297,21 +1565,22 @@ impl Losses {
                 if let Some(val) = loss_value(Some(raw), ctx.ships_unread) {
                     if let Some(v) = variant {
                         variants.push(v);
-                        let handle = self.variant_handles.get(&v).copied();
-                        let tpart = self.type_part(&defs, &lexical, handle);
+                        let tpart = self.type_part(&defs, &lexical, v, tokens);
                         let dpart = self.design_part(at, holders, v);
-                        let ic = priced(&val, self.costs.cost([v]));
-                        put(&mut tree, &mut leaves, &[ship_part.clone(), tpart, dpart], val, ic, Price::Design(v), None);
+                        let cost = self.costs.cost_one(v);
+                        let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                        put(&mut tree, &mut leaves, &[&ship_part, &tpart, &dpart], val, ic, Price::Design(v), None);
                     } else {
-                        let ic = priced(&val, Err(NO_DESIGN.to_owned()));
-                        put(&mut tree, &mut leaves, std::slice::from_ref(&ship_part), val, ic, Price::NoDesign, None);
+                        let ic = priced(&val, Err(NO_DESIGN));
+                        put(&mut tree, &mut leaves, &[&ship_part], val, ic, Price::NoDesign, None);
                     }
                 }
             }
             if !had_ship
                 && let Some(why) = ctx.ships_unread
             {
-                unread(&mut tree, &mut leaves, &[ship_part], why);
+                unread(&mut tree, &mut leaves, &[&ship_part], why);
+                has_placeholder = true;
             }
 
             let entries = self.loss_entries(pair);
@@ -1335,11 +1604,9 @@ impl Losses {
                 }
                 if self.mode == Mode::CombatLog && cause.mixed() {
                     let domain = variant
-                        .and_then(|v| self.variant_handles.get(&v).copied())
                         .filter(|_| defs.complete())
-                        .and_then(|h| defs.find(u128::from(h)))
-                        .and_then(|s| defs.number(self.fields.flags, s))
-                        .map(|flags| EquipmentDomain::of(flags as u64));
+                        .and_then(|v| self.variant_meta.get(&v))
+                        .map(|meta| EquipmentDomain::of(meta.flags));
                     let stockpile = cause.destruction_cause() == Some(EquipmentDestructionCause::ScriptedStockpileFraction);
                     let wanted = if stockpile { EquipmentDomain::Naval } else { EquipmentDomain::Land };
                     let proven = domain == Some(EquipmentDomain::Air) || domain == Some(wanted);
@@ -1372,55 +1639,71 @@ impl Losses {
                 if cause == Cause::LendLeaseSunk {
                     emitted_lend = true;
                 }
-                let cpart = if cause == Cause::SunkConvoys { self.convoy_part(&defs, &lexical) } else { self.cause_part(cause) };
+                let cpart = if cause == Cause::SunkConvoys {
+                    variants.push(CONVOYS);
+                    self.convoy_part(&defs, &lexical)
+                } else {
+                    self.cause_part(cause)
+                };
                 let entry = Some((entry, leaf_issue.map(Arc::from)));
                 if let Some(v) = variant {
-                    let handle = self.variant_handles.get(&v).copied();
-                    let tpart = self.type_part(&defs, &lexical, handle);
+                    let tpart = self.type_part(&defs, &lexical, v, tokens);
                     let dpart = self.design_part(at, holders, v);
-                    let ic = priced(&val, self.costs.cost([v]));
-                    put(&mut tree, &mut leaves, &[cpart, tpart, dpart], val, ic, Price::Design(v), entry);
+                    let cost = self.costs.cost_one(v);
+                    let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                    put(&mut tree, &mut leaves, &[&cpart, &tpart, &dpart], val, ic, Price::Design(v), entry);
                 } else if cause == Cause::SunkConvoys {
-                    variants.push(CONVOYS);
-                    let ic = priced(&val, self.convoy_cost());
-                    put(&mut tree, &mut leaves, &[cpart], val, ic, Price::Convoys, entry);
+                    let cost = self.convoy_cost();
+                    let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                    put(&mut tree, &mut leaves, &[&cpart], val, ic, Price::Convoys, entry);
                 } else {
-                    let ic = priced(&val, Err(NO_DESIGN.to_owned()));
-                    put(&mut tree, &mut leaves, &[cpart], val, ic, Price::NoDesign, entry);
+                    let ic = priced(&val, Err(NO_DESIGN));
+                    put(&mut tree, &mut leaves, &[&cpart], val, ic, Price::NoDesign, entry);
                 }
             }
             for cause in domain_unresolved_causes {
-                unread(&mut tree, &mut leaves, &[self.cause_part(cause)], DOMAIN_UNKNOWN);
+                let part = self.cause_part(cause);
+                unread(&mut tree, &mut leaves, &[&part], DOMAIN_UNKNOWN);
                 destruction_qualified = true;
+                has_placeholder = true;
             }
             if !emitted_convoys
                 && let Some(why) = ctx.convoys_unread
             {
-                unread(&mut tree, &mut leaves, &[self.convoy_part(&defs, &lexical)], why);
+                variants.push(CONVOYS);
+                let part = self.convoy_part(&defs, &lexical);
+                unread(&mut tree, &mut leaves, &[&part], why);
+                has_placeholder = true;
             }
             if !emitted_lend
                 && let Some(ref why) = lend_issue
             {
-                unread(&mut tree, &mut leaves, &[self.cause_part(Cause::LendLeaseSunk)], why);
+                let part = self.cause_part(Cause::LendLeaseSunk);
+                unread(&mut tree, &mut leaves, &[&part], why);
+                has_placeholder = true;
             }
             if self.mode == Mode::CombatLog
                 && let Some(ref why) = land_issue
                 && !combat_log_qualified
             {
-                unread(&mut tree, &mut leaves, &[Part::named(901, "~combat-log-unread", "Unread land losses", None)], why);
+                let part = Arc::clone(&self.unread_combat_log_part);
+                unread(&mut tree, &mut leaves, &[&part], why);
                 combat_log_qualified = true;
+                has_placeholder = true;
             }
         }
 
         if let Some(ref why) = ctx.destruction_reason
             && !destruction_qualified
         {
-            unread(&mut tree, &mut leaves, &[Part::named(900, "~destruction-unread", "Unread destruction losses", None)], why);
+            let part = Arc::clone(&self.unread_destruction_part);
+            unread(&mut tree, &mut leaves, &[&part], why);
+            has_placeholder = true;
         }
         if self.loss_bank.missed() || self.ship_bank.missed() {
             tree.at_least(MISSED_HOURS);
         }
-        (tree, leaves, inert)
+        (tree, leaves, inert, has_placeholder)
     }
 
     fn prune(&mut self) {
@@ -1537,43 +1820,105 @@ impl Fold for Losses {
             return self.refuse(&why);
         }
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let whole = std::mem::take(&mut self.whole)
-            || self.refused
+        let holders_whole = holders.whole() || holders.renamed();
+        let lexical_whole = lexical.whole || lexical.moved;
+        if lexical_whole {
+            self.type_parts.clear();
+            self.convoy_part_cache = None;
+        }
+        if design_changes.all || defs.whole || defs.moved || holders_whole {
+            self.design_parts.clear();
+        }
+        let was_whole = std::mem::take(&mut self.whole);
+        let was_refused = self.refused;
+        let whole = was_whole
+            || was_refused
             || at.fresh
-            || held
+            || holders_whole
             || design_changes.all
             || dirty.all
             || totals.whole
             || totals.moved
             || defs.whole
             || defs.moved
-            || stirred(&lexical);
+            || lexical_whole;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
         let ctx = self.context(at.hour);
         if whole {
-            self.build_whole(at, &ctx, &defs, &totals);
+            if !design_changes.all {
+                for &handle in &design_changes.variants {
+                    if let Some(variant) = EquipmentLossTotalRow::variant_id(handle) {
+                        self.design_parts.remove(&variant);
+                    }
+                }
+            }
+            if !lexical_whole && !lexical.quiet() {
+                for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
+                    let token = key as u32;
+                    self.type_parts.remove(&token);
+                    if self.convoy_types.as_ref().is_some_and(|tokens| tokens.contains(&token)) {
+                        self.convoy_part_cache = None;
+                    }
+                }
+            }
+            let reindex_defs = was_whole || was_refused || at.fresh || defs.whole || defs.moved;
+            let reindex_totals = was_whole || was_refused || at.fresh || totals.whole || totals.moved;
+            let reindex_ships = was_whole || was_refused || at.fresh;
+            self.build_whole(at, &ctx, &defs, &totals, reindex_defs, reindex_totals, reindex_ships);
         } else {
+            dirty.slots.extend(holders.changed().iter().copied());
             let mut variants = self.handles_delta(&defs);
             variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
             for variant in variants {
+                self.design_parts.remove(&variant);
                 if let Some(slots) = self.uses.get(&variant) {
                     dirty.slots.extend(slots.iter().copied());
                 }
             }
+            if !lexical.quiet() {
+                for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
+                    let token = key as u32;
+                    self.type_parts.remove(&token);
+                    if let Some(slots) = self.token_uses.get(&token) {
+                        dirty.slots.extend(slots.iter().copied());
+                    }
+                    if self.convoy_types.as_ref().is_some_and(|tokens| tokens.contains(&token)) {
+                        self.convoy_part_cache = None;
+                        if let Some(slots) = self.uses.get(&CONVOYS) {
+                            dirty.slots.extend(slots.iter().copied());
+                        }
+                    }
+                }
+            }
             let mut relost = Vec::new();
-            self.index_delta(&totals, &mut dirty, &mut relost);
+            let mut added = Vec::new();
+            self.index_delta(&totals, at.hour, &mut dirty, &mut relost, &mut added);
             let stale = self.stale(&cost_changes.designs, relost, &mut dirty);
-            if dirty.slots.is_empty() && stale.is_empty() {
+            if dirty.slots.is_empty() && stale.is_empty() && added.is_empty() {
                 return;
             }
-            for slot in std::mem::take(&mut dirty.slots) {
+            let mut rebuilt = std::mem::take(&mut dirty.slots);
+            for &slot in &rebuilt {
                 self.build(at, &ctx, slot);
             }
             for slot in self.reprice(stale) {
                 self.build(at, &ctx, slot);
+                rebuilt.insert(slot);
+            }
+            if !added.is_empty() {
+                let mut touched = Vec::new();
+                for (pair, loss) in added {
+                    if rebuilt.contains(&pair.0) {
+                        continue;
+                    }
+                    if !self.try_insert_leaf(at, &ctx, &defs, &lexical, pair, loss, &mut touched) {
+                        self.build(at, &ctx, pair.0);
+                        rebuilt.insert(pair.0);
+                    }
+                }
             }
         }
         self.populate(holders);
@@ -1594,6 +1939,16 @@ impl Fold for Losses {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
+        self.prune();
+        self.keyed.settle();
+        self.loss_bank.settle();
+        self.ship_bank.settle();
+        self.costs.settle();
+        taken
+    }
+
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        let taken = self.shown.take_changed(out);
         self.prune();
         self.keyed.settle();
         self.loss_bank.settle();

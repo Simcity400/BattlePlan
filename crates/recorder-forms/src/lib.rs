@@ -341,7 +341,7 @@ impl RecordedForms {
                 }
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
-                let changed = fold.take(chain.buffer());
+                let changed = fold.take_changed(chain.delta_buf());
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
@@ -447,9 +447,12 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                match dataset.fold.changed().filter(|_| !hour.first && !self.resumed) {
-                    Some(changed) => carry.changed(tables, changed),
-                    None => carry.hour(tables, dataset.fold.records()),
+                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| dataset.fold.changed_with(put));
+                if !applied {
+                    if hour.first || self.resumed {
+                        let _ = dataset.fold.changed_with(&mut |_, _| {});
+                    }
+                    carry.hour(tables, dataset.fold.records());
                 }
             }
         }
