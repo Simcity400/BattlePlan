@@ -153,22 +153,14 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     }
 }
 
-fn speed_tooltip(speed: Speed) -> String {
-    let hours = speed.hours_per_second();
-    if hours == 1.0 {
-        "1 game hour per second".to_owned()
-    } else {
-        format!("{hours} game hours per second")
-    }
-}
-
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
 
 pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+    let kit = kit.compact();
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::End).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::Centre).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
-    let out = crate::menu::popover(ctx, kit, config, |m| {
+    let out = crate::menu::popover(ctx, &kit, config, |m| {
         let c = m.kit.c;
         m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
         let mut rows = Vec::new();
@@ -176,7 +168,6 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: 
         for (speed, label) in &speeds {
             let selected = *speed == current;
             let response = m.item_as(id.with(("speed", label.as_str())), &MenuItem::new(label).checked(selected).reserve_icon_slot(false));
-            let response = kit_ui::on_hover_tooltip(response, &m.kit, &speed_tooltip(*speed), true);
             rows.push(response.id);
             if selected {
                 chosen = Some(response.clone());
@@ -189,22 +180,26 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: 
             }
         }
         m.separator();
-        let custom_id = id.with("custom");
-        let (mut shown, mut text) = if m.scope.just_opened { (false, custom_text(current)) } else { m.ctx().data(|data| data.get_temp::<(bool, String)>(custom_id)).unwrap_or_else(|| (false, custom_text(current))) };
-        let pressed = m.item_as(custom_id.with("row"), &MenuItem::new(CUSTOM_SPEED).checked(!current.is_preset()).reserve_icon_slot(false));
-        rows.push(pressed.id);
-        let focus_field = pressed.clicked();
-        shown |= focus_field;
-        if (shown || !current.is_preset())
-            && let Some(speed) = custom_speed_row(m, custom_id.with("field"), &mut text, focus_field)
-        {
-            if speed != current {
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
+        let field_id = id.with("custom");
+        let held = field_id.with("text");
+        let mut text = if m.scope.just_opened { custom_text(current) } else { m.ctx().data(|data| data.get_temp::<String>(held)).unwrap_or_else(|| custom_text(current)) };
+        let (field, applied) = custom_speed_field(m, field_id, &mut text, !current.is_preset());
+        rows.push(field.id);
+        m.ctx().data_mut(|data| data.insert_temp(held, text));
+        match applied {
+            Some(Typed::Apply(speed)) => {
+                if speed != current {
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
+                }
+                m.scope.close();
             }
-            m.scope.close();
+            Some(Typed::Escape) => m.scope.close(),
+            None => {}
         }
-        m.ctx().data_mut(|data| data.insert_temp(custom_id, (shown, text)));
-        m.scope.autofocus(&chosen.unwrap_or(pressed));
+        match chosen {
+            Some(row) => m.scope.autofocus(&row),
+            None => m.scope.autofocus(&field),
+        }
         kit_ui::menu_keys(&m.ctx(), &rows);
     });
     if out.closed {
@@ -212,35 +207,53 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: 
     }
 }
 
-fn custom_speed_row(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, focus: bool) -> Option<Speed> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Typed {
+    Apply(Speed),
+    Escape,
+}
+
+fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, applied: bool) -> (egui::Response, Option<Typed>) {
     let c = m.kit.c;
-    let valid = custom_speed(text).is_some();
-    let mut applied = None;
-    m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::column(c.menu_item_gap) }, |m| {
-        m.row(c.popover_gap, |m| {
-            let field = m.field(id, text, CUSTOM_SPEED_FIELD, "", None);
-            if focus {
-                field.request_focus();
-            }
-            m.text(SPEED_UNIT, c.speed_unit_font, c.quiet_ink);
-            let apply = m.button_as(id.with("apply"), Kind::Primary, Size::Small, None, APPLY, valid);
-            let entered = field.lost_focus() && m.ctx().input(|input| input.key_pressed(egui::Key::Enter));
-            if apply.clicked() || entered {
-                applied = custom_speed(text);
-            }
-        });
-        m.note(&app_state::playback::custom_range());
+    let typed = text.trim().to_owned();
+    let refusal = (!typed.is_empty()).then(|| Speed::custom(typed.parse::<f64>().unwrap_or(f64::NAN)).err()).flatten();
+    let ground = applied.then_some(c.row_selected_band);
+    let style = taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(c.menu_row_gap) };
+    let at = match ground {
+        Some(role) => m.add(style, crate::menu::Kind::Fill { role, radius: m.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 }),
+        None => m.add(style, crate::menu::Kind::Box),
+    };
+    let field = m.inside(at, |m| {
+        let field = m.field_with(id, text, CUSTOM_SPEED_FIELD, CUSTOM, build::FieldExtras { icon: None, unit: Some(SPEED_UNIT), refused: refusal.is_some() });
+        if applied {
+            m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+        }
+        field
     });
-    applied
+    let (enter, escape) = m.ctx().input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+    let typed = if escape && (field.has_focus() || field.lost_focus()) {
+        Some(Typed::Escape)
+    } else if enter && field.lost_focus() {
+        custom_speed(text).map(Typed::Apply)
+    } else {
+        None
+    };
+    let field = match &refusal {
+        Some(why) => {
+            m.ctx().accesskit_node_builder(field.id, |node| node.set_description(why.as_str()));
+            kit_ui::on_hover_tooltip(field, &m.kit, why, false)
+        }
+        None => field,
+    };
+    (field, typed)
 }
 
 pub const SPEED_UNIT: &str = "h/s";
-pub const CUSTOM_SPEED: &str = "Custom…";
+pub const CUSTOM: &str = "Custom";
 pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
-pub const APPLY: &str = "Apply";
 
 fn custom_text(current: Speed) -> String {
-    current.hours_per_second().to_string()
+    if current.is_preset() { String::new() } else { current.hours_per_second().to_string() }
 }
 
 fn custom_speed(text: &str) -> Option<Speed> {
@@ -252,13 +265,16 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
         Panel::Closed => {}
         Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), offer, acts),
         Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard your changes?", detail: "The layout returns to how it was saved.", action: CONFIRM_DISCARD }, acts),
-        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: "The page returns to its default widgets. Nothing is saved until you choose Done.", action: CONFIRM_RESET }, acts),
+        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: RESET_DETAIL, action: CONFIRM_RESET }, acts),
     }
 }
+
+pub const RESET_DETAIL: &str = "The page returns to its default widgets.";
 
 pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.pages().task() {
         PageTask::Idle => {}
+        PageTask::Renaming { .. } if ctx.read_response(crate::frame::input::page_name_id()).is_some() => {}
         PageTask::Renaming { label, .. } => rename_page_modal(ctx, kit, label, acts),
         PageTask::Deleting { page } => {
             let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
@@ -1219,7 +1235,7 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
     crate::components::picker::PickerConfig {
         id,
         search_label: crate::header::FIND_COUNTRY,
-        search_placeholder: crate::header::SEARCH_COUNTRIES,
+        search_placeholder: crate::header::FIND_COUNTRY,
         max_height,
         multi,
         loading,
@@ -1925,37 +1941,54 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_speed_popover_applies_a_custom_speed_only_inside_its_range() {
+    fn the_speed_menu_types_a_custom_speed_in_place_and_applies_it_only_inside_its_range() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
-        let id = Id::new("custom speed under test");
-        let typed = |text: &mut String, events: Vec<egui::Event>, focus: bool| {
-            let mut applied = None;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let id = Id::new("speed menu under test");
+        let field = id.with("custom");
+        let current = Speed::all().nth(1).expect("a preset speed");
+        let frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
-                crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(id.with("menu"), anchor, PLAYBACK_SPEED), |m| applied = custom_speed_row(m, id, text, focus));
+                let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 10.0), egui::vec2(60.0, 20.0)));
+                speed_popover(ui.ctx(), &kit, current, id, anchor, &mut acts);
             });
             out.textures_delta.clear();
-            (applied, out)
+            (acts, out.platform_output.accesskit_update)
         };
-        let mut text = String::new();
-        let (_, out) = typed(&mut text, Vec::new(), true);
-        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let speeds = |acts: &[Act]| acts.iter().filter(|act| matches!(act, Act::App(event) if matches!(event.as_ref(), AppEvent::Playback(PlaybackEvent::Speed(_))))).count();
+        kit_ui::popover_open(&ctx, id, None);
+        frame(Vec::new());
+        let (_, update) = frame(Vec::new());
+        let update = update.expect("accesskit update");
         let labels: Vec<&str> = update.nodes.iter().filter_map(|(_, node)| node.label()).collect();
-        assert!(labels.contains(&CUSTOM_SPEED_FIELD), "the field is named for a screen reader: {labels:?}");
-        assert!(out.shapes.iter().count() > 0);
-        for (wrong, why) in [("3000", "above the range"), ("0.1", "below the range"), ("fast", "not a number"), ("", "empty")] {
-            text.clear();
-            let (applied, _) = typed(&mut text, vec![egui::Event::Text(wrong.to_owned()), key(egui::Key::Enter)], false);
-            assert_eq!(applied, None, "{wrong:?} is {why}, so Enter applies nothing");
-            typed(&mut text, Vec::new(), true);
-        }
-        text.clear();
-        let (applied, _) = typed(&mut text, vec![egui::Event::Text("2.5".to_owned()), key(egui::Key::Enter)], false);
-        assert_eq!(applied, Some(Speed::custom(2.5).unwrap()), "Enter applies a speed inside the range: {text:?}");
-        assert_eq!(custom_text(Speed::custom(2.5).unwrap()), "2.5", "the field opens on the speed in use");
-        assert_eq!(app_state::playback::custom_range(), "Between 0.25 and 1440 game hours per second");
+        assert!(labels.contains(&CUSTOM_SPEED_FIELD), "the custom field sits in the menu: {labels:?}");
+        assert!(!labels.contains(&"Custom…") && !labels.contains(&"Apply"), "with no Custom… row and no Apply button: {labels:?}");
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        frame(vec![egui::Event::Text("2000".to_owned())]);
+        let (acts, update) = frame(vec![key(egui::Key::Enter)]);
+        assert_eq!(speeds(&acts), 0, "2000 is out of range, so Enter applies nothing");
+        assert!(kit_ui::popover_is_open(&ctx, id), "and the menu stays open");
+        let why = Speed::custom(2000.0).expect_err("out of range");
+        let described = update.expect("accesskit update").nodes.iter().any(|(_, node)| node.label() == Some(CUSTOM_SPEED_FIELD) && node.description() == Some(why.as_str()));
+        assert!(described, "the field carries Speed::custom's refusal as its description");
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        frame(Vec::new());
+        let (acts, _) = frame(vec![key(egui::Key::Escape)]);
+        frame(Vec::new());
+        assert!(speeds(&acts) == 0 && !kit_ui::popover_is_open(&ctx, id), "Escape closes without applying");
+        kit_ui::popover_open(&ctx, id, None);
+        frame(Vec::new());
+        frame(Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        frame(vec![egui::Event::Text("12".to_owned())]);
+        let (acts, _) = frame(vec![key(egui::Key::Enter)]);
+        frame(Vec::new());
+        assert_eq!(acts, [Act::app(AppEvent::Playback(PlaybackEvent::Speed(Speed::custom(12.0).expect("in range"))))], "12 and Enter apply 12 h/s");
+        assert!(!kit_ui::popover_is_open(&ctx, id), "and close the menu");
+        assert_eq!(custom_text(Speed::custom(2.5).expect("in range")), "2.5", "the field opens on a custom speed in use");
+        assert_eq!(custom_text(current), "", "and empty on a preset, showing its placeholder");
     }
 
     #[test]

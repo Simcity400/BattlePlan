@@ -4462,14 +4462,14 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 
 #[test]
 fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
-    use app_shell::chrome::{GAME_FOLDER_NOTICE, OPEN_FOLDER_SETTINGS, SETUP_NOTE};
+    use app_shell::chrome::{GAME_FOLDER_NOTICE, NOTICES, OPEN_FOLDER_SETTINGS};
     use app_shell::settings_page::{DETECT_FOLDERS, WELCOME};
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
     let steps = script([
         vec![frames(2), json!({ "snapshot": run.path("start.json") })],
         opened(&recording),
-        vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
+        vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": NOTICES }), frames(3), json!({ "snapshot": run.path("notices.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     let start = run.snapshot("start.json");
@@ -4479,9 +4479,10 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
 
     let dashboard = run.snapshot("dashboard.json");
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
-    assert!(find(&dashboard, SETUP_NOTE).is_some(), "sidebar shows setup note while game folder is unset");
-    assert!(labels(&dashboard).iter().any(|l| l == GAME_FOLDER_NOTICE), "dashboard shows one clear game folder notice");
-    assert!(find(&dashboard, OPEN_FOLDER_SETTINGS).is_some(), "dashboard notice offers a button to open folder settings");
+    assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
+    let notices = run.snapshot("notices.json");
+    assert_eq!(labels(&notices).iter().filter(|l| *l == GAME_FOLDER_NOTICE).count(), 1, "the notices popover shows one clear game folder notice: {:?}", labels(&notices));
+    assert!(find(&notices, OPEN_FOLDER_SETTINGS).is_some(), "the notice offers a button to open folder settings");
     assert_eq!(end["app"]["location"], json!({ "Settings": "Folders" }), "clicking Open folder settings opens Folders settings");
 
     let ready_game = run.dir.join("game");
@@ -4531,18 +4532,19 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
 #[test]
 fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER, SAVE};
-    use app_shell::chrome::{ADD_WIDGETS, EMPTY_PAGE};
+    use app_shell::arrange::ADD_WIDGET;
+    use app_shell::chrome::EMPTY_PAGE;
     let run = Run::new("empty-analytics-page");
     let recording = run.recording("campaign");
     let steps = script([
         opened(&recording),
         vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": SAVE }), frames(3), json!({ "snapshot": run.path("empty.json") })],
-        vec![json!({ "press": ADD_WIDGETS }), frames(3)],
+        vec![json!({ "press": ADD_WIDGET }), frames(3)],
     ]);
     let end = run.play(steps, &[]);
     let empty = run.snapshot("empty.json");
     assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
-    assert!(find(&empty, ADD_WIDGETS).is_some(), "empty page offers Add widgets button");
+    assert!(find(&empty, ADD_WIDGET).is_some(), "empty page offers Add Widget");
     assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
 }
 

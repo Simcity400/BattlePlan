@@ -33,6 +33,7 @@ pub enum Look {
     Segment { selected: bool },
     Ghost { danger: bool },
     Field,
+    Refused,
     Cell { selected: bool, ring: bool, band: bool, gap: bool },
     Slider,
     Card { selected: bool },

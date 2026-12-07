@@ -486,7 +486,7 @@ mod tests {
         PickerConfig {
             id,
             search_label: crate::header::FIND_COUNTRY,
-            search_placeholder: crate::header::SEARCH_COUNTRIES,
+            search_placeholder: crate::header::FIND_COUNTRY,
             max_height,
             multi: false,
             loading: false,
