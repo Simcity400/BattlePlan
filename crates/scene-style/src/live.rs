@@ -75,8 +75,8 @@ pub(crate) fn get() -> Option<&'static Design> {
     (!live.is_null()).then(|| unsafe { &*live })
 }
 
-pub fn install(design: Design) {
-    LIVE.store(Box::into_raw(Box::new(design)), Ordering::Release);
+pub fn install(design: Box<Design>) {
+    LIVE.store(Box::into_raw(design), Ordering::Release);
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
