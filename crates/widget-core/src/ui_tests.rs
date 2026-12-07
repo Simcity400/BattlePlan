@@ -947,7 +947,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
             for slot in [slots.plate, slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
@@ -1055,7 +1055,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1397,7 +1397,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down"), lift: false });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {

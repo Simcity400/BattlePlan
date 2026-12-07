@@ -31,6 +31,7 @@ pub struct Cue {
 #[derive(Clone, Debug)]
 struct Placing {
     place: u32,
+    rising: bool,
     cue: Option<Cue>,
     leave: Option<f32>,
     offset: f32,
@@ -427,6 +428,7 @@ impl Pose {
         let cue = tokens.followers.rank_cue;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let mut moved = false;
+        let shown_before = !self.ranks.is_empty();
         let mut next = HashMap::with_capacity(picture.ranked.len());
         let mut lifts = Vec::with_capacity(picture.ranked.len());
         for r in &picture.ranked {
@@ -441,7 +443,10 @@ impl Pose {
                 }
             };
             let Some(&(at, target, offset)) = posed.get(&r.row) else { continue };
-            moved |= cued.is_some() || (at.translate.y - (offset + target).round()).abs() >= 1.0;
+            let away = (at.translate.y - (offset + target).round()).abs() >= 1.0;
+            let arrived = before.is_none() && r.enter.is_some() && shown_before && !snap;
+            let rising = r.lift && away && (arrived || before.as_ref().is_some_and(|p| p.rising));
+            moved |= cued.is_some() || away;
             let lit = cued.map_or(0.0, |c| cue_opacity(c.age, show, fade));
             let up = cued.is_some_and(|c| c.up);
             let shown = |opacity: f32| Transform { translate: at.translate, scale: Point::new(1.0, 1.0), opacity: at.opacity * opacity };
@@ -454,17 +459,17 @@ impl Pose {
                 None if picture.layers.is_empty() => target,
                 None => f32::INFINITY,
             };
-            lifts.push((r.plate, at, (at.translate.y, at.translate.y + r.reach, layer)));
+            lifts.push((r.plate, at, rising, (at.translate.y, at.translate.y + r.reach, layer)));
             let mut slots: Vec<(Key, Transform)> = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).collect();
             let riding: Vec<(Key, Transform)> = r.keys().filter_map(|key| Some((riders.get(&key)?, posed.get(&key)?.0))).flat_map(|(keys, t)| keys.iter().map(move |&k| (k, t))).collect();
             slots.extend(riding);
             slots.extend(marks);
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
-            next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
+            next.insert(r.row, Placing { place: r.place, rising, cue: cued, leave: r.leave, offset, follower, slots });
         }
         let spans: Vec<(f32, f32, f32)> = lifts.iter().map(|&(.., span)| span).collect();
-        for ((plate, at, _), front) in lifts.into_iter().zip(in_front(&spans, cue.lift_overlap)) {
-            if front {
+        for ((plate, at, rising, _), front) in lifts.into_iter().zip(in_front(&spans, cue.lift_overlap)) {
+            if front || rising {
                 scene.set_transform(plate, Transform { scale: Point::new(1.0, 1.0), ..at });
                 moved = true;
             }

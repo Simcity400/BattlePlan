@@ -147,7 +147,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
             let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
-            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
+            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down, lift: false });
             out.b.set_slot(slots.plate);
             let pane = &l.panes[p.pane];
             lift_plate(out, lift, Rect::new(pane.x, 0.0, pane.x + pane.width, p.height), cx);

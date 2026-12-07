@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, 
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
-use widget_core::out::{Eased, Moving, Out};
+use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{focus_ring, hatch, lift_plate, ramp_id};
 use widget_core::project::{Projection, Window};
 use widget_core::states::{Nothing, nothing};
@@ -86,16 +86,35 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     out.node(Node::new(list_key(), Role::List, rows_clip(l)).hour(model.hour));
     out.group(Key::of(("heat-lanes", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-lanes", "under")), l.overlay, |out| under(model, l, state, cx, out));
-    for p in &l.visible {
+    let slots: Vec<_> = l
+        .visible
+        .iter()
+        .map(|p| {
+            let (y, offset, glide) = match state.drag.as_ref().filter(|_| p.lifted) {
+                Some(d) => ((d.at.y - d.grab).clamp(g.rows_top - f32::midpoint(p.height, 0.0), g.rows_top + g.viewport - f32::midpoint(p.height, 0.0)), 0.0, false),
+                None => (g.rows_top + p.top, -l.scroll, true),
+            };
+            out.moving(Moving { key: lane_slot(p.key.as_str()), x: 0.0, y, offset, glide, axis: None, opacity: 1.0 })
+        })
+        .collect();
+    let below = g.rows_top + g.extent.max(g.viewport);
+    for i in out.layered(l.visible.iter().map(|p| (lane_slot(p.key.as_str()), g.rows_top + p.top))) {
+        let p = &l.visible[i];
         let rk = p.key.as_str();
         let slot = lane_slot(rk);
-        let (y, offset, glide) = match state.drag.as_ref().filter(|_| p.lifted) {
-            Some(d) => ((d.at.y - d.grab).clamp(g.rows_top - f32::midpoint(p.height, 0.0), g.rows_top + g.viewport - f32::midpoint(p.height, 0.0)), 0.0, false),
-            None => (g.rows_top + p.top, -l.scroll, true),
-        };
-        out.moving(Moving { key: slot, x: 0.0, y, offset, glide, axis: None, opacity: 1.0 });
+        let plate = slot.child("plate");
+        let enter = if p.index == 0 { g.rows_top - p.height } else { below };
+        let ranked = out.ranked(Ranked { row: slot, with: (None, None), place: u32::try_from(p.index).unwrap_or(u32::MAX), enter: Some(enter), leave: Some(below), reach: p.height, plate, up: slot.child("up"), down: slot.child("down"), lift: true });
+        let plate_rect = Rect::new(g.body.x0, 0.0, g.body.x1, p.height);
+        if !p.lifted {
+            out.b.set_slot(ranked.plate);
+            let clip = out.b.clip(rows_clip(l));
+            out.b.set_clip(clip);
+            lift_plate(out, plate, plate_rect, cx);
+        }
+        out.b.set_slot(slots[i]);
         if p.lifted {
-            lift_plate(out, slot.child("lift"), Rect::new(g.body.x0, 0.0, g.body.x1, p.height), cx);
+            lift_plate(out, slot.child("lift"), plate_rect, cx);
         }
         out.group(Key::of(("heat-lanes", "done", rk)), p.done_stamp, |out| done(l, p, cx, out));
         out.group(Key::of(("heat-lanes", "live", rk)), p.live_stamp, |out| live(l, p, cx, out));
