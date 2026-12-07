@@ -251,6 +251,7 @@ pub struct MenuItem<'a> {
     pub disabled: bool,
     pub reserve_icon_slot: bool,
     pub confirm: Option<Confirmation<'a>>,
+    pub ruled: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -264,7 +265,13 @@ impl<'a> MenuItem<'a> {
             disabled: false,
             reserve_icon_slot: true,
             confirm: None,
+            ruled: false,
         }
+    }
+
+    pub fn ruled(mut self) -> Self {
+        self.ruled = true;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -790,7 +797,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
         let mut first_response = None;
         let mut restore_response = None;
         for (index, item) in items.iter().enumerate() {
-            if item.danger && index > 0 && !items[index - 1].danger {
+            if index > 0 && (item.ruled || (item.danger && !items[index - 1].danger)) {
                 m.separator();
             }
             let response = m.item_as(id.with(("row", index)), item);

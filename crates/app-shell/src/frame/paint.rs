@@ -119,7 +119,7 @@ impl Painter<'_> {
             Ctl::Play => transport.is_some_and(|t| t.can_play),
             Ctl::Speed => transport.is_some_and(|t| t.open),
             Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
-            Ctl::ResetLayout => self.model.bar.page_actions == super::PageActions::Arranging { reset: true },
+            Ctl::ResetLayout => matches!(self.model.bar.page_actions, super::PageActions::Arranging { reset: true, .. }),
             _ => self.model.bar.page_actions.held_back(ctl).is_none(),
         }
     }
@@ -260,6 +260,7 @@ impl Painter<'_> {
                 let fill = match dot {
                     super::Dot::Busy => self.ink(Ink::Quiet),
                     super::Dot::Refused => self.colour(self.c.negative_ink),
+                    super::Dot::Unsaved => self.ink(Ink::Tint),
                 };
                 out.b.rect(key, r, &RectStyle::fill(fill).radius(half(r.height())));
             }

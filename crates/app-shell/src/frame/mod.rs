@@ -181,6 +181,7 @@ pub struct Transport {
 pub enum Dot {
     Busy,
     Refused,
+    Unsaved,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,7 +219,7 @@ pub struct Bar {
 pub enum PageActions {
     None,
     View { narrow: bool },
-    Arranging { reset: bool },
+    Arranging { reset: bool, dirty: bool },
 }
 
 impl PageActions {

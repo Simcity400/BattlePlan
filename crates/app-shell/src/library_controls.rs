@@ -42,7 +42,7 @@ impl RowAction {
             RowAction::Rename => MenuItem::new(RENAME).icon(Icon::Edit).hint("F2"),
             RowAction::ChangeFlag => MenuItem::new(CHANGE_FLAG).icon(Icon::Flag),
             RowAction::ShownFlag => MenuItem::new(SHOWN_FLAG).icon(Icon::Refresh),
-            RowAction::Unload => MenuItem::new(UNLOAD).icon(Icon::Close),
+            RowAction::Unload => MenuItem::new(UNLOAD).icon(Icon::Close).ruled(),
         }
     }
 }
@@ -199,10 +199,11 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
 fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], choose: &mut dyn FnMut(String)) {
     use crate::components::picker::{self, PickerAction, PickerConfig};
     let id = flag_popover_id();
-    let entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
+    let mut entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
+    entries.sort_by_key(|entry| !entry.selected);
     let config = kit_ui::PopoverConfig::new(id, anchor, CAMPAIGN_FLAG)
         .align(kit_ui::PopoverAlign::Start)
-        .min_width(kit.c.header_picker_width)
+        .min_width(kit.c.country_menu_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
     let out = crate::menu::popover(ctx, kit, config, |m| {

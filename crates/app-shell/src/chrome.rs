@@ -18,7 +18,7 @@ pub const SEARCH: &str = "Find A Campaign";
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
-pub const OPENING: &str = "Opening the campaign";
+pub const OPENING: &str = "Opening The Campaign";
 pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
 pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
@@ -47,7 +47,7 @@ pub const READ_AGAIN: &str = "Read the Folder Again";
 pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
-pub const NOT_OPENED: &str = "This campaign couldn’t be opened";
+pub const NOT_OPENED: &str = "This Campaign Couldn’t Be Opened";
 pub const EMPTY_PAGE: &str = "No Widgets";
 pub const GAME_FOLDER_NOTICE: &str = "No game folder is set, so country flags and map art aren’t drawn.";
 pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set, so mod flags and art aren’t drawn.";
@@ -865,7 +865,9 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
         return;
     }
     let mut entries = Vec::with_capacity(header.list.len() + 1);
-    entries.push(picker::unset_entry(FOLLOW_PLAYER, Icon::Globe, header.chosen.is_none()));
+    let mut follow = picker::unset_entry(FOLLOW_PLAYER, Icon::Globe, header.chosen.is_none());
+    follow.note = header.player.as_ref().and_then(crate::header::Country::display_name);
+    entries.push(follow);
     for country in header.list.iter() {
         let selected = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
         entries.push(picker::country_entry(country, selected));
@@ -891,7 +893,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
                 no_match: &|query| format!("{query} isn’t in this recording at this date."),
                 gone: &gone_notes,
                 autofocus_search: true,
-                head: None,
+                head: Some(COUNTRIES),
                 retry: true,
             },
             &entries,
@@ -942,6 +944,7 @@ pub const SETTINGS: &str = "Settings";
 pub const CAMPAIGN_MAP: &str = "Campaign Map";
 pub const ANALYTICS: &str = "Analytics";
 pub const CAMPAIGNS: &str = "Campaigns";
+pub const COUNTRIES: &str = "Countries";
 pub const LIBRARY: &str = "Library";
 pub const HIDE_SIDEBAR: &str = "Hide Sidebar";
 pub const KEEP_SIDEBAR: &str = "Keep the sidebar shown";
@@ -1490,7 +1493,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         page_actions: match (analytics, crate::arrange::editing(app)) {
             (false, _) => PageActions::None,
             (true, None) => PageActions::View { narrow: app.narrow() },
-            (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice() },
+            (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice(), dirty: draft != app.pages().placements() },
         },
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
