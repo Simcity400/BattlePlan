@@ -1,3 +1,5 @@
+use std::hash::Hash;
+
 use scene_marks::{ClipId, Color, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
@@ -12,7 +14,7 @@ pub fn list_key() -> Key {
     Key::of(("breakdown", "list"))
 }
 
-fn emit(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) {
     match m {
         Mark::Fill { key, rect, colour, radius, corners } => {
             out.eased(Eased::rect(key.child("eased"), within, (*rect).into()));
@@ -40,18 +42,18 @@ fn emit(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
     }
 }
 
-fn draw(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+fn draw<T: Hash + Clone>(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T) {
     let mut owner: Option<&Piece> = None;
     for m in marks {
         match m {
             Mark::Own(piece) => owner = piece.as_ref(),
             Mark::Area { piece, rect } => {
-                out.area(piece.clone(), *rect);
+                out.area(wrap(piece.clone()), *rect);
             }
             Mark::Said { .. } | Mark::Shown { .. } | Mark::Band { .. } => emit(m, within, cx, out),
             drawn => match owner {
                 Some(piece) => {
-                    out.owned(piece.clone(), Reach::EXACT, |out| emit(drawn, within, cx, out));
+                    out.owned(wrap(piece.clone()), Reach::EXACT, |out| emit(drawn, within, cx, out));
                 }
                 None => emit(drawn, within, cx, out),
             },
@@ -59,7 +61,11 @@ fn draw(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
     }
 }
 
-pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+    marks_into(model, l, state, cx, out, &|p| p);
+}
+
+pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T) {
     if let Some(text) = &l.missing_root {
         let said = widget_core::states::Nothing { said: Some(text), ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
@@ -74,7 +80,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
     out.node(Node::new(list_key(), Role::List, l.body).name(l.drilled.as_ref().map_or_else(|| model.spec.0.title.to_string(), |d| d.title.clone())).clocked());
     let picture = Key::of(("breakdown", "picture slot"));
     out.moving(Moving { key: picture, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
-    out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| draw(&l.picture, picture, cx, out));
+    out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| draw(&l.picture, picture, cx, out, wrap));
     let Some(list) = &l.list else { return };
     let clip = out.b.clip(list.rect);
     out.b.set_clip(clip);
@@ -93,7 +99,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
         out.b.set_slot(ranked.plate);
         lift_plate(out, plate, Rect::new(list.rect.x0 - 6.0, 0.0, list.rect.x1 + 6.0, row.height), cx);
         out.b.set_slot(slots[i]);
-        out.group(row.group, row.stamp, |out| draw(&row.marks, row.slot, cx, out));
+        out.group(row.group, row.stamp, |out| draw(&row.marks, row.slot, cx, out, wrap));
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
