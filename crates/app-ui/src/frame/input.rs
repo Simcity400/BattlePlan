@@ -211,7 +211,10 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
         Ctl::More => Named::button(MORE_TOOLS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, more_id()))),
-        Ctl::Notices => Named::button(crate::chrome::NOTICES).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()))),
+        Ctl::Notices => Named::button(crate::chrome::NOTICES).with(|n| {
+            n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()));
+            n.value = bar.notices.map(|(worst, count)| format!("{count} · {}", severity_name(worst)));
+        }),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Aircraft => match &bar.aircraft {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
@@ -236,6 +239,13 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Minimise => Named::button(MINIMISE),
         Ctl::Maximise => Named::button(if model.maximised { RESTORE } else { MAXIMISE }),
         Ctl::CloseWindow => Named::button(CLOSE_WINDOW),
+    }
+}
+
+pub fn severity_name(severity: crate::components::Severity) -> &'static str {
+    match severity {
+        crate::components::Severity::Warning => "Warning",
+        crate::components::Severity::Error => "Error",
     }
 }
 
@@ -444,7 +454,12 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     for (ctl, response) in responses {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
         let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
-        let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) }.filter(|_| !opened);
+        let tip = match ctl {
+            Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
+            Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
+            _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+        }
+        .filter(|_| !opened);
         let response = match (tip, model.bar.page_actions.held_back(ctl)) {
             (Some(tip), Some(why)) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &format!("{tip} · {why}"), true),
             (Some(tip), None) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
@@ -457,6 +472,12 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     if let Some(Ctl::Close(at) | Ctl::Retry(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
+    }
+    if kit_ui::popover_is_open(&ctx, page_menu_id())
+        && let Some((page, _)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(page_menu_id().with("page")))
+        && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
+    {
+        look.focused = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
     slots(ui, &laid, model, shown, kit, search, acts, &mut look);
@@ -598,7 +619,10 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 }
             }
         }
-        Ctl::Map if clicked => app(acts, AppEvent::Go(Location::Map)),
+        Ctl::Map if clicked => {
+            set_sidebar_over(&ctx, false);
+            app(acts, AppEvent::Go(Location::Map));
+        }
         Ctl::Analytics if clicked => {
             let open = analytics_open(&ctx);
             ctx.data_mut(|data| data.insert_persisted(analytics_open_id(), !open));
