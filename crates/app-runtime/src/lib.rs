@@ -9,6 +9,7 @@ pub mod instance;
 pub mod linux_update;
 pub mod measure;
 pub mod passes;
+#[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
 pub mod reveal;
