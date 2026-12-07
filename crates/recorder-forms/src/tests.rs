@@ -797,6 +797,15 @@ fn kept_entries_read_again_whole_after_a_stop_continue_to_the_same_bytes_in_the_
 }
 
 #[test]
+fn equipment_produced_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_4277784108468357414() {
+    let mut hours = recorded_hours(26);
+    hours[12] = HourPlan::gap();
+    hours[15] = HourPlan::gap();
+    let plan = Plan { start: 8, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 4_277_784_108_468_357_414, 21).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
