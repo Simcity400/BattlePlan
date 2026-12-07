@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
@@ -58,7 +58,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Organisations::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Organisations::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
 const DETAILS_ABSENT: &str = "The organisation's size, funds and policy are not recorded at this hour";
@@ -106,14 +106,14 @@ pub(crate) fn spell_token(lexical: &In<'_>, col: usize, token: u32) -> Result<Op
     std::str::from_utf8(bytes).map(|s| Some(s.to_owned())).map_err(|_| format!("Lexical token {token} is not UTF-8"))
 }
 
-pub(crate) fn localise_for(names: &Names, owner: Option<&str>, key: &str) -> TextValue {
-    if let Some(tag) = owner
-        && let Ok(Some(text)) = names.get(&format!("{tag}_{key}"))
-        && let Ok(valid) = Text::new(text)
-    {
-        return TextValue::Known(valid);
+pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<&str>, key: &str) -> TextValue {
+    let (scripted, hour) = held;
+    let Some(tag) = owner else { return names.text(key) };
+    let own = format!("{tag}_{key}");
+    if names.get(&own).is_ok_and(|text| text.is_some()) || names.is_scripted(&own) {
+        return names.text_in(&own, scripted, Scope::Tag(tag), hour);
     }
-    names.text(key)
+    names.text_in(key, scripted, Scope::Tag(tag), hour)
 }
 
 pub(crate) struct OrgColumns {
@@ -142,6 +142,7 @@ pub(crate) struct OrgIdentity {
 pub(crate) fn organisation_identity(
     names: &Names,
     definitions: &Definitions,
+    held: (&Scripted, i32),
     holders: &Holders,
     links: &In<'_>,
     link_col: usize,
@@ -165,12 +166,12 @@ pub(crate) fn organisation_identity(
         TextValue::NotRecorded(reason(OWNER_MISSING))
     } else if !raw_name.is_empty() {
         match std::str::from_utf8(raw_name) {
-            Ok(key) => localise_for(names, owner_tag, key),
+            Ok(key) => localise_for(names, held, owner_tag, key),
             Err(_) => TextValue::NotRecorded(reason("The organisation's name key is not UTF-8")),
         }
     } else {
         match &token {
-            Ok(Some(key)) => localise_for(names, owner_tag, key),
+            Ok(Some(key)) => localise_for(names, held, owner_tag, key),
             Ok(None) => TextValue::NotRecorded(reason(ORG_KEY_MISSING)),
             Err(why) => TextValue::NotRecorded(reason(why)),
         }
@@ -220,6 +221,7 @@ pub(crate) fn organisation_identity(
 pub(crate) fn lookup_organisation(
     names: &Names,
     definitions: &Definitions,
+    held: (&Scripted, i32),
     holders: &Holders,
     links: &In<'_>,
     link_col: usize,
@@ -235,7 +237,7 @@ pub(crate) fn lookup_organisation(
     let Some(slot) = orgs.find(u128::from(id)) else {
         return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None };
     };
-    organisation_identity(names, definitions, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
+    organisation_identity(names, definitions, held, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
 }
 
 pub(crate) fn id_after_slot(key: &str) -> Option<u64> {
@@ -307,6 +309,8 @@ impl DetailColumns {
 pub struct Organisations {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
+    hour: i32,
     link_col: usize,
     literal_col: usize,
     country_col: usize,
@@ -319,10 +323,12 @@ pub struct Organisations {
 }
 
 impl Organisations {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
             names,
             definitions,
+            scripted,
+            hour: 0,
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
             country_col: fold::column(TableId::IndustrialOrganisations, "country"),
@@ -366,6 +372,7 @@ impl Organisations {
             let identity = organisation_identity(
                 &self.names,
                 &self.definitions,
+                (&self.scripted, self.hour),
                 holders,
                 &links,
                 self.link_col,
@@ -439,6 +446,7 @@ impl Organisations {
 
 impl Fold for Organisations {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         if let Some(why) = holders.holding().refused() {
