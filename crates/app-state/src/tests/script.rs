@@ -232,7 +232,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Name("Armies".into()),
             PagesEvent::Save(SaveAs::Update),
             PagesEvent::Save(SaveAs::New),
-            PagesEvent::AddBelow { source: id, view: view("chart") },
+            PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() },
         ]
         .map(AppEvent::Pages),
     );

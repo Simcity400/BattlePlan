@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{FramesEvent, Popover};
-use app_state::layout::{Cell, Placement, PlacementId, Rect, ViewEntry, ViewRef};
+use app_state::layout::{Cell, Placement, PlacementId, Rect, ViewRef};
 use app_state::pages::{Edit, PagesEvent, Panel};
 use egui::{Id, Order, Ui, Vec2};
 
@@ -37,7 +37,6 @@ pub const NAME: &str = "Name";
 pub const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset Widget";
 pub const REMOVE: &str = "Remove Widget";
-pub const ADD_BELOW: &str = "Add Below";
 pub const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom";
@@ -665,13 +664,6 @@ fn focus_trash(ui: &Ui, app: &App) {
 
 pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
     crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned(), crate::catalogue::view_icon(view))).collect()
-}
-
-pub fn view_name(entry: &ViewEntry) -> String {
-    match crate::catalogue::find(&entry.view).map(|view| view.label).filter(|label| !label.is_empty()) {
-        Some(label) => format!("{} · {label}", entry.title),
-        None => entry.title.clone(),
-    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
