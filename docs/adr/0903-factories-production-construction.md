@@ -63,6 +63,29 @@ Each category is named by the game's own filter heading, read from the recording
 
 Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged. A form written before a resolved column existed reads with it: the reader appends each column its resolver names that the form's stored column list lacks, after the stored columns, so stored cells keep their places.
 
+## Price lost equipment at each design's production cost, in the losses dataset
+
+Equipment Losses values what was lost in IC, whether or not the design was built during the recording: equipment held from the start, captured or received is priced too.
+
+A design built in the recording is priced at its average production cost so far: the IC every country spent on New Production of it (`ProductionTotals.spent`, purpose New) divided by the units that produced, from the branch's start to the hour. Refits and conversions are not production of a design, so they are left out.
+
+A design with no New Production in the recording is priced at its own build cost, `VariantStats.build_cost_ic`:
+- The game keeps one build cost per design, on the design, not per country. So a captured or foreign design is priced at the cost recorded for that design, whoever holds it.
+- The recorder reads it in the daily VariantStats pass, as fixed-point with five decimals.
+- It changes during a campaign: in a seven-year multiplayer recording one design in ten changed, by 8% at the median and up to half, most getting cheaper. The price is the first value the branch recorded, the closest the recording holds to what the design cost to make. It is kept across loads, so a later run's different value does not replace it.
+- Before the recording first holds the design's cost, its losses are not recorded.
+
+`production.losses` prices each row itself, in an `ic` column beside the units, so the app, `battleplan data read` and every export read one IC and no reader joins production itself. The losses fold keeps the per-design ledger from `ProductionTotals`, the table `production.produced-models` folds, and banks it across loads as it banks the losses.
+
+The price keeps what it is built from:
+- A design with neither New Production nor a recorded build cost has no price. Its losses are not recorded with that reason, and every part above them is at least its priced IC.
+- Losses that name no design (lend-lease without one, ships without one) are unpriced the same way.
+- Sunk convoys name no design. They are priced at the average New Production cost over every convoy design, or, with none produced, at the mean build cost of the convoy designs. A convoy design is one whose classifier carries the convoy bit (`cequipment_variant::CONVOY_CLASSIFIER_MASK`, kept as `dataset::variant_icons::CONVOY_FLAG`).
+- Production with no recorded IC is left out of the average, and the price says so. So do inexact units, hours a load missed, and lines whose output or spending went unread from an hour on (`ProductionCoverage`).
+- An incomplete `ProductionTotals` leaves every price not recorded, with the table's reason, since whether the design was built is then unknown.
+
+A form written before `production.losses` carried `ic` (version 2) has no price; the widget says the recording's losses were written without their production cost. Version 3 priced only designs built in the recording; version 4 adds the build cost.
+
 ## Preserve production credit and settled fuel observations
 
 Production classifies applied credit by its actual recipient and keeps conversion distinct from new build and refit. An unknown purpose does not count as new production. Rocket totals retain signed fixed5 spending and whole deliveries independently of ready inventory and site removal. A variant-zero row is a scope witness, not a design to sum. World scope establishes owner coverage and local scope also covers unclassified designs. A design under country zero has an unknown producer. Preserve known subtotals separately from exactness; loss or overflow cannot restore exactness.

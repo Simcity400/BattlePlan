@@ -187,12 +187,15 @@ pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
 struct Branch {
     part: Part,
     sum: Sum,
+    ic: Sum,
     kids: BTreeMap<u64, Branch>,
 }
 
 #[derive(Default)]
 pub(crate) struct Tree {
     whole: Sum,
+    whole_ic: Option<Sum>,
+    unpriced: &'static str,
     tops: BTreeMap<u64, Branch>,
     names: Option<Arc<Names>>,
 }
@@ -202,22 +205,47 @@ impl Tree {
         Tree { names: Some(names), ..Tree::default() }
     }
 
+    pub(crate) fn priced(names: Arc<Names>, unpriced: &'static str) -> Tree {
+        Tree { names: Some(names), whole_ic: Some(Sum::default()), unpriced, ..Tree::default() }
+    }
+
     pub(crate) fn add(&mut self, path: &[Part], value: &Value) {
+        self.add_priced(path, value, None);
+    }
+
+    pub(crate) fn add_priced(&mut self, path: &[Part], value: &Value, ic: Option<&Value>) {
+        let part_ic = ic.map(|ic| match ic {
+            Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => not_recorded(self.unpriced),
+            ic => ic.clone(),
+        });
         self.whole.add(value);
+        if let (Some(whole), Some(ic)) = (&mut self.whole_ic, &part_ic) {
+            whole.add(ic);
+        }
         let mut level = &mut self.tops;
-        for part in path {
-            let branch = level.entry(part.code).or_insert_with(|| Branch { part: part.clone(), sum: Sum::default(), kids: BTreeMap::new() });
+        for (at, part) in path.iter().enumerate() {
+            let branch = level.entry(part.code).or_insert_with(|| Branch { part: part.clone(), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
             branch.sum.add(value);
+            match (at + 1 == path.len(), ic, &part_ic) {
+                (true, Some(ic), _) | (false, _, Some(ic)) => branch.ic.add(ic),
+                _ => {}
+            }
             level = &mut branch.kids;
         }
     }
 
     pub(crate) fn qualify(&mut self, why: &str) {
         self.whole.qualify(why);
+        if let Some(whole) = &mut self.whole_ic {
+            whole.qualify(why);
+        }
     }
 
     pub(crate) fn at_least(&mut self, why: &str) {
         self.whole.at_least(why);
+        if let Some(whole) = &mut self.whole_ic {
+            whole.at_least(why);
+        }
     }
 
     pub(crate) fn whole(&self) -> &Sum {
@@ -234,10 +262,14 @@ pub(crate) struct Whole {
     pub composition: Option<String>,
 }
 
+fn ic_of(tree: &Tree, sum: &Sum) -> Option<Value> {
+    tree.whole_ic.is_some().then(|| sum.value())
+}
+
 pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: Whole, tree: &Tree, ids: &mut Vec<Id>, mut keyed: Option<&mut Keyed>) {
     let names = tree.names.as_deref();
-    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<&Result<Option<Category>, String>>| {
-        put(shown, ids, id, row, named, names.map(|names| category_cells(names, category)));
+    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<&Result<Option<Category>, String>>, ic: Option<Value>| {
+        put(shown, ids, id, row, named, names.map(|names| category_cells(names, category)), ic);
     };
     let owner = country.key.as_str();
     let text = |cell: &Cell| match cell {
@@ -253,29 +285,30 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
         _ => None,
     };
     let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole.value, composition: whole.composition.as_deref().map(known_text) };
-    put(shown, ids, (slot, 0, 0, 0), row, None, None);
+    put(shown, ids, (slot, 0, 0, 0), row, None, None, tree.whole_ic.as_ref().map(Sum::value));
     for top in tree.tops.values() {
         let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref());
+        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref(), ic_of(tree, &top.ic));
         for mid in top.kids.values() {
             let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref());
+            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref(), ic_of(tree, &mid.ic));
             let parent = format!("{}/{}", top.part.key, mid.part.key);
             for leaf in mid.kids.values() {
                 let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref());
+                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref(), ic_of(tree, &leaf.ic));
             }
         }
     }
 }
 
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>) {
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>, ic: Option<Value>) {
     let key: RowKey = row.key();
     if let Some((keyed, named)) = named {
         keyed.set(&key, named.clone());
     }
     let mut cells = row.cells();
     cells.extend(category.into_iter().flatten());
+    cells.extend(ic.map(Cell::Value));
     shown.set(id, key, cells);
     ids.push(id);
 }

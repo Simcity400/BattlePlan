@@ -1274,7 +1274,7 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     let following = matches!(current, None | Some(OptionValue::Country(None)));
     let (icon, current_label) = match current {
         Some(OptionValue::NoCountry) => (Some(Icon::Minus), NONE.to_owned()),
-        _ if following => (Some(Icon::Target), followed_name.clone().unwrap_or_else(|| FOLLOWED_COUNTRY.to_owned())),
+        _ if following => (Some(Icon::Target), followed_name.clone().unwrap_or_else(|| SELECTED_COUNTRY.to_owned())),
         _ => (None, fixed.map(name).unwrap_or_default()),
     };
     let ids = Id::new(("always show", placement.id.0));
@@ -1283,7 +1283,7 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     if padded(m, |m| {
         let clicked = m.button_as(ids.with("pick"), Kind::Secondary, Size::Small, icon, &current_label, true).clicked();
         if unfollowed {
-            m.note(NO_COUNTRY_FOLLOWED);
+            m.note(NO_COUNTRY_SELECTED);
         }
         clicked
     }) {
@@ -1292,7 +1292,7 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     if expanded {
         let chosen: Vec<&str> = fixed.into_iter().collect();
         let (pending, error) = picker::countries_status(&ctx);
-        let entries: Vec<_> = [picker::unset_entry(FOLLOWED_COUNTRY, Icon::Target, following), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry))]
+        let entries: Vec<_> = [picker::unset_entry(SELECTED_COUNTRY, Icon::Target, following), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry))]
             .into_iter()
             .chain(chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))
             .collect();
@@ -1310,8 +1310,8 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     ctx.data_mut(|data| data.insert_temp(expanded_key, expanded));
 }
 
-pub const FOLLOWED_COUNTRY: &str = "Followed Country";
-pub const NO_COUNTRY_FOLLOWED: &str = "No Country Followed";
+pub const SELECTED_COUNTRY: &str = "Selected Country";
+pub const NO_COUNTRY_SELECTED: &str = "No Country Selected";
 const NONE_KEY: &str = "__none__";
 
 pub const NONE: &str = "None";
