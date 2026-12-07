@@ -377,6 +377,10 @@ impl App {
         self.playback.sample()
     }
 
+    fn playhead(&self, extent: playback_clock::Extent) -> i32 {
+        self.sample().map_or(extent.first, |sample| (sample.position.floor() as i32).clamp(extent.first, extent.last))
+    }
+
     pub fn pages(&self) -> &Pages {
         &self.pages
     }
@@ -1046,9 +1050,9 @@ impl App {
             }
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
-                let hour = self.sample().map_or(branch.extent.first, |sample| (sample.position.floor() as i32).clamp(branch.extent.first, branch.extent.last));
+                let hour = self.playhead(branch.extent);
                 let place = matches!(target, crate::export::Target::Map).then(|| self.map.kept().place).flatten();
-                let framed = crate::export::Framed { hour, place, viewport: None };
+                let framed = crate::export::Framed { hour, place, viewport: None, drill: None };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1504,7 +1508,7 @@ impl App {
         let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
         let event = match (self.export.state(), self.campaigns.shown()) {
             (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
-            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent },
+            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent) },
             (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
             _ => return,
         };

@@ -27,6 +27,7 @@ pub const NO_SLOT: &str = "The idea fills no slot";
 pub const UNCATEGORISED: &str = "No idea category of the recording's content holds this slot";
 pub const SHARED_KEY: &str = "Two idea tokens share one key in this dataset, so neither is named";
 pub const NOT_UTF8: &str = "A held idea's token is not valid UTF-8";
+pub const BLANK: &str = "The recorded text is blank";
 
 const IDEA_FIELDS: [&str; 1] = ["token"];
 const ADVISOR_FIELDS: [&str; 3] = ["character", "idea", "slot"];
@@ -111,7 +112,7 @@ pub static NAMES_DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Names, facts), facts, NAMES_DATASET.inputs),
 };
 
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour the country was first seen holding the idea, unbroken by a session gap").label("Since");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour the country was first seen holding the idea, unbroken by a session gap, and carried across a load that missed no hours").label("Since");
 pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the holding's start was not seen, because the country already held the idea at the stretch's first hour or when its ideas were first read after hours they were not, so it was held before its since hour; else 0").label("Held Before");
 
 pub static ACTIVE: Descriptor = Descriptor {
@@ -124,14 +125,14 @@ pub static ACTIVE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen; a session gap begins every holding again as held before",
+    missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen; a session gap, or a load that missed hours, begins every holding again as held before; a load that missed none carries each holding's since hour",
 };
 
 pub static ACTIVE_DATASET: Dataset = Dataset {
     descriptor: &ACTIVE,
     inputs: &TABLE_INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Held, facts), facts, ACTIVE_DATASET.inputs),
 };
@@ -222,7 +223,7 @@ pub fn is_spirit(kind: &TextValue) -> bool {
 }
 
 fn known(text: &str) -> TextValue {
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NOT_UTF8)), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(BLANK)), TextValue::Known)
 }
 
 fn partial(text: &str, why: &str) -> TextValue {
@@ -373,11 +374,12 @@ fn look_of(naming: Naming<'_>, token: &str, seat: Option<&str>, read: &AuxRead, 
     let description = description_of(names, definitions, token);
     if let Some(seat_slot) = seat {
         let (_, category, category_key, _) = resolve_category(names, definitions, seat_slot);
-        let resolved_name: Option<(TextValue, bool)> = read.saved.as_deref().map(|saved| match names.get(saved) {
-            Ok(Some(localised)) => (known(&localised), false),
-            Ok(None) => (known(saved), false),
-            Err(_) if names.is_scripted(saved) => (naming.text(saved, country), true),
-            Err(why) => (partial(saved, &why), false),
+        let resolved_name: Option<(TextValue, bool)> = read.saved.as_deref().filter(|saved| !saved.trim().is_empty()).and_then(|saved| match names.get(saved) {
+            Ok(Some(localised)) if localised.trim().is_empty() => None,
+            Ok(Some(localised)) => Some((known(&localised), false)),
+            Ok(None) => Some((known(saved), false)),
+            Err(_) if names.is_scripted(saved) => Some((naming.text(saved, country), true)),
+            Err(why) => Some((partial(saved, &why), false)),
         });
         let mut script_token: Option<String> = read.literal.clone();
         let (chars_refusal, tokens_refusal) = (read.chars_refusal.clone(), read.tokens_refusal.clone());
@@ -426,8 +428,8 @@ fn look_of(naming: Naming<'_>, token: &str, seat: Option<&str>, read: &AuxRead, 
                             };
                             match definitions.idea_name(query) {
                                 Ok(Some(IdeaName::Key(key))) => named(&key),
-                                Ok(Some(IdeaName::Generated(text))) => known(&text),
-                                Ok(None) => named(token),
+                                Ok(Some(IdeaName::Generated(text))) if !text.trim().is_empty() => known(&text),
+                                Ok(Some(IdeaName::Generated(_)) | None) => named(token),
                                 Err(why) if why == NOT_OPENED => partial(token, NAMED_BY_COUNTRY),
                                 Err(why) => partial(token, &why),
                             }
@@ -1252,6 +1254,20 @@ impl IdeaTable {
         self.mode = mode;
     }
 
+    fn rejoin(&mut self) {
+        if self.mode != Mode::Held {
+            self.reset();
+            return;
+        }
+        let since = std::mem::take(&mut self.since);
+        let opening = self.opening;
+        let tokens = std::mem::take(&mut self.tokens);
+        let shared = std::mem::take(&mut self.shared);
+        let keyed = std::mem::take(&mut self.keyed);
+        self.reset();
+        (self.since, self.opening, self.tokens, self.shared, self.keyed) = (since, opening, tokens, shared, keyed);
+    }
+
     fn naming(&self, hour: i32) -> Naming<'_> {
         Naming { names: &self.names, definitions: &self.definitions, scripted: &self.scripted, hour }
     }
@@ -1656,7 +1672,7 @@ impl IdeaTable {
 impl Fold for IdeaTable {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset();
+            self.rejoin();
         }
         let holders = at.holders();
         let holding = holders.holding();

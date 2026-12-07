@@ -732,14 +732,62 @@ impl PagesDocument {
     }
 }
 
+const HEAT_LANES: &[(&str, &str)] = &[("air-superiority", "timeline"), ("air-superiority", "timeline-sides"), ("naval-supremacy", "timeline"), ("convoy-health", "default"), ("weather-by-region", "default")];
+const HEAT_DROPPED: &[&str] = &["top", "modifier", "playback", "days"];
+
+impl PagesDocument {
+    fn heat_lanes(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if placement.view.kind == "weather-by-region" && placement.view.view == "modifiers" {
+                placement.view.view = "default".to_owned();
+            }
+            if HEAT_LANES.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
+                for dropped in HEAT_DROPPED {
+                    placement.options.remove(*dropped);
+                }
+            }
+        }
+    }
+}
+
+impl PagesDocument {
+    fn produced(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
+            if let Some(measure) = placement.options.remove("measure") {
+                placement.options.insert("period".to_owned(), measure);
+            }
+            if let Some(OptionValue::Rows(types)) = placement.options.remove("equipment")
+                && let [token] = types.as_slice()
+                && placement.root.is_empty()
+            {
+                placement.root = vec![format!("token:{token}")];
+            }
+            let units = matches!(placement.options.get("count"), Some(OptionValue::Choice(c)) if c == "units") || !placement.options.contains_key("count");
+            let count = if units && !placement.root.is_empty() { "units" } else { "ic" };
+            placement.options.insert("count".to_owned(), OptionValue::Choice(count.to_owned()));
+            if placement.options.remove("refits").is_some() {
+                placement.options.insert("conversions".to_owned(), OptionValue::Toggle(true));
+            }
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 8;
+    const VERSION: u32 = 10;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
         if from < 8 {
             self.breakdowns();
+        }
+        if from < 9 {
+            self.heat_lanes();
+        }
+        if from < 10 {
+            self.produced();
         }
         self
     }

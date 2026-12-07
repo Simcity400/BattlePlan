@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Names, Registration};
-use replay_data::rows::{LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagHolderRow, TradeFlowRow};
+use game_model::production_detail::modifier_keys as keys;
+use replay_data::rows::{CountryProductionModifiersRow, LexicalTokenRow, ModifierBreakdownNode, ProductionModifierTree, Recorded, ResourceDefinitionRow, TableId, TagHolderRow, TradeFlowRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
 use widget_core::model::Cell;
@@ -11,7 +13,7 @@ use widget_flow::col as flow_col;
 use widget_heat::{Entry, MatrixModel};
 
 use super::*;
-use crate::trade::{COL_DELIVERED, DATASET, NOT_RECORDED, TRADE};
+use crate::trade::{COL_DELIVERED, COL_IC, DATASET, FACTORIES_UNRECORDED, NOT_RECORDED, TRADE};
 use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, NO_COUNTRY, TABLE_VIEW};
 
 const FLOWS_GONE: u32 = 10;
@@ -19,17 +21,94 @@ const DEFS_GONE: u32 = 12;
 const TOKENS_GONE: u32 = 13;
 const AMOUNT_MOVED: u32 = 4;
 
+const CIVILIAN_SPEED: i64 = 300_000;
+const POWERED_CIVILIAN_SPEED: i64 = 700_000;
+const POWER_SHIFTED: u32 = 6;
+
+struct FactoryDefines;
+
+impl DefinitionSource for FactoryDefines {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        match (section, name) {
+            ("NProduction", "BASE_FACTORY_SPEED") => Ok(CIVILIAN_SPEED),
+            ("NProduction", "POWERED_FACTORY_SPEED") => Ok(POWERED_CIVILIAN_SPEED),
+            _ => Err(format!("{section}.{name} is not defined")),
+        }
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"zq-trade-factory-defines");
+    }
+}
+
 fn trade_facts() -> Facts {
     let mut base = facts();
     let mut names = Names::default();
     names.insert("PRODUCTION_MATERIALS_ZQ_AMBER", "Zeqq Amber");
     names.insert("PRODUCTION_MATERIALS_ZQ_COBALT", "Zeqq Cobalt");
     base.names = Arc::new(names);
+    base.definitions = Arc::new(Definitions::with_source(Arc::new(FactoryDefines)));
     base
 }
 
-fn deal(seller_slot: u32, seller: u32, buyer_slot: u32, buyer: u32, resource: u32, delivered: Recorded<i64>) -> TradeFlowRow {
-    TradeFlowRow { seller_slot, seller, buyer_slot, buyer, resource, delivered, ..Default::default() }
+fn deal(seller_slot: u32, seller: u32, buyer_slot: u32, buyer: u32, resource: u32, delivered: Recorded<i64>, factories: Recorded<i64>) -> TradeFlowRow {
+    TradeFlowRow { seller_slot, seller, buyer_slot, buyer, resource, delivered, factories, ..Default::default() }
+}
+
+fn production_modifiers(country: u32, power_raw: i64, power_impact: i64) -> CountryProductionModifiersRow {
+    let order = [
+        keys::LINE_CHANGE_PRODUCTION_EFFICIENCY_FACTOR,
+        keys::OUT_OF_POWER_IMPACT_FACTOR,
+        keys::PRODUCTION_FACTORY_MAX_EFFICIENCY_FACTOR,
+        keys::PRODUCTION_FACTORY_EFFICIENCY_GAIN_FACTOR,
+        keys::PRODUCTION_FACTORY_START_EFFICIENCY_FACTOR,
+        keys::INDUSTRIAL_CAPACITY_FACTORY,
+        keys::INDUSTRIAL_CAPACITY_FACTORY_POWERED,
+        keys::INDUSTRIAL_CAPACITY_DOCKYARD,
+        keys::INDUSTRIAL_CAPACITY_DOCKYARD_POWERED,
+        keys::EQUIPMENT_CONVERSION_SPEED,
+        keys::REFIT_SPEED,
+    ];
+    let trees = order
+        .iter()
+        .map(|&key| {
+            let value = if key == keys::OUT_OF_POWER_IMPACT_FACTOR { power_impact } else { 90_000 };
+            ProductionModifierTree { key, nodes: vec![ModifierBreakdownNode { children: 0, value, name: b"zq_total".to_vec() }], failure: Vec::new() }
+        })
+        .collect();
+    CountryProductionModifiersRow { country, power_raw, factory_speed: [990_000; 4], trees, ..Default::default() }
 }
 
 fn trade_campaign() -> Campaign {
@@ -55,18 +134,22 @@ fn trade_campaign() -> Campaign {
             let amber = if hour >= AMOUNT_MOVED { 750_000 } else { 500_000 };
             let none = TagHolderRow::NONE;
             snapshot(synthetic, TableId::TradeFlows, &[
-                deal(0, KRR, 1, MNN, 1, Recorded::Value(amber)),
-                deal(0, 1_000, 1, MNN, 1, Recorded::Value(100_000)),
-                deal(0, KRR, 1, MNN, 2, Recorded::Value(250_000)),
-                deal(1, MNN, 0, KRR, 1, Recorded::Value(200_000)),
-                deal(1, MNN, 0, KRR, 3, Recorded::Value(100_000)),
-                deal(2, PQQ, 0, KRR, 4, Recorded::NotRecorded),
-                deal(2, PQQ, 0, KRR, 5, Recorded::Value(400_000)),
-                deal(1, MNN, 2, PQQ, 2, Recorded::Value(0)),
-                deal(0, KRR, 0, KRR, 1, Recorded::Value(100_000)),
-                deal(none, UNLINKED, 0, KRR, 1, Recorded::Value(50_000)),
+                deal(0, KRR, 1, MNN, 1, Recorded::Value(amber), Recorded::Value(2)),
+                deal(0, 1_000, 1, MNN, 1, Recorded::Value(100_000), Recorded::Value(1)),
+                deal(0, KRR, 1, MNN, 2, Recorded::Value(250_000), Recorded::Value(1)),
+                deal(1, MNN, 0, KRR, 1, Recorded::Value(200_000), Recorded::Value(1)),
+                deal(1, MNN, 0, KRR, 3, Recorded::Value(100_000), Recorded::Value(2)),
+                deal(2, PQQ, 0, KRR, 4, Recorded::NotRecorded, Recorded::Value(1)),
+                deal(2, PQQ, 0, KRR, 5, Recorded::Value(400_000), Recorded::NotRecorded),
+                deal(1, MNN, 2, PQQ, 2, Recorded::Value(0), Recorded::Value(1)),
+                deal(1, MNN, 2, PQQ, 1, Recorded::Value(0), Recorded::Value(0)),
+                deal(0, KRR, 0, KRR, 1, Recorded::Value(100_000), Recorded::Value(1)),
+                deal(none, UNLINKED, 0, KRR, 1, Recorded::Value(50_000), Recorded::Value(1)),
             ]);
         }
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        let mnn_power = if hour >= POWER_SHIFTED { 100_000 } else { 50_000 };
+        snapshot(synthetic, TableId::CountryProductionModifiers, &[production_modifiers(KRR, 100_000, -20_000), production_modifiers(MNN, mnn_power, 0)]);
     });
     Campaign { facts: trade_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }
 }
@@ -140,6 +223,50 @@ fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gap
 }
 
 #[test]
+fn trade_flows_price_each_deal_at_the_importers_civilian_factory_output() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let h0 = at(&states, 0);
+
+    let ic_labels: Vec<(&str, &str)> = h0.table.columns().iter().filter(|c| c.key.starts_with("ic:")).map(|c| (&*c.key, &*c.label)).collect();
+    assert_eq!(ic_labels, [
+        ("ic:zq_amber", "Zeqq Amber"),
+        ("ic:zq_cobalt", "Zeqq Cobalt"),
+        ("ic:zq_amber#2", "Zeqq Amber (2)"),
+        ("ic:resource:4", "Resource 4"),
+        ("ic:resource:5", "Resource 5"),
+    ]);
+    for slot in ["0", "1", "2"] {
+        assert_eq!(cell(h0, slot, COL_IC), &Cell::Value(Value::Zero));
+    }
+
+    assert_eq!(cell(h0, "0>1", "ic:zq_amber"), &value(1_500_000, 5), "three civilian factories at a half-powered 3 + 0.5 × (7 - 3) = 5 IC a day");
+    assert_eq!(cell(h0, "0>1", "ic:zq_cobalt"), &value(500_000, 5));
+    assert_eq!(cell(h0, "0>1", COL_IC), &value(2_000_000, 5));
+    assert_eq!(cell(at(&states, POWER_SHIFTED), "0>1", COL_IC), &value(2_800_000, 5), "the importer's own power share at that hour sets its factory output");
+
+    assert_eq!(cell(h0, "1>0", "ic:zq_amber"), &value(620_000, 5), "a power impact of -20% leaves a fully powered importer 0.8 powered: 3 + 0.8 × 4 = 6.2");
+    assert_eq!(cell(h0, "1>0", "ic:zq_amber#2"), &value(1_240_000, 5));
+    assert_eq!(cell(h0, "1>0", COL_IC), &value(1_860_000, 5));
+
+    assert_eq!(cell(h0, "2>0", "ic:resource:4"), &value(620_000, 5), "the factories paid stand on their own when the delivered amount was not recorded");
+    assert!(says(cell(h0, "2>0", "ic:resource:5"), FACTORIES_UNRECORDED));
+    assert!(says(cell(h0, "2>0", COL_IC), FACTORIES_UNRECORDED));
+
+    let unpriced = cell(h0, "1>2", COL_IC);
+    assert!(matches!(unpriced, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("CountryProductionModifiers")), "an importer without recorded production modifiers is not priced: {unpriced:?}");
+    assert_eq!(cell(h0, "1>2", "ic:zq_amber"), &Cell::Value(Value::Zero), "no factories paid is no IC, priced or not");
+
+    let mut bare = trade_campaign();
+    bare.facts.definitions = Arc::new(Definitions::unavailable("zq content withheld"));
+    let bare_states = dataset_fixtures::states(&bare, Registration::Chain(&DATASET), &instance);
+    let no_defines = cell(at(&bare_states, 0), "0>1", COL_IC);
+    assert!(matches!(no_defines, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("BASE_FACTORY_SPEED")), "missing defines name the define: {no_defines:?}");
+    assert_eq!(cell(at(&bare_states, 0), "0>1", COL_DELIVERED), &value(850_000, 5), "units delivered need no defines");
+}
+
+#[test]
 fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_missing_missing() {
     let campaign = trade_campaign();
     let instance = TRADE.instance(TRADE.defaults());
@@ -171,6 +298,26 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     assert!(matches!(edge("l:2", "r:0", &flow_col::part("part:resource:4")), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
     assert_eq!(edge("l:2", "r:0", &flow_col::part("part:resource:5")), Value::known(Fixed::from_i64(400_000, 5).unwrap()));
     assert_eq!(edge("l:1", "r:2", flow_col::AMOUNT), Value::Zero);
+    assert_eq!(model.spec.0.unit.as_deref(), Some("Units Per Day"), "resource units are the default measure");
+
+    let paid_options = FLOW_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
+    let paid = program(&paid_options, h0, &h0.population, &beside, 0).unwrap();
+    let paid_edge = |col: &str| {
+        let r = paid.edges.position(&widget_flow::edge_key("l:0", "r:1")).unwrap();
+        paid.edges.cell(r, paid.edges.column(col).unwrap()).value().cloned().unwrap()
+    };
+    assert_eq!(paid.spec.0.unit.as_deref(), Some("IC Per Day"));
+    assert_eq!(paid_edge(flow_col::AMOUNT), Value::known(Fixed::from_i64(2_000_000, 5).unwrap()));
+    assert_eq!(paid_edge(&flow_col::part("ic:zq_amber")), Value::known(Fixed::from_i64(1_500_000, 5).unwrap()), "the hover breaks IC down by resource too");
+
+    let held = |follow: &str| {
+        let options = FLOW_VIEW.options([("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from(follow))))]).unwrap();
+        let model = program(&options, h0, &h0.population, &beside, 0).unwrap();
+        let held = model.nodes.column(flow_col::HELD).unwrap();
+        model.nodes.rows().iter().filter(|r| r.cells[held].int() == Some(1)).map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(held("PQQ"), ["l:2", "r:2"], "the country always shown is held on both sides");
+    assert_eq!(held("MNN"), ["l:1", "r:1"], "and follows the selection");
 
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
@@ -223,6 +370,13 @@ fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_coun
     let mnn_row = pqq_model.rows().position(&RowKey::from("MNN#1")).unwrap();
     assert_eq!(pqq_model.rows().cell(mnn_row, pqq_model.column("net").unwrap()).value(), Some(&Value::Zero));
 
+    let krr_ic = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("measure".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
+    let ic_model = program(&krr_ic, h0, &h0.population, &beside, 0).unwrap();
+    let ic_keys: Vec<&str> = ic_model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(ic_keys[1..], ["partner", "ic:zq_amber", "ic:zq_cobalt", "ic:zq_amber#2", "ic:resource:4", "ic:resource:5", "net"]);
+    let mnn_ic = ic_model.rows().position(&RowKey::from("MNN#1")).unwrap();
+    assert_eq!(ic_model.rows().cell(mnn_ic, ic_model.column("net").unwrap()).value(), Some(&Value::known(Fixed::from_i64(-140_000, 5).unwrap())), "KRR pays 18.6 IC a day for MNN's goods and MNN pays it 20");
+
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&krr, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
     assert_eq!((TABLE_VIEW.kind, TABLE_VIEW.view, TABLE_VIEW.group, TABLE_VIEW.label), ("trade-flows", "table", "Economy", "Table"));
@@ -258,6 +412,12 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
     assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
     assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
+    assert_eq!(model.spec.0.scale.unit.as_deref(), Some("Units Per Day"));
+
+    let paid_options = MATRIX_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
+    let paid = program(&paid_options, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(paid.spec.0.scale.unit.as_deref(), Some("IC Per Day"));
+    assert_eq!(matrix_entry(&paid, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(2_000_000, 5).unwrap())));
 
     let top2 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let ranked = program(&top2, h0, &h0.population, &beside, 0).unwrap();

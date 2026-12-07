@@ -74,7 +74,7 @@ impl Span {
         let measured = values.into_iter().filter(|v| v.measured().is_some());
         let unknown = || Value::NotRecorded(Reason::new(NO_RANGE).expect("a fixed reason"));
         match scale.ramp {
-            Ramp::Sequential => {
+            Ramp::Sequential | Ramp::Status => {
                 let list: Vec<&Value> = measured.collect();
                 match Value::max_of(list) {
                     Some(high) => at(Value::Zero, lower_bound(high)),
@@ -118,8 +118,8 @@ impl Span {
         let f = |x: Fixed| x.approx_f64();
         let half = f64::midpoint(0.0, 1.0);
         let t = match self.ramp {
-            Ramp::Sequential if high > low => (f(v) - f(low)) / (f(high) - f(low)),
-            Ramp::Sequential => 0.0,
+            Ramp::Sequential | Ramp::Status if high > low => (f(v) - f(low)) / (f(high) - f(low)),
+            Ramp::Sequential | Ramp::Status => 0.0,
             Ramp::Diverging if v == self.midpoint => half,
             Ramp::Diverging if v > self.midpoint && high > self.midpoint => half + half * (f(v) - f(self.midpoint)) / (f(high) - f(self.midpoint)),
             Ramp::Diverging if v < self.midpoint && low < self.midpoint => half - half * (f(self.midpoint) - f(v)) / (f(self.midpoint) - f(low)),

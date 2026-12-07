@@ -25,7 +25,7 @@ fn worst(row: &[f64], sum: f64, short: f64, scale: f64) -> f64 {
     ((s2 * hi) / (area * area)).max((area * area) / (s2 * lo))
 }
 
-pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> Vec<Option<Rect>> {
+pub fn squarify(weights: &[f64], bounds: Rect, gap: f32, tiny: f32) -> Vec<Option<Rect>> {
     let mut rects = vec![None; weights.len()];
     let items: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
     let total: f64 = items.iter().map(|&i| weights[i]).sum();
@@ -35,7 +35,7 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> Vec<Option<Rect>> {
     let (mut rx, mut ry, mut rw, mut rh) = (f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.width()), f64::from(bounds.height()));
     let mut remaining = total;
     let mut cursor = 0;
-    let tiny = 0.5;
+    let tiny = f64::from(tiny);
     while cursor < items.len() && rw > tiny && rh > tiny {
         let scale = (rw * rh) / remaining;
         let horizontal = rw >= rh;
@@ -65,7 +65,7 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> Vec<Option<Rect>> {
             let (x, y, w, h) = if horizontal { (rx, ry + offset, thick, len) } else { (rx + offset, ry, len, thick) };
             let (tw, th) = ((w - g).max(0.0), (h - g).max(0.0));
             if tw > tiny && th > tiny {
-                rects[m] = Some(Rect::from_size((x + g / 2.0) as f32, (y + g / 2.0) as f32, tw as f32, th as f32));
+                rects[m] = Some(Rect::from_size((x + f64::midpoint(g, 0.0)) as f32, (y + f64::midpoint(g, 0.0)) as f32, tw as f32, th as f32));
             }
             offset += len;
         }
@@ -96,16 +96,16 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     let st = &cx.styles.breakdown;
     let ink = on_fill(fill, cx);
     let pad = st.tile_pad;
-    let room = rect.width() - pad * 2.0;
+    let room = rect.width() - pad - pad;
     let name_h = cx.ty(st.tile_name_font).line_height;
     if room <= 0.0 || rect.height() < name_h + pad {
         return;
     }
     let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return };
     let p = &s.piece;
-    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * 0.6, name_h, t, dimmed(ink, c.dim(p), cx)));
+    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, dimmed(ink, c.dim(p), cx)));
     let value_h = cx.ty(st.tile_value_font).line_height;
-    if c.size == Size::Tiny || rect.height() < name_h + value_h + pad * 2.0 {
+    if c.size == Size::Tiny || rect.height() < name_h + value_h + pad + pad {
         return;
     }
     let amount = c.amount_text(s).drawn;
@@ -115,7 +115,7 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     };
     let v = cx.shape(&line, st.tile_value_font, None);
     if v.width <= room {
-        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * 0.6 + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
+        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
     }
 }
 
@@ -125,7 +125,7 @@ fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> O
         return Some(t);
     }
     let kept = t.glyphs.len().saturating_sub(1);
-    (kept >= 5).then_some(t)
+    (kept >= cx.styles.breakdown.tile_name_min_count as usize).then_some(t)
 }
 
 fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
@@ -133,7 +133,7 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
     let st = &cx.styles.breakdown;
     let parts = ordered(&c.level.parts);
     let weights: Vec<f64> = parts.iter().map(|s| s.amount.unwrap_or(0.0)).collect();
-    let rects = squarify(&weights, area, st.mosaic_gap);
+    let rects = squarify(&weights, area, st.mosaic_gap, st.tile_min);
     for (s, r) in parts.iter().zip(rects) {
         let Some(r) = r else { continue };
         let p = &s.piece;
@@ -159,13 +159,13 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
             Some(sh) => format!("{} \u{b7} {sh}", s.name),
             None => s.name.clone(),
         };
-        if let Some(t) = fitted(cx, &text, st.group_font, head.width() - st.tile_pad * 2.0) {
+        if let Some(t) = fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
             marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx)));
         }
         let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
         let own = ordered(&s.own);
         let weights: Vec<f64> = own.iter().map(|o| o.amount.unwrap_or(0.0)).collect();
-        for (o, rr) in own.iter().zip(squarify(&weights, inner, st.mosaic_child_gap)) {
+        for (o, rr) in own.iter().zip(squarify(&weights, inner, st.mosaic_child_gap, st.tile_min)) {
             let Some(rr) = rr else { continue };
             let q = &o.piece;
             anchors.insert(q.clone(), rr);

@@ -210,7 +210,7 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert_eq!(cell(ten, &key(0), "taken"), Some(&known(taken(0, 10))), "taken is the recorded total");
     assert_eq!(cell(ten, &key(0), "dealt"), Some(&known(dealt(0, 10))));
     assert_eq!(cell(ten, &key(0), "unknown"), Some(&known(0)), "a recorded zero is zero");
-    assert_eq!(cell(ten, &key(0), "total"), Some(&known(taken(0, 10) + dealt(0, 10))), "dealt and taken together rank the countries");
+    assert!(ten.table.column("total").is_none(), "taken and dealt are two views of the same losses, so no figure adds them");
     assert_eq!(cell(ten, &key(0), "last-hour"), Some(&Cell::Empty), "a live country has no departure hour");
     assert!(ten.table.position(&RowKey::from(key(7).as_str())).is_none(), "a country with no casualty total is absent, never zero");
     assert_eq!(not_recorded(cell(at(22), &key(1), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED));
@@ -222,8 +222,7 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert_eq!(cell(at(65), "W03#3@59", "taken"), Some(&known(summed((3, old_three(ORDINARY)), 65).1)), "departed holder keeps its own totals under TAG#slot@last");
     assert_eq!(cell(at(65), "W03#3@59", "last-hour"), Some(&known(59)), "departed holder carries its last witnessed hour");
     assert_eq!(at_least(cell(at(85), &key(5), "taken")), Some((Fixed::from(taken(5, 85)), PARTIAL.to_owned())), "history lost in a gap makes the totals lower bounds");
-    assert_eq!(at_least(cell(at(85), &key(5), "total")).map(|(v, _)| v), Some(Fixed::from(taken(5, 85) + dealt(5, 85))));
-    assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(50), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is not a sum over relations, so across the gap it is a lower bound");
+    assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(100), casualty_totals::UNKNOWN_UNREAD.to_owned())), "the share counted again after the gap is added to the one before it, and the gap's own hours make it a lower bound");
     assert!(at(92).table.position(&RowKey::from(key(6).as_str())).is_none(), "a country with no war relation is absent, never zero");
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are not known at this hour")), "got {:?}", at(101).missing);
     assert!(hours.get(&47).is_none_or(|state| state.missing.is_some()), "the gap shows nothing");
@@ -268,7 +267,8 @@ fn loaded_campaign() -> Campaign {
         snapshot(synthetic, TableId::CountryLinks, &links);
         let at = |slot: u32| (slot, id(ORDINARY, slot, h));
         let n = i64::from(h);
-        let total = |slot: u32, dealt: i64, taken: i64| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown: Recorded::Value(0), partial: 0 };
+        let counted_again = i64::from(if h < LOAD { h } else { h - LOAD });
+        let total = |slot: u32, dealt: i64, taken: i64| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown: Recorded::Value(if slot == 0 { counted_again } else { 0 }), partial: 0 };
         let mut lives = vec![life(at(0), at(1), 0, 10 * n, 20 * n)];
         let mut totals = vec![total(0, 20 * n, 10 * n), total(1, 10 * n, 20 * n)];
         if h < LOAD {
@@ -301,7 +301,7 @@ fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
     assert_eq!(cell(after, &key(2), "dealt"), Some(&known(3 * 20)), "a country whose only war ended before the load keeps its totals");
     assert_eq!(cell(after, &key(2), "taken"), Some(&known(4 * 20)));
     assert_eq!(cell(after, &key(2), "unknown"), Some(&known(0)), "with no relation after the load its unknown share is the one it had");
-    assert_eq!(at_least(cell(after, &key(0), "unknown")), Some((Fixed::from(0), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is counted again by each session, so across a load it is a lower bound");
+    assert_eq!(cell(after, &key(0), "unknown"), Some(&known(39 + 20)), "the recorder counts the unknown share again from zero after a load, and the share so far is carried on");
     let renewed = &hours[&75];
     assert_eq!(cell(renewed, &format!("{}#1@69", tag(1)), "dealt"), Some(&known(10 * 69)), "a departed identity keeps the tag its slot held, not the one its old tag number spelled before the load");
 }

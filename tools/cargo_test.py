@@ -1,0 +1,154 @@
+"""Admission, crash recovery and routing for the machine-wide Cargo cap."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import cargo
+
+HERE = Path(__file__).resolve()
+ROOT = HERE.parents[1]
+
+
+def until(ready):
+    deadline = time.monotonic() + 30
+    while not ready():
+        if time.monotonic() >= deadline:
+            raise AssertionError("timed out waiting for the slot holder")
+        time.sleep(0.02)
+
+
+def hold(root, name):
+    with cargo.admission(root, lambda: False) as slot:
+        (root / (name + ".active")).touch()
+        if name == "wrapper":
+            with mock.patch.object(cargo.shutil, "which", return_value=sys.executable):
+                return cargo.run_local([str(HERE), "child", str(root)], slot)
+        until((root / (name + ".done")).exists)
+    return 0
+
+
+class Slots(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.configure(1, False)
+
+    def configure(self, cap, boat):
+        with cargo.gate(self.root):
+            cargo.write_json(self.root / "settings.json", {"cap": cap, "boat": boat})
+
+    def launch(self, name):
+        log = self.root / (name + ".log")
+        with log.open("w") as stream:
+            process = subprocess.Popen([sys.executable, str(HERE), "hold", str(self.root), name], stderr=stream)
+        self.addCleanup(process.wait, 30)
+        self.addCleanup(process.kill)
+        return process
+
+    def wait_line(self, name, ahead):
+        log = self.root / (name + ".log")
+        until(lambda: f"behind {ahead} queued" in log.read_text())
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+
+    def test_fifo_across_processes_survives_a_dead_waiter_and_a_dead_holder(self):
+        first = self.launch("first")
+        until((self.root / "first.active").exists)
+        stale = self.launch("stale")
+        self.wait_line("stale", 0)
+        second = self.launch("second")
+        self.wait_line("second", 1)
+        third = self.launch("third")
+        self.wait_line("third", 2)
+        stale.kill()
+        stale.wait(30)
+        first.kill()
+        first.wait(30)
+        until((self.root / "second.active").exists)
+        self.assertFalse((self.root / "third.active").exists())
+        (self.root / "second.done").touch()
+        self.assertEqual(second.wait(30), 0)
+        until((self.root / "third.active").exists)
+        (self.root / "third.done").touch()
+        self.assertEqual(third.wait(30), 0)
+
+    def test_cargo_child_keeps_slot_if_wrapper_is_killed(self):
+        wrapper = self.launch("wrapper")
+        child = self.root / "child.active"
+        until(child.exists)
+        try:
+            wrapper.kill()
+            wrapper.wait(30)
+            self.configure(1, True)
+            with cargo.admission(self.root, lambda: True) as slot:
+                self.assertIsNone(slot)
+        finally:
+            (self.root / "child.done").touch()
+        with cargo.admission(self.root, lambda: False) as slot:
+            self.assertIsNotNone(slot)
+
+    @unittest.skipUnless(os.name == "nt", "Windows build artifacts")
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_the_entry_point_downloads_a_spilled_build_and_preserves_local_argv(self):
+        args = ["build", "--release", "-p", "collector"]
+        shared = self.root / "cargo-slots"
+        git = lambda cwd, *flags: str(self.root if flags[-1] == "--git-common-dir" else ROOT)
+        with mock.patch.object(cargo, "git", side_effect=git), mock.patch.object(Path, "cwd", return_value=ROOT):
+            cargo.main(["config", "cap", "1"])
+            cargo.main(["config", "boat", "on"])
+            with cargo.admission(shared, lambda: False), mock.patch.object(cargo.subprocess, "call", return_value=7) as call:
+                self.assertEqual(cargo.main(["--portable", *args]), 7)
+                self.assertEqual(call.call_args.args[0],
+                                 [sys.executable, str(ROOT / "tools/boat.py"), *args, "--out", str(ROOT / "target/release")])
+            cargo.main(["config", "boat", "off"])
+            with mock.patch.object(cargo, "run_local", return_value=3) as local:
+                self.assertEqual(cargo.main(args), 3)
+                self.assertEqual(local.call_args.args[0], args)
+
+    def test_cap_reduction_counts_existing_holders_until_they_finish(self):
+        self.configure(2, True)
+        with cargo.admission(self.root, lambda: True) as first:
+            self.assertIsNotNone(first)
+            with cargo.admission(self.root, lambda: True) as second:
+                self.assertIsNotNone(second)
+                self.configure(1, True)
+            with cargo.admission(self.root, lambda: True) as overflow:
+                self.assertIsNone(overflow)
+        with cargo.admission(self.root, lambda: True) as released:
+            self.assertIsNotNone(released)
+
+
+class Routing(unittest.TestCase):
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_eligible_commands_and_commands_that_need_local_state(self):
+        cases = [
+            (["clippy", "-p", "collector", "--no-deps"], False, True),
+            (["run", "--release", "-p", "app-shell"], True, False),
+            (["rustc", "-p", "recorder"], True, False),
+            (["test", "-p", "dataset"], True, False),
+            (["test", "-p", "dataset", "--", "uses_capture"], False, False),
+            (["test", "-p", "dataset", "--", "bank"], True, os.name == "nt"),
+            (["build", "--release", "-p", "app-shell", "--bin", "battleplan"], False, os.name == "nt"),
+            (["build", "--release", "-p", "collector"], True, os.name == "nt"),
+            (["build", "-p", "collector"], True, False),
+            (["build", "--release", "-p", "collector", "--message-format=json"], True, False),
+        ]
+        for args, portable, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(cargo.spillable(args, ROOT, portable), expected)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["hold"]:
+        sys.exit(hold(Path(sys.argv[2]), sys.argv[3]))
+    if sys.argv[1:2] == ["child"]:
+        root = Path(sys.argv[2])
+        (root / "child.active").touch()
+        until((root / "child.done").exists)
+    else:
+        unittest.main()

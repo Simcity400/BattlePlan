@@ -2,21 +2,24 @@ use std::borrow::Cow;
 use std::hash::Hash;
 
 use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectStyle, ShapedText, Tween};
-use scene_style::{RampKind, StrokeRole};
+use scene_style::{ColourRole, RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
-use widget_core::paint::{hatch, swatch};
+use widget_core::paint::{hatch, ramp_id, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
 use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
+pub const NO_ACTIVITY: &str = "No Activity";
+pub const MORE: &str = "More";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
     Fill(Color),
+    Shade(Ramp, f32),
     Hatch,
     Missing,
     Unaccounted,
@@ -28,11 +31,19 @@ pub enum Sample {
 pub struct Entry {
     pub label: String,
     pub look: Sample,
+    pub id: Option<std::sync::Arc<str>>,
+    pub hidden: bool,
+}
+
+impl Entry {
+    pub fn key(label: &str, look: Sample) -> Self {
+        Self { label: label.to_owned(), look, id: None, hidden: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RampKey {
-    pub kind: RampKind,
+    pub ramp: Ramp,
     pub low: (String, Look),
     pub high: (String, Look),
 }
@@ -43,12 +54,29 @@ pub struct Legend {
     pub ramp: Option<RampKey>,
     pub unit: Option<String>,
     pub entries: Vec<Entry>,
+    pub states_last: bool,
 }
 
 pub fn kind_of(ramp: Ramp) -> RampKind {
     match ramp {
-        Ramp::Sequential => RampKind::Sequential,
+        Ramp::Sequential | Ramp::Status => RampKind::Sequential,
         Ramp::Diverging => RampKind::Diverging,
+    }
+}
+
+pub fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
+    let middle = cx.styles.heat_lanes.status_warn_ratio.clamp(f32::EPSILON, 1.0 - f32::EPSILON);
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let (bad, warn, good): (Color, Color, Color) = (cx.tokens.colour(ColourRole::StateBad).into(), cx.tokens.colour(ColourRole::StateCaution).into(), cx.tokens.colour(ColourRole::StateGood).into());
+    let (a, b, f) = if t <= middle { (bad, warn, t / middle) } else { (warn, good, (t - middle) / (1.0 - middle)) };
+    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round().clamp(0.0, f32::from(u8::MAX)) as u8;
+    Color::rgba(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()), lerp(a.a(), b.a()))
+}
+
+pub fn shade(ramp: Ramp, t: f32, cx: &Ctx<'_>) -> RectStyle {
+    match ramp {
+        Ramp::Status => RectStyle::fill(status_colour(t, cx)),
+        Ramp::Sequential | Ramp::Diverging => RectStyle::paint(scene_marks::Paint::Ramp { ramp: ramp_id(kind_of(ramp)), t: t.into(), alpha: 1.0 }),
     }
 }
 
@@ -62,20 +90,26 @@ pub fn compact_text(v: &Value, format: &Format) -> (String, Look) {
     (drawn, t.look)
 }
 
-pub fn ramp_key(span: &Span, format: &Format) -> RampKey {
-    RampKey { kind: kind_of(span.ramp), low: compact_text(&span.low, format), high: compact_text(&span.high, format) }
+pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> RampKey {
+    match ends {
+        Some((low, high)) => RampKey { ramp: span.ramp, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
+        None => RampKey { ramp: span.ramp, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
+    }
 }
 
-pub fn states(seen: &Seen) -> Vec<Entry> {
+pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
+    if idle {
+        entries.push(Entry::key(NO_ACTIVITY, Sample::Outline(Color::TRANSPARENT)));
+    }
     if seen.missing {
-        entries.push(Entry { label: NOT_RECORDED.into(), look: Sample::Missing });
+        entries.push(Entry::key(NOT_RECORDED, Sample::Missing));
     }
     if seen.unaccounted {
-        entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Unaccounted });
+        entries.push(Entry::key(NOT_ACCOUNTED, Sample::Unaccounted));
     }
     if seen.gap {
-        entries.push(Entry { label: RECORDING_GAP.into(), look: Sample::Hatch });
+        entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
     }
     entries
 }
@@ -92,101 +126,199 @@ impl Legend {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    Ramp { rect: Rect, kind: RampKind, radius: f32 },
-    Swatch { rect: Rect, look: Sample, kind: RampKind },
+    Ramp { rect: Rect, ramp: Ramp, radius: f32 },
+    Swatch { rect: Rect, look: Sample },
     Text { origin: Point, text: ShapedText, ink: Color },
-}
-
-fn entry_width(e: &Entry, cx: &Ctx<'_>) -> f32 {
-    let l = &cx.styles.legend;
-    l.swatch + l.swatch_gap + cx.text.width(&e.label, &cx.ty(l.font))
-}
-
-fn ramp_bar_width(kind: RampKind, step: f32, cx: &Ctx<'_>) -> f32 {
-    let n = cx.tokens.ramp(kind).steps().len().saturating_sub(1).max(1) as f32;
-    n * step
 }
 
 fn high_label(r: &RampKey, unit: Option<&str>) -> String {
     match unit {
-        Some(u) => format!("{} {u}", r.high.0),
-        None => r.high.0.clone(),
+        Some(u) if !r.high.0.ends_with(u) => format!("{} {u}", r.high.0),
+        _ => r.high.0.clone(),
     }
 }
 
-fn ramp_width(r: &RampKey, unit: Option<&str>, step: f32, cx: &Ctx<'_>) -> f32 {
+fn ramp_bar_width(ramp: Ramp, step: f32, cx: &Ctx<'_>) -> f32 {
+    let n = cx.tokens.ramp(kind_of(ramp)).steps().len().saturating_sub(1).max(1) as f32;
+    n * step
+}
+
+enum Item<'a> {
+    Ramp(&'a RampKey),
+    Entry(&'a Entry),
+}
+
+fn item_width(item: &Item<'_>, unit: Option<&str>, step: f32, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
     let font = cx.ty(l.font);
-    let high = high_label(r, unit);
-    cx.text.width(&r.low.0, &font) + l.swatch_gap + ramp_bar_width(r.kind, step, cx) + l.swatch_gap + cx.text.width(&high, &font)
+    match item {
+        Item::Ramp(r) => cx.text.width(&r.low.0, &font) + l.swatch_gap + ramp_bar_width(r.ramp, step, cx) + l.swatch_gap + cx.text.width(&high_label(r, unit), &font),
+        Item::Entry(e) => l.swatch + l.swatch_gap + cx.text.width(&e.label, &font),
+    }
 }
 
-fn states_width(legend: &Legend, cx: &Ctx<'_>) -> f32 {
-    let gap = cx.styles.legend.entry_gap;
-    legend.states.iter().map(|e| entry_width(e, cx)).sum::<f32>() + gap * legend.states.len().saturating_sub(1) as f32
+fn items(legend: &Legend) -> Vec<Item<'_>> {
+    let (first, last) = if legend.states_last { (&legend.entries, &legend.states) } else { (&legend.states, &legend.entries) };
+    legend.ramp.iter().map(Item::Ramp).chain(first.iter().map(Item::Entry)).chain(last.iter().map(Item::Entry)).collect()
 }
 
-pub fn rows(legend: &Legend, width: f32, cx: &Ctx<'_>) -> usize {
-    if legend.states.len() > 1 && states_width(legend, cx) > width { 1 + 1 } else { 1 }
+fn more(n: usize) -> String {
+    format!("+{n} {MORE}")
+}
+
+pub fn lines(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) -> usize {
+    flow(legend, width, max_lines, step, cx).len().max(1)
+}
+
+fn flow(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) -> Vec<Vec<usize>> {
+    let l = &cx.styles.legend;
+    let font = cx.ty(l.font);
+    let all = items(legend);
+    let unit = legend.unit.as_deref();
+    let widths: Vec<f32> = all.iter().map(|i| item_width(i, unit, step, cx)).collect();
+    let max_lines = max_lines.max(1);
+    let mut out: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut x = 0.0f32;
+    for (i, w) in widths.iter().enumerate() {
+        let gap = if x > 0.0 { l.entry_gap } else { 0.0 };
+        if x > 0.0 && x + gap + w > width {
+            if out.len() == max_lines {
+                break;
+            }
+            out.push(Vec::new());
+            x = 0.0;
+        }
+        let gap = if x > 0.0 { l.entry_gap } else { 0.0 };
+        x += gap + w;
+        if let Some(line) = out.last_mut() {
+            line.push(i);
+        }
+    }
+    let shown: usize = out.iter().map(Vec::len).sum();
+    if shown < all.len()
+        && let Some(line) = out.last_mut()
+    {
+        let mut used: f32 = line.iter().map(|&i| widths[i]).sum::<f32>() + l.entry_gap * line.len().saturating_sub(1) as f32;
+        loop {
+            let hidden = all.len() - (out.iter().map(Vec::len).sum::<usize>());
+            let note = l.entry_gap + cx.text.width(&more(hidden), &font);
+            let line = out.last_mut().expect("a line");
+            if used + note <= width || line.len() <= 1 {
+                break;
+            }
+            if let Some(i) = line.pop() {
+                used -= widths[i] + if line.is_empty() { 0.0 } else { l.entry_gap };
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Placed {
     pub marks: Vec<Mark>,
     pub ramp: bool,
+    pub hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
 }
 
-pub fn place(legend: &Legend, rect: Rect, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
-    let l = &cx.styles.legend;
-    let ink = cx.ink(l.ink);
-    let n_rows = rows(legend, rect.width(), cx);
-    let row_h = rect.height() / n_rows as f32;
-    let mut marks = Vec::new();
-    let mut x = rect.x0;
-    let mut r = 0usize;
-    let band = |r: usize| (rect.y0 + row_h * r as f32, row_h);
-    let middle = |r: usize| f32::midpoint(band(r).0, band(r).0 + row_h);
-    let sw = |x: f32, r: usize| Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch);
-    let text = |marks: &mut Vec<Mark>, x: f32, r: usize, s: &str| -> f32 {
-        let t = cx.fit_whole(s, l.font, (rect.x1 - x).max(0.0));
+struct Pen<'a, 'c> {
+    marks: Vec<Mark>,
+    hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
+    cx: &'a Ctx<'c>,
+    ink: Color,
+    muted: Color,
+    step: f32,
+    radius: f32,
+}
+
+impl Pen<'_, '_> {
+    fn text(&mut self, x: f32, band: (f32, f32), s: &str, room: f32, ink: Color) -> f32 {
+        let t = self.cx.fit_whole(s, self.cx.styles.legend.font, room.max(0.0));
         let w = t.width;
-        let (y, h) = band(r);
-        marks.push(Mark::Text { origin: Point::new(x.round(), baseline(y, h, &t)), text: t, ink });
+        self.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(band.0, band.1, &t)), text: t, ink });
         x + w
-    };
-    let kind = legend.ramp.as_ref().map_or(RampKind::Sequential, |k| k.kind);
-    let states_w = states_width(legend, cx);
-    let ramp_w = legend.ramp.as_ref().map(|k| ramp_width(k, legend.unit.as_deref(), step, cx));
-    let reserve_states = if legend.states.is_empty() { 0.0 } else { l.entry_gap + states_w };
-    let ramp_fits = n_rows == 1 && ramp_w.is_some_and(|rw| x + rw + reserve_states <= rect.x1);
+    }
+
+    fn swatch(&mut self, x: f32, band: (f32, f32), look: Sample) -> f32 {
+        let l = &self.cx.styles.legend;
+        let middle = band.0 + f32::midpoint(band.1, 0.0);
+        self.marks.push(Mark::Swatch { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch), look });
+        x + l.swatch + l.swatch_gap
+    }
+
+    fn item(&mut self, item: &Item<'_>, unit: Option<&str>, x: f32, band: (f32, f32), right: f32) -> f32 {
+        let l = &self.cx.styles.legend;
+        match item {
+            Item::Ramp(k) => {
+                let mut x = self.text(x, band, &k.low.0, right - x, self.ink);
+                x += l.swatch_gap;
+                let bw = ramp_bar_width(k.ramp, self.step, self.cx);
+                let middle = band.0 + f32::midpoint(band.1, 0.0);
+                self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, radius: self.radius });
+                x += bw + l.swatch_gap;
+                self.text(x, band, &high_label(k, unit), right - x, self.ink)
+            }
+            Item::Entry(e) => {
+                let look = if e.hidden { Sample::Outline(Color::TRANSPARENT) } else { e.look };
+                let start = x;
+                let x = self.swatch(x, band, look);
+                let ink = if e.hidden { self.muted } else { self.ink };
+                let end = self.text(x, band, &e.label, right - x, ink);
+                if let Some(id) = &e.id {
+                    self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));
+                }
+                end
+            }
+        }
+    }
+}
+
+pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
+    let l = &cx.styles.legend;
+    let lines = flow(legend, rect.width(), max_lines, step, cx);
+    let all = items(legend);
+    let row_h = rect.height() / lines.len().max(1) as f32;
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let unit = legend.unit.as_deref();
     let mut ramp = false;
-    if ramp_fits && let Some(k) = &legend.ramp {
-        ramp = true;
-        x = text(&mut marks, x, r, &k.low.0);
-        x += l.swatch_gap;
-        let bw = ramp_bar_width(k.kind, step, cx);
-        marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), kind: k.kind, radius: ramp_radius });
-        x += bw + l.swatch_gap;
-        let high = high_label(k, legend.unit.as_deref());
-        x = text(&mut marks, x, r, &high);
-        x += l.entry_gap;
-    }
-    for e in &legend.states {
-        if x > rect.x0 && x + entry_width(e, cx) > rect.x1 && r + 1 < n_rows {
-            r += 1;
-            x = rect.x0;
+    let shown: usize = lines.iter().map(Vec::len).sum();
+    for (r, line) in lines.iter().enumerate() {
+        let band = (rect.y0 + row_h * r as f32, row_h);
+        let mut x = rect.x0;
+        for &i in line {
+            if x > rect.x0 {
+                x += l.entry_gap;
+            }
+            ramp |= matches!(all[i], Item::Ramp(_));
+            x = pen.item(&all[i], unit, x, band, rect.x1);
         }
-        marks.push(Mark::Swatch { rect: sw(x, r), look: e.look, kind });
-        x = text(&mut marks, x + l.swatch + l.swatch_gap, r, &e.label) + l.entry_gap;
-    }
-    for e in &legend.entries {
-        if x + entry_width(e, cx) > rect.x1 {
-            break;
+        if r + 1 == lines.len() && shown < all.len() {
+            x += if x > rect.x0 { l.entry_gap } else { 0.0 };
+            let muted = pen.muted;
+            pen.text(x, band, &more(all.len() - shown), rect.x1 - x, muted);
         }
-        marks.push(Mark::Swatch { rect: sw(x, r), look: e.look, kind });
-        x = text(&mut marks, x + l.swatch + l.swatch_gap, r, &e.label) + l.entry_gap;
     }
-    Placed { marks, ramp }
+    Placed { marks: pen.marks, ramp, hits: pen.hits }
+}
+
+pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
+    let l = &cx.styles.legend;
+    let all = items(legend);
+    let fit = ((rect.height() / row_h.max(1.0)).floor() as usize).max(1);
+    let hidden = all.len().saturating_sub(fit);
+    let shown = if hidden > 0 { fit.saturating_sub(1) } else { all.len() };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let unit = legend.unit.as_deref();
+    let mut ramp = false;
+    for (r, item) in all.iter().take(shown).enumerate() {
+        ramp |= matches!(item, Item::Ramp(_));
+        pen.item(item, unit, rect.x0, (rect.y0 + row_h * r as f32, row_h), rect.x1);
+    }
+    if hidden > 0 {
+        let muted = pen.muted;
+        pen.text(rect.x0, (rect.y0 + row_h * shown as f32, row_h), &more(all.len() - shown), rect.width(), muted);
+    }
+    Placed { marks: pen.marks, ramp, hits: pen.hits }
 }
 
 pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
@@ -198,14 +330,25 @@ pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Int
     out.b.hatch(key, rect, &Hatch { pitch: m.cell_hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line: cx.ink(m.hatch_line), ground: Color::TRANSPARENT });
 }
 
+fn status_bar<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>) {
+    let middle = cx.styles.heat_lanes.status_warn_ratio;
+    let mid = rect.x0 + rect.width() * middle;
+    let stops = [(rect.x0, mid, 0.0, middle, Corners::ROUND_LEFT), (mid, rect.x1, middle, 1.0, Corners::ROUND_RIGHT)];
+    for (j, (x0, x1, a, b, corners)) in stops.into_iter().enumerate() {
+        let style = GradientStyle::new(status_colour(a, cx).into(), status_colour(b, cx).into(), true).radius(radius).corners(corners);
+        out.b.gradient(key.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);
+    }
+}
+
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
     let l = &cx.styles.legend;
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     for (i, m) in marks.iter().enumerate() {
         let k = key.child(i);
         match m {
-            Mark::Ramp { rect, kind, radius: r } => {
-                let steps = cx.tokens.ramp(*kind).steps();
+            Mark::Ramp { rect, ramp: Ramp::Status, radius: r } => status_bar(out, k, *rect, *r, cx),
+            Mark::Ramp { rect, ramp, radius: r } => {
+                let steps = cx.tokens.ramp(kind_of(*ramp)).steps();
                 let segs = steps.len().saturating_sub(1);
                 if segs == 0 {
                     continue;
@@ -225,15 +368,19 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     out.b.gradient(k.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);
                 }
             }
-            Mark::Swatch { rect, look, .. } => match look {
+            Mark::Swatch { rect, look } => match look {
                 Sample::Fill(c) => out.b.rect(k, *rect, &RectStyle::fill(*c).radius(radius)),
+                Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),
                 Sample::Hatch => out.b.hatch(k, *rect, &hatch(cx, radius)),
                 Sample::Missing => {
                     out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx));
                     missing_hatch(out, k.child("hatch"), *rect, radius, cx);
                 }
                 Sample::Unaccounted => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
-                Sample::Outline(c) => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), *c)),
+                Sample::Outline(c) => {
+                    let line = if *c == Color::TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { *c };
+                    out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line));
+                }
                 Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),

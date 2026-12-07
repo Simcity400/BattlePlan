@@ -277,7 +277,12 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
 }
 
 fn decryption_campaign(defs_present: bool) -> Campaign {
-    let recording = recording(1, |synthetic, hour| {
+    decryption_runs(defs_present, &[(0, 32)], 0, vec![(0, 0, 18), (0, 21, 25)], 25)
+}
+
+fn decryption_runs(defs_present: bool, runs: &[(i32, u32)], per_run: u32, stretches: Vec<(u32, i32, i32)>, last: i32) -> Campaign {
+    let recording = dataset::testing::recording_runs(runs, |synthetic, run, at| {
+        let hour = run * per_run + at;
         snapshot(synthetic, TableId::TagNames, &[
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
             TagNameRow { number: 1, tag: b"MNN".to_vec() },
@@ -328,7 +333,14 @@ fn decryption_campaign(defs_present: bool) -> Campaign {
         }
     });
     let facts = Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(CryptoDefs { present: defs_present }))), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, 0, 18), (0, 21, 25)], span: Span::new(0, 25).unwrap(), witnessed: BTreeMap::new() }
+    Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn decryption_carries_an_attempt_s_start_across_a_load() {
+    let loaded = decryption_runs(true, &[(0, 8), (8, 11)], 8, vec![(0, 0, 7), (1, 8, 18)], 18);
+    let states = dataset_fixtures::states(&loaded, Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    assert_eq!(cell(&states[&9], "2>0", "started"), &Cell::Value(Value::known(Fixed::from(7))), "an attempt dated before a load that missed no hours keeps its start after it");
 }
 
 #[test]
@@ -342,7 +354,8 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(fully_decrypted(-1, 7, None), Some(true));
     assert_eq!(fully_decrypted(0, 0, None), None);
     assert_eq!(progress_percent(270_000, 0, 540_000), Some(50));
-    assert_eq!(progress_percent(1, 0, 540_000), Some(1));
+    assert_eq!([progress_percent(1, 0, 540_000), progress_percent(2_699, 0, 540_000), progress_percent(2_700, 0, 540_000)], [Some(0), Some(0), Some(1)], "near-zero points read 0%; the game's floor of 1 picks its meter's first frame, not a percentage");
+    assert_eq!(progress_percent(-5_400, 0, 540_000), Some(0));
     assert_eq!(progress_percent(0, 1, 540_000), Some(100));
 
     let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
