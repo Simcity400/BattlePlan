@@ -5,16 +5,17 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
 use game_model::casualties::{LabelEntry, disambiguate_labels};
 use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
+use views::matrix::{ORDER, arranged};
+use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Paint, RowKey, Valid};
 use widget_core::{Art, Bound, Format, Text, TextValue, Value};
-use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
+use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;
-use crate::factions::{FACTION, FACTION_NAME, FACTIONS};
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "No country holds this tag at this hour.";
@@ -28,15 +29,26 @@ const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
     name: "between",
-    label: "With Countries Chosen, Show",
+    label: "With Chosen Countries, Show",
     kind: OptionKind::Choice {
         choices: &[("touching", "Their Casualties With Anyone"), ("between", "Only Casualties Between Them")],
         default: "touching",
     },
 };
 
-pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES];
-const MATRIX_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+const MATRIX_READS: &[Read] = &[
+    Read { dataset: &CASUALTY_PAIRS, params: &[] },
+    LABELS,
+    Read { dataset: &crate::casualty_breakdown::CASUALTY_BREAKDOWN, params: &[] },
+    Read { dataset: &crate::war_history::WAR_LABELS, params: &[] },
+];
+const TOTAL: &str = "Total";
+const PAIR: &str = "{row} \u{2192} {column}";
+const TITLE: &str = "Casualties Between Countries";
+const CASUALTIES: &str = "Casualties";
+const WAR_LABEL: &str = "War";
+const NONE: &str = "None";
 const OPPONENT_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }];
 
 fn scale() -> Scale {
@@ -113,24 +125,6 @@ pub(crate) fn read_pairs(state: &State) -> Result<ReadPairs, String> {
     Ok(ReadPairs { owners, pairs })
 }
 
-fn read_factions(beside: &Beside<'_>) -> HashMap<String, (String, String)> {
-    let Some(Side::Read(state)) = beside.of(&FACTIONS) else { return HashMap::new() };
-    if state.missing.is_some() {
-        return HashMap::new();
-    }
-    let t = &state.table;
-    let (Some(fac_col), Some(name_col)) = (t.column(FACTION.key), t.column(FACTION_NAME.key)) else {
-        return HashMap::new();
-    };
-    let mut out = HashMap::with_capacity(t.len());
-    for (row, r) in t.rows().iter().enumerate() {
-        let Some(fid) = t.cell(row, fac_col).text().and_then(TextValue::text) else { continue };
-        let label = t.cell(row, name_col).text().and_then(TextValue::text).map_or_else(|| fid.as_str().to_owned(), |s| s.as_str().to_owned());
-        out.insert(r.key.as_str().to_owned(), (fid.as_str().to_owned(), label));
-    }
-    out
-}
-
 fn matches_owner(owner: &Owner, want: &str) -> bool {
     if owner.key.as_str() == want {
         return true;
@@ -202,24 +196,20 @@ struct AxisEnd {
     axis: Axis,
     tag: String,
     base_name: TextValue,
-    paint: Option<Paint>,
     art: Option<Art>,
     last_hour: Option<i32>,
-    faction: Option<(String, String)>,
     dealt: Value,
 }
 
 fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let read = read_pairs(state)?;
-    let factions = read_factions(beside);
-    let (dealt_totals, taken_totals) = totals_by_entity(&read.pairs);
-    let volume = |entity: u64| dealt_totals.get(&entity).map_or(0, size) + taken_totals.get(&entity).map_or(0, size);
+    let (dealt_totals, _) = totals_by_entity(&read.pairs);
     let everyone: BTreeSet<u64> = read.pairs.keys().flat_map(|&(a, b)| [a, b]).filter(|id| read.owners.contains_key(id)).collect();
     let chosen_tags = options.countries(COUNTRIES.name);
-    let follow_tag = options.country(FOLLOW.name);
     let between_only = options.choice(BETWEEN.name) == "between";
+    let dealt = |entity: u64| dealt_totals.get(&entity).map_or(0, size);
 
-    let mut chosen_entities: BTreeSet<u64> = BTreeSet::new();
+    let mut shown: BTreeSet<u64> = BTreeSet::new();
     let mut unheld_tags: BTreeSet<Arc<str>> = BTreeSet::new();
     let resolve_tag = |tag: &str, entities: &mut BTreeSet<u64>, missing: &mut BTreeSet<Arc<str>>| {
         let matched: Vec<u64> = read.owners.values().filter(|owner| matches_owner(owner, tag)).map(|owner| owner.entity).collect();
@@ -229,88 +219,41 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
             entities.extend(matched);
         }
     };
-
-    let mut shown_entities: BTreeSet<u64> = BTreeSet::new();
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
             return Err(NONE_YET.to_owned());
         }
         let mut candidates: Vec<u64> = everyone.iter().copied().collect();
         if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| {
-                volume(*b)
-                    .cmp(&volume(*a))
-                    .then_with(|| read.owners[a].tag.cmp(&read.owners[b].tag))
-                    .then_with(|| read.owners[a].key.cmp(&read.owners[b].key))
-            });
+            candidates.sort_by(|a, b| dealt(*b).cmp(&dealt(*a)).then_with(|| read.owners[a].tag.cmp(&read.owners[b].tag)).then_with(|| read.owners[a].key.cmp(&read.owners[b].key)));
             candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
-        shown_entities.extend(candidates);
-        if let Some(tag) = follow_tag {
-            resolve_tag(tag, &mut shown_entities, &mut unheld_tags);
-        }
+        shown.extend(candidates);
     } else {
         for tag in chosen_tags {
-            resolve_tag(tag, &mut chosen_entities, &mut unheld_tags);
-        }
-        if let Some(tag) = follow_tag {
-            resolve_tag(tag, &mut chosen_entities, &mut unheld_tags);
-        }
-        shown_entities.extend(chosen_entities.iter().copied());
-        if !between_only {
-            for &(from, to) in read.pairs.keys() {
-                if (chosen_entities.contains(&from) || chosen_entities.contains(&to)) && read.owners.contains_key(&from) && read.owners.contains_key(&to) {
-                    shown_entities.insert(from);
-                    shown_entities.insert(to);
-                }
-            }
+            resolve_tag(tag, &mut shown, &mut unheld_tags);
         }
     }
+    if let Some(tag) = options.country(FOLLOW.name) {
+        resolve_tag(tag, &mut shown, &mut unheld_tags);
+    }
 
-    let mut ends: Vec<AxisEnd> = Vec::with_capacity(shown_entities.len() + unheld_tags.len());
-    for entity in shown_entities {
+    let mut ends: Vec<AxisEnd> = Vec::with_capacity(shown.len() + unheld_tags.len());
+    for &entity in &shown {
         let Some(owner) = read.owners.get(&entity) else { continue };
-        let faction = owner.last_hour.is_none().then(|| factions.get(owner.key.as_str()).cloned()).flatten();
-        let dealt = dealt_totals.get(&entity).cloned().unwrap_or(Value::Zero);
-        ends.push(AxisEnd {
-            key: owner.key.as_str().to_owned(),
-            axis: Axis::Entity(entity),
-            tag: owner.tag.clone(),
-            base_name: owner.name.clone(),
-            paint: owner.paint,
-            art: owner.art.clone(),
-            last_hour: owner.last_hour,
-            faction,
-            dealt,
-        });
+        let total = if between_only && !chosen_tags.is_empty() {
+            let inside: Vec<&Value> = read.pairs.iter().filter(|((from, to), _)| *from == entity && shown.contains(to)).map(|(_, v)| v).collect();
+            Value::sum(inside).unwrap_or_else(|_| Value::NotRecorded(reason(NOT_READ)))
+        } else {
+            dealt_totals.get(&entity).cloned().unwrap_or(Value::Zero)
+        };
+        ends.push(AxisEnd { key: owner.key.as_str().to_owned(), axis: Axis::Entity(entity), tag: owner.tag.clone(), base_name: owner.name.clone(), art: owner.art.clone(), last_hour: owner.last_hour, dealt: total });
     }
+    ends.sort_by(|a, b| size(&b.dealt).cmp(&size(&a.dealt)).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
     for tag in unheld_tags {
-        ends.push(AxisEnd {
-            key: format!("unheld:{tag}"),
-            axis: Axis::Unheld,
-            tag: tag.to_string(),
-            base_name: TextValue::from_option(Some(&*tag), reason(UNHELD)),
-            paint: None,
-            art: None,
-            last_hour: None,
-            faction: None,
-            dealt: Value::NotRecorded(reason(UNHELD)),
-        });
+        ends.push(AxisEnd { key: format!("unheld:{tag}"), axis: Axis::Unheld, tag: tag.to_string(), base_name: TextValue::from_option(Some(&*tag), reason(UNHELD)), art: None, last_hour: None, dealt: Value::NotRecorded(reason(UNHELD)) });
     }
-
-    fn axis_group(end: &AxisEnd) -> (u8, &str, &str) {
-        match &end.faction {
-            Some((id, name)) => (0u8, name.as_str(), id.as_str()),
-            None => (1u8, "", ""),
-        }
-    }
-    ends.sort_by(|a, b| {
-        axis_group(a)
-            .cmp(&axis_group(b))
-            .then_with(|| size(&b.dealt).cmp(&size(&a.dealt)))
-            .then_with(|| a.tag.cmp(&b.tag))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
 
     let base_labels: Vec<String> = ends.iter().map(|end| end.base_name.text().map_or_else(|| end.tag.clone(), |t| t.as_str().to_owned())).collect();
     let dates: Vec<Option<String>> = ends.iter().map(|end| end.last_hour.map(format_day)).collect();
@@ -320,52 +263,49 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         .map(|(i, end)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: end.key.as_str() })
         .collect();
     let labels = disambiguate_labels(&label_entries);
-
     let heads: Vec<Head> = ends
         .iter()
-        .zip(labels)
+        .zip(&labels)
         .map(|(end, label)| {
-            let mut head = Head::new(with_label(&end.base_name, label)).short(&end.tag);
+            let mut head = Head::new(with_label(&end.base_name, label.clone())).short(&end.tag);
             if let Some(art) = &end.art {
                 head = head.art(art.clone());
-            }
-            if let Some(paint) = data_paint(end.paint) {
-                head = head.paint(paint);
-            }
-            if let Some((fid, fname)) = &end.faction {
-                head = head.group(fid, fname);
             }
             head
         })
         .collect();
+    let wars = crate::casualty_breakdown::pair_wars(beside);
 
     let mut b = MatrixBuilder::new(hour, scale());
-    b.corner("Dealt by ↓ · to →").own("—").wide().margin("Dealt in total", Format::Integer);
+    b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options));
     for (end, head) in ends.iter().zip(&heads) {
         b.column(&end.key, head.clone());
     }
-    let filtered = !chosen_tags.is_empty();
-    for (from, head) in ends.iter().zip(&heads) {
+    for (i, (from, head)) in ends.iter().zip(&heads).enumerate() {
         let mut row = b.row(&from.key, head.clone());
         let absent = match &from.axis {
-            Axis::Entity(entity) => read.owners.get(entity).map_or_else(|| Value::NotRecorded(reason(NOT_READ)), |o| o.absent.clone()),
+            Axis::Entity(entity) => read.owners.get(entity).map_or(Value::Zero, |o| o.absent.clone()),
             Axis::Unheld => Value::NotRecorded(reason(UNHELD)),
         };
         row = row.absent(Entry::value(absent)).margin(from.dealt.clone());
-        for to in ends.iter().filter(|to| to.key != from.key) {
+        for (j, to) in ends.iter().enumerate().filter(|(_, to)| to.key != from.key) {
             match (&from.axis, &to.axis) {
                 (Axis::Entity(_), Axis::Unheld) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(UNHELD)))),
                 (Axis::Entity(a), Axis::Entity(z)) => {
-                    let in_scope = !filtered
-                        || if between_only {
-                            chosen_entities.contains(a) && chosen_entities.contains(z)
-                        } else {
-                            chosen_entities.contains(a) || chosen_entities.contains(z)
-                        };
-                    if !in_scope {
-                        row = row.cell(&to.key, Entry::value(Value::NotApplicable(reason(OUTSIDE_SELECTION))));
-                    } else if let Some(value) = read.pairs.get(&(*a, *z)) {
-                        row = row.cell(&to.key, Entry::value(value.clone()));
+                    let Some(value) = read.pairs.get(&(*a, *z)) else { continue };
+                    row = row.cell(&to.key, Entry::value(value.clone()));
+                    let back = format!("{} \u{2192} {}", labels[j], labels[i]);
+                    row = match read.pairs.get(&(*z, *a)) {
+                        Some(v) => row.fact_value(&to.key, &back, v.clone(), Format::Integer),
+                        None => row.fact(&to.key, &back, TextValue::Known(Text::new(NONE).expect("a fixed word"))),
+                    };
+                    match wars.get(&(from.key.clone(), to.key.clone())).map(Vec::as_slice) {
+                        Some([one]) => row = row.fact(&to.key, WAR_LABEL, TextValue::Known(Text::new(one.name.as_str()).unwrap_or_else(|_| Text::new(NONE).expect("a fixed word")))),
+                        Some(many) if many.len() > 1 => {
+                            let parts = many.iter().map(|w| Part { key: Arc::from(w.key.as_str()), name: TextValue::Known(Text::new(w.name.as_str()).unwrap_or_else(|_| Text::new(NONE).expect("a fixed word"))), value: w.value.clone() }).collect();
+                            row = row.parts(&to.key, parts);
+                        }
+                        _ => {}
                     }
                 }
                 (Axis::Unheld, _) => {}

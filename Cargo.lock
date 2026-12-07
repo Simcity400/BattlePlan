@@ -16100,6 +16100,7 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+ "widget-breakdown",
  "widget-core",
 ]
 

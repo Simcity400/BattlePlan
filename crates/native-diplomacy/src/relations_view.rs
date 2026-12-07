@@ -1,6 +1,7 @@
 use dataset::State;
-use views::matrix::{MatrixLook, Rank, matrix};
-use views::series::{LABELS, OPTIONS};
+use views::matrix::{MatrixLook, ORDER, Rank, Ranking, matrix};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::series::LABELS;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
 use widget_core::{Fixed, Format, NumberFormat};
@@ -24,17 +25,22 @@ fn opinion() -> Scale {
 pub const LOOK: MatrixLook = MatrixLook {
     value: COL_OPINION,
     names: &dataset::countries::COUNTRIES,
-    corner: "Opinion",
-    own: "Self",
     scale: opinion,
     unread: NOT_READ,
     unheld: UNHELD,
     rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
     facts: &[],
+    figure: Some("{row}'s Opinion Of {column}"),
+    reverse: Some("{column}'s Opinion Of {row}"),
+    total: None,
+    drill: None,
+    status: None,
 };
 
+const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(&LOOK, options, state, beside, hour)
+    matrix(&LOOK, Ranking::Look, options, state, beside, hour)
 }
 
 pub static DEFAULT: View = View {

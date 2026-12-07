@@ -6,9 +6,10 @@ use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
 use views::common::COUNTRIES;
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
-use views::matrix::{self, MatrixLook, Ranking, matrix_of};
+use views::matrix::{self, MatrixLook, Ranking};
 use views::pairs;
-use views::series::{LABELS, Labels, OPTIONS};
+use views::common::{FOLLOW, TOP};
+use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
 use widget_core::model::{Paint, Valid};
 use widget_core::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
@@ -39,17 +40,26 @@ fn trade_scale() -> Scale {
     Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("Units Per Day")
 }
 
+fn trade_format() -> Format {
+    Format::Number(NumberFormat::new(DECIMALS))
+}
+
 const MATRIX_LOOK: MatrixLook = MatrixLook {
     value: COL_DELIVERED,
     names: &dataset::countries::COUNTRIES,
-    corner: "Exporter \u{2193} \u{00b7} importer \u{2192}",
-    own: "Self",
     scale: trade_scale,
     unread: TRADE_UNREAD,
     unheld: UNHELD,
     rank: None,
     facts: &[],
+    figure: None,
+    reverse: None,
+    total: Some(matrix::Total { header: "Total", format: trade_format }),
+    drill: Some(matrix::Drill { title: "Trade Flows", noun: "Trade", unit: "Units Per Day", prefix: PART }),
+    status: None,
 };
+
+const MATRIX_OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND];
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| prompt.to_owned())?;
@@ -185,7 +195,7 @@ pub static FLOW_VIEW: View = View {
 };
 
 fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix_of(&MATRIX_LOOK, matrix::Chosen::Both, Ranking::Traffic, options, state, beside, hour)
+    matrix::matrix(&MATRIX_LOOK, Ranking::Traffic, options, state, beside, hour)
 }
 
 pub static TABLE_VIEW: View = View {
@@ -209,7 +219,7 @@ pub static MATRIX_VIEW: View = View {
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: MATRIX_READS,
-    options: OPTIONS,
+    options: MATRIX_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::HeatMatrix(trade_matrix)),
 };

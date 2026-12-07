@@ -1,6 +1,6 @@
 use dataset::State;
-use views::common::{COUNTRIES, FOLLOW};
-use views::matrix::{MatrixLook, Rank, matrix};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::matrix::{MatrixLook, ORDER, Rank, Ranking, matrix};
 use views::series::LABELS;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Format;
@@ -24,9 +24,7 @@ pub const BASIS: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled States"), ("core", "Core States")], default: "controlled" },
 };
 
-pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 2, max: 1_500, default: Some(12) } };
-
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, ORDER, views::chart::LEGEND];
 
 const READS: &[Read] = &[
     Read { dataset: &COVERAGE, params: &[] },
@@ -49,32 +47,25 @@ const MEASURES: &[&str] = &[COL_COVERED_CONTROLLED, COL_COVERED_CORE, COL_STRENG
 const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     value: COL_COVERED_CONTROLLED,
     names: &dataset::countries::COUNTRIES,
-    corner: "States",
-    own: "Self",
     scale: states_scale,
     unread: NOT_READ,
     unheld: UNHELD,
     rank: RANK,
     facts: MEASURES,
+    figure: None,
+    reverse: None,
+    total: None,
+    drill: None,
+    status: None,
 };
 
 const COVERED_CORE: MatrixLook = MatrixLook { value: COL_COVERED_CORE, ..COVERED_CONTROLLED };
 
-const STRENGTH_CONTROLLED: MatrixLook = MatrixLook {
-    value: COL_STRENGTH_CONTROLLED,
-    names: &dataset::countries::COUNTRIES,
-    corner: "Strength",
-    own: "Self",
-    scale: strength_scale,
-    unread: NOT_READ,
-    unheld: UNHELD,
-    rank: RANK,
-    facts: MEASURES,
-};
+const STRENGTH_CONTROLLED: MatrixLook = MatrixLook { value: COL_STRENGTH_CONTROLLED, scale: strength_scale, ..COVERED_CONTROLLED };
 
 const STRENGTH_CORE: MatrixLook = MatrixLook { value: COL_STRENGTH_CORE, ..STRENGTH_CONTROLLED };
 
-const STRONGEST: MatrixLook = MatrixLook { value: COL_STRONGEST, corner: "Strongest", ..STRENGTH_CONTROLLED };
+const STRONGEST: MatrixLook = MatrixLook { value: COL_STRONGEST, ..STRENGTH_CONTROLLED };
 
 fn look(options: &Options) -> &'static MatrixLook {
     match (options.choice(MEASURE.name), options.choice(BASIS.name)) {
@@ -87,7 +78,7 @@ fn look(options: &Options) -> &'static MatrixLook {
 }
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(look(options), options, state, beside, hour)
+    matrix(look(options), Ranking::Look, options, state, beside, hour)
 }
 
 pub static DEFAULT: View = View {
