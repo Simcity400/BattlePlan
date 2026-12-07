@@ -49,9 +49,27 @@ impl Catalog {
         if let Some(why) = self.coverage.unknown(&identity) {
             return Err(why.to_string());
         }
-        self.groups
-            .get(&Token::c_str(name))
-            .ok_or_else(|| format!("upgrade group {identity} definition missing"))
+        if let Some(group) = self.groups.get(&Token::c_str(name)) {
+            return Ok(group);
+        }
+        let mut typed = self.groups.values().filter(|group| group.upgrade_type.as_deref() == Some(name));
+        match (typed.next(), typed.next()) {
+            (Some(group), None) => Ok(group),
+            (Some(_), Some(_)) => Err(format!("upgrade type {identity} is declared by more than one upgrade group")),
+            (None, _) => Err(format!("upgrade group {identity} definition missing")),
+        }
+    }
+    pub fn screen_name(&self, upgrade: &[u8]) -> Result<&[u8], String> {
+        if let Some(name) = self.upgrade(upgrade)?.name.as_deref() {
+            return Ok(name);
+        }
+        let identity = String::from_utf8_lossy(upgrade);
+        let mut holding = self.groups.values().filter(|group| group.upgrades.iter().any(|listed| listed.as_slice() == upgrade));
+        match (holding.next(), holding.next()) {
+            (Some(group), None) => group.name.as_deref().ok_or_else(|| format!("upgrade {identity} has no name, and neither has its group")),
+            (Some(_), Some(_)) => Err(format!("upgrade {identity} has no name and is listed by more than one upgrade group")),
+            (None, _) => Err(format!("upgrade {identity} has no name and no upgrade group lists it")),
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -265,5 +283,18 @@ mod tests {
             Some(b"mod_inline_name".as_slice())
         );
         assert!(catalog.group(b"missing_name").unwrap().name.is_none());
+    }
+    #[test]
+    fn a_group_is_found_by_the_upgrade_type_the_game_records_and_lends_its_name_to_nameless_upgrades() {
+        content_reader_script::test_game::enter();
+        let stack = content_reader_layers::test_support::Stack::new("faction-upgrade-types");
+        stack.write(&stack.addon(), "common/factions/member_upgrades/upgrades.txt", "zz_full_enable={bonus=0.0} zz_sharing1={name=zz_sharing_named bonus=0.05}");
+        stack.write(&stack.addon(), "common/factions/member_upgrades/member_groups/groups.txt", "zz_manpower_group={name=ZZ_MANPOWER default_upgrade=zz_full_enable upgrade_type=zz_member_upgrade_manpower upgrades={zz_full_enable zz_sharing1}}");
+        let layers = stack.layers(&["common/factions/member_upgrades"]);
+        let catalog = cached(&layers).unwrap();
+        assert_eq!(catalog.group(b"zz_member_upgrade_manpower").unwrap().name.as_deref(), Some(b"ZZ_MANPOWER".as_slice()), "a member account records the group by its upgrade_type");
+        assert_eq!(catalog.group(b"zz_manpower_group").unwrap().name.as_deref(), Some(b"ZZ_MANPOWER".as_slice()), "the group's own key still finds it");
+        assert_eq!(catalog.screen_name(b"zz_full_enable").unwrap(), b"ZZ_MANPOWER".as_slice(), "an upgrade without its own name shows its group's name");
+        assert_eq!(catalog.screen_name(b"zz_sharing1").unwrap(), b"zz_sharing_named".as_slice(), "an upgrade's own name overrides its group's");
     }
 }
