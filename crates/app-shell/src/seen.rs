@@ -145,7 +145,7 @@ impl Seen {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
             _ => None,
         };
-        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some()) || self.spots.len() != widgets.len() {
+        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some() || !spot.held_options.is_empty()) || self.spots.len() != widgets.len() {
             self.spots = widgets
                 .iter()
                 .enumerate()
@@ -153,7 +153,8 @@ impl Seen {
                     let held = self.widgets.get(&widget.placement)?;
                     let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten();
                     let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled })
+                    let held_options = if open == Some(widget.placement) { dashboard.held_options(at) } else { Vec::new() };
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held_options })
                 })
                 .collect();
         }

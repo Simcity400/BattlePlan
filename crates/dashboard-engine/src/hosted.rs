@@ -533,6 +533,8 @@ pub trait Hosted: Send {
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
+    fn held_options(&self) -> Vec<widget_core::HeldOption>;
+
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent>;
 
     fn beside(&mut self, at: usize, side: Sided);
@@ -1327,6 +1329,10 @@ where
 
     fn drilled(&self) -> Option<(Vec<String>, String)> {
         self.panel.drilled_root()
+    }
+
+    fn held_options(&self) -> Vec<widget_core::HeldOption> {
+        self.panel.held_options()
     }
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
