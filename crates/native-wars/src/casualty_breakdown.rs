@@ -1166,18 +1166,18 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
-fn enemies_name(children: &[ChildEntry]) -> TextValue {
+fn enemies_name(children: &[ChildEntry], unnamed: &str) -> TextValue {
     let named: Vec<&ChildEntry> = children.iter().take(2).collect();
     let label = |child: &ChildEntry| child.name.text().map_or_else(|| child.key.clone(), |text| text.as_str().to_owned());
     let text = match (named.as_slice(), children.len()) {
-        ([], _) => return TextValue::NotRecorded(reason(OWN_UNNAMED)),
+        ([], _) => return TextValue::NotRecorded(reason(unnamed)),
         ([one], _) => format!("War With {}", label(one)),
         ([a, b], 2) => format!("War With {} And {}", label(a), label(b)),
         ([a, b], 3) => format!("War With {}, {} And 1 Other", label(a), label(b)),
         ([a, b], all) => format!("War With {}, {} And {} Others", label(a), label(b), all - 2),
         _ => unreachable!("at most two enemies are named"),
     };
-    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(OWN_UNNAMED)) };
+    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(unnamed)) };
     let unsure = named.iter().find_map(|child| match &child.name {
         TextValue::Known(_) => None,
         TextValue::Partial { reason: why, .. } | TextValue::NotRecorded(why) => Some(why.clone()),
@@ -1282,12 +1282,10 @@ fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Resul
         let name = if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
         } else if war_key.starts_with(OWN_PREFIX) {
-            enemies_name(&children)
+            enemies_name(&children, OWN_UNNAMED)
         } else {
-            match &war_labels {
-                Ok(map) => map.get(&war_key).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_WAR_LABEL))),
-                Err(why) => TextValue::NotRecorded(reason(why)),
-            }
+            let labelled = war_labels.as_ref().ok().and_then(|map| map.get(&war_key)).filter(|label| label.text().is_some()).cloned();
+            labelled.unwrap_or_else(|| enemies_name(&children, war_labels.as_ref().err().map_or(NO_WAR_LABEL, String::as_str)))
         };
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         let note = cell_text(t, row, comp_col).map(str::to_owned);
