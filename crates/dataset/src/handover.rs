@@ -189,6 +189,10 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
+    pub fn range(&self, keys: impl std::ops::RangeBounds<K>) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.map.range(keys).map(|(key, (_, value))| (key, value))
+    }
+
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.touch(key);
         match self.map.get_mut(&key) {
