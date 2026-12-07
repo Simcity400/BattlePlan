@@ -121,15 +121,15 @@ pub struct BuiltInTheme {
 
 impl BuiltInTheme {
     pub fn all() -> &'static [BuiltInTheme] {
-        &BUILT_IN_THEMES
+        crate::live::get().map_or(&BUILT_IN_THEMES, |live| live.themes)
     }
 
     pub fn reference() -> &'static BuiltInTheme {
-        &BUILT_IN_THEMES[0]
+        &Self::all()[0]
     }
 
     pub fn find(id: &str) -> Option<&'static BuiltInTheme> {
-        BUILT_IN_THEMES.iter().find(|theme| theme.id == id)
+        Self::all().iter().find(|theme| theme.id == id)
     }
 
     pub fn half(&self, mode: Mode) -> &ThemeHalf {
