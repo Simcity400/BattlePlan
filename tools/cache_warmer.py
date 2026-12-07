@@ -5,8 +5,7 @@ usage: python tools/cache_warmer.py status | stop | start | enqueue REF... | run
 Cargo goes through one cache shared by every checkout (ADR 1001, local build cache): a crate
 compiled anywhere restores everywhere, so only a new commit's changed crates are cold, for whoever
 builds them first. The warmer builds them first, once per machine, at the cache scheduler's low
-priority, and only while no other build goes through the cache. Agents never wait for it or check
-it; they run cargo.
+priority, and only while no other build goes through the cache. Each lane occupies a local Cargo slot.
 
 tools/setup_worktree.py queues each new worktree's commit and runs `start`, which starts the warmer
 detached unless one already runs. The warmer builds every queued commit and the tip of the default
@@ -371,15 +370,12 @@ class Cargo:
         env = cargo_env(self.environ)
         if self.lock.exists():
             return None
-        program = shutil.which("cargo", path=env.get("PATH"))
-        if program is None:
-            raise RuntimeError("cargo is not on PATH")
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "ab") as out:
             out.write(f"== cargo {' '.join(args)}\n".encode())
             out.flush()
             start = out.tell()
-            process = subprocess.Popen([program, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+            process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("cargo.py").resolve()), "--local", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                        stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
             while True:
                 try:
