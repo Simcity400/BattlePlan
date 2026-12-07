@@ -87,10 +87,10 @@ const SERIES_SHIPS: &[(&str, Param)] = &[(COUNT_PARAM.name, Param::Option("count
 const MODELS: Read = Read { dataset: &PRODUCED_MODELS, params: &[] };
 const TYPES_EQ: Read = Read { dataset: &TYPES, params: &[(REFITS_PARAM.name, PURPOSE_TOGGLE_EQ)] };
 const TYPES_SHIPS: Read = Read { dataset: &TYPES, params: &[(REFITS_PARAM.name, PURPOSE_TOGGLE_SHIPS)] };
-const READS_EQ: &[Read] = &[MODELS, LABELS, TYPES_EQ, Read { dataset: &PRODUCED, params: SERIES_EQ }];
-const READS_SHIPS: &[Read] = &[MODELS, LABELS, TYPES_SHIPS, Read { dataset: &PRODUCED, params: SERIES_SHIPS }];
-const LINES_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, HOLDERS, TYPES_EQ, MODELS];
-const LINES_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, HOLDERS, TYPES_SHIPS, MODELS];
+const READS_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, MODELS, LABELS, TYPES_EQ];
+const READS_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, MODELS, LABELS, TYPES_SHIPS];
+const LINES_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, HOLDERS, TYPES_EQ];
+const LINES_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, HOLDERS, TYPES_SHIPS];
 
 const RACE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
 const RACE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
@@ -209,6 +209,38 @@ pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &
     Ok(Read2 { nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
+fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+    match beside.of(&PRODUCED_MODELS) {
+        Some(Side::Read(state)) => Ok(state.as_ref()),
+        Some(Side::Without(why)) => Err(why.to_string()),
+        None => Err(PRODUCED_MODELS.name.to_owned()),
+    }
+}
+
+fn periodic(r: &mut Read2<'_>, options: &Options, series: &State, beside: &Beside<'_>) {
+    if options.choice(PERIOD.name) == TOTAL {
+        return;
+    }
+    let Node::Kind(k) = r.level.node else { return };
+    let kind = &r.produced.kinds[k];
+    let Some(token) = type_token(types_state(beside), &kind.key, kind.category) else { return };
+    let t = &series.table;
+    let (Some(part), Some(amount)) = (t.column(series::PART), t.column(AMOUNT.key)) else { return };
+    let mut rows = Vec::new();
+    for row in t.rows().iter().filter(|row| row.cells[part].int().and_then(|p| u32::try_from(p).ok()) == Some(token)) {
+        let holder = row.key.as_str().rsplit_once(':').map_or(row.key.as_str(), |(country, _)| country);
+        let Some(country) = r.produced.countries.iter().position(|c| *c.key == *holder) else { continue };
+        let value = row.cells[amount].value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+        let figures = produced_tree::Figures { total: value.clone(), units: value.clone(), new: value, conversions: Value::Zero, parts: Vec::new(), main_design: None };
+        rows.push((country, figures));
+    }
+    let values: Vec<Value> = rows.iter().map(|(_, f)| f.total.clone()).collect();
+    r.world = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+    r.level.rows = rows;
+    r.level.parts.clear();
+    r.share = None;
+}
+
 fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
     let parts = r
         .level
@@ -274,14 +306,15 @@ fn country_table(r: &Read2<'_>, beside: &Beside<'_>, paints: &[Option<Paint>], k
         Column::new(dataset::TAG.key, "Tag"),
         Column::new("value", &*r.unit).format(Format::Integer),
     ];
-    for ((part, key), paint) in r.level.parts.iter().zip(keys).zip(paints) {
+    for (n, (part, key)) in r.level.parts.iter().zip(keys).enumerate() {
+        let paint = paints.get(n).copied().flatten();
         let label = match &part.group {
             Some(group) => format!("{group}: {}", shown(&part.name)),
             None => shown(&part.name),
         };
         let mut column = Column::new(&**key, label).format(Format::Integer);
         if let Some(p) = paint {
-            column = column.paint(*p);
+            column = column.paint(p);
         }
         columns.push(column);
     }
@@ -323,8 +356,9 @@ fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Resu
 }
 
 fn bars(w: &Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let produced = Produced::read(state, hour)?;
-    let r = read(w, options, &produced, beside)?;
+    let produced = Produced::read(models(beside)?, hour)?;
+    let mut r = read(w, options, &produced, beside)?;
+    periodic(&mut r, options, state, beside);
     let paint_of = |country: usize| labelled(beside, &produced, country).1;
     let paints = part_paints(&r, &paint_of);
     let keys = part_keys(&r);
@@ -348,6 +382,7 @@ const AT_DESIGNS: &[Col] = &[Col::Figure("value"), Col::Text("main")];
 const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "The produced models lack a column", empty: "No production at this date." };
 const LOOK_TYPE: TableLook = TableLook { shown: AT_TYPE, ..LOOK_ABOVE };
 const LOOK_DESIGNS: TableLook = TableLook { shown: AT_DESIGNS, ..LOOK_ABOVE };
+const LOOK_PERIOD: TableLook = TableLook { shown: &[Col::Figure("value")], ..LOOK_ABOVE };
 const PER_UNIT: &str = "IC Per Unit";
 const MAIN_DESIGN: &str = "Main Design";
 
@@ -360,8 +395,9 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
 }
 
 fn table(w: &Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let produced = Produced::read(state, hour)?;
-    let r = read(w, options, &produced, beside)?;
+    let produced = Produced::read(models(beside)?, hour)?;
+    let mut r = read(w, options, &produced, beside)?;
+    periodic(&mut r, options, state, beside);
     let at_type = matches!(r.level.node, Node::Kind(_));
     let keys = part_keys(&r);
     let mut t = country_table(&r, beside, &[], &keys, counted(&r));
@@ -393,7 +429,15 @@ fn table(w: &Widget, options: &Options, state: &State, population: &Population, 
         }
         t = out;
     }
-    let look = if designs(&r) { &LOOK_DESIGNS } else if at_type { &LOOK_TYPE } else { &LOOK_ABOVE };
+    let look = if designs(&r) {
+        &LOOK_DESIGNS
+    } else if at_type && options.choice(PERIOD.name) != TOTAL {
+        &LOOK_PERIOD
+    } else if at_type {
+        &LOOK_TYPE
+    } else {
+        &LOOK_ABOVE
+    };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, hour)?;
     Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r))).map_err(|e| e.to_string())
@@ -406,18 +450,23 @@ fn lines_look(options: &Options, unit: &str) -> Look {
     }
 }
 
+const NO_LINE: u32 = u32::MAX - 1;
+
 fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, String> {
-    let models = match beside.of(&PRODUCED_MODELS) {
-        Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(PRODUCED_MODELS.name.to_owned()),
+    let held = |why: &str| Ok(Lines::part(options, beside, NO_LINE).nothing(why));
+    let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
+    let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
+    let token = match path.last().map(|id| &**id) {
+        Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
+        Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
+        Some(id) if id.starts_with(produced_tree::TYPE) => {
+            let key = id.strip_prefix(produced_tree::TYPE).unwrap_or_default();
+            type_token(types_state(beside), key, category.unwrap_or(if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }))
+        }
+        _ => return held(w.one_type),
     };
-    let produced = Produced::read(models, 0)?;
-    let r = read(w, options, &produced, beside)?;
-    let Node::Kind(k) = r.level.node else { return Err(if designs(&r) { ALWAYS_BY_DESIGN.to_owned() } else { w.one_type.to_owned() }) };
-    let kind = &produced.kinds[k];
-    let token = type_token(types_state(beside), &kind.key, kind.category).ok_or_else(|| not_found(&shown(&kind.name)))?;
-    Ok(Lines::part(options, beside, token))
+    let label = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |l| l.to_string());
+    token.map(|token| Lines::part(options, beside, token)).ok_or_else(|| not_found(&label))
 }
 
 fn project_lines(w: &Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

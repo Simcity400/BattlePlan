@@ -505,17 +505,18 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let state = models_table(
         &[("KQA#0", 1), ("KQB#1", 1 | 4)],
         &[
-            ("KQA#0", 1, "Tiger", "Heavy Tank", "Armored Vehicles", ARMOR, &[(1, 10, Some(100)), (2, 0, Some(20))]),
-            ("KQA#0", 2, "Panzer II", "Light Tank", "Armored Vehicles", ARMOR, &[(1, 25, Some(50))]),
-            ("KQA#0", 3, "Kar98k", "Infantry Equipment", "Infantry & Artillery Equipment", "interface_category_land", &[(1, 300, Some(30))]),
-            ("KQA#0", 4, "Bismarck", "Heavy Ship Hull", "Capital Ships", "interface_category_capital_ships", &[(1, 1, Some(300))]),
-            ("KQB#1", 5, "KV-2", "Heavy Tank", "Armored Vehicles", ARMOR, &[(1, 4, Some(40))]),
+            ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, &[(1, 10, Some(100)), (2, 0, Some(20))]),
+            ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, &[(1, 25, Some(50))]),
+            ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", &[(1, 300, Some(30))]),
+            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", &[(1, 1, Some(300))]),
+            ("KQB#1", 5, "Zq-5", "Heavy Tread", "Zeqq Treads", ARMOR, &[(1, 4, Some(40))]),
         ],
     );
     let race = &produced_view::RACE;
     let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
-    let sides = [Side::Read(countries_table()), Side::Without(Arc::from("no types")), Side::Without(Arc::from("no series"))];
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
     let beside = Beside::new(race.beside(), &sides);
+    let state = State::new(Table::new(Vec::new()));
     let at = |path: &[&str], root: usize, options: &[(&str, O)]| {
         let given = options.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
         race.options(given).unwrap().drilled(Some(Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root, label: Some(Arc::from("Panther")) }))
@@ -527,26 +528,26 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let top = project_at(&race.options([]).unwrap()).unwrap();
     assert_eq!(
         labels(&top),
-        ["Infantry & Artillery Equipment", "Armored Vehicles: Heavy Tank", "Armored Vehicles: Light Tank"],
-        "Armored Vehicles is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
+        ["Zeqq Gear", "Zeqq Treads: Heavy Tread", "Zeqq Treads: Light Tread"],
+        "Zeqq Treads is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
     );
     assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
     let drill = top.spec.0.drill.as_ref().unwrap();
     let into = drill.part("part:1").map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
-    assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tank".to_owned()], "Heavy Tank Produced".to_owned())), "a part inside an open part drills through it");
+    assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tread".to_owned()], "Heavy Tread Produced".to_owned())), "a part inside an open part drills through it");
 
-    let heavy = at(&[&armor, "t:heavy_tank"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    let heavy = at(&[&armor, "t:heavy_tread"], 0, &[("count", O::Choice(Arc::from("units")))]);
     let m = project_at(&heavy).unwrap();
     assert_eq!(m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KQA#0", "KQB#1"]);
     assert_eq!(m.rows.cell(0, m.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(10)), "units count new production only");
     assert_eq!(total(&m), "Total \u{2265} 14 Units");
     let trail: Vec<String> = m.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
-    assert_eq!(trail, ["Armored Vehicles Produced", "Heavy Tank Produced"]);
+    assert_eq!(trail, ["Zeqq Treads Produced", "Heavy Tread Produced"]);
     assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
 
-    let converted = at(&[&armor, "t:heavy_tank", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    let converted = at(&[&armor, "t:heavy_tread", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
     assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
-    let lean = at(&[&armor, "t:heavy_tank"], 0, &[("conversions", O::Toggle(false))]);
+    let lean = at(&[&armor, "t:heavy_tread"], 0, &[("conversions", O::Toggle(false))]);
     assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC", "Count Conversions off leaves conversions out");
     let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
     assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
@@ -557,13 +558,13 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let ships = &produced_view::SHIPS_RACE;
     let Program::BarsAt(project_ships) = ships.program else { panic!("expected bars per hour") };
     let m = project_ships(&ships.options([]).unwrap(), &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
-    assert_eq!((labels(&m), total(&m)), (vec!["Capital Ships".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
+    assert_eq!((labels(&m), total(&m)), (vec!["Zeqq Hulls".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
 
     let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
     assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));
-    assert_eq!(held(&format!("{armor}/t:heavy_tank"), "count", Some("units")), None);
-    assert_eq!(held(&format!("{armor}/t:heavy_tank/p:conversions"), "count", Some("units")), Some(produced_view::NEW_ONLY));
-    assert_eq!(held(&format!("{armor}/t:heavy_tank/p:new"), "split", None), Some(produced_view::ALWAYS_BY_DESIGN));
+    assert_eq!(held(&format!("{armor}/t:heavy_tread"), "count", Some("units")), None);
+    assert_eq!(held(&format!("{armor}/t:heavy_tread/p:conversions"), "count", Some("units")), Some(produced_view::NEW_ONLY));
+    assert_eq!(held(&format!("{armor}/t:heavy_tread/p:new"), "split", None), Some(produced_view::ALWAYS_BY_DESIGN));
 }
 
 #[test]
