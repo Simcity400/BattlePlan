@@ -658,10 +658,16 @@ impl Spending {
                     let design = design_part(&mut self.designs, at, holders, variant);
                     let token = self.kinds.archetype(&definitions, *archetype, variant);
                     let mut kind = self.kinds.part(&self.names, &self.definitions, &lexical, token);
-                    if let Some(NameKey::List(keys)) = &mut kind.named
-                        && let [_, spelling @ NameKey::Spelling(_)] = keys.as_slice()
-                    {
-                        keys.push(self.targets.key(spelling));
+                    let targeted = kind.named.as_ref().and_then(|shared| match shared.key() {
+                        NameKey::List(keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
+                            let mut keys = keys.clone();
+                            keys.push(self.targets.key(&keys[1]));
+                            Some(dataset::keyed::SharedKey::new(NameKey::List(keys)))
+                        }
+                        _ => None,
+                    });
+                    if targeted.is_some() {
+                        kind.named = targeted;
                     }
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
