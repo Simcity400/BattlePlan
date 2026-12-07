@@ -474,7 +474,13 @@ def outcome(vmid, job):
     return json.loads(text)
 
 
-def deliver(vmid, job, outdir):
+def stage_windows_compiler(worktree, folder):
+    log = folder / "dxc.log"
+    if ci.stage_windows_shader_compiler(folder, log, root=worktree):
+        raise Failure(f"Could not stage the Windows shader compiler:\n{log.read_text(errors='replace')}")
+
+
+def deliver(vmid, job, outdir, *, build_worktree=None):
     artifacts = job.get("artifacts")
     if not artifacts:
         raise Failure("The job produced no artifacts")
@@ -506,9 +512,15 @@ def deliver(vmid, job, outdir):
                 staged = Path(scratch) / Path(artifact["path"]).name
                 if ci.file_sha256(staged) != artifact["sha256"]:
                     raise Failure(f"Artifact checksum mismatch: {staged.name}")
-            for member in members:
-                destination = outdir / member.name
-                (Path(scratch) / member.name).replace(destination)
+            names = [member.name for member in members]
+            if build_worktree is not None:
+                if any(name.casefold() in ci.WINDOWS_SHADER_COMPILER for name in names):
+                    raise Failure("A build artifact has the same name as a pinned shader compiler DLL")
+                stage_windows_compiler(build_worktree, Path(scratch))
+                names = [*ci.WINDOWS_SHADER_COMPILER, *names]
+            for name in names:
+                destination = outdir / name
+                (Path(scratch) / name).replace(destination)
                 print(destination, flush=True)
     return artifacts
 
@@ -575,11 +587,7 @@ def run_tests(worktree, folder, delivered, filters, fail_fast):
         if Path(name).name != name or Path(name).suffix.lower() != ".exe" or not (folder / name).is_file():
             raise Failure(f"Missing or invalid downloaded test executable: {name}")
     if "shader-pipeline" in ci.test_reach(crates, packages):
-        log = folder / "dxc.log"
-        if ci.stage_shader_compiler([], log, root=worktree):
-            raise Failure(log.read_text(errors="replace"))
-        for name in ci.SHADER_COMPILER:
-            shutil.copy2(ci.nextest_deps_dir([], root=worktree) / name, folder / name)
+        stage_windows_compiler(worktree, folder)
     status = passed = 0
     for program in programs:
         package = program["package"]
@@ -787,7 +795,7 @@ def run(argv):
                 phases["run"] = round(time.monotonic() - mark, 2)
                 if cargo_exit == 0 and out:
                     out.mkdir(parents=True, exist_ok=True)
-                    deliver(vmid, outcome(vmid, job), out)
+                    deliver(vmid, outcome(vmid, job), out, build_worktree=root if mode == "build" else None)
                 if cargo_exit == 0 and mode == "test":
                     result = outcome(vmid, job)
                     if not result.get("tests"):

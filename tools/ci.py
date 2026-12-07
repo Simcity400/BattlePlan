@@ -49,7 +49,8 @@ WEIGHTS = ROOT / "tools" / "ci-weights.json"
 LEG_SLACK = 240
 GROUP_CACHE = "group-"
 DRAFT_SKIPS = {"rust-test", "rust-linux"}
-SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll") if sys.platform == "win32" else ("libdxcompiler.so",)
+WINDOWS_SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
+SHADER_COMPILER = WINDOWS_SHADER_COMPILER if sys.platform == "win32" else ("libdxcompiler.so",)
 LINUX_SHADER_COMPILER = (
     "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/linux_dxc_2026_07_29.x86_x64.tar.gz",
     "55665c87824051ed4774ff3280a79ccbbb7d39243b9736ca5e98222134112d54",
@@ -57,6 +58,10 @@ LINUX_SHADER_COMPILER = (
     "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
 )
 SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
+
+
+def cargo_target_dir(root, env):
+    return Path((os.environ if env is None else env).get("CARGO_TARGET_DIR") or root / "target")
 
 
 def nextest_deps_dir(command, root=ROOT, env=None):
@@ -69,9 +74,7 @@ def nextest_deps_dir(command, root=ROOT, env=None):
         if part.startswith("--cargo-profile="):
             profile = part.split("=", 1)[1]
             break
-    target_env = (os.environ if env is None else env).get("CARGO_TARGET_DIR")
-    target = Path(target_env) if target_env else root / "target"
-    return target / profile / "deps"
+    return cargo_target_dir(root, env) / profile / "deps"
 
 
 def file_sha256(path):
@@ -119,40 +122,53 @@ def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
     return 0
 
 
-def stage_shader_compiler(command, log, root=ROOT, env=None):
-    """Stages the pinned DXC beside `cargo nextest`'s test binaries: the DLLs via
-    tools/install-shader-compiler.ps1 on Windows, libdxcompiler.so from the same release elsewhere."""
-    deps = nextest_deps_dir(command, root=root, env=env)
-    cache = deps.parent.parent / "shader-compiler"
-    deps.mkdir(parents=True, exist_ok=True)
-    if sys.platform != "win32":
-        library = cache / Path(LINUX_SHADER_COMPILER[2]).name
-        digest = LINUX_SHADER_COMPILER[3]
-        for attempt in ("cached", "installed"):
-            if library.is_file() and file_sha256(library) == digest:
-                break
+def stage_windows_shader_compiler(destination, log, root=ROOT, env=None):
+    """Place both pinned Windows DXC libraries beside the binaries that load them."""
+    cache = cargo_target_dir(root, env) / "shader-compiler"
+    if not all((cache / name).is_file() for name in WINDOWS_SHADER_COMPILER):
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as staging:
+            installer = ["powershell" if sys.platform == "win32" else "pwsh", "-NoProfile", "-ExecutionPolicy",
+                         "Bypass", "-File", str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", staging]
             with open(log, "ab") as out:
-                if library.is_file():
-                    out.write(f"{attempt} {library} SHA256 is not the pinned {digest}\n".encode())
-                    library.unlink()
-                if attempt == "installed":
-                    return 1
-                out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
-                code = install_linux_shader_compiler(cache, out, LINUX_SHADER_COMPILER)
+                out.write(f"$ {' '.join(installer)}\n".encode())
+                out.flush()
+                try:
+                    code = subprocess.run(installer, cwd=root, stdout=out, stderr=subprocess.STDOUT,
+                                          stdin=subprocess.DEVNULL).returncode
+                except OSError as error:
+                    out.write(f"could not start: {error}\n".encode())
+                    return 127
             if code != 0:
                 return code
-    if not all((cache / name).is_file() for name in SHADER_COMPILER):
-        installer = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                     str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", str(cache)]
+            for name in WINDOWS_SHADER_COMPILER:
+                (Path(staging) / name).replace(cache / name)
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in WINDOWS_SHADER_COMPILER:
+        shutil.copy2(cache / name, destination / name)
+    return 0
+
+
+def stage_shader_compiler(command, log, root=ROOT, env=None):
+    """Stage the host's pinned DXC beside Cargo's test binaries."""
+    deps = nextest_deps_dir(command, root=root, env=env)
+    if sys.platform == "win32":
+        return stage_windows_shader_compiler(deps, log, root=root, env=env)
+    cache = deps.parent.parent / "shader-compiler"
+    deps.mkdir(parents=True, exist_ok=True)
+    library = cache / Path(LINUX_SHADER_COMPILER[2]).name
+    digest = LINUX_SHADER_COMPILER[3]
+    for attempt in ("cached", "installed"):
+        if library.is_file() and file_sha256(library) == digest:
+            break
         with open(log, "ab") as out:
-            out.write(f"$ {' '.join(installer)}\n".encode())
-            out.flush()
-            try:
-                code = subprocess.run(installer, cwd=root, stdout=out, stderr=subprocess.STDOUT,
-                                      stdin=subprocess.DEVNULL).returncode
-            except OSError as error:
-                out.write(f"could not start: {error}\n".encode())
-                return 127
+            if library.is_file():
+                out.write(f"{attempt} {library} SHA256 is not the pinned {digest}\n".encode())
+                library.unlink()
+            if attempt == "installed":
+                return 1
+            out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
+            code = install_linux_shader_compiler(cache, out, LINUX_SHADER_COMPILER)
         if code != 0:
             return code
     for name in SHADER_COMPILER:
