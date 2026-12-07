@@ -398,7 +398,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), &folded(spot, placement), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref()), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -616,7 +616,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     crate::components::picker::PickerEntry {
         key: row.key.as_str(),
         name: Some(label),
-        name_missing: None,
+        name_missing: row.missing.as_deref(),
         tag: None,
         accessible: std::borrow::Cow::Borrowed(label),
         search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
@@ -714,10 +714,10 @@ fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
         .collect()
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts: &mut Vec<Act>) {
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured): (&[Popover], Option<&str>), acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
-            Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)), Icon::Sliders),
+            Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
             Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
             Popover::Time => (None, Icon::Clock),
             Popover::Settings | Popover::Countries => continue,
@@ -737,7 +737,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());

@@ -159,7 +159,6 @@ pub struct HeroFacts<'a> {
     pub label: &'a str,
     pub look: HeroLook,
     pub art: Option<&'a Art>,
-    pub numeral: Option<&'a Art>,
     pub value: Fact<'a>,
     pub then: Option<Fact<'a>>,
     pub change: Option<Change>,
@@ -209,7 +208,7 @@ pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts
         }
         _ => None,
     };
-    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), numeral: h.numeral.as_ref(), value, then, change }
+    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), value, then, change }
 }
 
 fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {
