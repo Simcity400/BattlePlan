@@ -15,6 +15,8 @@ use crate::Beside;
 
 pub use widget_heat::{HeatLanes, ORDER, PICKS};
 
+const PER_MILLE_DECIMALS: u8 = 3;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Swatch {
     Plain,
@@ -34,7 +36,7 @@ fn category(code: &Code) -> Category {
     match code.swatch {
         Swatch::Plain => Category::new(code.key, code.label, None),
         Swatch::Series(slot) => Category::new(code.key, code.label, Some(widget_core::model::Paint::Series(slot))),
-        Swatch::Ramp(ramp, at) => Category::on_ramp(code.key, code.label, ramp, at),
+        Swatch::Ramp(ramp, per_mille) => Category::on_ramp(code.key, code.label, ramp, Fixed::from_i64(i64::from(per_mille), PER_MILLE_DECIMALS).unwrap_or(Fixed::ZERO)),
     }
 }
 
