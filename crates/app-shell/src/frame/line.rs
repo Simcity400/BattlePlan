@@ -104,15 +104,15 @@ pub fn major(level: Level, hour: f64) -> String {
 pub fn span_label(hours: f64) -> String {
     let near = |unit: f64| hours >= unit * 1.5;
     if near(YEAR) {
-        format!("{} yr", (hours / YEAR).round())
+        format!("{} Yr", (hours / YEAR).round())
     } else if near(MONTH) {
-        format!("{} mo", (hours / MONTH).round())
+        format!("{} Mo", (hours / MONTH).round())
     } else if near(f64::from(WEEK)) {
-        format!("{} wk", (hours / f64::from(WEEK)).round())
+        format!("{} Wk", (hours / f64::from(WEEK)).round())
     } else if hours >= DAY * 2.0 {
-        format!("{} d", (hours / DAY).round())
+        format!("{} D", (hours / DAY).round())
     } else {
-        format!("{} h", hours.round())
+        format!("{} H", hours.round())
     }
 }
 
@@ -253,9 +253,9 @@ mod tests {
         for position in [0.0, 0.25, 0.5, 0.9, 1.0] {
             assert!((zoom_position(span_at(position, extent, least), extent, least) - position).abs() < 1e-9);
         }
-        assert_eq!(span_label(extent.span()), "10 yr");
-        assert_eq!(span_label(DAY * 3.0), "3 d");
-        assert_eq!(span_label(least), "12 h");
+        assert_eq!(span_label(extent.span()), "10 Yr");
+        assert_eq!(span_label(DAY * 3.0), "3 D");
+        assert_eq!(span_label(least), "12 H");
     }
 
     #[test]

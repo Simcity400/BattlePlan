@@ -14,7 +14,7 @@ use crate::icons::Icon;
 
 pub const RENAME: &str = "Rename";
 pub const CHANGE_FLAG: &str = "Change Flag";
-pub const SHOWN_FLAG: &str = "Use the shown country’s flag";
+pub const SHOWN_FLAG: &str = "Use The Shown Country’s Flag";
 pub const UNLOAD: &str = "Unload";
 pub const CAMPAIGN_NAME: &str = "Campaign Name";
 pub const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
@@ -213,7 +213,7 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
             PickerConfig {
                 id: id.with("list"),
                 search_label: crate::header::FIND_COUNTRY,
-                search_placeholder: crate::header::SEARCH_COUNTRIES,
+                search_placeholder: crate::header::FIND_COUNTRY,
                 max_height: kit.c.picker_list_max_height,
                 multi: false,
                 loading: false,
