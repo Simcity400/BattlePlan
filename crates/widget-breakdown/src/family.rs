@@ -266,7 +266,7 @@ fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
     let t = &model.rows;
     let mut out = Vec::new();
     if let Some(i) = s.row {
-        if let Some(r) = level::name_of(t, i).and_then(facts::partial_name) {
+        if let Some(r) = level::name_of(t, i).and_then(|n| facts::partial_name(n).or_else(|| facts::unnamed(n))) {
             out.push(r.to_owned());
         }
         if let Some(n) = level::text_of(t, i, col::NOTE) {

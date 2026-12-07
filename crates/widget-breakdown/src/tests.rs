@@ -589,3 +589,24 @@ fn a_level_never_shows_more_palette_colours_than_the_palette_holds_nor_repeats_o
     assert_eq!(steps, [0, 1, 2, 3, 4, 5, 6], "a part's own parts take seven distinct shades");
     assert_eq!(own.last().map(|o| (o.name.as_str(), o.colour)), Some(("Other (1)", Colour::Other)));
 }
+
+#[test]
+fn a_part_whose_name_is_not_recorded_says_so_and_why_never_a_dash() {
+    let kit = Kit::new();
+    let why = "The war's name was not recorded at this hour";
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
+    b.title("Casualties").whole(known(30));
+    b.part("w1", Who::plain("Winter War"), known(20));
+    b.part("w2", Who::unpainted(TextValue::NotRecorded(reason(why))), known(10));
+    let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    p.rebuild(&kit.cx(), Fades::NONE);
+    let names: Vec<String> = p.semantics().into_iter().map(|n| n.name).collect();
+    assert!(names.iter().any(|n| n == "Not Recorded") && !names.iter().any(|n| n.contains('\u{2014}')), "{names:?}");
+    let l = p.layout().unwrap();
+    let tip = crate::tooltip(p.model().unwrap(), l, &row("w2")).expect("a hover");
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Not Recorded", Some(why)), "the hover gives the reason");
+    let tertiary = kit.cx().ink(kit.styles.breakdown.tertiary_ink);
+    let drawn = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w2")).unwrap();
+    let name = crate::layout::key("name", &row("w2"));
+    assert!(drawn.marks.iter().any(|m| matches!(m, crate::Mark::Text { key, ink, .. } if *key == name && *ink == tertiary)), "drawn in the Not Recorded ink");
+}
