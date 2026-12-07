@@ -1203,3 +1203,35 @@ fn a_tie_keeps_the_order_already_shown() {
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("A"), RowKey::from("B"), RowKey::from("C")], "a real change of rank moves them");
 }
+
+#[test]
+fn a_drilled_cell_grows_into_the_parts_bar_and_shrinks_back_into_its_cell() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = four();
+    let mut p = panel_of(model.clone(), (900.0, 420.0), &cx);
+    p.pose(&cx, &widget_core::Clock::still(0.0));
+    let cell = p.layout().unwrap().cell_rect(&model, &RowKey::from("GER#1"), "ITA#2").unwrap();
+    let at = Point::new(f32::midpoint(cell.x0, cell.x1), f32::midpoint(cell.y0, cell.y1));
+    let _ = p.pointer_move(&cx, at);
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let _ = p.release(&cx, at, widget_core::Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    let step = widget_core::Clock { dt: 0.03, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    p.pose(&cx, &step);
+    let bar = Key::of(("breakdown", "picture slot"));
+    let early = p.scene().transform(bar).unwrap().scale;
+    assert!(early.x < 0.9, "the bar starts near the cell's width and grows: {early:?}");
+    for _ in 0..120 {
+        p.pose(&cx, &step);
+    }
+    let grown = p.scene().transform(bar).unwrap();
+    assert!((grown.scale.x - 1.0).abs() < 1e-3 && grown.translate.x.abs() < 1.0, "and settles at full size: {grown:?}");
+    let _ = p.key(&cx, widget_core::Nav::Escape, widget_core::Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &step);
+    let slot = Key::of(("heat-matrix", "cell-slot", "GER#1", "ITA#2"));
+    assert!(p.scene().transform(slot).unwrap().scale.x > 1.5, "going back, the cell starts as wide as the bar and shrinks into place");
+    p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
+    assert_eq!(p.scene().transform(slot).unwrap().scale.x, 1.0, "reduced motion snaps");
+}

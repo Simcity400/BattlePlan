@@ -52,8 +52,18 @@ pub struct Slide {
     pub key: Key,
     pub at: Point,
     pub offset: Point,
-    pub enter: Option<Point>,
+    pub enter: Option<(Point, Point)>,
     pub opacity: f32,
+}
+
+pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
+
+impl Slide {
+    pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
+        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
+        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), opacity: 1.0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -636,7 +646,7 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn slide(&mut self, slide: Slide) -> SlotId {
         self.record(Declaration::Slide(slide));
-        let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: Point::new(1.0, 1.0), opacity: slide.opacity * self.dim };
+        let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: UNSCALED, opacity: slide.opacity * self.dim };
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot

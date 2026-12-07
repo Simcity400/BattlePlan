@@ -3,7 +3,7 @@ use std::hash::Hash;
 use scene_marks::{ClipId, Color, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
-use widget_core::out::{Eased, Moving, Out, Ranked};
+use widget_core::out::{Eased, Moving, Out, Ranked, Slide};
 use widget_core::paint::{hatch, lift_plate};
 
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark};
@@ -62,10 +62,18 @@ fn draw<T: Hash + Clone>(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Ou
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
-    marks_into(model, l, state, cx, out, &|p| p);
+    marks_into(model, l, state, cx, out, &|p| p, None);
 }
 
-pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T) {
+pub fn bar_rect(l: &BreakdownLayout) -> Option<Rect> {
+    let track = Key::of(("breakdown", "track"));
+    l.picture.iter().find_map(|m| match m {
+        Mark::Fill { key, rect, .. } if *key == track => Some(*rect),
+        _ => None,
+    })
+}
+
+pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T, grow: Option<Rect>) {
     if let Some(text) = &l.missing_root {
         let said = widget_core::states::Nothing { said: Some(text), ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
@@ -79,7 +87,14 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     out.clock(model.hour);
     out.node(Node::new(list_key(), Role::List, l.body).name(l.drilled.as_ref().map_or_else(|| model.spec.0.title.to_string(), |d| d.title.clone())).clocked());
     let picture = Key::of(("breakdown", "picture slot"));
-    out.moving(Moving { key: picture, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+    match grow.zip(bar_rect(l)) {
+        Some((from, bar)) => {
+            out.slide(Slide::growing(picture, from, bar));
+        }
+        None => {
+            out.moving(Moving { key: picture, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        }
+    }
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| draw(&l.picture, picture, cx, out, wrap));
     let Some(list) = &l.list else { return };
     let clip = out.b.clip(list.rect);
