@@ -2,18 +2,21 @@ use std::collections::{BTreeSet, HashMap};
 
 use dataset::banked::Banked;
 use dataset::fold::{self, Hour, In, Input};
+use dataset::handover::Kept;
 use dataset::rows::reason;
 use game_model::production_detail::PURPOSE_NEW;
 use replay_data::rows::{EquipmentLossTotalRow, ProductionCoverageRow, TableId};
+use widget_core::model::{CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Value};
 
 const TOTAL_FIELDS: [&str; 3] = ["units", "inexact_rows", "spent"];
 const COVERAGE_FIELDS: [&str; 2] = ["units_unknown_from", "spending_unknown_from"];
 pub(crate) const TOTALS: Input = Input { table: TableId::ProductionTotals, columns: &TOTAL_FIELDS, keyed: false };
 pub(crate) const COVERAGE: Input = Input { table: TableId::ProductionCoverage, columns: &COVERAGE_FIELDS, keyed: true };
+const BUILD_COST: &str = "values[9]";
+pub(crate) const STATS: Input = Input { table: TableId::VariantStats, columns: &[BUILD_COST], keyed: true };
 
-pub const NEVER_BUILT: &str = "No production of this design is recorded, so it has no production cost.";
-const SPENT_UNRECORDED: &str = "The IC spent producing this design was not recorded, so it has no production cost.";
+pub const NO_COST: &str = "Neither production nor a build cost of this design is recorded, so it has no production cost.";
 const SOME_UNPRICED: &str = "Some of this design's production has no recorded IC, so its average cost counts only the production whose IC was recorded.";
 const INEXACT: &str = "Some of this design's produced units were not read exactly, so its average cost is approximate.";
 const MISSED: &str = "Production in hours the recording did not read, at a gap or a load, is not in this average cost.";
@@ -47,6 +50,7 @@ struct Fields {
     spent: usize,
     units_unknown_from: usize,
     spending_unknown_from: usize,
+    build_cost: usize,
 }
 
 pub(crate) struct DesignCosts {
@@ -57,6 +61,16 @@ pub(crate) struct DesignCosts {
     unread: Option<String>,
     coverage_partial: bool,
     rebuild: bool,
+    first_cost: Kept<u32, i64>,
+    rescan: bool,
+}
+
+fn put_cost(cost: &i64, w: &mut Writer) {
+    w.i64(*cost);
+}
+
+fn cost_of(r: &mut Reader<'_>) -> Result<i64, CodecError> {
+    r.i64()
 }
 
 fn add(into: &mut Tally, from: &Tally, sign: i64) {
@@ -75,6 +89,7 @@ impl DesignCosts {
                 spent: c(TableId::ProductionTotals, "spent"),
                 units_unknown_from: c(TableId::ProductionCoverage, "units_unknown_from"),
                 spending_unknown_from: c(TableId::ProductionCoverage, "spending_unknown_from"),
+                build_cost: c(TableId::VariantStats, BUILD_COST),
             },
             rows: HashMap::new(),
             run: HashMap::new(),
@@ -82,6 +97,8 @@ impl DesignCosts {
             unread: None,
             coverage_partial: false,
             rebuild: true,
+            first_cost: Kept::new(),
+            rescan: true,
         }
     }
 
@@ -89,6 +106,25 @@ impl DesignCosts {
         self.rows.clear();
         self.run.clear();
         self.rebuild = true;
+        self.rescan = true;
+    }
+
+    fn read_build_costs(&mut self, at: &Hour<'_>, stats: usize, changed: &mut Changed) {
+        let stats = at.input(stats);
+        if !stats.complete() {
+            return;
+        }
+        let rows = if std::mem::take(&mut self.rescan) || at.fresh || stats.whole || stats.moved { stats.rows() } else { stats.touched() };
+        for (slot, key) in rows {
+            let Some(design) = EquipmentLossTotalRow::variant_id(key as u64) else { continue };
+            if self.first_cost.contains_key(&design) {
+                continue;
+            }
+            if let Some(cost) = stats.number(self.fields.build_cost, slot).filter(|&cost| cost >= 0) {
+                self.first_cost.insert(design, cost);
+                changed.designs.insert(design);
+            }
+        }
     }
 
     fn row(&self, totals: &In<'_>, slot: u32, key: u128) -> Option<(u32, Tally)> {
@@ -121,8 +157,9 @@ impl DesignCosts {
         }
     }
 
-    pub(crate) fn read(&mut self, at: &Hour<'_>, totals: usize, coverage: usize) -> Changed {
+    pub(crate) fn read(&mut self, at: &Hour<'_>, totals: usize, coverage: usize, stats: usize) -> Changed {
         let mut changed = Changed::default();
+        self.read_build_costs(at, stats, &mut changed);
         let coverage = at.input(coverage);
         let partial = coverage.complete()
             && coverage.find(u128::from(ProductionCoverageRow::RUN) << 8 | u128::from(ProductionCoverageRow::LINES)).is_some_and(|slot| {
@@ -159,7 +196,7 @@ impl DesignCosts {
             changed.all = true;
             return changed;
         }
-        let mut designs = BTreeSet::new();
+        let mut designs = std::mem::take(&mut changed.designs);
         for &(_, key) in totals.deleted() {
             self.put(key, None, &mut designs);
         }
@@ -180,17 +217,18 @@ impl DesignCosts {
         changed
     }
 
-    pub(crate) fn cost(&self, designs: impl IntoIterator<Item = u32>) -> Result<Cost, String> {
+    pub(crate) fn cost(&self, designs: impl IntoIterator<Item = u32> + Clone) -> Result<Cost, String> {
         if let Some(why) = &self.unread {
             return Err(why.clone());
         }
         let mut tally = [0; 4];
-        for design in designs {
+        for design in designs.clone() {
             let now = self.run.get(&design).map_or([0; 4], |&(tally, _)| tally);
             add(&mut tally, &self.bank.total(&design, now), 1);
         }
         if tally[UNITS] <= 0 {
-            return Err(if tally[UNPRICED] > 0 { SPENT_UNRECORDED } else { NEVER_BUILT }.to_owned());
+            let (count, total) = designs.into_iter().filter_map(|design| self.first_cost.get(&design)).fold((0_i128, 0_i128), |(count, total), &cost| (count + 1, total + i128::from(cost)));
+            return if count > 0 { Ok(Cost { units: count, spent: total, partial: None }) } else { Err(NO_COST.to_owned()) };
         }
         let partial = if tally[UNPRICED] > 0 {
             Some(SOME_UNPRICED)
@@ -212,18 +250,24 @@ impl DesignCosts {
 
     pub(crate) fn settle(&mut self) {
         self.bank.settle();
+        self.first_cost.settle();
     }
 
+    pub(crate) const PARTS: u8 = Banked::<u32, 4>::PARTS + 1;
+
     pub(crate) fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export(first, out)
+        self.bank.export(first, out) && self.first_cost.export(first + Banked::<u32, 4>::PARTS, out, put_cost)
     }
 
     pub(crate) fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        self.bank.import(first, records)
+        self.bank.import(first, records)?;
+        self.first_cost.import(first + Banked::<u32, 4>::PARTS, records, cost_of)
     }
 
     pub(crate) fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.bank.changed(first, out)
+        let bank = self.bank.changed(first, out);
+        let first_cost = self.first_cost.changed(first + Banked::<u32, 4>::PARTS, out, put_cost);
+        bank && first_cost
     }
 }
 
@@ -265,6 +309,6 @@ mod tests {
         let cost = Ok(Cost { units: 3, spent: 1_000_000, partial: None });
         assert_eq!(priced(&Value::known(Fixed::new(200_000, 5).unwrap()), cost.clone()), Value::known(Fixed::new(666_667, 5).unwrap()), "2 units at 10 IC for 3 is 6.66667 IC");
         assert_eq!(priced(&Value::NotRecorded(reason("unread")), cost), Value::NotRecorded(reason("unread")), "losses not recorded stay so");
-        assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NEVER_BUILT.to_owned())), Value::NotRecorded(reason(NEVER_BUILT)));
+        assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NO_COST.to_owned())), Value::NotRecorded(reason(NO_COST)));
     }
 }
