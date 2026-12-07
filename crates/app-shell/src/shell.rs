@@ -1267,6 +1267,7 @@ impl Shell {
             self.drain([AppEvent::Visible(true)].into());
         }
         self.replies();
+        crate::native::show_hidden(self.app.settings().value().show_hidden);
         self.follow_rewritten();
         self.dashboard.offer();
         let rested = self.rested();

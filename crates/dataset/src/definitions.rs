@@ -436,6 +436,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn strategic_region_empty(&self, _id: u32) -> Result<bool, String> {
+        Ok(false)
+    }
+
     fn terrain(&self, _name: &str) -> Result<Option<Terrain>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -764,6 +768,10 @@ impl Definitions {
 
     pub fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
         self.source()?.strategic_region(id)
+    }
+
+    pub fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
+        self.source()?.strategic_region_empty(id)
     }
 
     pub fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
