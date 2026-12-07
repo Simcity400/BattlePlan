@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]
                   [--branch N] [--hour H] [--camera X,Z,HEIGHT] [--diagnostics]
+                  [--dev-styles DESIGN_DIR] [--dev-theme THEME_FILE]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
 battleplan render ... | battleplan export-video ... (battleplan render --help for their options)
 
 --branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
 --diagnostics shows the map's technical overlay for this run without saving it.
+--dev-styles restyles the running app whenever design/tokens.json or design/family-styles.json in that folder changes, and --dev-theme whenever that theme file changes; neither is saved.
 --data names the folder that holds this run's settings, pages and caches; without it BattlePlan uses the user's own folder.
 A recording given while BattlePlan already runs on the same data folder opens in that window.";
 
@@ -29,6 +31,8 @@ pub struct Args {
     pub hour: Option<i32>,
     pub camera: Option<[f32; 3]>,
     pub diagnostics: bool,
+    pub dev_styles: Option<PathBuf>,
+    pub dev_theme: Option<PathBuf>,
 }
 
 pub const NO_FRACTION: &str = "playback rests on whole game hours, so a phase past the hour cannot be opened";
@@ -67,6 +71,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
             "--script" => out.script = Some(value()?.into()),
             "--shot" => out.shot = Some(value()?.into()),
             "--snapshot" => out.snapshot = Some(value()?.into()),
+            "--dev-styles" => out.dev_styles = Some(resolved(Path::new(&value()?))?),
+            "--dev-theme" => out.dev_theme = Some(resolved(Path::new(&value()?))?),
             "--size" => {
                 let text = text(&flag, value()?)?;
                 let (w, h) = text.split_once('x').ok_or("--size takes WxH")?;

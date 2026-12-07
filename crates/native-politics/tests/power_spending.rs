@@ -548,9 +548,58 @@ fn synthetic_campaign() -> Campaign {
         recording: rec,
         stretches: vec![(0, 0, 7), (0, 10, 13)],
         span: Span::new(0, 13).unwrap(),
-        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        facts: facts(),
         witnessed: BTreeMap::new(),
     }
+}
+
+fn facts() -> Facts {
+    Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() }
+}
+
+fn loaded_spending(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[tag_name(0, "KRR")]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        snapshot(s, TableId::PowerItems, &[PowerItemRow { item_key: b"synth_dec_bridge".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) }]);
+        let backlog = ordinal == 0;
+        snapshot(s, TableId::PowerSpendCoverage, &[if backlog { cov(0, false, false, PowerSpendCoverageRow::BACKLOG) } else { cov(0, true, true, PowerSpendCoverageRow::KNOWN) }]);
+        let hour = i32::try_from(run * 5 + ordinal).unwrap();
+        let paid = (!backlog).then(|| PowerSpendPaymentRow {
+            holder: 0,
+            hour,
+            currency: PowerCurrency::Political as u8,
+            entry: 0,
+            ordinal: 1,
+            known: Recorded::Value(100_000),
+            payments: 1,
+            unknown: 0,
+            uncovered: 0,
+            latest_hour: Some(hour),
+            latest_sequence: Some(u64::from(ordinal)),
+            latest_ordinal: Some(0),
+        });
+        snapshot(s, TableId::PowerSpendPayments, &paid.into_iter().collect::<Vec<_>>());
+        snapshot(s, TableId::PowerSpendDays, &Vec::<PowerSpendDayRow>::new());
+        snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
+    });
+    Campaign { facts: facts(), recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn power_spending_carries_across_a_load() {
+    let pp = |points: i64| Fixed::from_i64(points * 100_000, 5).unwrap();
+    let carried = capture(&loaded_spending(false), "political");
+    assert_eq!(cell(&carried[&4], "KRR#0", VALUE), &Cell::Value(Value::known(pp(4))), "before the load the run's own spending");
+    assert_eq!(cell(&carried[&5], "KRR#0", VALUE), &Cell::Value(Value::known(pp(4))), "the new run's uncounted first hour is not a hole");
+    assert_eq!(cell(&carried[&9], "KRR#0", VALUE), &Cell::Value(Value::known(pp(8))), "the branch's spending so far is carried on");
+    let missed = capture(&loaded_spending(true), "political");
+    assert!(
+        matches!(cell(&missed[&9], "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == pp(7) && reason.as_str() == native_politics::power_spending::MISSED),
+        "hours missed at the load make the carried spending a lower bound: {:?}",
+        cell(&missed[&9], "KRR#0", VALUE)
+    );
 }
 
 fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
@@ -618,14 +667,14 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let focus_child = rows_of_owner(h3, "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
     assert!(matches!(cell(h3, focus_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Grand Charter"));
 
+    let at_least = |state: &State, key: &str, points: i64, said: &str| matches!(cell(state, key, VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from_i64(points, 5).unwrap() && reason.as_str().contains(said));
     let h4 = &by_hour[&4];
-    assert!(matches!(cell(h4, "ZYY#1", VALUE), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Spending events were not recorded")));
-    assert_eq!(rows_of_owner(h4, "ZYY#1"), vec!["ZYY#1"]);
+    assert!(at_least(h4, "ZYY#1", 4_500_000, "Spending events were not recorded"), "after a hole the spending counted is a lower bound naming the hole: {:?}", cell(h4, "ZYY#1", VALUE));
+    assert!(at_least(h4, "ZYY#1/organisationUpkeep", 3_000_000, "Spending events were not recorded"), "and so is every part");
     assert!(matches!(cell(h4, "KRR#0", VALUE), Cell::Value(Value::Partial { .. })));
 
     let h5 = &by_hour[&5];
-    assert!(matches!(cell(h5, "ZYY#1", VALUE), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Spending events were not recorded")));
-    assert_eq!(rows_of_owner(h5, "ZYY#1"), vec!["ZYY#1"]);
+    assert!(at_least(h5, "ZYY#1", 5_500_000, "Spending events were not recorded"), "spending after a hole goes on being counted: {:?}", cell(h5, "ZYY#1", VALUE));
     assert!(rows_of_owner(h5, "KRR#0").is_empty());
     assert_eq!(cell(h5, "QRR#0/decisions", VALUE), &Cell::Value(Value::known(Fixed::from_i64(7_500_000, 5).unwrap())));
 
@@ -634,15 +683,19 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
 
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
-    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("coverage")));
-    assert_eq!(rows_of_owner(h7, "QRR#0"), vec!["QRR#0"]);
+    let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
+    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains("coverage")));
 
     let h8 = &by_hour[&8];
     assert!(h8.missing.is_some());
 
     let h11 = &by_hour[&11];
     assert_eq!(h11.missing, None);
-    assert_eq!(cell(h11, "QRR#0", VALUE), &Cell::Value(Value::known(Fixed::from_i64(4_000_000, 5).unwrap())));
+    assert!(
+        matches!(cell(h11, "QRR#0", VALUE), Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == before_gap.checked_add(Fixed::from_i64(4_000_000, 5).unwrap()).unwrap()),
+        "the sums go on across a gap, and are at least that: {:?}",
+        cell(h11, "QRR#0", VALUE)
+    );
     let targeted_child = rows_of_owner(h11, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/decision:synth_cat_works/")).expect("targeted decision child");
     assert!(matches!(cell(h11, targeted_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Border Pact: Zeyy Federation"));
 }
@@ -665,8 +718,10 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     assert_eq!(empty.rows().len(), 0);
     assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing spent yet at this date."));
 
-    let unread = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap_err();
-    assert!(unread.contains("not recorded"), "spending the recording did not read is not recorded, never shown as not applicable: {unread}");
+    let unread = program(&with(Some("KRR")), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap_err();
+    assert!(unread.contains("first hour"), "spending the recording did not read is not recorded with why, never shown as not applicable: {unread}");
+    let holed = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
+    assert!(holed.spec().warnings.iter().any(|why| why.contains("Spending events were not recorded")), "after a hole the spending counted is shown, naming the hole");
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
     assert_eq!(model.rows().len(), 6, "two categories, each with its kind and the item under it");
@@ -784,7 +839,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
 }
 
 #[test]
-fn political_power_spending_breakdown_shows_whole_parts_children_and_says_since_when_in_every_view() {
+fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_view() {
     let campaign = synthetic_campaign();
     let by_hour = capture(&campaign, "political");
     let Program::Stamped(views::Stamped::Breakdown(program)) = power_spending_breakdown::RING.program else { panic!("political spending breakdown is a breakdown") };
@@ -797,7 +852,7 @@ fn political_power_spending_breakdown_shows_whole_parts_children_and_says_since_
     assert_eq!(model.spec.0.form, widget_breakdown::Form::Ring);
     assert_eq!((model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), ("Spent", Some("PP")));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
-    assert_eq!(model.spec.0.since.as_ref().map(|(d, _)| d.as_ref()), Some(power_spending_breakdown::SINCE_LOAD), "until spending is carried across loads the foot says it counts from the last load");
+    assert_eq!(model.spec.0.since, None, "spending is carried across loads, so the foot names no start");
     assert_eq!(model.rows.len(), 4);
     let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert!(title("decisions").is_some_and(|t| t.ends_with("\u{b7} Political Power")), "a category drills to <Category> \u{b7} Political Power: {:?}", title("decisions"));
@@ -806,7 +861,7 @@ fn political_power_spending_breakdown_shows_whole_parts_children_and_says_since_
     assert_eq!((zero.spec.0.whole.clone(), zero.rows.len()), (Value::Zero, 0));
 
     let hole = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
-    assert!(matches!(hole.spec.0.whole, Value::NotRecorded(_)) && hole.rows.is_empty(), "a hole is the whole not recorded at this hour");
+    assert!(matches!(hole.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }) && !hole.rows.is_empty(), "after a hole the whole is at least what was counted, with its parts");
 
     let partial = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));

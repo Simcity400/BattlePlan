@@ -5,6 +5,7 @@ mod gate;
 mod generated;
 mod glass;
 mod library;
+pub mod live;
 mod motion;
 mod palette;
 mod scale;
@@ -27,6 +28,8 @@ pub use type_scale::{TypeFamily, TypeStyle, Typography};
 
 #[cfg(test)]
 mod independent;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod tests;
 pub const TEXT_FLOOR: f64 = generated::GATE.text;

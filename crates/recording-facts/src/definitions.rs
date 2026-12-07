@@ -231,6 +231,12 @@ pub fn resolve_folder(placed: &[String], folders: &[ResearchFolder], undecided: 
     Ok(None)
 }
 
+#[derive(Clone, Copy)]
+struct Moves {
+    refit: bool,
+    convert: bool,
+}
+
 #[derive(Default)]
 pub struct Decoded {
     technologies: Loaded<Technologies>,
@@ -241,6 +247,7 @@ pub struct Decoded {
     continuous_focuses: Loaded<Focuses>,
     sprites: Loaded<SpriteSet>,
     equipment: Loaded<Arc<Equipment>>,
+    moves: Loaded<Vec<Result<Moves, String>>>,
     sub_units: Loaded<SubUnits>,
     sub_unit_needs: Loaded<SubUnitNeeds>,
     naval_orders: Loaded<BTreeMap<String, u32>>,
@@ -489,12 +496,15 @@ impl Decoded {
         })
     }
 
-    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+    fn bound_text(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
         }
-        let localisation = from.localisation()?;
-        let text = content_reader_politics::faction_templates::bound_name(bound, localisation, |name| token_of(name))?;
+        content_reader_politics::faction_templates::bound_name(bound, from.localisation()?, |name| token_of(name))
+    }
+
+    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+        let text = self.bound_text(from, bound, token_of)?;
         if let Some(open) = text.find('[') {
             let end = text[open..].find(']').map_or(text.len(), |at| open + at + 1);
             return Err(format!("the name holds the scripted expression {:?}, which the game evaluates for the faction and the country viewing it at the hour", &text[open..end]));
@@ -959,7 +969,13 @@ impl Decoded {
         let goals = self.goals(from)?;
         let Some(definition) = goals.get(goal)? else { return Ok(None) };
         let name = self.bound(from, &definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
-        let description = self.bound(from, &definition.description, token_of).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let raw = self.bound_text(from, &definition.description, token_of).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let description_scripted = raw.as_ref().is_ok_and(|text| content_reader_localisation::localisation::scripted(text, content_reader_localisation::localisation::View::Scripted, false).is_err());
+        let description = match raw {
+            Ok(text) if description_scripted => Ok(Some(text)),
+            Ok(text) => content_reader_localisation::localisation::plain_text(&text).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: the text holds {why}")),
+            Err(why) => Err(why),
+        };
         let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
         let term_name = term.as_deref().and_then(|category| {
             let key = category.to_ascii_uppercase();
@@ -967,7 +983,7 @@ impl Decoded {
             localisation.get(&key)?;
             content_reader_localisation::localisation::localised(localisation, &key, content_reader_localisation::localisation::View::Plain).ok().filter(|name| !name.is_empty())
         });
-        Ok(Some(FactionGoalDetails { name, description, term, term_name }))
+        Ok(Some(FactionGoalDetails { name, description, description_scripted, term, term_name }))
     }
 
     pub fn faction_goal_icon(&self, from: &dyn Holder, goal: &str) -> Result<Option<String>, String> {
@@ -1048,6 +1064,10 @@ impl Decoded {
         let Some(region) = regions.regions.get(&id) else { return Ok(None) };
         let sea = self.provinces(from).map(|provinces| region.provinces.iter().any(|province| provinces.get(province).is_some_and(|definition| definition.kind == ProvinceKind::Sea)));
         Ok(Some(StrategicRegion { name_key: region.name_key.clone(), sea, naval_terrain: region.naval_terrain.clone() }))
+    }
+
+    pub fn strategic_region_empty(&self, from: &dyn Holder, id: u32) -> Result<bool, String> {
+        Ok(self.regions(from)?.regions.get(&id).is_some_and(|region| region.provinces.is_empty()))
     }
 
     pub fn terrain(&self, from: &dyn Holder, name: &str) -> Result<Option<Terrain>, String> {
@@ -1162,12 +1182,11 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
-    fn lineage<'e>(equipment: &'e Equipment, token: &str) -> Result<Vec<usize>, String> {
-        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+    fn lineage(equipment: &Equipment, mut at: usize) -> Result<Vec<usize>, String> {
         let mut chain = vec![at];
         while let Some(archetype) = equipment.equipment[at].archetype.filter(|&a| !equipment.equipment[at].is_archetype && a != at) {
             if chain.contains(&archetype) {
-                return Err(format!("Equipment type {token}'s archetypes form a loop"));
+                return Err(format!("Equipment type {}'s archetypes form a loop", String::from_utf8_lossy(&equipment.equipment[chain[0]].name)));
             }
             chain.push(archetype);
             at = archetype;
@@ -1175,23 +1194,34 @@ impl Decoded {
         Ok(chain)
     }
 
-    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+    fn moves_of(&self, from: &dyn Holder, token: &str) -> Result<Moves, String> {
         let equipment = self.equipment(from)?;
-        Ok(Self::lineage(equipment, token)?.into_iter().any(|at| !equipment.equipment[at].module_slots.is_empty()))
+        let moves = loaded(&self.moves, || {
+            let mut converted = vec![false; equipment.equipment.len()];
+            for at in equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).filter_map(|name| equipment.get(name)) {
+                converted[at] = true;
+            }
+            Ok((0..equipment.equipment.len())
+                .map(|at| {
+                    let chain = Self::lineage(equipment, at)?;
+                    let kinds = || chain.iter().map(|&at| &equipment.equipment[at]);
+                    let refit = kinds().any(|kind| !kind.module_slots.is_empty());
+                    let said = kinds().find_map(|kind| kind.is_convertable) == Some(true);
+                    let convert = said || kinds().any(|kind| !kind.can_convert_from.is_empty()) || chain.iter().any(|&at| converted[at]);
+                    Ok(Moves { refit, convert })
+                })
+                .collect())
+        })?;
+        let at = equipment.get(token).ok_or_else(|| format!("Equipment type {token} is not in the recording's equipment definitions"))?;
+        moves[at].clone()
+    }
+
+    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        self.moves_of(from, token).map(|moves| moves.refit)
     }
 
     pub fn equipment_can_convert(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
-        let equipment = self.equipment(from)?;
-        let chain = Self::lineage(equipment, token)?;
-        if let Some(said) = chain.iter().find_map(|&at| equipment.equipment[at].is_convertable) {
-            if said {
-                return Ok(true);
-            }
-        }
-        if chain.iter().any(|&at| !equipment.equipment[at].can_convert_from.is_empty()) {
-            return Ok(true);
-        }
-        Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+        self.moves_of(from, token).map(|moves| moves.convert)
     }
 
     pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
@@ -1587,6 +1617,10 @@ mod source {
 
         fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
             self.decoded.strategic_region(&*self.content, id)
+        }
+
+        fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
+            self.decoded.strategic_region_empty(&*self.content, id)
         }
 
         fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {

@@ -30,7 +30,7 @@ pub const LAST: ColumnSpec = ColumnSpec::new(
 pub const GAINED: ColumnSpec = ColumnSpec::new(
     "gained",
     CellKind::Value,
-    "Cumulative power gained before the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
+    "Cumulative power gained before the cap since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point; populated on the owner's whole row",
 )
 .label("Gained")
 .decimals(5)
@@ -39,7 +39,7 @@ pub const GAINED: ColumnSpec = ColumnSpec::new(
 pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
     "lost-at-cap",
     CellKind::Value,
-    "Cumulative power lost at the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
+    "Cumulative power lost at the cap since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point; populated on the owner's whole row",
 )
 .label("Lost At Cap")
 .decimals(5)
@@ -48,7 +48,7 @@ pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
 const SPENT_SPEC: ColumnSpec = ColumnSpec::new(
     parts::VALUE,
     CellKind::Value,
-    "Cumulative power spent since the stretch's first covered hour, in hundred-thousandths of a point",
+    "Cumulative power spent since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point",
 )
 .label("Spent")
 .decimals(5)
@@ -61,15 +61,15 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 3,
+    version: 4,
     title: "Power spending",
     shape: Shape::Table,
-    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the stretch's first covered hour",
+    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[CURRENCY],
-    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour or after any coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, the country's whole row is not recorded with the coverage reason and no parts are summed over the hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
@@ -126,6 +126,7 @@ const GAIN_NOT_RECORDED: &str = "Some gains were not recorded";
 const LOSS_NOT_RECORDED: &str = "Some losses at the cap were not recorded";
 const GAINS_NEVER_RECORDED: &str = "Gains were not recorded";
 const NOTHING_SPENT: &str = "Nothing spent yet";
+pub const MISSED: &str = "Spending in hours the recording missed is not counted";
 const UNPLACED_WHY: &str = "Some power spending could not be placed on a country because who holds a tag is not known at this hour";
 const SERIES_SLOTS: u8 = 10;
 
@@ -149,7 +150,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::PoliticalParties, columns: &PARTY_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let currency = match instance.params.get(CURRENCY.name) {
@@ -213,25 +214,31 @@ impl SpendAcc {
         }
     }
 
-    fn value(&self) -> Value {
+    fn value(&self, short: Option<&str>) -> Value {
         if self.has_unknown && !self.has_known {
-            Value::NotRecorded(reason(COST_NOT_RECORDED))
-        } else if self.has_unknown {
-            fixed5_partial(self.known_sum, COST_NOT_RECORDED, Bound::AtLeast)
+            return Value::NotRecorded(reason(COST_NOT_RECORDED));
+        }
+        let (own, bound) = if self.has_unknown {
+            (Some(COST_NOT_RECORDED), Bound::AtLeast)
         } else if self.has_uncovered {
-            fixed5_partial(self.known_sum, PAYMENTS_UNCOVERED, Bound::Partial)
+            (Some(PAYMENTS_UNCOVERED), Bound::Partial)
         } else {
-            fixed5(self.known_sum)
+            (None, Bound::AtLeast)
+        };
+        match (own, short) {
+            (None, None) => fixed5(self.known_sum),
+            (Some(why), None) | (None, Some(why)) => fixed5_partial(self.known_sum, why, bound),
+            (Some(own), Some(short)) => fixed5_partial(self.known_sum, &format!("{own}; {short}"), bound),
         }
     }
 
-    fn reason_note(&self) -> Option<&'static str> {
+    fn reason_note<'a>(&self, short: Option<&'a str>) -> Option<&'a str> {
         if self.has_unknown {
             Some(COST_NOT_RECORDED)
         } else if self.has_uncovered {
             Some(PAYMENTS_UNCOVERED)
         } else {
-            None
+            short
         }
     }
 }
@@ -319,7 +326,7 @@ struct CategorySpend {
 struct HolderSpend {
     seen_covered: bool,
     pending_reason: Option<String>,
-    hole_reason: Option<String>,
+    short: Option<String>,
     total: SpendAcc,
     categories: BTreeMap<String, CategorySpend>,
     gained: GainAcc,
@@ -331,7 +338,7 @@ impl HolderSpend {
         HolderSpend {
             seen_covered: self.seen_covered,
             pending_reason: self.pending_reason.clone(),
-            hole_reason: self.hole_reason.clone(),
+            short: self.short.clone(),
             gained: self.gained.clone(),
             lost_at_cap: self.lost_at_cap.clone(),
             ..HolderSpend::default()
@@ -339,13 +346,13 @@ impl HolderSpend {
     }
 
     fn covers(&self, probe: &HolderSpend) -> bool {
-        self.seen_covered == probe.seen_covered && self.pending_reason == probe.pending_reason && self.hole_reason == probe.hole_reason && self.gained == probe.gained && self.lost_at_cap == probe.lost_at_cap
+        self.seen_covered == probe.seen_covered && self.pending_reason == probe.pending_reason && self.short == probe.short && self.gained == probe.gained && self.lost_at_cap == probe.lost_at_cap
     }
 
     fn record_spend_gap(&mut self, why: &str) -> bool {
         if self.seen_covered {
-            if self.hole_reason.is_none() {
-                self.hole_reason = Some(why.to_owned());
+            if self.short.is_none() {
+                self.short = Some(why.to_owned());
                 return true;
             }
             false
@@ -361,6 +368,10 @@ impl HolderSpend {
         let a = self.gained.record_gap(why);
         let b = self.lost_at_cap.record_gap(why);
         a || b
+    }
+
+    fn missing(&self) -> bool {
+        self.seen_covered && (self.short.is_none() || self.gained.reason.is_none() || self.lost_at_cap.reason.is_none())
     }
 
     fn apply_spend(&mut self, resolved: &ResolvedItem, charge: Option<i64>, unknown: bool, uncovered: bool, hour: i32) {
@@ -474,7 +485,7 @@ fn items_of(r: &mut Reader<'_>) -> Result<BTreeMap<(u64, u64), ItemSpend>, Codec
 fn put_holder(hs: &HolderSpend, w: &mut Writer) {
     w.bool(hs.seen_covered);
     w.opt(&hs.pending_reason, |w, why| put_text(why, w));
-    w.opt(&hs.hole_reason, |w, why| put_text(why, w));
+    w.opt(&hs.short, |w, why| put_text(why, w));
     put_acc(&hs.total, w);
     w.usize(hs.categories.len());
     for (cat_id, cat) in &hs.categories {
@@ -501,7 +512,7 @@ fn put_holder(hs: &HolderSpend, w: &mut Writer) {
 fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
     let seen_covered = r.bool()?;
     let pending_reason = r.opt(text_of)?;
-    let hole_reason = r.opt(text_of)?;
+    let short = r.opt(text_of)?;
     let total = acc_of(r)?;
     let categories = r.list(|r| {
         let cat_id = text_of(r)?;
@@ -514,7 +525,7 @@ fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
         let items = items_of(r)?;
         Ok((cat_id, CategorySpend { name, paint, acc, last, note, kinds: kinds.into_iter().collect(), items }))
     })?;
-    Ok(HolderSpend { seen_covered, pending_reason, hole_reason, total, categories: categories.into_iter().collect(), gained: gain_of(r)?, lost_at_cap: gain_of(r)? })
+    Ok(HolderSpend { seen_covered, pending_reason, short, total, categories: categories.into_iter().collect(), gained: gain_of(r)?, lost_at_cap: gain_of(r)? })
 }
 
 fn put_resolved(item: &ResolvedItem, w: &mut Writer) {
@@ -903,24 +914,18 @@ impl PowerSpending {
             let held = self.holders.get_or_insert_with(slot, HolderSpend::default);
             held.seen_covered = probe.seen_covered;
             held.pending_reason = probe.pending_reason;
-            held.hole_reason = probe.hole_reason;
+            held.short = probe.short;
             held.gained = probe.gained;
             held.lost_at_cap = probe.lost_at_cap;
         }
         changed
     }
 
-    fn reset_stretch(&mut self) {
-        self.holders.clear();
-        self.ordinal_meta.clear();
-        self.ruling_parties.clear();
-        self.emitted.clear();
-        self.dirty.clear();
-        self.shown.clear();
-        self.shown.populate(Population::default());
-        self.refused = false;
-        self.population = None;
-        self.keyed.clear();
+    fn miss(&mut self) {
+        let missing: Vec<u32> = self.holders.iter().filter(|(_, held)| held.missing()).map(|(&slot, _)| slot).collect();
+        for slot in missing {
+            self.touch_coverage(slot, |hs| hs.record_spend_gap(MISSED) | hs.record_gain_gap(MISSED));
+        }
     }
 
     fn follow_parties(&mut self, parties: &In<'_>) {
@@ -1482,22 +1487,17 @@ impl PowerSpending {
         };
 
         let mut next_ids: Vec<RowId> = Vec::new();
-        let blocked_reason = if let Some(ref why) = hs.hole_reason {
-            Some(why.as_str())
-        } else if !hs.seen_covered {
-            Some(hs.pending_reason.as_deref().unwrap_or(COVERAGE_NOT_RECORDED))
-        } else {
-            None
-        };
+        let blocked_reason = (!hs.seen_covered).then(|| hs.pending_reason.as_deref().unwrap_or(COVERAGE_NOT_RECORDED));
+        let short = hs.short.as_deref();
 
         let (whole_val, whole_comp) = match blocked_reason {
             Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
             None => {
-                let val = hs.total.value();
+                let val = hs.total.value(short);
                 let comp = if hs.categories.is_empty() && val == Value::Zero {
                     Some(known_text(NOTHING_SPENT))
                 } else {
-                    hs.total.reason_note().map(known_text)
+                    hs.total.reason_note(short).map(known_text)
                 };
                 (val, comp)
             }
@@ -1524,7 +1524,7 @@ impl PowerSpending {
 
         if blocked_reason.is_none() {
             for (cat_id, cat) in &hs.categories {
-                let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note()).map(known_text);
+                let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note(short)).map(known_text);
                 let art = category_art(cat_id, &cat.name.text);
                 let cat_row = Row {
                     owner,
@@ -1533,7 +1533,7 @@ impl PowerSpending {
                     name: cat.name.text.clone(),
                     paint: cat.paint,
                     art,
-                    value: cat.acc.value(),
+                    value: cat.acc.value(short),
                     composition: comp_text,
                 };
                 let cat_key = cat_row.key();
@@ -1554,8 +1554,8 @@ impl PowerSpending {
                         name: kind.name.text.clone(),
                         paint: None,
                         art: None,
-                        value: kind.acc.value(),
-                        composition: kind.acc.reason_note().map(known_text),
+                        value: kind.acc.value(short),
+                        composition: kind.acc.reason_note(short).map(known_text),
                     };
                     let kind_key = kind_row.key();
                     let mut kind_cells = kind_row.cells();
@@ -1570,7 +1570,7 @@ impl PowerSpending {
                 let placed = cat.items.iter().map(|item| (cat_id.as_str(), item)).chain(cat.kinds.iter().flat_map(|(kind_id, kind)| kind.items.iter().map(move |item| (kind_id.as_str(), item))));
                 for (parent, (&item_key, item)) in placed {
                     let part_str = format!("{:016x}{:016x}", item_key.0, item_key.1);
-                    let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note()).map(known_text);
+                    let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note(short)).map(known_text);
                     let item_row = Row {
                         owner,
                         parent: Some(parent),
@@ -1578,7 +1578,7 @@ impl PowerSpending {
                         name: item.name.text.clone(),
                         paint: None,
                         art: None,
-                        value: item.acc.value(),
+                        value: item.acc.value(short),
                         composition: item_comp,
                     };
                     let row_key = item_row.key();
@@ -1608,7 +1608,7 @@ impl PowerSpending {
 impl Fold for PowerSpending {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset_stretch();
+            self.ordinal_meta.clear();
         }
         let parties = at.input(PARTIES);
         self.follow_parties(&parties);
@@ -1660,23 +1660,24 @@ impl Fold for PowerSpending {
 
         for slot in active_slots {
             let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
-            let (mut covered, mut why) = match coverage.find(u128::from(slot)) {
+            let (mut covered, mut why, mut backlog) = match coverage.find(u128::from(slot)) {
                 Some(row_slot) => {
                     let ok = coverage.number(cov_col, row_slot) == Some(1);
                     if ok {
-                        (true, None)
+                        (true, None, false)
                     } else {
                         let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
                         let extra = coverage.text(self.fields.cov[3], row_slot);
-                        (false, Some(coverage_reason(code, extra)))
+                        (false, Some(coverage_reason(code, extra)), code == Some(usize::from(PowerSpendCoverageRow::BACKLOG)))
                     }
                 }
                 None if !held && spend_table_gap.is_none() => continue,
-                None => (false, Some(COVERAGE_NOT_RECORDED.to_owned())),
+                None => (false, Some(COVERAGE_NOT_RECORDED.to_owned()), false),
             };
             if let Some(ref gap) = spend_table_gap {
                 covered = false;
                 why = Some(gap.clone());
+                backlog = false;
             }
             if covered {
                 covered_now.insert(slot);
@@ -1689,7 +1690,7 @@ impl Fold for PowerSpending {
                         hs.pending_reason = None;
                         dirty = true;
                     }
-                } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
+                } else if !(backlog && hs.seen_covered) && hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
                     dirty = true;
                 }
                 if let Some(ref gap) = gain_table_gap {
@@ -1856,8 +1857,16 @@ impl Fold for PowerSpending {
     }
 
     fn gap(&mut self, why: &str) {
-        self.reset_stretch();
+        self.miss();
+        self.ruling_parties.clear();
         self.refuse(why);
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.ordinal_meta.clear();
+        if missed {
+            self.miss();
+        }
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

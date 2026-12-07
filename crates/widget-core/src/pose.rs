@@ -65,9 +65,29 @@ impl Ease {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slid {
+    x: Follower,
+    y: Follower,
+    sx: Follower,
+    sy: Follower,
+}
+
+impl Slid {
+    fn at(at: Point, scale: Point) -> Self {
+        let still = |position| Follower { position, velocity: 0.0 };
+        Self { x: still(at.x), y: still(at.y), sx: still(scale.x), sy: still(scale.y) }
+    }
+
+    fn step(&self, to: &Slid, spring: Spring, dt: f32) -> Self {
+        Self { x: spring.step(self.x, to.x.position, dt), y: spring.step(self.y, to.y.position, dt), sx: spring.step(self.sx, to.sx.position, dt), sy: spring.step(self.sy, to.sy.position, dt) }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
+    slides: HashMap<Key, Slid>,
     lengths: HashMap<Key, Follower>,
     eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
@@ -319,6 +339,7 @@ impl Pose {
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
+        moved |= self.slide(picture, scene, snap, spring, clock.dt);
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -341,6 +362,24 @@ impl Pose {
             scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
             scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
+        moved
+    }
+
+    fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, snap: bool, spring: Spring, dt: f32) -> bool {
+        let mut moved = false;
+        let mut kept: HashSet<Key> = HashSet::with_capacity(picture.slides.len());
+        for s in &picture.slides {
+            let target = Slid::at(s.at, crate::out::UNSCALED);
+            let fresh = s.enter.map_or(target, |(at, scale)| Slid::at(at, scale));
+            let before = self.slides.get(&s.key).copied().unwrap_or(fresh);
+            let now = if snap { target } else { before.step(&target, spring, dt) };
+            moved |= before != now;
+            self.slides.insert(s.key, now);
+            kept.insert(s.key);
+            let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
+            scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
+        }
+        self.slides.retain(|k, _| kept.contains(k));
         moved
     }
 

@@ -1781,6 +1781,7 @@ impl Losses {
                 let pair = (get_u32(&mut r)?, get_u32(&mut r)?);
                 let listing = (r.u64()?, r.u64()?);
                 let entry = ShipEntry { record, visible_hour: get_hour(&mut r)?, variant: r.opt(get_u32)?, count: get_u32(&mut r)?, counted: false };
+                self.pending.insert((entry.visible_hour, pair, listing));
                 self.ships.entry(pair).or_default().insert(listing, entry);
                 self.ship_records.insert(record, (pair, listing));
                 self.next_ship = self.next_ship.max(record + 1);

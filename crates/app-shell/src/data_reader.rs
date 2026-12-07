@@ -145,7 +145,7 @@ pub struct Opened {
     pub span: timeline::Span,
 }
 
-pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<Opened, String> {
+pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
     let recorded = Recorded::open_path(path).map_err(|error| error.to_string())?;
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
@@ -163,6 +163,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Res
     let span = span.ok_or("the branch holds no recorded hour")?;
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
     let mut facts = dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() })));
+    facts.show_hidden = show_hidden;
     let identities_asked = watched(&facts.identities).map(|(identities, asked)| {
         facts.identities = Arc::new(identities);
         asked

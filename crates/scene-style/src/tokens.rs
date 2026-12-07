@@ -89,7 +89,7 @@ impl Tokens {
             blur,
             elevation,
             glass_saturation: GLASS_SATURATION,
-            motion: appearance.motions(MOTIONS),
+            motion: appearance.motions(crate::live::get().map_or(MOTIONS, |live| live.motions)),
             followers: appearance.followers(FOLLOWERS),
             appearance,
             materials,
@@ -158,7 +158,7 @@ impl Tokens {
 
 impl Tokens {
     pub fn styles(&self) -> crate::generated::FamilyStyles {
-        let design = Appearance::REFERENCE.radii(self.scale);
+        let design = Appearance::reference().radii(self.scale);
         crate::generated::FamilyStyles::at(self.scale).cornered(|role| {
             let at = design.get(role);
             if at > 0.0 { self.radius.get(role) / at } else { 1.0 }

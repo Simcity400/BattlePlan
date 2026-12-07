@@ -309,7 +309,6 @@ pub struct SlotDetail {
     pub ahead_days: Option<i64>,
     pub floored: bool,
     pub remaining_days: Option<u32>,
-    pub days_left_at_hour: Option<u32>,
     pub estimate_raw: Option<i64>,
     pub rounding_raw: Option<i64>,
     pub estimate_source: Option<EstimateSource>,
@@ -348,11 +347,6 @@ pub fn remaining_estimate(progress_raw: i64, base_cost: i128, rate: i128) -> Opt
     let estimate_raw = (left.checked_mul(FIXED5_SCALE)? + rate - 1) / rate;
     let rounding_raw = i128::from(remaining_days).checked_mul(FIXED5_SCALE)?.checked_sub(estimate_raw)?;
     Some(Estimate { remaining_days, estimate_raw, rounding_raw })
-}
-
-pub fn days_left_at(remaining_days: u32, read_hour: i32, hour: i32) -> u32 {
-    let elapsed_days = u32::try_from((i64::from(hour) - i64::from(read_hour)).max(0) / 24).unwrap_or(u32::MAX);
-    remaining_days.saturating_sub(elapsed_days)
 }
 
 pub fn saved_research_credit(applied_days_raw: i64, speed_multiplier_raw: i64) -> Option<i64> {
@@ -781,8 +775,6 @@ mod tests {
         assert_eq!(est.remaining_days, 2);
         assert_eq!(est.estimate_raw, 150_000);
         assert_eq!(est.rounding_raw, 50_000);
-        assert_eq!(days_left_at(2, 0, 24), 1);
-        assert_eq!(days_left_at(2, 0, 72), 0);
 
         assert_eq!(saved_research_credit(300_000, 120_000), Some(360_000));
         assert_eq!(saved_research_credit(-1, 100_000), None);
