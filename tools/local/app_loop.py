@@ -301,6 +301,27 @@ def stage_dev_libs(exe, folder, sysroot_libs):
             sync_file(std_so, folder / std_so.name)
 
 
+def stage(exe, folder, sysroot_libs):
+    """A runnable copy of the built app in `folder`: the binary, the dev dylibs, Rust's std library and the shader compiler."""
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(exe, folder / EXE)
+    stage_dev_libs(exe, folder, sysroot_libs)
+    if not all((folder / name).is_file() for name in ("dxcompiler.dll", "dxil.dll")) and sys.platform == "win32":
+        stage_compiler(folder)
+    return folder / EXE
+
+
+def environment(folder, base=None):
+    """The environment a copy staged in `folder` runs with."""
+    env = dict(os.environ if base is None else base)
+    if sys.platform == "win32":
+        env.setdefault("WGPU_BACKEND", "vulkan")
+    else:
+        existing = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{folder}:{existing}" if existing else str(folder)
+    return env
+
+
 class App:
     """The running copy of the app. Two copies take turns, so a new build is copied while the old one still runs and the
     app is down only between stopping one and starting the next."""
@@ -324,22 +345,12 @@ class App:
     def launch(self, exe, arguments):
         turn = "b" if self.turn == "a" else "a"
         folder = self.folder / turn
-        folder.mkdir(parents=True, exist_ok=True)
         stat = exe.stat()
-        shutil.copy2(exe, folder / EXE)
-        stage_dev_libs(exe, folder, self.sysroot_libs)
-        if not all((folder / name).is_file() for name in ("dxcompiler.dll", "dxil.dll")) and sys.platform == "win32":
-            stage_compiler(folder)
+        staged = stage(exe, folder, self.sysroot_libs)
         started = time.monotonic()
         self.stop()
-        command = [str(folder / EXE), *arguments]
-        env = os.environ.copy()
-        if sys.platform == "win32":
-            env.setdefault("WGPU_BACKEND", "vulkan")
-        else:
-            existing = env.get("LD_LIBRARY_PATH", "")
-            env["LD_LIBRARY_PATH"] = f"{folder}:{existing}" if existing else str(folder)
-        options = {"cwd": folder, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "env": env}
+        command = [str(staged), *arguments]
+        options = {"cwd": folder, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "env": environment(folder)}
         if os.name == "nt":
             self.job = machine.OwnedJob()
             self.job.configure(affinity=0, priority=0x20, kill_on_close=True)
@@ -390,10 +401,15 @@ def build(scheduler=None, offline=False):
     return code == 0, time.monotonic() - started
 
 
+def built():
+    """The dev app as the last build left it."""
+    return ROOT / "target" / "dev-app" / EXE
+
+
 def run(folder, arguments, first):
     """Builds and runs the app from `folder` until its window is closed or the loop is interrupted. `arguments` go to every
     launch and `first` only to the first."""
-    exe = ROOT / "target" / "dev-app" / EXE
+    exe = built()
     watcher = Watcher([(ROOT / "crates", True), (ROOT / "design", False), (ROOT, False), (ROOT / ".cargo", False)])
     scheduler = load_cargo_scheduler()
     app = App(folder)

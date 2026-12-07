@@ -109,6 +109,7 @@ const BUILT: &str = "A spending source, purpose, equipment type, design or build
 const LINE: &str = "A production line's design, its category and its organisation's icon are named and pictured from the design's definition and the organisation's sprites, which this row keeps none of";
 const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
 const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
+const LICENSED_DESIGN: &str = "A licensed design is named and pictured from its kept design key, which this row keeps none of";
 const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -288,6 +289,7 @@ pub const NAMINGS: &[Naming] = &[
         native_politics::feed::child_named,
     ),
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
+    resolved(naming("economy.licence-totals", None, LICENSED_DESIGN), Some(native_economy::licences::COL_DESIGN), &[native_economy::licences::COL_DESIGN, native_economy::licences::COL_ART], native_economy::licences::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
     resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &SPENT_PARTS, native_production::spending::named),

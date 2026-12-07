@@ -320,7 +320,7 @@ fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
 fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
     let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
     let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time))));
+    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, content.extent.last))));
     let elsewhere = matches!(part_of(content, placement), Some(None));
     let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {

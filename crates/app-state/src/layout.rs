@@ -247,7 +247,31 @@ pub struct ViewEntry {
     pub size: Size,
     pub options: Vec<OptionEntry>,
     pub times: Vec<TimeKind>,
+    pub totals: Option<String>,
     pub map: bool,
+}
+
+const TIME_ORDER: [TimeKind; 4] = [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range];
+
+impl ViewEntry {
+    pub fn times_for(&self, options: &BTreeMap<String, OptionValue>) -> Vec<TimeKind> {
+        let totals = self.totals.as_ref().is_some_and(|name| Catalogue::shown(self, options).iter().any(|option| option.name == *name));
+        if !totals {
+            return self.times.clone();
+        }
+        TIME_ORDER.into_iter().filter(|kind| self.times.contains(kind) || matches!(kind, TimeKind::Campaign | TimeKind::Range)).collect()
+    }
+}
+
+pub fn kept_time(time: TimeMode, times: &[TimeKind]) -> TimeMode {
+    if times.contains(&time.kind()) {
+        return time;
+    }
+    match time {
+        TimeMode::Range { to, .. } if times.contains(&TimeKind::Pin) => TimeMode::Pin(to),
+        _ if times.contains(&TimeKind::Follow) => TimeMode::Follow,
+        _ => TimeMode::Campaign,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -455,7 +479,7 @@ impl Catalogue {
         if placement.countries.group().is_some() && Self::countries_option(entry).is_none() {
             return Some(GROUP_UNAVAILABLE.into());
         }
-        if !entry.times.contains(&placement.time.kind()) {
+        if !entry.times_for(&placement.options).contains(&placement.time.kind()) {
             return Some(UNSUPPORTED_TIME.into());
         }
 
@@ -582,9 +606,7 @@ impl Catalogue {
                 for option in &entry.options {
                     next.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
                 }
-                if !entry.times.contains(&next.time.kind()) {
-                    next.time = if entry.times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign };
-                }
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
                 next.view = view;
                 return Ok(self.fitted(next));
             }
@@ -595,10 +617,11 @@ impl Catalogue {
                     return Err(Refusal::new(UNOFFERED));
                 }
                 next.options.insert(name, value);
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
             }
             Change::Countries(countries) => next.countries = countries,
             Change::Time(time) => {
-                if self.view(&placement.view).is_some_and(|entry| !entry.times.contains(&time.kind())) {
+                if self.view(&placement.view).is_some_and(|entry| !entry.times_for(&placement.options).contains(&time.kind())) {
                     return Err(Refusal::new(UNSUPPORTED_TIME));
                 }
                 next.time = time;
@@ -825,9 +848,70 @@ impl PagesDocument {
     }
 }
 
+const FLOWS: &[(&str, &str)] = &[("trade-flows", "flow"), ("production-licences", "default"), ("volunteers", "default")];
+
+impl PagesDocument {
+    fn flows(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if !FLOWS.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
+                continue;
+            }
+            if matches!(placement.options.get("top"), None | Some(OptionValue::Count(None))) {
+                placement.options.insert("top".to_owned(), OptionValue::Count(Some(10)));
+            }
+            let totals = match placement.view.kind.as_str() {
+                "trade-flows" => matches!(placement.options.get("measure"), Some(OptionValue::Choice(m)) if m == "ic"),
+                "production-licences" => true,
+                _ => false,
+            };
+            if !totals {
+                placement.time = match placement.time {
+                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                    TimeMode::Campaign => TimeMode::Follow,
+                    kept => kept,
+                };
+            }
+        }
+    }
+}
+
+const OLD_FOLLOW_MODES: &[(&str, &str, bool, u32)] = &[
+    ("air-kills-losses", "lines", true, 21),
+    ("naval-losses", "lines", true, 14),
+    ("navy-size", "lines", true, 14),
+    ("stability", "default", true, 21),
+    ("occupation-trend", "lines", true, 21),
+    ("raid-tally", "lines", false, 365),
+    ("command-power", "default", false, 365),
+    ("nuclear-arsenal", "lines", false, 365),
+    ("occupation-trend", "mix", false, 365),
+    ("political-power", "default", false, 365),
+];
+const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
+
+impl PagesDocument {
+    fn live_windows(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            let Some(&(_, _, recent_default, days_default)) = OLD_FOLLOW_MODES.iter().find(|(kind, view, ..)| placement.view.kind == *kind && placement.view.view == *view) else { continue };
+            let recent = match placement.options.remove("playback") {
+                Some(OptionValue::Choice(mode)) => mode == "Recent window",
+                _ => recent_default,
+            };
+            let days = match placement.options.remove("days") {
+                Some(OptionValue::Count(Some(days))) => days,
+                _ => days_default,
+            };
+            let window = if recent { LIVE_WINDOWS.into_iter().min_by_key(|(_, length)| length.abs_diff(days)).map_or("start", |(window, _)| window) } else { "start" };
+            placement.options.insert("window".to_owned(), OptionValue::Choice(window.to_owned()));
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 14;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -845,6 +929,12 @@ impl Document for PagesDocument {
         }
         if from < 12 {
             self.cards();
+        }
+        if from < 13 {
+            self.flows();
+        }
+        if from < 14 {
+            self.live_windows();
         }
         self
     }

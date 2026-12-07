@@ -77,7 +77,7 @@ fn race(o: &Options) -> Bind {
         (None, true) => (Measure::RaceParts { value: total, parts: groups(o) }, Vec::new()),
         (None, false) => (Measure::Race { value: total }, Vec::new()),
     };
-    Bind { ranks: true, hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
+    Bind { ranks: true, hatched, summed: true, unit: Some(Arc::from(UNIT)), detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
 }
 
 const UNIT: &str = "Factories";
@@ -85,8 +85,8 @@ const UNIT: &str = "Factories";
 fn mix(o: &Options) -> Bind {
     let unit = Some(Arc::from(UNIT));
     match damaged(o, true) {
-        Some((parts, hatched)) => Bind { hatched, unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
-        None => Bind { unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
+        Some((parts, hatched)) => Bind { hatched, unit, summed: true, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
+        None => Bind { unit, summed: true, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
     }
 }
 

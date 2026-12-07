@@ -245,22 +245,21 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     assert!(!plain.spec().area, "Area fill switched off");
     assert_eq!(plain.spec().format, widget_data::Format::Number(widget_data::NumberFormat::new(3)));
 
-    assert_eq!((stepping.trailing)(&chosen), None, "the old chart grew to now by default");
-    assert!(chosen.choice(views::chart::PLAYBACK) == views::chart::GROW && model.spec().span == widget_models::time_chart::Span::All && model.spec().end_labels && !model.spec().log);
+    assert_eq!((stepping.trailing)(&chosen), None, "a new chart grows from the campaign start");
+    assert!(chosen.choice(views::chart::WINDOW.name) == views::chart::START && model.spec().span == widget_models::time_chart::Span::All && model.spec().end_labels && !model.spec().log);
     let charted = view
         .options([
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
-            (views::chart::PLAYBACK.to_owned(), OptionValue::Choice(Arc::from(views::chart::RECENT))),
-            (views::chart::days(0).name.to_owned(), OptionValue::Count(Some(7))),
+            (views::chart::WINDOW.name.to_owned(), OptionValue::Choice(Arc::from(views::chart::MONTH))),
             (views::chart::END_LABELS.name.to_owned(), OptionValue::Toggle(false)),
             (views::chart::LOG.name.to_owned(), OptionValue::Toggle(true)),
             (views::chart::FROM.name.to_owned(), OptionValue::Number(Some(1))),
             (views::chart::TO.name.to_owned(), OptionValue::Number(Some(300))),
         ])
         .unwrap();
-    assert_eq!((stepping.trailing)(&charted), Some(7 * 24), "a recent window of seven days reads its own hours");
+    assert_eq!((stepping.trailing)(&charted), Some(31 * 24), "Last Month reads its own hours");
     let spec = (stepping.project)(&charted, &slice_full, &beside, 10).unwrap().spec().clone();
-    assert_eq!(spec.span, widget_models::time_chart::Span::Trailing { hours: 7 * 24 });
+    assert_eq!(spec.span, widget_models::time_chart::Span::Trailing { hours: 31 * 24 });
     assert!(!spec.end_labels && spec.log, "{spec:?}");
     assert_eq!((spec.axis.min, spec.axis.max), (Some(Fixed::integer(1)), Some(Fixed::integer(300))));
 

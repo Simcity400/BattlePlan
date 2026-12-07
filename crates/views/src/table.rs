@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::State;
 use widget_data::model::{Cell, Table, Valid};
-use widget_data::{Direction, Fixed, Reason, TextValue, Value};
+use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
@@ -128,6 +128,22 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
         who = who.art(a.clone());
     }
     who
+}
+
+const UNSUMMED: &str = "The rows' figures are too large to add together.";
+const NO_COLUMN: &str = "The table holds no column to add up";
+const NO_FIGURE: &str = "A row holds no figure to add up";
+
+pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> widget_data::frame::Total {
+    let t = &state.table;
+    let value = match t.column(key) {
+        Some(c) => {
+            let values: Vec<Value> = (0..t.len()).map(|row| t.cell(row, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_FIGURE)))).collect();
+            Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)))
+        }
+        None => Value::NotRecorded(reason(NO_COLUMN)),
+    };
+    widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {

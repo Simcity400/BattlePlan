@@ -15,7 +15,6 @@ use crate::facts::{centre, name_of, said_at};
 use crate::layout::{ChartLayout, ChartState, ChartTarget, HoverPlace, Stamps, axis_key, shift_for, window_of};
 use crate::model::{AxisRule, Form, Role, Scale, TimeChartModel};
 
-pub const SAME_SCALE: &str = "Same Scale For Every Country";
 pub const OTHER: &str = "Other";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,10 +125,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         LegendAt::Bottom => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
         LegendAt::Side => (Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + st.unit_height, full.x1, (full.y0 + st.unit_height + legend_h).min(full.y1))),
     };
-    let unit_text = match spec.unit.as_deref() {
-        Some(unit) => format!("{unit} \u{b7} {SAME_SCALE}"),
-        None => SAME_SCALE.to_owned(),
-    };
+    let unit_text = spec.unit.as_deref().unwrap_or_default().to_owned();
     let unit_shaped = before.as_ref().and_then(|b| b.panels.as_ref()).and_then(|p| p.unit.as_ref()).filter(|(_, t, _)| *t == unit_text).map_or_else(|| cx.shape(&unit_text, st.unit_font, Some(body.width())), |(_, _, s)| s.clone());
     let unit = Some((Point::new(body.x0, body.y0), unit_text, unit_shaped));
     let area = Rect::new(body.x0, body.y0 + st.unit_height, body.x1, body.y1 - st.panel_axis_height);

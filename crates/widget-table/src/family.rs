@@ -53,8 +53,8 @@ impl Family for TableFamily {
         state.list.hover.clone()
     }
 
-    fn total(model: &TableModel) -> Option<&widget_core::frame::Total> {
-        model.spec().total.as_ref()
+    fn total(model: &TableModel, _: &TableState) -> Option<widget_core::frame::Total> {
+        model.spec().total.clone()
     }
 
     fn drillable(model: &TableModel) -> Option<&widget_core::Drillable> {

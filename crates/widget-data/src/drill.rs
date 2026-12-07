@@ -107,9 +107,35 @@ impl Drilling {
         self.kept = Kept::default();
     }
 
-    pub fn back(&mut self) -> bool {
+    pub fn back(&mut self, shown: Option<&Drillable>) -> bool {
+        let depth = self.levels(shown).map_or(self.steps.len(), |below| below.len()).saturating_sub(1);
+        self.back_to(shown, depth)
+    }
+
+    pub fn back_to(&mut self, shown: Option<&Drillable>, depth: usize) -> bool {
         self.kept = Kept::default();
-        self.steps.pop().is_some()
+        if let Some(below) = self.levels(shown).filter(|below| depth < below.len()) {
+            self.steps = below[..depth].iter().map(|&step| step.clone()).collect();
+            return true;
+        }
+        if let Some(reached) = shown.map(Drillable::reached) {
+            self.keep(reached);
+        }
+        let before = self.steps.len();
+        self.steps.truncate(depth.min(before.saturating_sub(1)));
+        self.steps.len() < before
+    }
+
+    fn levels<'d>(&self, shown: Option<&'d Drillable>) -> Option<Vec<&'d Into>> {
+        let shown = shown?;
+        if shown.reached() != self.path().len() {
+            return None;
+        }
+        let mut ids = 0;
+        Some(shown.trail.iter().filter(|s| {
+            ids += s.ids.len();
+            ids > self.root.len()
+        }).collect())
     }
 
     pub fn keep(&mut self, reached: usize) {
@@ -128,6 +154,14 @@ impl Drilling {
     pub fn rooted(root: &[String]) -> Drilling {
         let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(Arc::from);
         Drilling { root: root.iter().filter(|t| !t.starts_with(LABEL)).map(|t| Arc::from(t.as_str())).collect(), label, steps: Vec::new(), kept: Kept::default() }
+    }
+
+    pub fn holding(&self, drill: &[String]) -> Drilling {
+        let held = Drilling::rooted(drill);
+        let below = held.root.strip_prefix(self.root.as_slice()).unwrap_or_default();
+        let name = held.label.clone().unwrap_or_default();
+        let steps = (!below.is_empty()).then(|| Into { ids: below.to_vec(), name: Arc::clone(&name), title: name }).into_iter().collect();
+        Drilling { root: self.root.clone(), label: self.label.clone(), steps, kept: Kept::default() }
     }
 
     pub fn root_of(&self, shown: Option<&Drillable>) -> Vec<String> {
@@ -162,5 +196,52 @@ impl Drilling {
             ids += s.ids.len();
             ids <= self.root.len()
         }).last().map(|s| s.title.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Drillable, Drilling, Into};
+
+    fn level(ids: &[&str], name: &str) -> Into {
+        Into { ids: ids.iter().map(|id| Arc::from(*id)).collect(), name: Arc::from(name), title: Arc::from(format!("{name} Produced")) }
+    }
+
+    fn light_hull_new_ships() -> (Drilling, Drillable) {
+        let mut drilling = Drilling::default();
+        drilling.drill(level(&["c:screen", "y:light", "p:new"], "New Ships"));
+        let shown = Drillable { trail: vec![level(&["c:screen"], "Screen Ships"), level(&["y:light"], "Light Hull"), level(&["p:new"], "New Ships")], ..Drillable::default() };
+        (drilling, shown)
+    }
+
+    #[test]
+    fn back_from_a_part_entered_through_an_open_parent_returns_to_that_parent() {
+        let (mut drilling, shown) = light_hull_new_ships();
+        assert!(drilling.back(Some(&shown)));
+        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
+        assert_eq!(drilling.frame(None).and_then(|d| d.title), Some("Light Hull Produced".to_owned()));
+    }
+
+    #[test]
+    fn a_crumb_returns_to_its_own_level_even_inside_one_drill() {
+        let (mut drilling, shown) = light_hull_new_ships();
+        assert!(drilling.back_to(Some(&shown), 2));
+        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
+        let (mut drilling, shown) = light_hull_new_ships();
+        assert!(drilling.back_to(Some(&shown), 1));
+        assert_eq!(drilling.path(), [Arc::from("c:screen")]);
+    }
+
+    #[test]
+    fn a_rooted_widget_steps_back_only_below_its_root() {
+        let mut drilling = Drilling::rooted(&["c:screen".to_owned()]);
+        drilling.drill(level(&["y:light", "p:new"], "New Ships"));
+        let shown = Drillable { trail: vec![level(&["c:screen"], "Screen Ships"), level(&["y:light"], "Light Hull"), level(&["p:new"], "New Ships")], ..Drillable::default() };
+        assert!(drilling.back(Some(&shown)));
+        assert_eq!(drilling.path(), [Arc::from("c:screen"), Arc::from("y:light")]);
+        assert!(drilling.back(Some(&Drillable { trail: shown.trail[..2].to_vec(), ..Drillable::default() })));
+        assert_eq!(drilling.path(), [Arc::from("c:screen")]);
     }
 }

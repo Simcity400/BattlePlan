@@ -90,7 +90,8 @@ static AIR_FORCE_LINES: views::View = views::View {
     program: views::Program::TimeChart(views::Stepping { project: air_force_lines, step: air_force_step, trailing: |_| None }),
 };
 
-const RECENT: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+const LAST_MONTH: views::OptionSpec = views::OptionSpec { kind: views::OptionKind::Choice { choices: views::chart::WINDOWS, default: views::chart::MONTH }, ..views::chart::WINDOW };
+const RECENT: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, LAST_MONTH, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 
 static AIR_FORCE_RECENT: views::View = views::View {
     kind: "air-force-size",
@@ -174,7 +175,7 @@ fn a_live_chart_in_a_recent_window_dragged_over_hours_costs_only_the_hours_its_w
 fn a_recent_window_played_across_the_campaign_keeps_the_buckets_of_its_window_not_of_the_hours_played() {
     crate::install();
     widget_frame::install();
-    let hours: Vec<i32> = (400..HOURS).step_by(6).collect();
+    let hours: Vec<i32> = (800..HOURS).step_by(6).collect();
     let steps = dragged(&AIR_FORCE_RECENT, &hours);
     let lines = 6 + 1;
     for (hour, step) in hours.iter().zip(&steps) {

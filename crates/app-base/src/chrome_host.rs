@@ -90,6 +90,7 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
 pub enum Dot {
     Busy,
     Refused,
+    Unsaved,
 }
 
 #[derive(Clone, Debug, PartialEq)]

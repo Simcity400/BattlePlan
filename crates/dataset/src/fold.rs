@@ -212,6 +212,10 @@ impl<'a> Hour<'a> {
         Self { resumed: true, ..self }
     }
 
+    pub fn whole(self) -> Self {
+        Self { fresh: true, ..self }
+    }
+
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
         Self { fields: Some(fields), field_masks: None, ..self }
     }

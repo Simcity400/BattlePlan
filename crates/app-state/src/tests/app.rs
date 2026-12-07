@@ -1665,7 +1665,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false, when: None };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: None };
     let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false, when: None };
-    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
+    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
     catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
@@ -1729,7 +1729,7 @@ fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its
     let split = OptionEntry { name: "split".into(), label: "Split Bars By Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
     let names = OptionEntry { name: "names".into(), label: "Names in bars".into(), kind: OptionKind::Toggle { default: true }, single_country: false, when: Some(When { option: "split".into(), is: Is::Toggle(true) }) };
     let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["ships".into(), "convoys".into()]) }) };
-    let entry = ViewEntry { view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
+    let entry = ViewEntry { totals: None, view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry.clone());
     catalogue.pages[0].views.push((losses.clone(), Cell { x: 0, y: 8, w: 4, h: 4 }));
