@@ -42,12 +42,10 @@ pub fn printed(value: &Value, format: &Format) -> Formatted {
     format_value(value, format, &FormatOptions::default()).unwrap_or_else(unprintable)
 }
 
-pub const SMALL_BELOW: i64 = 10;
-
 pub fn to_magnitude(value: &Value, format: &Format) -> Format {
     match (format, value.measured()) {
         (Format::Number(number), Some(v)) if number.decimals > 0 => {
-            let small = v.trunc().abs() < i128::from(SMALL_BELOW);
+            let small = v.trunc().unsigned_abs().checked_ilog10().is_none_or(|digits| digits == 0);
             Format::Number(crate::format::NumberFormat { decimals: if small { number.decimals.min(1) } else { 0 }, ..number.clone() })
         }
         _ => format.clone(),
@@ -159,6 +157,7 @@ mod magnitude_tests {
         assert_eq!(shown(43_746_376), "437 IC", "437.46376 IC is whole IC");
         assert_eq!(shown(547_000), "5.4 IC", "5.47 IC keeps one decimal below ten, cut as the shared formatter cuts");
         assert_eq!(shown(1_617_817_400), "16,178 IC", "separators stay");
+        assert_eq!((shown(999_999), shown(1_050_000)), ("9.9 IC".to_owned(), "10 IC".to_owned()), "one decimal up to the last figure below ten, whole from ten");
         let whole = Format::Number(NumberFormat::new(0));
         assert_eq!(to_magnitude(&Value::known(Fixed::from(7_i64)), &whole), whole, "a whole format is left as it is");
         assert_eq!(to_magnitude(&Value::NotRecorded(crate::value::Reason::new("unread").unwrap()), &ic), ic, "a missing figure keeps its format");
