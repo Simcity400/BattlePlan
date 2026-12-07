@@ -61,6 +61,7 @@ pub struct MatrixState {
     pub drill: Option<(RowKey, Arc<str>)>,
     pub root: bool,
     pub parts: BreakdownState,
+    pub legend_open: bool,
 }
 
 impl MatrixState {
@@ -518,7 +519,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
-    Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false }
+    Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false, open: false }
 }
 
 fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
@@ -819,7 +820,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let next_sums = next.map(|n| Sums::of(n, cx));
     let census = sums.tally.census(&base.spec.0.scale);
     let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
-    let legend = legend_of(base, &census, cx);
+    let legend = Legend { open: state.legend_open, ..legend_of(base, &census, cx) };
     let geo = geometry(base, body, &legend, &sums, cx);
     let shown = match dragged_order(base, state, &geo).and_then(|o| reordered(base, &o)) {
         Some(m) => Some(Arc::new(m)),

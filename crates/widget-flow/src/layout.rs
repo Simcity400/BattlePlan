@@ -8,7 +8,7 @@ use widget_core::ctx::baseline;
 use widget_core::fit::{Priority, Slot, allocate};
 use widget_core::model::RowKey;
 use widget_core::legend_at::{self, LegendAt};
-use widget_core::paint::{LegendEntry, Pattern, legend_hits};
+use widget_core::paint::{LegendEntry, legend_fit, legend_height};
 use widget_core::stamp::row_stamp;
 use widget_core::{Art, Ctx, Drawn, Formatted, ListState, Look, Previous, Rows, Shown, Value};
 
@@ -75,6 +75,7 @@ impl FlowTarget {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlowState {
     pub list: ListState<FlowTarget>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,7 +123,7 @@ pub struct Stop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fixed {
     pub legend: Option<(Rect, Vec<LegendEntry>, Option<String>, Stamp)>,
-    pub toggles: Vec<(Arc<str>, Rect)>,
+    pub legend_at: LegendAt,
     pub headers: Option<(Vec<Mark>, Stamp)>,
     pub none: Option<(Vec<Mark>, Stamp)>,
 }
@@ -517,7 +518,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                     None => {}
                 }
             }
-            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
+            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
             (name, None, spoken, figure)
         }
         End::Node(k) => {
@@ -736,31 +737,26 @@ fn ends_names(c: &Ctxs<'_, '_>, link: &crate::plan::Link) -> (String, String) {
     (end_name(c.model, c.cols, c.plan, &link.from), end_name(c.model, c.cols, c.plan, &link.to))
 }
 
-fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx: &Ctx<'_>) -> (Vec<LegendEntry>, Vec<Option<Arc<str>>>) {
+fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let shown = |fields: &[&str], s: &[Shown]| nodes.iter().chain(links).any(|p| p.marks.iter().any(|m| matches!(m, Mark::Shown { field, shown } if fields.contains(field) && s.contains(shown))));
     let spec = &model.spec.0;
     let mut entries = Vec::new();
-    let mut ids = Vec::new();
     if spec.legend.is_some() && spec.tint == Tint::Own && cols.parts.len() > 1 {
         for &(_, p) in &cols.parts {
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            let hidden = widget_core::legend_toggle::is_hidden(&spec.hidden, r.key.as_str());
-            entries.push(LegendEntry { label, colour, hatched: false, dash: None, pattern: if hidden { Pattern::Hidden } else { Pattern::Solid } });
-            ids.push(Some(Arc::from(r.key.as_str())));
+            entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry { label: widget_core::missing::NOT_RECORDED.into(), colour: ground, hatched: false, dash: None, pattern: Pattern::Solid });
-        ids.push(None);
+        entries.push(LegendEntry::new(widget_core::missing::NOT_RECORDED, ground));
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
-        entries.push(LegendEntry { label: crate::facts::UNACCOUNTED.into(), colour: ground, hatched: false, dash: None, pattern: Pattern::Solid });
-        ids.push(None);
+        entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
     }
-    (entries, ids)
+    entries
 }
 
 pub fn heads(model: &FlowModel, size: Size) -> (String, String, Option<String>) {
@@ -855,13 +851,6 @@ fn keep(prev: Option<&HashMap<Arc<str>, &Placed>>, p: &mut Placed, model: &FlowM
     };
 }
 
-fn side_width(entries: &[LegendEntry], body: Rect, cx: &Ctx<'_>) -> f32 {
-    let l = &cx.styles.legend;
-    let font = cx.ty(l.font);
-    let widest = entries.iter().map(|e| l.swatch + l.swatch_gap + cx.text.width(&e.label, &font)).fold(0.0f32, f32::max);
-    widest.ceil().min(body.width() * l.unit_max_ratio)
-}
-
 fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
     let previous = match previous {
         Some(p) if p.body == body && p.state == state && p.model == model && p.next == next => return p.layout,
@@ -883,10 +872,12 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         (Size::Tiny, None) => Some(st.tiny_top_count),
         (_, top) => top,
     };
-    let at = model.spec.0.legend.unwrap_or_default().shown(size == Size::Wide);
+    let wide = widget_core::paint::wide(body, cx);
+    let at = model.spec.0.legend.unwrap_or_default().shown(wide);
+    let lines = if at == LegendAt::Side { ((body.height() / cx.styles.legend.row_height).floor() as usize).max(1) } else if body.height() >= cx.styles.legend.wrap_min_height { 1 + 1 } else { 1 };
     let gap = st.body_gap;
     let pass = |strip: (f32, f32)| {
-        let split = legend_at::split(body, at, size == Size::Wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
+        let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
         let plot = if strip.0 > 0.0 || strip.1 > 0.0 { split.plot } else { body };
         let viewport = (plot.y1 - (plot.y0 + header_h + st.body_gap) - sizes.top).max(0.0);
         let plan = fold(model, &cols, &reads, slots(viewport, cx), top);
@@ -907,16 +898,17 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
-        let (entries, ids) = legend(model, &cols, &nodes, &links, cx);
-        let band = if entries.is_empty() { 0.0 } else { widget_core::paint::legend_height(&entries, if at == LegendAt::Side { side_width(&entries, body, cx) } else { body.width() }, body.height(), None, cx) };
-        let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_width(&entries, body, cx) };
-        (plan, geo, columns, links, nodes, (entries, ids), (band, side), plot, split.legend)
+        let side_w = cx.styles.legend.side_width;
+        let entries = legend_fit(legend(model, &cols, &nodes, &links, cx), if at == LegendAt::Side { side_w } else { body.width() }, (lines, state.legend_open), None, at, cx);
+        let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
+        let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
+        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend)
     };
     let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, (entries, ids), legend_wh, plot, legend_rect) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
-        LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + widget_core::paint::legend_height(&entries, legend_rect.width(), body.height(), None, cx)).min(body.y1)),
+        LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
     };
     let header_top = plot.y0;
@@ -944,7 +936,6 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     let fixed_prev = prev_layout.map(|l| &l.fixed);
     let note: Option<String> = None;
     let has_legend = !entries.is_empty() && (legend_wh.0 > 0.0 || legend_wh.1 > 0.0);
-    let toggles: Vec<(Arc<str>, Rect)> = if has_legend { legend_hits(&entries, legend_rect, None, cx).into_iter().zip(&ids).filter_map(|(r, id)| id.clone().map(|id| (id, r))).collect() } else { Vec::new() };
     let legend = has_legend.then(|| {
         let stamp = match fixed_prev.and_then(|f| f.legend.as_ref()) {
             Some((r, e, n, s)) if *r == legend_rect && *e == entries && *n == note => *s,
@@ -969,7 +960,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, scroll, fixed: Fixed { legend, toggles, headers, none }, links: all_links, nodes: all_nodes, size }
+    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, scroll, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

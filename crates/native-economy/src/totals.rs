@@ -14,7 +14,6 @@ pub const SINCE: &str = "since";
 pub const BANKED: &str = "banked:";
 pub const DECIMALS: u8 = 5;
 pub const HOURS_PER_DAY: i128 = 24;
-pub const MISSED: &str = "Hours were missed at a load, so the total is at least what was counted";
 const UNREAD: &str = "The rate was not recorded at some hours, so the total is at least what was counted";
 const TOO_LARGE: &str = "The total is too large to show";
 
@@ -43,6 +42,7 @@ struct Held {
     banked: BTreeMap<String, i128>,
     lower: Option<String>,
     named: Vec<Cell>,
+    key: Option<Vec<u8>>,
 }
 
 type Id = (u32, u32, u64);
@@ -121,6 +121,7 @@ fn put_held(held: &Held, w: &mut Writer) {
     }
     w.opt(&held.lower, |w, why| w.str(why));
     put_cell_list(w, &held.named);
+    w.opt(&held.key, |w, key| w.list(key, |w, b| w.u8(*b)));
 }
 
 fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
@@ -143,7 +144,9 @@ fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
         banked.insert(key, r.i128()?);
     }
     let lower = r.opt(|r| Ok(r.str()?.to_string()))?;
-    Ok(Held { from, to, since, rates, banked, lower, named: take_cell_list(r)? })
+    let named = take_cell_list(r)?;
+    let key = r.opt(|r| r.list(Reader::u8))?;
+    Ok(Held { from, to, since, rates, banked, lower, named, key })
 }
 
 fn put_columns(columns: &[Column], w: &mut Writer) {
@@ -170,6 +173,8 @@ pub struct Totals {
     shown: Shown<Id>,
     keyed: Keyed,
     refused: Option<String>,
+    rebuilding: bool,
+    inner_whole: bool,
 }
 
 fn base(spec: &Spec) -> Vec<Column> {
@@ -181,7 +186,7 @@ fn base(spec: &Spec) -> Vec<Column> {
 
 impl Totals {
     pub fn new(inner: Box<dyn Fold>, spec: Spec) -> Self {
-        Self { inner, spec, held: Kept::new(), measured: Vec::new(), told: None, shown: Shown::new(base(&spec)), keyed: Keyed::default(), refused: None }
+        Self { inner, spec, held: Kept::new(), measured: Vec::new(), told: None, shown: Shown::new(base(&spec)), keyed: Keyed::default(), refused: None, rebuilding: false, inner_whole: false }
     }
 
     fn columns(&self) -> Vec<Column> {
@@ -210,28 +215,34 @@ impl Totals {
         let ids: Vec<Id> = self.held.keys().copied().collect();
         for id in ids {
             if let Some(held) = self.held.get_mut(&id) {
-                Self::rebank(held, hour);
-                for rate in held.rates.values_mut() {
-                    *rate = Rate::Known(0);
+                if held.rates.values().any(|rate| *rate != Rate::Known(0)) {
+                    Self::rebank(held, hour);
+                    for rate in held.rates.values_mut() {
+                        *rate = Rate::Known(0);
+                    }
                 }
-                held.lower.get_or_insert_with(|| why.to_owned());
+                if held.lower.is_none() {
+                    held.lower = Some(why.to_owned());
+                }
             }
         }
     }
 
-    fn count(&mut self, at: &Hour<'_>) {
+    fn count(&mut self, at: &Hour<'_>) -> bool {
         let state = self.inner.shown();
         if let Some(why) = state.missing.as_deref() {
             let why = why.to_owned();
             self.lower_all(at.hour, &why);
-            return;
+            return true;
         }
+        let mut dirty = false;
         let table = &state.table;
         let measured: Vec<usize> = (0..table.columns().len()).filter(|&c| (self.spec.measured)(&table.columns()[c].key)).collect();
         for &c in &measured {
             let column = &table.columns()[c];
             if !self.measured.iter().any(|m| m.key == column.key) {
                 self.measured.push(column.clone());
+                dirty = true;
             }
         }
         let named: Vec<Option<usize>> = self.spec.named.iter().map(|k| table.column(k)).collect();
@@ -243,13 +254,17 @@ impl Totals {
             seen.insert(id);
             let rates: BTreeMap<String, Rate> = measured.iter().map(|&c| (table.columns()[c].key.to_string(), rate_of(table.cell(row, c).value()))).collect();
             let cells: Vec<Cell> = named.iter().map(|c| c.map_or(Cell::Empty, |c| table.cell(row, c).clone())).collect();
-            if let Some(key) = keys.and_then(|k| k.get(&r.key)) {
-                if self.keyed.get(&r.key) != Some(key) {
-                    self.keyed.set(&r.key, key.clone());
-                }
+            let key = keys.and_then(|k| k.get(&r.key)).map(dataset::keyed::NameKey::bytes);
+            if !self.held.contains_key(&id) {
+                dirty = true;
             }
-            let held = self.held.get_or_insert_with(id, || Held { from, to, since: at.hour, rates: BTreeMap::new(), banked: BTreeMap::new(), lower: None, named: Vec::new() });
+            let held = self.held.get_or_insert_with(id, || Held { from, to, since: at.hour, rates: BTreeMap::new(), banked: BTreeMap::new(), lower: None, named: Vec::new(), key: None });
+            if key.is_some() && held.key != key {
+                held.key = key;
+                dirty = true;
+            }
             if held.rates != rates {
+                dirty = true;
                 Self::rebank(held, at.hour);
                 if let Some(why) = rates.values().find_map(|rate| if let Rate::Unread(why) = rate { Some(why) } else { None }) {
                     held.lower.get_or_insert_with(|| if why.is_empty() { UNREAD.to_owned() } else { why.clone() });
@@ -258,10 +273,12 @@ impl Totals {
             }
             if held.named != cells {
                 held.named = cells;
+                dirty = true;
             }
         }
         let gone: Vec<Id> = self.held.iter().filter(|(id, held)| !seen.contains(id) && held.rates.values().any(|r| *r != Rate::Known(0))).map(|(id, _)| *id).collect();
         for id in gone {
+            dirty = true;
             if let Some(held) = self.held.get_mut(&id) {
                 Self::rebank(held, at.hour);
                 for rate in held.rates.values_mut() {
@@ -269,9 +286,16 @@ impl Totals {
                 }
             }
         }
+        dirty
     }
 
     fn emit(&mut self) {
+        let kept: BTreeSet<String> = self.held.iter().flat_map(|(_, held)| held.rates.keys().chain(held.banked.keys()).cloned()).collect();
+        for key in kept {
+            if !self.measured.iter().any(|m| *m.key == *key) {
+                self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_core::NumberFormat::new(DECIMALS))));
+            }
+        }
         let columns = self.columns();
         if self.shown.columns() != columns.as_slice() {
             self.shown.reset(columns);
@@ -308,7 +332,13 @@ impl Totals {
                 (Some(from), design) => format!("{from}>{}>{design}", held.to),
                 (None, design) => format!("?>{}>{design}", held.to),
             };
-            self.shown.set(*id, RowKey::new(key), cells);
+            let row = RowKey::new(key);
+            if let Some(name) = held.key.as_deref().and_then(|bytes| dataset::keyed::NameKey::of(bytes).ok())
+                && self.keyed.get(&row) != Some(&name)
+            {
+                self.keyed.set(&row, name);
+            }
+            self.shown.set(*id, row, cells);
         }
         self.shown.populate(Population::default());
     }
@@ -316,7 +346,11 @@ impl Totals {
 
 impl Fold for Totals {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
+        if std::mem::take(&mut self.inner_whole) {
+            self.inner.hour(&at.whole());
+        } else {
+            self.inner.hour(at);
+        }
         let changed = self.inner.settle();
         if let Some(why) = at.try_holders().and_then(|h| h.holding().refused()) {
             let why = why.to_owned();
@@ -325,12 +359,14 @@ impl Fold for Totals {
             self.emit();
             return;
         }
-        if !changed && self.refused.is_none() && !at.fresh {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
+        if !changed && self.refused.is_none() && !at.fresh && !rebuilding {
             return;
         }
-        self.refused = None;
-        self.count(at);
-        self.emit();
+        let refused = self.refused.take().is_some();
+        if self.count(at) || refused || rebuilding || self.shown.shown().table.columns().len() != self.columns().len() {
+            self.emit();
+        }
     }
 
     fn gap(&mut self, why: &str) {
@@ -360,7 +396,7 @@ impl Fold for Totals {
             let ids: Vec<Id> = self.held.keys().copied().collect();
             for id in ids {
                 if let Some(held) = self.held.get_mut(&id) {
-                    held.lower.get_or_insert_with(|| MISSED.to_owned());
+                    held.lower.get_or_insert_with(|| dataset::live::GAP.to_owned());
                 }
             }
             self.emit();
@@ -379,8 +415,18 @@ impl Fold for Totals {
         self.shown.settle()
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.held.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -407,9 +453,9 @@ impl Fold for Totals {
             self.measured = handover::read("total columns", bytes, columns_of)?;
             self.told = Some(self.measured.clone());
         }
-        self.shown.reset(self.columns());
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, held_of)?;
+        self.inner_whole = true;
         self.keyed.import(records)
     }
 
@@ -423,6 +469,37 @@ impl Fold for Totals {
         let held = self.held.changed(HELD, out, put_held);
         let keyed = self.keyed.changed(out);
         shown && held && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let columns = handover::bytes(|w| put_columns(&self.measured, w));
+        out(handover::key(COLUMNS, 0), &columns);
+        self.held.export_by_key(HELD, out, put_held)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[HELD, COLUMNS])?;
+        if let Some((_, bytes)) = handover::of(records, COLUMNS).next() {
+            self.measured = handover::read("total columns", bytes, columns_of)?;
+            self.told = Some(self.measured.clone());
+        }
+        self.held.import_by_key(HELD, records, held_of)?;
+        self.rebuilding = true;
+        self.inner_whole = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        if self.told.as_ref() != Some(&self.measured) {
+            let columns = handover::bytes(|w| put_columns(&self.measured, w));
+            out(handover::key(COLUMNS, 0), Some(&columns));
+            self.told = Some(self.measured.clone());
+        }
+        self.held.changed_by_key(HELD, out, put_held)
     }
 
     fn keys(&self) -> Option<&Keyed> {

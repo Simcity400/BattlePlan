@@ -18,7 +18,6 @@ pub const LOOK: FlowLook = FlowLook {
 
 pub const UNIT: &str = "Divisions";
 
-static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Forces", find: "Find A Force", every: None, unset: views::Unset::Every };
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
@@ -37,7 +36,7 @@ pub static DEFAULT: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::lanes::hidden(&HIDDEN_CHOICES)],
+    options: &[TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };

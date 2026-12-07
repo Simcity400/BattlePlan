@@ -1016,6 +1016,11 @@ impl Fold for CasualtyBreakdownFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -1026,6 +1031,10 @@ impl Fold for CasualtyBreakdownFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1593,4 +1602,4 @@ const BASE: View = View {
 
 pub static PARTS: View = BASE;
 pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_RING], program: Program::Breakdown(ring_form), ..BASE };
-pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY], program: Program::Breakdown(mosaic_form), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(mosaic_form), ..BASE };

@@ -143,6 +143,7 @@ impl Glyph {
 pub struct Formatted {
     pub look: Look,
     pub drawn: String,
+    pub unabbreviated: String,
     pub exact: String,
     pub spoken: String,
     pub reason: Option<Reason>,
@@ -802,6 +803,7 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
     Formatted {
         look,
         drawn: drawn.to_owned(),
+        unabbreviated: drawn.to_owned(),
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
         reason: Some(reason.clone()),
@@ -821,13 +823,14 @@ fn pending(reason: &Reason) -> Formatted {
     missing(Look::Pending, BUSY, PENDING_SPOKEN, reason)
 }
 
-fn figure(look: Look, drawn: String, exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
+fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
     if let Some((reason, options)) = partial {
         met(reason, options);
     }
     Formatted {
         look,
         drawn,
+        unabbreviated,
         spoken: exact.clone(),
         exact,
         reason: partial.map(|(reason, _)| reason.clone()),
@@ -839,12 +842,9 @@ pub fn format_value(
     format: &Format,
     options: &FormatOptions<'_>,
 ) -> Result<Formatted, FormatError> {
-    let drawn = |value: Fixed| -> Result<String, FormatError> {
-        if options.compact {
-            Ok(format_compact(value, format)?.text)
-        } else {
-            format_shown(value, format)
-        }
+    let drawn = |value: Fixed| -> Result<(String, String), FormatError> {
+        let shown = format_shown(value, format)?;
+        Ok(if options.compact { (format_compact(value, format)?.text, shown) } else { (shown.clone(), shown) })
     };
     Ok(match value {
         Value::Known(known) => {
@@ -858,7 +858,7 @@ pub fn format_value(
         }
         Value::Zero => {
             let text = format_shown(Fixed::ZERO, format)?;
-            figure(Look::Zero, text.clone(), text, None)
+            figure(Look::Zero, (text.clone(), text.clone()), text, None)
         }
         Value::Partial { value, reason, .. } => figure(
             Look::Figure,
@@ -897,12 +897,12 @@ pub fn format_share_value(
     Ok(match value {
         Value::Known(known) => {
             let (drawn, exact) = texts(known.get())?;
-            said_share(figure(Look::Figure, drawn, exact, None))
+            said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, None))
         }
-        Value::Zero => figure(Look::Zero, "0%".to_owned(), "0%".to_owned(), None),
+        Value::Zero => figure(Look::Zero, ("0%".to_owned(), "0%".to_owned()), "0%".to_owned(), None),
         Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
-            said_share(figure(Look::Figure, drawn, exact, Some((reason, options))))
+            said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, Some((reason, options))))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
@@ -914,13 +914,13 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
     match value {
         TextValue::Known(text) => figure(
             Look::Figure,
-            text.as_str().to_owned(),
+            (text.as_str().to_owned(), text.as_str().to_owned()),
             text.as_str().to_owned(),
             None,
         ),
         TextValue::Partial { text, reason, .. } => figure(
             Look::Figure,
-            text.as_str().to_owned(),
+            (text.as_str().to_owned(), text.as_str().to_owned()),
             text.as_str().to_owned(),
             Some((reason, options)),
         ),
@@ -932,7 +932,7 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
         _ => name,
     }
 }

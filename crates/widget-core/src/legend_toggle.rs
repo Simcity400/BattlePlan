@@ -1,10 +1,15 @@
+use std::hash::Hash;
 use std::sync::Arc;
 
 use scene_marks::{Key, Node, Rect, Role};
 
 use crate::family::Intent;
+use crate::out::Out;
+use crate::paint::LegendEntry;
 
 pub const OPTION: &str = "hidden";
+pub const OTHER_ID: &str = "@other";
+pub const MORE_ID: &str = "@more";
 pub const SHOWN: &str = "Shown";
 pub const HIDDEN: &str = "Hidden";
 
@@ -24,11 +29,30 @@ pub fn toggled(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Vec<Ar
 }
 
 pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent> {
+    if id == MORE_ID {
+        return None;
+    }
     toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION, keys })
+}
+
+pub fn is_more(id: &str) -> bool {
+    id == MORE_ID
 }
 
 pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {
     Node::new(key, Role::Button, rect).name(label.to_owned()).value(if hidden { HIDDEN } else { SHOWN }, if hidden { HIDDEN } else { SHOWN }).pressed(!hidden)
+}
+
+pub fn ids(entries: &[LegendEntry]) -> Vec<Arc<str>> {
+    entries.iter().filter_map(|e| e.id.clone()).filter(|id| !is_more(id)).collect()
+}
+
+pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) {
+    for (e, rect) in entries.iter().zip(places) {
+        let Some(id) = &e.id else { continue };
+        out.area(target(id.clone()), *rect);
+        out.node(node(key.child(&**id), *rect, &e.label, e.hidden));
+    }
 }
 
 #[cfg(test)]

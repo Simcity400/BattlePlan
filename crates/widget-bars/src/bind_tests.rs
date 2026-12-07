@@ -217,6 +217,34 @@ fn a_mix_splits_the_whole_into_its_recorded_parts_and_withholds_unsplit_rows() {
 }
 
 #[test]
+fn a_hidden_part_leaves_each_bar_and_its_total_and_the_bars_rank_by_what_is_left() {
+    let hidden = vec![Arc::from("part:part:infantry")];
+    let bind = Bind { hidden: hidden.clone(), ..Bind::race_with_parts("battalions", Parts::Prefix(Arc::from("part:"))) };
+    let model = project(&bind, &army(), 0).unwrap();
+    assert_eq!(&keys(&model)[..2], ["FRA", "GER"], "France leads once infantry is hidden: 80 armor against 50");
+    assert_eq!(value_at(&model, "GER", col::VALUE).measured(), Some(Fixed::integer(50)), "the total counts only what is drawn");
+    assert_eq!(value_at(&model, "GER", "part:part:infantry"), &Value::Zero, "the hidden part keeps its column, drawn at nothing");
+    assert_eq!(&*model.spec.0.hidden, &hidden[..], "the model names what is hidden, so its legend entry stays");
+    let mix = project(&Bind { hidden, ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 0).unwrap();
+    assert_eq!(value_at(&mix, "FRA", col::WHOLE).measured(), Some(Fixed::integer(80)), "a share bar's whole is what is left");
+
+    let kept = i64::from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).bars.part_count);
+    let many: Vec<i64> = (0..kept + 2).map(|i| (kept + 2 - i) * 10).collect();
+    let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")];
+    columns.extend((0..many.len()).map(|i| Column::new(format!("part:p{i}").as_str(), format!("P{i}").as_str())));
+    let mut t = Table::new(columns);
+    let mut cells = vec![name("German Reich"), Cell::Paint(Paint::Series(2)), Cell::Empty, known(many.iter().sum())];
+    cells.extend(many.iter().map(|&v| known(v)));
+    t.push(RowKey::from("GER"), cells).unwrap();
+    let other = Bind { hidden: vec![Arc::from(widget_core::legend_toggle::OTHER_ID)], ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) };
+    let model = project(&other, &t, 0).unwrap();
+    let left: i64 = many.iter().take(usize::try_from(kept).unwrap()).sum();
+    assert_eq!(value_at(&model, "GER", col::WHOLE).measured(), Some(Fixed::integer(left.try_into().unwrap())), "hiding Other takes every part folded into it out of the whole");
+    assert_eq!(value_at(&model, "GER", format!("part:part:p{}", kept + 1).as_str()), &Value::Zero, "a folded part is drawn at nothing");
+    assert_eq!(value_at(&model, "GER", "part:part:p0").measured(), Some(Fixed::integer(many[0].try_into().unwrap())), "a part kept in its own colour stays");
+}
+
+#[test]
 fn a_missing_column_is_refused_by_name() {
     assert_eq!(project(&Bind::race("manpower"), &army(), 0).unwrap_err(), BindError::Column(Arc::from("manpower")));
 }

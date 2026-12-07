@@ -3,6 +3,7 @@ use content_reader_script::equipment_stats::{category_mask, STAT_COUNT, stat_ind
 
 mod design;
 mod families;
+mod rework;
 mod validity;
 pub use families::{CategoryFamilies, ModularDesigner, category_families, modular_categories};
 pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
@@ -132,6 +133,7 @@ fn single_value_field(keyword: &[u8]) -> bool {
             | b"interface_overview_category_index"
             | b"is_archetype"
             | b"is_buildable"
+            | b"is_convertable"
             | b"is_frame"
             | b"lend_lease_cost"
             | b"manpower"
@@ -506,7 +508,7 @@ pub struct Equipment {
     pub module_count_limits: Vec<ModuleCountLimit>,
     pub upgrades: Vec<Vec<u8>>,
     pub can_convert_from: Vec<Vec<u8>>,
-    pub is_convertable: Option<bool>,
+    pub is_buildable: bool,
     pub interface_category: Vec<u8>,
     pub sprite: Vec<u8>,
     pub model: Vec<u8>,
@@ -566,7 +568,7 @@ impl Equipment {
             module_count_limits: Vec::new(),
             upgrades: Vec::new(),
             can_convert_from: Vec::new(),
-            is_convertable: None,
+            is_buildable: true,
             interface_category: Vec::new(),
             sprite: Vec::new(),
             model: Vec::new(),
@@ -618,6 +620,7 @@ enum Operation {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Database {
     pub equipment: Vec<Equipment>,
+    rework: Vec<rework::Sources>,
     by_name: BTreeMap<Vec<u8>, usize>,
     upgrade_names: BTreeSet<Vec<u8>>,
     upgrade_stats: BTreeMap<Vec<u8>, StatGroup>,
@@ -724,11 +727,6 @@ impl Database {
 
     pub fn named(&self, name: impl AsRef<[u8]>) -> Option<&Equipment> {
         self.get(name).map(|at| &self.equipment[at])
-    }
-
-    pub fn reworkable(&self, name: impl AsRef<[u8]>) -> Option<bool> {
-        let at = self.get(name)?;
-        Some(self.equipment.iter().enumerate().any(|(i, kind)| (i == at || kind.archetype == Some(at)) && (!kind.module_slots.is_empty() || !kind.can_convert_from.is_empty())))
     }
 
     pub fn technology_child(
@@ -922,7 +920,7 @@ impl Database {
                 equipment.module_count_limits.clear();
                 equipment.upgrades.clear();
                 equipment.can_convert_from.clear();
-                equipment.is_convertable = None;
+                equipment.is_buildable = true;
                 equipment.interface_category.clear();
                 equipment.sprite.clear();
                 equipment.air_map_icon_frame = 0;
@@ -961,9 +959,9 @@ impl Database {
                         self.equipment[at].carrier_capable = value;
                     }
                 }
-                b"is_convertable" => {
+                b"is_buildable" => {
                     if let Some(value) = content_reader_parser::parser::read_bool(text) {
-                        self.equipment[at].is_convertable = Some(value);
+                        self.equipment[at].is_buildable = value;
                     }
                 }
                 b"is_archetype" => {
@@ -977,6 +975,7 @@ impl Database {
                 b"archetype" => match named.filter(|&found| self.equipment[found].is_archetype) {
                     Some(found) => {
                         let archetype = &self.equipment[found];
+                        let can_convert_from = archetype.can_convert_from.clone();
                         let (
                             stats,
                             module_add_stats_multiplier,
@@ -996,6 +995,7 @@ impl Database {
                         );
                         let equipment = &mut self.equipment[at];
                         equipment.archetype = Some(found);
+                        equipment.can_convert_from = can_convert_from;
                         equipment.stats = stats;
                         equipment.module_add_stats_multiplier = module_add_stats_multiplier;
                         equipment.module_multiply_stats_multiplier =
@@ -1512,6 +1512,7 @@ impl Database {
             equipment.depth = depth;
             equipment.module_category = mask;
         }
+        self.rework = rework::Sources::resolve(self);
     }
 
     fn next(&self, at: usize) -> Option<usize> {

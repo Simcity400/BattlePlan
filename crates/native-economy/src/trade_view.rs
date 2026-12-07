@@ -34,7 +34,7 @@ const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS, Rea
 const TABLE_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const TABLE_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND];
+const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 struct Measure {
     value: &'static str,
@@ -52,7 +52,6 @@ const FLOW_LOOK: FlowLook = FlowLook {
     legend: true,
 };
 
-static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Resources", find: "Find A Resource", every: None, unset: views::Unset::Every };
 
 fn trade_format() -> Format {
     Format::Number(NumberFormat::new(DECIMALS))
@@ -287,7 +286,7 @@ pub static FLOW_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: FLOW_READS,
-    options: &[MEASURE, views::flow::period(views::When::equal(MEASURE.name, IC)), views::flow::SINCE, views::flow::UNTIL, TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::lanes::hidden(&HIDDEN_CHOICES)],
+    options: &[MEASURE, views::flow::period(views::When::equal(MEASURE.name, IC)), views::flow::SINCE, views::flow::UNTIL, TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };

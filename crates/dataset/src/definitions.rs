@@ -5,6 +5,8 @@ use replay_data::rows::TableId;
 
 use crate::fold::{In, Input};
 
+pub use game_base::equipment::ReworkTarget;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Idea {
     pub name_key: Option<String>,
@@ -500,15 +502,7 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
-    fn equipment_can_refit(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {
+    fn equipment_reworkable(&self, _token: &str, _target: ReworkTarget) -> Result<Option<bool>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -846,16 +840,8 @@ impl Definitions {
         self.source()?.equipment_category(token)
     }
 
-    pub fn can_refit(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_refit(token)
-    }
-
-    pub fn can_convert(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_convert(token)
-    }
-
-    pub fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
-        self.source()?.equipment_reworkable(archetype)
+    pub fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
+        self.source()?.equipment_reworkable(token, target)
     }
 
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {

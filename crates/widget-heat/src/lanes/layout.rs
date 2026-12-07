@@ -53,6 +53,7 @@ pub struct LanesState {
     pub at: Option<Point>,
     pub drag: Option<Drag>,
     pub order: Option<Vec<RowKey>>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,6 +191,7 @@ pub struct Tick {
 #[derive(Clone, Debug)]
 pub struct DrillMotion {
     pub entering: Vec<RowKey>,
+    pub arrived: Vec<RowKey>,
     pub grow: Option<Rect>,
     pub shift: f32,
     pub clip: Rect,
@@ -198,7 +200,7 @@ pub struct DrillMotion {
 
 impl DrillMotion {
     fn at_rest(shift: f32, clip: Rect, detail_stamp: Stamp) -> Self {
-        Self { entering: Vec::new(), grow: None, shift, clip, detail_stamp }
+        Self { entering: Vec::new(), arrived: Vec::new(), grow: None, shift, clip, detail_stamp }
     }
 }
 
@@ -333,7 +335,7 @@ fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
     let unit = spec.scale.unit.as_deref().filter(|_| ends.is_none()).map(str::to_owned);
-    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true }
+    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true, open: false }
 }
 
 pub struct Said2 {
@@ -406,7 +408,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
-        let split = legend_at::split(body, at, wide, band, st.legend_side_width, st.plot_top_pad);
+        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
         (Some((split.legend, split.at)), split.plot)
     };
     let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };
@@ -773,6 +775,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         other => other,
     };
     let st = &cx.styles.heat_lanes;
+    let seen_lanes: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.model.lanes.is_empty()).map(|p| p.model.lanes.rows().iter().map(|r| r.key.clone()).collect());
     let index = Index::of(model, previous.as_ref().map(|p| (&p.layout.index, p.model)));
     let census = match &previous {
         Some(p) if p.model.runs == model.runs && p.model.spec == model.spec && p.model.lanes == model.lanes && p.model.hour == model.hour => p.layout.census.clone(),
@@ -787,7 +790,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
             said_at(model, &runs, &census, cx)
         })
         .collect();
-    let legend = legend_of(model, &census, cx);
+    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
     let mut geo = geometry(model, body, &legend, &saids, cx);
     geo.start = axis_start(model, &census);
     let drilled = model.spec.0.drilled();
@@ -883,8 +886,15 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         }
         if was_drilled == drilled && same_lanes {
             drill.entering = carried.entering;
+            drill.arrived = carried.arrived;
         } else if was_drilled && !drilled {
             drill.entering = visible.iter().map(|p| p.key.clone()).collect();
+        }
+    }
+    if let Some(seen) = seen_lanes.as_ref().filter(|_| !drilled && drill.entering.is_empty()) {
+        let fresh: Vec<RowKey> = visible.iter().filter(|p| p.section.is_none() && !seen.contains(&p.key)).map(|p| p.key.clone()).collect();
+        if !fresh.is_empty() {
+            drill.arrived = fresh;
         }
     }
     if drilled {

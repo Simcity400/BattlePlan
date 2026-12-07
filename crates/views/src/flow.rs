@@ -70,7 +70,7 @@ impl Chosen {
         let between = options.choice("between") == "between";
         let top = if countries.is_empty() { options.count(crate::common::TOP.name) } else { None };
         let follow = options.country(FOLLOW.name).map(Arc::from);
-        let hidden = options.rows(widget_core::legend_toggle::OPTION).to_vec();
+        let hidden = crate::chart::hidden(options);
         let drilled = options.drill().and_then(|d| d.path.last().cloned());
         Chosen { countries, between, top, follow, hidden, drilled, legend: crate::chart::legend_at(options) }
     }

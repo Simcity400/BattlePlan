@@ -31,7 +31,7 @@ pub const ROLE: OptionSpec = OptionSpec {
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
 const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: None }, ..views::common::TOP };
-const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::matrix::HIDDEN];
+const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))

@@ -3,6 +3,7 @@ use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
+use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::out::Eased;
@@ -59,9 +60,9 @@ struct Slots {
     overlays: Option<Key>,
     clip: ClipId,
     times: Origins,
-    lines: Vec<(u32, Origins)>,
-    tails: Vec<((u32, u32), Key)>,
-    stack: Origins,
+    lines: Vec<(RowKey, Origins)>,
+    tails: Vec<(RowKey, Key)>,
+    stack: Vec<(RowKey, Origins)>,
     tlabels: Vec<Key>,
     lane: Option<(Key, ClipId)>,
     icons: Vec<Key>,
@@ -74,14 +75,16 @@ struct Slots {
 }
 
 impl Slots {
-    fn line(&self, opacity: f32, origin: u64) -> Option<Key> {
-        let bits = opacity.to_bits();
-        self.lines.iter().find(|(b, _)| *b == bits).and_then(|(_, o)| o.at(origin))
+    fn line(&self, line: &RowKey, origin: u64) -> Option<Key> {
+        self.lines.iter().find(|(k, _)| k == line).and_then(|(_, o)| o.at(origin))
     }
 
-    fn tail(&self, anchor: f32, opacity: f32) -> Option<Key> {
-        let key = (anchor.to_bits(), opacity.to_bits());
-        self.tails.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
+    fn tail(&self, line: &RowKey) -> Option<Key> {
+        self.tails.iter().find(|(k, _)| k == line).map(|(_, s)| *s)
+    }
+
+    fn layer(&self, line: &RowKey, origin: u64) -> Option<Key> {
+        self.stack.iter().find(|(k, _)| k == line).and_then(|(_, o)| o.at(origin))
     }
 }
 
@@ -110,34 +113,19 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let x0 = l.x_origin as u64;
     let stacked = l.form != Form::Lines;
     let times = declare(out, l, Key::of(("tc", "time")), std::iter::once(x0).chain(origins().filter(|_| stacked)), false, 1.0);
-    let mut opacities: Vec<u32> = Vec::new();
-    let mut has_chunked = false;
-    let mut has_sparse = false;
-    for line in l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling) {
-        let bits = line.opacity.to_bits();
-        if !opacities.contains(&bits) {
-            opacities.push(bits);
-        }
-        has_chunked |= !line.sparse;
-        has_sparse |= line.sparse;
-    }
-    let lines: Vec<(u32, Origins)> = opacities
-        .into_iter()
-        .map(|bits| {
-            let op = f32::from_bits(bits);
-            let iter = std::iter::once(x0).filter(|_| has_sparse).chain(origins().filter(|_| has_chunked));
-            (bits, declare(out, l, Key::of(("tc", "lines", bits)), iter, true, op))
+    let drawn = || l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling);
+    let head_chunk = chunk_origin(l, l.visible.1);
+    let lines: Vec<(RowKey, Origins)> = drawn()
+        .map(|line| {
+            let iter = std::iter::once(x0).filter(|_| line.sparse).chain(origins().filter(|_| !line.sparse)).chain(std::iter::once(head_chunk).filter(|_| line.head.is_some() && line.tail.is_none()));
+            (line.key.clone(), declare(out, l, Key::of(("tc", "lines", line.key.as_str())), iter, true, line.opacity))
         })
         .collect();
     let head_f = l.covered.saturating_sub(1) as f32;
-    let mut tails: Vec<((u32, u32), Key)> = Vec::new();
-    for line in l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling) {
+    let mut tails: Vec<(RowKey, Key)> = Vec::new();
+    for line in drawn() {
         let Some(t) = line.tail else { continue };
-        let pair = (t.anchor.to_bits(), line.opacity.to_bits());
-        if tails.iter().any(|(k, _)| *k == pair) {
-            continue;
-        }
-        let key = Key::of(("tc", "tail-slot", pair.0, pair.1));
+        let key = Key::of(("tc", "tail-slot", line.key.as_str()));
         let span_t = head_f - t.anchor;
         let win = if span_t > 0.0 {
             let d_now = ((l.window.0 - t.anchor) / span_t, (l.window.1 - t.anchor) / span_t);
@@ -148,9 +136,13 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             Window { px: (px, px), data: Tween::from((0.0, 0.0)), origin: 0.0 }
         };
         out.project(Projection { key, x: Some(win), y: Some((l.domain.key, ys)), point: None, fade: None, opacity: line.opacity });
-        tails.push((pair, key));
+        tails.push((line.key.clone(), key));
     }
-    let stack = if stacked { declare(out, l, Key::of(("tc", "stack")), origins(), true, 1.0) } else { Origins(Vec::new()) };
+    let stack: Vec<(RowKey, Origins)> = if stacked {
+        l.lines.iter().filter(|line| line.role != crate::model::Role::Ceiling).map(|line| (line.key.clone(), declare(out, l, Key::of(("tc", "stack", line.key.as_str())), origins(), true, 1.0))).collect()
+    } else {
+        Vec::new()
+    };
     let tlabels = l
         .time_ticks
         .iter()
@@ -442,19 +434,18 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
                         if line.sparse {
                             continue;
                         }
-                        let Some(slot) = slots.line(line.opacity, o) else { continue };
+                        let Some(slot) = slots.line(&line.key, o) else { continue };
                         out.b.select_slot(slot);
                         line_chunk(model, l, line, c, o as f32, &mut scratch, cx, out);
                     }
                 }
                 Form::Stacked | Form::Share => {
                     let o = chunk_origin(l, c);
-                    if let (Some(slot), Some(time)) = (slots.stack.at(o), slots.times.at(o)) {
-                        out.b.select_slot(slot);
-                        stack_chunk(model, l, c, time, o as f32, cx, out);
+                    if let Some(time) = slots.times.at(o) {
+                        stack_chunk(model, l, c, (&slots, o, time), cx, out);
                     }
                     for line in l.lines.iter().filter(|line| line.role == crate::model::Role::Ceiling && !line.sparse) {
-                        let Some(slot) = slots.line(line.opacity, o) else { continue };
+                        let Some(slot) = slots.line(&line.key, o) else { continue };
                         out.b.select_slot(slot);
                         line_chunk(model, l, line, c, o as f32, &mut scratch, cx, out);
                     }
@@ -465,13 +456,13 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     let x0 = l.x_origin as u64;
     for line in l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling) {
         if line.sparse {
-            let Some(slot) = slots.line(line.opacity, x0) else { continue };
-            let tail_slot = line.tail.and_then(|t| slots.tail(t.anchor, line.opacity));
+            let Some(slot) = slots.line(&line.key, x0) else { continue };
+            let tail_slot = line.tail.and_then(|_| slots.tail(&line.key));
             out.group(Key::of(("tc", "g", "sparse", line.key.as_str())), line.stamp, |out| {
                 sparse_line(model, l, line, slot, tail_slot, out);
             });
         } else if let Some(t) = line.tail {
-            let Some(tail_slot) = slots.tail(t.anchor, line.opacity) else { continue };
+            let Some(tail_slot) = slots.tail(&line.key) else { continue };
             out.group(Key::of(("tc", "g", "tail", line.key.as_str())), line.stamp, |out| {
                 out.b.select_slot(tail_slot);
                 match line.dash {
@@ -516,7 +507,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if let Some((_, text)) = &l.unit {
         out.group(Key::of(("tc", "g", "unit")), stamps.unit, |out| {
             out.still();
-            let y0 = l.legend.as_ref().map_or(l.body.y0, |(r, ..)| r.y1);
+            let y0 = l.legend.as_ref().filter(|_| l.placed == widget_core::legend_at::LegendAt::Top).map_or(l.body.y0, |(r, ..)| r.y1);
             out.b.text(Key::of(("tc", "unit")), Point::new(l.body.x0.round(), (y0 + text.ascent).round()), text, cx.ink(cx.styles.time_chart.unit_ink));
         });
     }
@@ -736,6 +727,9 @@ fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry
             noted = true;
         }
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
+        if let Some(id) = &entry.id {
+            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &entry.label, entry.hidden));
+        }
     }
     if !noted && let Some((_, r)) = placed.first() {
         legend(out, key.child("note"), first_row(r), &[], note, cx);
@@ -779,7 +773,7 @@ fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {
             continue;
         }
         let Some(h) = line.head else { continue };
-        let Some(slot) = slots.line(line.opacity, o) else { continue };
+        let Some(slot) = slots.line(&line.key, o) else { continue };
         out.b.select_slot(slot);
         let local = |p: Point| Point::new(p.x - o as f32, p.y);
         let ends = Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next)));
@@ -1347,15 +1341,16 @@ fn flat(x0: f32, x1: f32, k: &Knot) -> Option<Span> {
     (x1 > x0 && k.top > k.bottom).then_some((x0, x1, BandEdges { a0: k.top, a1: k.bottom, b0: k.top, b1: k.bottom }))
 }
 
-fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, (slots, origin, time): (&Slots, u64, Key), cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let o = origin as f32;
     let st = &cx.styles.time_chart;
     let share = l.form == Form::Share;
     let linear = !l.step;
     let Some(Columns { indices, spans, cols, known, own }) = stack_columns(model, l, chunk, linear) else { return };
     let gk = Key::of(("tc", "stack")).child(("chunk", chunk));
-    out.b.join(gk);
     let mut keys = 0u32;
     let width = indices.len();
+    let mut layers: Vec<Vec<(f32, f32, BandEdges)>> = vec![Vec::new(); width];
     let mut at: Vec<Option<Knot>> = Vec::with_capacity(cols.len());
     let mut cells: Vec<(f32, f32, bool)> = Vec::with_capacity(spans.len());
     let mut unknown: Vec<(f32, f32, bool)> = Vec::new();
@@ -1383,16 +1378,11 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
         })
     };
     let mut runs: Vec<Option<Span>> = vec![None; width];
-    let mut edges: Vec<(Point, Point, f32)> = Vec::new();
-    let mut put = |out: &mut Out<ChartTarget>, i: usize, piece: Option<Span>, keys: &mut u32| match (runs[i], piece) {
+    let mut put = |i: usize, piece: Option<Span>| match (runs[i], piece) {
         (Some(r), Some(q)) if r.1 == q.0 && r.2 == q.2 && q.2.a0 == q.2.b0 && q.2.a1 == q.2.b1 => runs[i] = Some((r.0, q.1, r.2)),
         (r, q) => {
-            if let Some((x0, x1, e)) = r {
-                let line = &l.lines[indices[i]];
-                let colour = line.colour;
-                let fill = colour.with_alpha(st.stack_fill_opacity * line.opacity);
-                out.b.band(next(gk, keys), (x0, x1), e, &BandStyle::solid(fill).tiled());
-                edges.push((Point::new(x0, e.a0), Point::new(x1, e.b0), line.opacity));
+            if let Some(run) = r {
+                layers[i].push(run);
             }
             runs[i] = q;
         }
@@ -1403,33 +1393,47 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
         let (from, onward) = (linear && p > 0 && joined(p - 1), linear && joined(p));
         for i in 0..width {
             let Some(k) = knot(p, i) else {
-                put(out, i, None, &mut keys);
+                put(i, None);
                 continue;
             };
             if !linear {
-                put(out, i, flat(x0, x1, &k), &mut keys);
+                put(i, flat(x0, x1, &k));
                 continue;
             }
             match p.checked_sub(1).filter(|_| from).and_then(|q| knot(q, i)) {
                 Some(b) => {
                     let e = BandEdges { a0: b.top, a1: b.bottom, b0: k.top, b1: k.bottom };
-                    put(out, i, (e.a0 != e.a1 || e.b0 != e.b1).then_some((mid(p - 1), mid(p), e)), &mut keys);
+                    put(i, (e.a0 != e.a1 || e.b0 != e.b1).then_some((mid(p - 1), mid(p), e)));
                 }
-                None => put(out, i, flat(x0, mid(p), &k), &mut keys),
+                None => put(i, flat(x0, mid(p), &k)),
             }
             if !onward {
-                put(out, i, flat(mid(p), x1, &k), &mut keys);
+                put(i, flat(mid(p), x1, &k));
             }
         }
     }
     for i in 0..width {
-        put(out, i, None, &mut keys);
+        put(i, None);
     }
     let separator = cx.ink(st.stack_rule);
-    for (a, b, opacity) in edges {
-        out.b.line(next(gk, &mut keys), (a, b), st.stack_edge, separator.with_alpha(opacity));
+    for edges in [false, true] {
+        for (i, bands) in layers.iter().enumerate() {
+            let line = &l.lines[indices[i]];
+            let Some(slot) = slots.layer(&line.key, origin) else { continue };
+            let lk = gk.child((line.key.as_str(), if edges { "edges" } else { "bands" }));
+            let mut n = 0u32;
+            out.b.select_slot(slot);
+            out.b.join(lk);
+            let fill = line.colour.with_alpha(st.stack_fill_opacity * line.opacity);
+            for &(x0, x1, e) in bands {
+                match edges {
+                    false => out.b.band(next(lk, &mut n), (x0, x1), e, &BandStyle::solid(fill).tiled()),
+                    true => out.b.line(next(lk, &mut n), (Point::new(x0, e.a0), Point::new(x1, e.b0)), st.stack_edge, separator.with_alpha(line.opacity)),
+                }
+            }
+            out.b.end_join();
+        }
     }
-    out.b.end_join();
     if !unknown.is_empty() {
         out.b.select_slot(time);
         out.b.join(gk.child("unknown"));

@@ -40,11 +40,13 @@ impl Family for Flow {
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {
             match e {
+                ListEvent::Activate(FlowTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
                 ListEvent::Activate(FlowTarget::Legend(id)) => {
-                    let ids: Vec<Arc<str>> = model.parts.rows().iter().map(|r| Arc::from(r.key.as_str())).collect();
+                    let ids = layout.fixed.legend.as_ref().map(|(_, entries, ..)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
                 }
                 ListEvent::Activate(FlowTarget::Node(End::Node(k))) if model.spec.0.drill.as_ref().and_then(|d| d.part(k.as_str())).is_some() => {
@@ -71,7 +73,7 @@ impl Family for Flow {
                 }
             }
         }
-        (FlowState { list }, intents)
+        (FlowState { list, legend_open }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -93,7 +95,7 @@ impl Family for Flow {
     }
 
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        FlowState { list: state.list.settled(&layout.rows(model)) }
+        FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }
 
     fn pinned(state: &FlowState, target: &FlowTarget) -> bool {

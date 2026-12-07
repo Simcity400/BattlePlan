@@ -69,6 +69,17 @@ pub fn widget(kind: &str) -> Option<&'static Widget> {
     [&EQUIPMENT, &SHIPS].into_iter().find(|w| w.kind == kind)
 }
 
+fn belongs(w: &'static Widget, options: &Options, beside: &Beside<'_>) -> &'static Widget {
+    let Some(drill) = options.drill().filter(|d| d.root > 0) else { return w };
+    let token = drill.path.first().and_then(|id| id.strip_prefix(produced_tree::TOKEN));
+    let factory = token.and_then(|t| token_lookup(types_state(beside))(t)).and_then(|(_, category)| category).map(Category::factory);
+    match factory {
+        Some(Factory::Dockyards) if w.factory != Factory::Dockyards => &SHIPS,
+        Some(Factory::Military) if w.factory != Factory::Military => &EQUIPMENT,
+        _ => w,
+    }
+}
+
 pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
     let w = widget(kind)?;
     let path = chosen(DRILL_PATH).unwrap_or_default();
@@ -100,10 +111,10 @@ const READS_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }
 const LINES_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, HOLDERS, TYPES_EQ];
 const LINES_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, HOLDERS, TYPES_SHIPS];
 
-const RACE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
-const RACE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
-const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
-const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const RACE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
+const RACE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
+const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
+const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
 
@@ -139,6 +150,7 @@ fn type_token(types: Option<&State>, key: &str, category: Category) -> Option<u3
 }
 
 pub struct Read2<'p> {
+    pub moved: Option<&'static str>,
     pub held: Vec<HeldOption>,
     pub nodes: Vec<Node>,
     pub trail: Vec<Into>,
@@ -176,7 +188,10 @@ fn units_allowed(node: &Node) -> bool {
     matches!(node, Node::Kind(_) | Node::Purpose(_, Purpose::New))
 }
 
-pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &Beside<'_>) -> Result<Read2<'p>, String> {
+pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, beside: &Beside<'_>) -> Result<Read2<'p>, String> {
+    let saved = w;
+    let w = belongs(w, options, beside);
+    let moved = (!std::ptr::eq(w, saved)).then_some(w.kind);
     let drill = options.drill();
     let path: Vec<Arc<str>> = drill.map(|d| d.path.clone()).unwrap_or_default();
     let root = drill.map_or(0, |d| d.root);
@@ -195,7 +210,8 @@ pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &
     let units = options.choice("count") == UNITS && units_allowed(&node);
     let counting = Counting { factory: w.factory, conversions: options.toggle_or(w.purpose.name, true), units };
     let scope = Scope { produced, counting, countries: chosen_countries(options, produced) };
-    let level = scope.level(&nodes);
+    let kept = options.kept().cloned().unwrap_or_default();
+    let level = scope.level(&nodes, &kept);
     let mut trail = Vec::new();
     for at in 1..steps.len() {
         trail.push(Into { ids: steps[at].1.clone(), name: Arc::from(shown(&produced.name_of(&steps[at].0, w.factory))), title: Arc::from(produced_tree::title_of(produced, &nodes[..=at], w.title)) });
@@ -216,7 +232,7 @@ pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &
     }).flatten();
     let unit = Arc::from(if units { w.unit } else { IC_UNIT });
     let held = if scope.reworks(&node) { Vec::new() } else { vec![HeldOption { option: Arc::from(w.purpose.name), why: Arc::from(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }) }] };
-    Ok(Read2 { held, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
+    Ok(Read2 { moved, held, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
 fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
@@ -268,20 +284,26 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
             Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title) }))
         })
         .collect();
-    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone() }
+    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone(), moved: r.moved.map(Arc::from) }
 }
 
-fn total(r: &Read2<'_>) -> Total {
-    Total { value: r.world.clone(), format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
+fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
+    let keys = part_keys(r);
+    let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_core::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_bars::col::PART))).map(|(at, _)| at).collect();
+    let left = gone.iter().flat_map(|&at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
+    let value = left.unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+    Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
 }
 
 const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
 const SHADES: [f32; 5] = [0.0, 0.5, 0.25, 0.7, 0.38];
 
-fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>) -> Vec<Option<Paint>> {
-    let mut slot = 0u8;
+fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, kept: &widget_core::drill::Kept) -> (Vec<Option<Paint>>, Vec<(Arc<str>, u8)>) {
+    let mut taken: Vec<u8> = r.level.parts.iter().filter(|p| p.owner.is_none() && p.members == 0).filter_map(|p| kept.colour(&p.id)).collect();
+    let mut colours: Vec<(Arc<str>, u8)> = Vec::new();
     let mut owned: Vec<(usize, usize)> = Vec::new();
-    r.level
+    let paints = r
+        .level
         .parts
         .iter()
         .map(|p| {
@@ -299,11 +321,23 @@ fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>) ->
             if p.members > 0 {
                 return Some(OTHER_PAINT);
             }
-            let paint = Paint::Series(slot);
-            slot = slot.saturating_add(1);
-            Some(paint)
+            let slot = kept.colour(&p.id).unwrap_or_else(|| {
+                let free = (0..=u8::MAX).find(|s| !taken.contains(s)).unwrap_or(0);
+                taken.push(free);
+                free
+            });
+            colours.push((Arc::clone(&p.id), slot));
+            Some(Paint::Series(slot))
         })
-        .collect()
+        .collect();
+    (paints, colours)
+}
+
+fn merged(before: &widget_core::drill::Kept, now: Vec<(Arc<str>, u8)>) -> Vec<(Arc<str>, u8)> {
+    let earlier: Vec<(Arc<str>, u8)> = before.colours.iter().filter(|(id, _)| !now.iter().any(|(k, _)| k == id)).cloned().collect();
+    let mut out = now;
+    out.extend(earlier);
+    out
 }
 
 fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
@@ -367,26 +401,31 @@ fn designs(r: &Read2<'_>) -> bool {
 fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, String> {
     let mut model = model.into_model();
     model.spec.0.drill = Some(drillable(r, keys));
-    model.spec.0.total = Some(total(r));
+    let hidden = model.spec.0.hidden.to_vec();
+    model.spec.0.total = Some(total(r, &hidden));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
-fn bars(w: &Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let produced = Produced::read(models(beside)?, hour)?;
     let mut r = read(w, options, &produced, beside)?;
     periodic(&mut r, options, state, beside);
     let paint_of = |country: usize| labelled(beside, &produced, country).1;
-    let paints = part_paints(&r, &paint_of);
+    let kept = options.kept().cloned().unwrap_or_default();
+    let (paints, colours) = part_paints(&r, &paint_of, &kept);
+    let opened: Vec<Arc<str>> = r.level.opened_id.iter().cloned().collect();
     let keys = part_keys(&r);
     let table = country_table(&r, beside, &paints, &keys, counted(&r));
     let parts = Parts::Columns(keys.clone());
-    let split = options.toggle_or(SPLIT.name, true) && !r.level.parts.is_empty() && !designs(&r) && !(r.counting.units && matches!(r.level.node, Node::Kind(_)));
+    let split = !r.level.parts.is_empty() && (designs(&r) || options.toggle_or(SPLIT.name, true) && !(r.counting.units && matches!(r.level.node, Node::Kind(_))));
     let bind = match (mix, split) {
         (true, _) => views::common::mixed(Bind::shares("value", parts), options),
         (false, true) => Bind { ranks: true, ..views::common::countries(Bind::new(Measure::RaceParts { value: Arc::from("value"), parts }), options) },
         (false, false) => Bind { ranks: true, ..views::common::countries(Bind::race("value"), options) },
     };
-    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), ..bind };
+    let own_parts = designs(&r).then(|| r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect());
+    let kept = widget_core::drill::Kept { opened, colours: merged(&kept, colours) };
+    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, kept: Some(kept), ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
     let model = widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
     with_drill(model, &r, &keys)
@@ -415,9 +454,10 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
     hundredths.and_then(|h| Fixed::new(h, 2).ok()).map_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)), Value::known)
 }
 
-fn table(w: &Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn table(w: &'static Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let produced = Produced::read(models(beside)?, hour)?;
     let mut r = read(w, options, &produced, beside)?;
+    let w = belongs(w, options, beside);
     periodic(&mut r, options, state, beside);
     let at_type = matches!(r.level.node, Node::Kind(_));
     let keys = part_keys(&r);
@@ -461,7 +501,7 @@ fn table(w: &Widget, options: &Options, state: &State, population: &Population, 
     };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, hour)?;
-    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r))).map_err(|e| e.to_string())
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string())
 }
 
 fn lines_look(options: &Options, unit: &str) -> Look {
@@ -496,12 +536,20 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
     token.map(|token| Lines::part(options, beside, token)).ok_or_else(|| not_found(&label))
 }
 
-fn project_lines(w: &Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&lines_look(options, w.unit), &lines_of(w, options, beside)?, slice, hour)
+fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    let to = belongs(w, options, beside);
+    let model = series::chart(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, hour)?;
+    if std::ptr::eq(to, w) {
+        return Ok(model);
+    }
+    let mut model = model.into_model();
+    model.spec.0.moved = Some(Arc::from(to.kind));
+    Valid::new(model).map_err(|e| e.to_string())
 }
 
-fn step_lines(w: &Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&lines_look(options, w.unit), &lines_of(w, options, beside)?, slice, model, gains, hour)
+fn step_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    let to = belongs(w, options, beside);
+    series::step(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, model, gains, hour)
 }
 
 fn race_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {

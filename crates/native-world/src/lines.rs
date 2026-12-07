@@ -31,12 +31,12 @@ macro_rules! lines {
     };
 }
 
-const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
 pub const AIR_TOTAL: u32 = 0;
 pub const AIR_SPLIT: OptionSpec = chart::split_when("Split By Aircraft Type", crate::air_force::HAS_PARTS);
-const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, AIR_SPLIT, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::SPLIT_END_LABELS, chart::SPLIT_LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
+const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, AIR_SPLIT, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::SPLIT_END_LABELS, chart::SPLIT_LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO, chart::LINES_LEGEND, chart::HIDDEN];
 
 fn air_force_lines(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let counted = crate::air_force::counted_by(options);
@@ -75,7 +75,7 @@ pub static AIR_FORCE_LINES: View = View {
 
 pub const NAVY: Look = Look { measure: "Number Of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 pub const NAVY_STRENGTH: Look = Look { measure: "Current Hull Strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
-const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 fn navy_look(options: &Options) -> &'static Look {
     if options.choice(crate::navy::MEASURE.name) == "strength" { &NAVY_STRENGTH } else { &NAVY }
@@ -108,7 +108,7 @@ lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines"
 
 pub const TERRITORY: Look = Look { measure: "States Controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
-const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
+const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO, chart::LINES_LEGEND, chart::HIDDEN];
 
 fn territory_look(options: &Options) -> (Look, &'static str) {
     let meta = crate::territory::info(options.choice(crate::territory::MEASURE.name), options.choice(crate::territory::RULE.name));
@@ -148,7 +148,7 @@ pub const POLITICAL_POWER: Look = Look { measure: "Political Power", format: For
 
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
-const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG];
+const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 pub fn power_format(options: &Options) -> Format {
     Format::Number(NumberFormat::new(options.count(POWER_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)))

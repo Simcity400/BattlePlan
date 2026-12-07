@@ -80,13 +80,13 @@ fn bounds() -> TableModel {
 }
 
 #[test]
-fn a_lower_bound_is_drawn_as_a_plain_number_with_its_exact_digits_on_hover() {
+fn a_lower_bound_is_drawn_as_a_plain_number_and_its_hover_adds_no_digits() {
     let kit = Kit::new();
     let m = bounds();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     assert_eq!(shown(&m, &d, "a", "v"), Some(Shown::Exact));
     let focused = tip(&m, &d, TableTarget::Cell(RowKey::from("b"), "v".into()));
-    assert!(has_row(&focused, |r| r.exact.as_deref() == Some("1.9")), "a rounded figure keeps its exact digits on hover: {}", rows_said(&focused));
+    assert!(!has_row(&focused, |r| r.exact.is_some()), "a figure at the measure's precision adds no line of recorded digits on hover: {}", rows_said(&focused));
     let c = cell_of(placed(&d, "c"), 2);
     assert!(!c.printed.contains('\u{2265}'), "no bound mark: {}", c.printed);
 }
@@ -440,8 +440,8 @@ fn every_kind(e: &Every) -> TableModel {
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
     let exact = |printed: &String| match &row.exact {
-        Some(exact) => exact == &f.exact,
-        None => printed == &f.exact || (f.exact.contains('/') && printed == &f.drawn),
+        Some(full) => full == &f.unabbreviated && printed == &f.drawn,
+        None => f.drawn == f.unabbreviated && (printed == &f.drawn || printed == &f.exact),
     };
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
