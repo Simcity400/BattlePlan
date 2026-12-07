@@ -400,8 +400,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
     assert_eq!(words(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_DESCRIPTION_AT)).as_deref(), Some("Keeps the reservoirs full."));
 
-    assert_eq!(words(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "a hidden non-spirit category is not classified as a national spirit");
-    assert!(!ideas::is_spirit(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT).text().unwrap()));
+    assert_eq!(words(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "the names other views read keep a hidden idea, as a hidden non-spirit category");
 
     assert_eq!(words(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"), "an idea named through its holder's tag and look is named by its first holder, resolved through CountryAppearance");
     assert_eq!(why(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)), None);
@@ -423,7 +422,10 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let held = |hour: i32, token: &str| format!("{}#0/{}", if hour >= 12 { "QRR" } else { "KRR" }, idea_of(token));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
-    let unnamed = cell(&active[&4], &held(4, "synth_hidden_unnamed"), ideas::NAME_AT);
+    let mut shown = campaign_with(false);
+    shown.facts.show_hidden = true;
+    let shown = states(&shown, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    let unnamed = cell(&shown[&4], &held(4, "synth_hidden_unnamed"), ideas::NAME_AT);
     assert_eq!((words(unnamed).as_deref(), why(unnamed)), (Some("synth_hidden_unnamed"), None), "an idea the game names blank is shown by its key, as the game shows an unlocalised key");
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
@@ -718,6 +720,24 @@ fn advisor_character_swap_splits_run_and_literal_saved_name_is_known() {
     let alaric = cell(at3, &format!("KRR/{}@8", idea_of("synth_adv_kestrel")), ideas::NAME_AT);
     assert_eq!(words(alaric).as_deref(), Some("Alaric Vance"));
     assert_eq!(why(alaric), None, "literal saved character name is Known, not partial");
+}
+
+#[test]
+fn hidden_game_content_shows_only_when_asked_for() {
+    let mut campaign = campaign();
+    let held = |campaign: &Campaign| states(campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    let row = format!("KRR#0/{}", idea_of("synth_hidden_flag"));
+    let named = format!("#{}", idea_of("synth_hidden_flag"));
+    assert!(held(&campaign)[&4].table.position(&RowKey::from(row.as_str())).is_none(), "a held idea of a hidden category is left out by default");
+    campaign.facts.show_hidden = true;
+    let shown = held(&campaign);
+    assert_eq!(words(cell(&shown[&4], &row, ideas::NAME_AT)).as_deref(), Some("Hidden Flag"), "with hidden game content shown, the idea is listed by its name");
+    assert_eq!(words(cell(&shown[&4], &row, ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "a hidden non-spirit category is not classified as a national spirit");
+    campaign.facts.show_hidden = false;
+    let names = states(&campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
+    assert_eq!(words(cell(&names[&4], &named, ideas::NAME_AT)).as_deref(), Some("Hidden Flag"), "the names other views read keep a hidden idea, so they can tell it from an unknown one");
+    let hidden = |key: &str| ideas::hidden(&campaign.facts, &dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(1), dataset::keyed::NameKey::Spelling(key.into()), dataset::keyed::NameKey::Code(0)]));
+    assert!(hidden("synth_hidden_flag") && !hidden("synth_law_open"), "a stored row is left out by the same test of its idea's category");
 }
 
 #[test]

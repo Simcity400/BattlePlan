@@ -62,6 +62,7 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
+pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const FRAME_LIMIT_HINT: &str = "Use 1–1000, or leave empty for no limit.";
 pub const NO_LIMIT: &str = "No Limit";
@@ -166,6 +167,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
     SettingEntry { id: "about.pages", section: Section::About, title: BUILT_IN_PAGES, keywords: "reset analytics pages layouts defaults restore" },
+    SettingEntry { id: "about.hidden", section: Section::About, title: SHOW_HIDDEN, keywords: "hidden ideas events regions keys game content debug" },
     SettingEntry { id: "diagnostics.recording", section: Section::About, title: "Recording", keywords: "campaign open branch diagnostics" },
     SettingEntry { id: "diagnostics.report", section: Section::About, title: SUPPORT_REPORT, keywords: "copy log support cache diagnostics" },
 ];
@@ -977,7 +979,16 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
         }
         settings_row(m, "export.available", false, |m| note(m, inputs.encoders.unwrap_or(ENCODERS_PROBING)));
     });
-    section(m, "Pages", |_| {}, |m| reset_pages(m, app, acts));
+    section(m, "Pages", |_| {}, |m| {
+        reset_pages(m, app, acts);
+        row(m, "about.hidden", false, SHOW_HIDDEN, |m| {
+            if let Some(shown) = switch(m, "show hidden game content", settings.show_hidden, SHOW_HIDDEN) {
+                let mut next = settings.clone();
+                next.show_hidden = shown;
+                out.push(next);
+            }
+        });
+    });
     section(m, DIAGNOSTICS, |_| {}, |m| {
         match app.campaigns().shown_role().zip(app.campaigns().shown()) {
             Some((role, (recording, branch))) => {

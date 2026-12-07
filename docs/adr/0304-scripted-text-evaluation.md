@@ -49,3 +49,13 @@ Forms are written without a reader, so a form keeps each row's name key and the 
 An idea's own row is named for the first holder by recorded key, with that holder's tag, look and advisor seat, so an idea named through its holder's tag or by the character in its seat has a name. A country's row is kept wherever its look differs from that first holder's, wherever the name is scripted, since such a name differs by country, and for every advisor character, since each character names the seat it held.
 
 [Dataset scripted names](../../crates/dataset/src/names.rs) · [Reader evaluator](../../crates/recording-identities/src/scripted.rs) · [Scoped expansion](../../crates/dashboard-text/src/scripted_text/scoped.rs) · [Idea names](../../crates/native-politics/src/ideas.rs)
+
+## Leave out content the game never shows, unless asked
+
+Some recorded content is never shown to a player: an idea of a hidden idea category, a hidden event and a strategic region with no provinces. Its rows are left out by default and return, named by their raw keys, under Show Hidden Game Content in Settings or `--show-hidden` on the command line. Each is decided from the recorded content: the idea category's `hidden`, the event's `hidden` and the region's province list. Nothing is listed by name, so a mod's own hidden content follows the same rules. A key the game itself prints, such as `DIPLOMACY_LICACC`, a nameless generic advisor or an unnamed faction upgrade, stays as the game prints it.
+
+Forms are written with every row, so the setting decides at read time and changing it never needs a recording formed again. A form's naming names a hiding test from the row's name key. The reader leaves those rows out of a table and those occurrences out of a log page. A log keeps every occurrence's position and its total, so a hidden occurrence still counts and a page can hold fewer rows than asked. A folded table leaves the row out as it folds. A total keeps what a hidden row contributed, because the figure is real and only the row is hidden.
+
+The idea names other views read keep a hidden idea's row. A view that finds no name for an idea must treat it as unknown, and the hidden idea is known: its category says what it is.
+
+[Form namings](../../crates/recorder-forms/src/named.rs) · [Idea categories](../../crates/native-politics/src/ideas.rs) · [Weather regions](../../crates/native-world/src/weather.rs)
