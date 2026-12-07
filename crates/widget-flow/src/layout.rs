@@ -219,7 +219,7 @@ impl Columns {
 
         let entry_info = |i: usize| -> (f32, f32, String) {
             let e = &plan.entries[i];
-            let printed = widget_core::fact::printed(&now.entries[i].figure, &fmt);
+            let printed = widget_core::fact::printed_to_magnitude(&now.entries[i].figure, &fmt);
             let fig_w = cx.text.width(&figure_text(&printed), &fig_style);
             match &e.end {
                 End::Others(_) => {
@@ -508,7 +508,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let (name, art, spoken, printed) = match &e.end {
         End::Others(_) => {
             let label_text = others_label(m, e.members.len());
-            let figure = widget_core::fact::printed(&read.figure, &crate::facts::format_of(m, c.cols));
+            let figure = widget_core::fact::printed_to_magnitude(&read.figure, &crate::facts::format_of(m, c.cols));
             let mut spoken = format!("{label_text}: {}", figure.spoken);
             for j in e.members.iter().filter_map(|k| m.nodes.position(k)) {
                 spoken.push_str(", ");
@@ -696,7 +696,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let ring = (focused(c.state) == Some(&target)).then_some(bounds);
     let (from_name, to_name) = ends_names(c, link);
     let t = title(c.model, &from_name, &to_name);
-    let printed = widget_core::fact::printed(value, &crate::facts::format_of(c.model, c.cols));
+    let printed = widget_core::fact::printed_to_magnitude(value, &crate::facts::format_of(c.model, c.cols));
     let spoken = match &facts {
         Some(f) => f.speech(&t),
         None => format!("{t}, {}", printed.spoken),

@@ -42,16 +42,37 @@ pub fn printed(value: &Value, format: &Format) -> Formatted {
     format_value(value, format, &FormatOptions::default()).unwrap_or_else(unprintable)
 }
 
+pub const SMALL_BELOW: i64 = 10;
+
+pub fn to_magnitude(value: &Value, format: &Format) -> Format {
+    match (format, value.measured()) {
+        (Format::Number(number), Some(v)) if number.decimals > 0 => {
+            let small = v.trunc().abs() < i128::from(SMALL_BELOW);
+            Format::Number(crate::format::NumberFormat { decimals: if small { number.decimals.min(1) } else { 0 }, ..number.clone() })
+        }
+        _ => format.clone(),
+    }
+}
+
+pub fn printed_to_magnitude(value: &Value, format: &Format) -> Formatted {
+    printed(value, &to_magnitude(value, format))
+}
+
 pub struct Fact<'a> {
     pub label: &'a str,
     value: Cow<'a, Value>,
     format: &'a Format,
+    scaled: bool,
     text: OnceCell<Formatted>,
 }
 
 impl<'a> Fact<'a> {
     pub fn new(label: &'a str, value: Cow<'a, Value>, format: &'a Format) -> Self {
-        Fact { label, value, format, text: OnceCell::new() }
+        Fact { label, value, format, scaled: false, text: OnceCell::new() }
+    }
+
+    pub fn scaled(self) -> Self {
+        Fact { scaled: true, text: OnceCell::new(), ..self }
     }
 
     pub fn value(&self) -> &Value {
@@ -63,7 +84,7 @@ impl<'a> Fact<'a> {
     }
 
     pub fn text(&self) -> &Formatted {
-        self.text.get_or_init(|| printed(&self.value, self.format))
+        self.text.get_or_init(|| if self.scaled { printed_to_magnitude(&self.value, self.format) } else { printed(&self.value, self.format) })
     }
 
     pub fn amount(&self) -> Option<f64> {
@@ -123,5 +144,23 @@ mod tests {
         assert_eq!(Share::new(worked.value.clone()).text(), worked.text());
         let withheld = Share::new(Value::NotApplicable(Reason::new(UNSHARED).unwrap()));
         assert_eq!((withheld.text().look, withheld.fraction()), (Look::NotApplicable, None));
+    }
+}
+
+#[cfg(test)]
+mod magnitude_tests {
+    use super::*;
+    use crate::format::NumberFormat;
+
+    #[test]
+    fn a_decimal_figure_prints_whole_from_ten_and_to_one_decimal_below_never_its_recorded_digits() {
+        let ic = Format::Number(NumberFormat::new(5).unit("IC"));
+        let shown = |raw: i64| printed_to_magnitude(&Value::known(Fixed::from_i64(raw, 5).unwrap()), &ic).drawn;
+        assert_eq!(shown(43_746_376), "437 IC", "437.46376 IC is whole IC");
+        assert_eq!(shown(547_000), "5.4 IC", "5.47 IC keeps one decimal below ten, cut as the shared formatter cuts");
+        assert_eq!(shown(1_617_817_400), "16,178 IC", "separators stay");
+        let whole = Format::Number(NumberFormat::new(0));
+        assert_eq!(to_magnitude(&Value::known(Fixed::from(7_i64)), &whole), whole, "a whole format is left as it is");
+        assert_eq!(to_magnitude(&Value::NotRecorded(crate::value::Reason::new("unread").unwrap()), &ic), ic, "a missing figure keeps its format");
     }
 }

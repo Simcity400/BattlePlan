@@ -213,7 +213,7 @@ pub fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> 
     let total_column = &t.columns()[cols.total];
     let total = match (side, t.cell(i, cols.total).value()) {
         (Side::Centre, _) | (_, None) => None,
-        (_, Some(v)) => Some(Fact::new(&total_column.label, Cow::Borrowed(v), &total_column.format)),
+        (_, Some(v)) => Some(Fact::new(&total_column.label, Cow::Borrowed(v), &total_column.format).scaled()),
     };
     let unaccounted = total.as_ref().map_or(Unaccounted::None, |f| unaccounted(f.value(), &flows));
     NodeFacts {
@@ -225,8 +225,8 @@ pub fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> 
         country: t.cell(i, cols.country).text(),
         held: t.cell(i, cols.held).int().is_some_and(|h| h != 0),
         total,
-        flows: Fact::new(FLOWS, Cow::Owned(flows), format),
-        outward: outward.map(|o| Fact::new(FLOWS, Cow::Owned(o), format)),
+        flows: Fact::new(FLOWS, Cow::Owned(flows), format).scaled(),
+        outward: outward.map(|o| Fact::new(FLOWS, Cow::Owned(o), format).scaled()),
         unaccounted,
         unshown: Vec::new(),
         why: cols.why.and_then(|c| t.cell(i, c).text()),
@@ -269,7 +269,7 @@ pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a
     let t = &m.edges;
     let r = &t.rows()[e];
     let column = &t.columns()[cols.amount];
-    let amount = Fact::new(&column.label, Cow::Borrowed(amount_of(m, cols, e)), &column.format);
+    let amount = Fact::new(&column.label, Cow::Borrowed(amount_of(m, cols, e)), &column.format).scaled();
     let parts: Vec<PartFact<'a>> = cols
         .parts
         .iter()
@@ -281,7 +281,7 @@ pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a
                 label: part.cells[cols.part_name].text().expect("a checked part name"),
                 paint: part.cells[cols.part_paint].paint(),
                 art: cols.part_art.and_then(|c| part.cells.get(c)).and_then(Cell::art),
-                amount: Fact::new(&t.columns()[c].label, Cow::Borrowed(v), &t.columns()[c].format),
+                amount: Fact::new(&t.columns()[c].label, Cow::Borrowed(v), &t.columns()[c].format).scaled(),
             })
         })
         .collect();
@@ -325,7 +325,7 @@ impl NodeFacts<'_> {
             words.push(said(FLOWS, self.flows.text()));
         }
         match &self.unaccounted {
-            Unaccounted::Some(v) => words.push(said(UNACCOUNTED, &widget_core::fact::printed(v, self.flows.format()))),
+            Unaccounted::Some(v) => words.push(said(UNACCOUNTED, &widget_core::fact::printed_to_magnitude(v, self.flows.format()))),
             Unaccounted::Withheld(_) | Unaccounted::None => {}
         }
         words.retain(|w| !w.is_empty());
@@ -349,7 +349,7 @@ impl NodeFacts<'_> {
         }
         let label = self.why.and_then(TextValue::text).map_or(UNACCOUNTED, |t| t.as_str());
         match &self.unaccounted {
-            Unaccounted::Some(v) => rows.push(tip(label, &widget_core::fact::printed(v, self.flows.format()))),
+            Unaccounted::Some(v) => rows.push(tip(label, &widget_core::fact::printed_to_magnitude(v, self.flows.format()))),
             Unaccounted::Withheld(r) => rows.push(TipRow::new(label, TipValue::NotApplicable(r.clone()))),
             Unaccounted::None => {}
         }

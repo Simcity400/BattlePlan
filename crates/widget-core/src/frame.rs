@@ -157,8 +157,9 @@ impl Total {
             out.push((TOTAL_NOT_RECORDED.to_owned(), false));
             return false;
         }
-        let full = crate::fact::printed(v, &self.format);
-        let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &self.format).ok()) {
+        let format = if self.out.is_some() { crate::fact::to_magnitude(v, &self.format) } else { self.format.clone() };
+        let full = crate::fact::printed(v, &format);
+        let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &format).ok()) {
             Some(c) if compact && c.compacted && !full.look.is_missing() => c.text,
             _ => full.drawn,
         };

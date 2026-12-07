@@ -155,7 +155,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                 })
                 .collect();
             let total = crate::facts::summed(e.members.iter().filter_map(|k| model.nodes.position(k)).map(|i| compose_node(model, &cols, &ix, i).figure().value().clone()).collect::<Vec<_>>().iter());
-            let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed(&total, &format))];
+            let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed_to_magnitude(&total, &format))];
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
@@ -174,7 +174,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                 (edges, _) => {
                     let amounts: Vec<widget_core::Value> = edges.iter().filter_map(|k| model.edges.position(k)).map(|e| crate::facts::amount_of(model, &cols, e).clone()).collect();
                     let total = crate::facts::summed(amounts.iter());
-                    let mut rows = vec![tip(&model.edges.columns()[cols.amount].label, &widget_core::fact::printed(&total, &format)).unit(model.spec.0.unit.as_deref())];
+                    let mut rows = vec![tip(&model.edges.columns()[cols.amount].label, &widget_core::fact::printed_to_magnitude(&total, &format)).unit(model.spec.0.unit.as_deref())];
                     for k in edges {
                         let Some(e) = model.edges.position(k) else { continue };
                         let f = compose_edge(model, &cols, e);
