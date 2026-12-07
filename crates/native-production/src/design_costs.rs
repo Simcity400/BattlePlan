@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
 use dataset::banked::Banked;
@@ -142,18 +143,46 @@ impl DesignCosts {
     }
 
     fn put(&mut self, key: u128, row: Option<(u32, Tally)>, changed: &mut BTreeSet<u32>) {
-        if let Some((design, before)) = self.rows.remove(&key) {
-            let (tally, rows) = self.run.entry(design).or_default();
-            add(tally, &before, -1);
-            *rows -= 1;
-            changed.insert(design);
-        }
-        if let Some((design, now)) = row {
-            let (tally, rows) = self.run.entry(design).or_default();
-            add(tally, &now, 1);
-            *rows += 1;
-            self.rows.insert(key, (design, now));
-            changed.insert(design);
+        match row {
+            Some((design, now)) => match self.rows.entry(key) {
+                Entry::Occupied(mut slot) => {
+                    let (old_design, before) = *slot.get();
+                    if old_design == design {
+                        if before != now {
+                            let (tally, _) = self.run.entry(design).or_default();
+                            add(tally, &before, -1);
+                            add(tally, &now, 1);
+                            *slot.get_mut() = (design, now);
+                            changed.insert(design);
+                        }
+                    } else {
+                        let (tally, rows) = self.run.entry(old_design).or_default();
+                        add(tally, &before, -1);
+                        *rows -= 1;
+                        changed.insert(old_design);
+                        let (tally, rows) = self.run.entry(design).or_default();
+                        add(tally, &now, 1);
+                        *rows += 1;
+                        *slot.get_mut() = (design, now);
+                        changed.insert(design);
+                    }
+                }
+                Entry::Vacant(slot) => {
+                    let (tally, rows) = self.run.entry(design).or_default();
+                    add(tally, &now, 1);
+                    *rows += 1;
+                    slot.insert((design, now));
+                    changed.insert(design);
+                }
+            },
+            None => {
+                if let Some((design, before)) = self.rows.remove(&key) {
+                    let (tally, rows) = self.run.entry(design).or_default();
+                    add(tally, &before, -1);
+                    *rows -= 1;
+                    changed.insert(design);
+                }
+            }
         }
     }
 
@@ -217,20 +246,8 @@ impl DesignCosts {
         changed
     }
 
-    pub(crate) fn cost(&self, designs: impl IntoIterator<Item = u32> + Clone) -> Result<Cost, String> {
-        if let Some(why) = &self.unread {
-            return Err(why.clone());
-        }
-        let mut tally = [0; 4];
-        for design in designs.clone() {
-            let now = self.run.get(&design).map_or([0; 4], |&(tally, _)| tally);
-            add(&mut tally, &self.bank.total(&design, now), 1);
-        }
-        if tally[UNITS] <= 0 {
-            let (count, total) = designs.into_iter().filter_map(|design| self.first_cost.get(&design)).fold((0_i128, 0_i128), |(count, total), &cost| (count + 1, total + i128::from(cost)));
-            return if count > 0 { Ok(Cost { units: count, spent: total, partial: None }) } else { Err(NO_COST.to_owned()) };
-        }
-        let partial = if tally[UNPRICED] > 0 {
+    fn partial(&self, tally: &Tally) -> Option<&'static str> {
+        if tally[UNPRICED] > 0 {
             Some(SOME_UNPRICED)
         } else if tally[INEXACT_ROWS] > 0 {
             Some(INEXACT)
@@ -240,8 +257,40 @@ impl DesignCosts {
             Some(COVERAGE_PARTIAL)
         } else {
             None
-        };
-        Ok(Cost { units: i128::from(tally[UNITS]), spent: i128::from(tally[SPENT]), partial })
+        }
+    }
+
+    pub(crate) fn cost_one(&self, design: u32) -> Result<Cost, String> {
+        if let Some(why) = &self.unread {
+            return Err(why.clone());
+        }
+        let now = self.run.get(&design).map_or([0; 4], |&(tally, _)| tally);
+        let tally = if self.bank.carried() { self.bank.total(&design, now) } else { now };
+        if tally[UNITS] <= 0 {
+            return match self.first_cost.get(&design) {
+                Some(&cost) => Ok(Cost { units: 1, spent: i128::from(cost), partial: None }),
+                None => Err(NO_COST.to_owned()),
+            };
+        }
+        Ok(Cost { units: i128::from(tally[UNITS]), spent: i128::from(tally[SPENT]), partial: self.partial(&tally) })
+    }
+
+    pub(crate) fn cost(&self, designs: impl IntoIterator<Item = u32> + Clone) -> Result<Cost, String> {
+        if let Some(why) = &self.unread {
+            return Err(why.clone());
+        }
+        let mut tally = [0; 4];
+        let carried = self.bank.carried();
+        for design in designs.clone() {
+            let now = self.run.get(&design).map_or([0; 4], |&(tally, _)| tally);
+            let added = if carried { self.bank.total(&design, now) } else { now };
+            add(&mut tally, &added, 1);
+        }
+        if tally[UNITS] <= 0 {
+            let (count, total) = designs.into_iter().filter_map(|design| self.first_cost.get(&design)).fold((0_i128, 0_i128), |(count, total), &cost| (count + 1, total + i128::from(cost)));
+            return if count > 0 { Ok(Cost { units: count, spent: total, partial: None }) } else { Err(NO_COST.to_owned()) };
+        }
+        Ok(Cost { units: i128::from(tally[UNITS]), spent: i128::from(tally[SPENT]), partial: self.partial(&tally) })
     }
 
     pub(crate) fn joined(&mut self, missed: bool) {
@@ -291,7 +340,7 @@ fn rounded(numerator: i128, denominator: i128) -> Option<i128> {
     if numerator >= 0 { numerator.checked_add(half)?.checked_div(denominator) } else { numerator.checked_sub(half)?.checked_div(denominator) }
 }
 
-pub(crate) fn priced(lost: &Value, cost: Result<Cost, String>) -> Value {
+pub(crate) fn priced(lost: &Value, cost: Result<Cost, &str>) -> Value {
     let (measured, lost_bound) = match lost {
         Value::Known(v) => (v.get(), None),
         Value::Zero => (Fixed::ZERO, None),
@@ -300,7 +349,7 @@ pub(crate) fn priced(lost: &Value, cost: Result<Cost, String>) -> Value {
     };
     let cost = match cost {
         Ok(cost) => cost,
-        Err(why) => return Value::NotRecorded(reason(&why)),
+        Err(why) => return Value::NotRecorded(reason(why)),
     };
     let ic = 10_i128
         .checked_pow(u32::from(measured.scale()))
@@ -322,8 +371,8 @@ mod tests {
     #[test]
     fn lost_units_are_priced_at_the_average_rounded_to_five_decimals() {
         let cost = Ok(Cost { units: 3, spent: 1_000_000, partial: None });
-        assert_eq!(priced(&Value::known(Fixed::new(200_000, 5).unwrap()), cost.clone()), Value::known(Fixed::new(666_667, 5).unwrap()), "2 units at 10 IC for 3 is 6.66667 IC");
+        assert_eq!(priced(&Value::known(Fixed::new(200_000, 5).unwrap()), cost), Value::known(Fixed::new(666_667, 5).unwrap()), "2 units at 10 IC for 3 is 6.66667 IC");
         assert_eq!(priced(&Value::NotRecorded(reason("unread")), cost), Value::NotRecorded(reason("unread")), "losses not recorded stay so");
-        assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NO_COST.to_owned())), Value::NotRecorded(reason(NO_COST)));
+        assert_eq!(priced(&Value::known(Fixed::new(100_000, 5).unwrap()), Err(NO_COST)), Value::NotRecorded(reason(NO_COST)));
     }
 }

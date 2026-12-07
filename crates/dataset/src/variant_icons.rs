@@ -114,7 +114,7 @@ fn technology_tag_of(facts: &impl IconFacts, slot: u32, own_handle: u32) -> Resu
     }
 }
 
-fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<IconDesigner>, String> {
+pub(crate) fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<IconDesigner>, String> {
     if (creator as i32) <= 0 {
         return Ok(None);
     }
@@ -130,12 +130,16 @@ fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<IconDesigner>
 }
 
 fn owner(facts: &impl IconFacts, variant: &Variant<'_>) -> Result<Option<IconOwner>, String> {
-    let (raw, slot) = if (variant.origin as i32) > 0 {
-        let slot = facts.link(variant.origin).ok_or_else(|| format!("variant origin {} has no country link", variant.origin))?;
-        (variant.origin, slot)
-    } else if (variant.creator as i32) > 0 {
-        let creator_slot = facts.link(variant.creator).ok_or_else(|| format!("variant creator {} has no country link", variant.creator))?;
-        let static_creator = (variant.creator, creator_slot);
+    owner_of(facts, variant.creator, variant.origin)
+}
+
+pub(crate) fn owner_of(facts: &impl IconFacts, creator: u32, origin: u32) -> Result<Option<IconOwner>, String> {
+    let (raw, slot) = if (origin as i32) > 0 {
+        let slot = facts.link(origin).ok_or_else(|| format!("variant origin {} has no country link", origin))?;
+        (origin, slot)
+    } else if (creator as i32) > 0 {
+        let creator_slot = facts.link(creator).ok_or_else(|| format!("variant creator {} has no country link", creator))?;
+        let static_creator = (creator, creator_slot);
         let dynamic_creator = || -> Result<(u32, u32), String> {
             match original_reference_of(facts, creator_slot)? {
                 Some(original) => {
@@ -651,6 +655,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
         faction_tags.insert(faction, ordered);
     }
     let mut prepared = Prepared::default();
+    let mut continent_spellings: HashMap<u32, Result<Option<Result<String, ()>>, String>> = HashMap::new();
     for &country_slot in tags.keys() {
         let capital = *capital_by_slot.get(&country_slot).ok_or_else(|| format!("country slot {country_slot} has no Politics row"))?;
         let continent = if capital <= 0 {
@@ -667,11 +672,13 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
                     Some(token) => {
                         let token = token as u32;
                         prepared.continent_tokens.insert(country_slot, token);
-                        match spelling(&tables.lexical, columns.literal, token) {
-                            Ok(Some(literal)) => match std::str::from_utf8(literal) {
-                                Ok(text) => Continent::Known(Some(text.to_ascii_lowercase())),
-                                Err(_) => Continent::Unknown(format!("capital state {capital} continent token {token} is not UTF-8")),
-                            },
+                        let spelled = continent_spellings.entry(token).or_insert_with(|| {
+                            spelling(&tables.lexical, columns.literal, token)
+                                .map(|opt| opt.map(|literal| std::str::from_utf8(literal).map(str::to_ascii_lowercase).map_err(|_| ())))
+                        });
+                        match spelled {
+                            Ok(Some(Ok(text))) => Continent::Known(Some(text.clone())),
+                            Ok(Some(Err(()))) => Continent::Unknown(format!("capital state {capital} continent token {token} is not UTF-8")),
                             Ok(None) => Continent::Unknown(format!("capital state {capital} continent token {token} has no recorded spelling")),
                             Err(why) => Continent::Unknown(format!("capital state {capital} continent spelling is unavailable: {why}")),
                         }

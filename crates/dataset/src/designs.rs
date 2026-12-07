@@ -10,9 +10,10 @@ use crate::art::{self, EquipmentIcon};
 use crate::categories::Category;
 use crate::definitions::{Continent, ContinentFact, Definitions, IconDesigner, IconOwner, IconPlace, Picture, RecordedIcon, VariantIconQuery};
 use crate::fold::{self, Holder, Holders, Hour, In, Input};
-use crate::keyed::NameKey;
+use crate::keyed::{NameKey, SharedKey};
 use crate::names::Names;
 use crate::rows::reason;
+use crate::state::FastHash;
 use crate::variant_icons::{self, HourFacts, Variant};
 
 const VARIANT_FIELDS: [&str; 10] = ["equipment_token", "creator_link", "origin_link", "append_variant_name", "display_name", "variant_name", "icon_active", "icon_kind", "icon", "classifier_flags"];
@@ -101,6 +102,9 @@ pub struct Changed {
     pub variants: Vec<u64>,
 }
 
+type FastMap<K, V> = HashMap<K, V, FastHash>;
+type FastSet<K> = HashSet<K, FastHash>;
+
 pub struct Designs {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -112,11 +116,16 @@ pub struct Designs {
     originals: Result<HashMap<u32, Vec<u8>>, String>,
     icon_columns: variant_icons::Columns,
     facts: Result<HourFacts, String>,
-    memo: HashMap<u64, (Design, DesignQuery)>,
-    resolved: HashMap<DesignQuery, Design>,
-    by_lexical: HashMap<u32, Vec<u64>>,
-    by_slot: HashMap<u32, Vec<u64>>,
-    unlinked: HashSet<u64>,
+    memo: FastMap<u64, (Design, Arc<SharedKey>, DesignQuery)>,
+    resolved: FastMap<DesignQuery, (Design, Arc<SharedKey>)>,
+    by_lexical: FastMap<u32, FastSet<u64>>,
+    by_slot: FastMap<u32, FastSet<u64>>,
+    unlinked: FastSet<u64>,
+    token_cache: FastMap<u32, Result<String, String>>,
+    name_cache: FastMap<NameQuery, TextValue>,
+    category_cache: FastMap<(String, bool), Result<Option<Category>, String>>,
+    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey)>,
+    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey)>,
     stale: bool,
 }
 
@@ -133,11 +142,16 @@ impl Designs {
             originals: Ok(HashMap::new()),
             icon_columns: variant_icons::Columns::default(),
             facts: Err("The hour's country facts for equipment icons are not read yet".to_owned()),
-            memo: HashMap::new(),
-            resolved: HashMap::new(),
-            by_lexical: HashMap::new(),
-            by_slot: HashMap::new(),
-            unlinked: HashSet::new(),
+            memo: HashMap::with_hasher(FastHash),
+            resolved: HashMap::with_hasher(FastHash),
+            by_lexical: HashMap::with_hasher(FastHash),
+            by_slot: HashMap::with_hasher(FastHash),
+            unlinked: HashSet::with_hasher(FastHash),
+            token_cache: HashMap::with_hasher(FastHash),
+            name_cache: HashMap::with_hasher(FastHash),
+            category_cache: HashMap::with_hasher(FastHash),
+            designer_cache: HashMap::with_hasher(FastHash),
+            owner_cache: HashMap::with_hasher(FastHash),
             stale: true,
         }
     }
@@ -151,6 +165,9 @@ impl Designs {
         self.by_lexical.clear();
         self.by_slot.clear();
         self.unlinked.clear();
+        self.token_cache.clear();
+        self.designer_cache.clear();
+        self.owner_cache.clear();
         self.stale = true;
     }
 
@@ -213,7 +230,18 @@ impl Designs {
         } else {
             false
         };
+        if was_stale || facts_changed {
+            self.designer_cache.clear();
+            self.owner_cache.clear();
+        }
         let lexical_moved = lexical.whole || lexical.moved;
+        if was_stale || lexical_moved {
+            self.token_cache.clear();
+        } else if !lexical.quiet() {
+            for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
+                self.token_cache.remove(&(key as u32));
+            }
+        }
         let hard_all = was_stale || lexical_moved || definitions.whole || definitions.moved;
         let soft_all = originals_changed || facts_changed || holders_changed;
         self.stale = false;
@@ -262,8 +290,8 @@ impl Designs {
                 }
             };
             for variant in candidates {
-                let (next_query, _, _) = self.query(at, holders, variant);
-                if self.memo.get(&variant).is_some_and(|(_, old)| *old != next_query) {
+                let (next_query, _, _, _, _) = self.query(at, holders, variant);
+                if self.memo.get(&variant).is_some_and(|(_, _, old)| *old != next_query) {
                     variants.push(variant);
                 }
             }
@@ -319,57 +347,109 @@ impl Designs {
     }
 
     pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
-        let (design, query) = self.held(at, holders, variant);
-        (design.clone(), query.key())
+        let (design, key, _) = self.held(at, holders, variant);
+        (design.clone(), key.key().clone())
     }
 
-    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &(Design, DesignQuery) {
+    pub fn design_shared(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, Arc<SharedKey>) {
+        let (design, key, _) = self.held(at, holders, variant);
+        (design.clone(), Arc::clone(key))
+    }
+
+    fn resolve_design(&mut self, query: &DesignQuery) -> Design {
+        let (name_query, picked) = match query {
+            DesignQuery::Missing(why) => return Design::missing(why),
+            DesignQuery::Read { name, picture } => (name, picture),
+        };
+        let name = if let Some(cached) = self.name_cache.get(name_query) {
+            cached.clone()
+        } else {
+            let made = name_query.text(&self.names);
+            self.name_cache.insert(name_query.clone(), made.clone());
+            made
+        };
+        let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+        let (picture, entry) = match picked {
+            Picked::Asked(query) => (self.definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
+            Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+        };
+        let category = match picked {
+            Picked::Asked(query) => self.category_cached(&query.equipment, query.capital),
+            Picked::Unpictured { equipment, capital, .. } => self.category_cached(equipment, *capital),
+            Picked::Unasked { why, .. } => Err(why.clone()),
+        };
+        let art = match picture {
+            Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+            Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+            Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+            Err(why) => match entry {
+                RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+                RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+                _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+            },
+        };
+        Design { name, art, category }
+    }
+
+    fn category_cached(&mut self, equipment: &str, capital: bool) -> Result<Option<Category>, String> {
+        if capital {
+            return Ok(Some(Category::CapitalShips));
+        }
+        let key = (equipment.to_owned(), false);
+        if let Some(cached) = self.category_cache.get(&key) {
+            return cached.clone();
+        }
+        let made = self.definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false));
+        self.category_cache.insert(key, made.clone());
+        made
+    }
+
+    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &(Design, Arc<SharedKey>, DesignQuery) {
         if !self.memo.contains_key(&variant) {
-            let (query, token, slots) = self.query(at, holders, variant);
-            let design = match self.resolved.get(&query) {
-                Some(design) => design.clone(),
+            let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
+            let (design, shared) = match self.resolved.get(&query) {
+                Some((design, shared)) => (design.clone(), Arc::clone(shared)),
                 None => {
-                    let design = design_of(&self.names, &self.definitions, &query);
-                    self.resolved.insert(query.clone(), design.clone());
-                    design
+                    let design = self.resolve_design(&query);
+                    let designer_k = designer_id.and_then(|id| self.designer_cache.get(&id)).map(|(_, k)| k.clone());
+                    let owner_k = owner_id.and_then(|id| self.owner_cache.get(&id)).map(|(_, k)| k.clone());
+                    let shared = SharedKey::new(query.key_with(designer_k, owner_k));
+                    self.resolved.insert(query.clone(), (design.clone(), Arc::clone(&shared)));
+                    (design, shared)
                 }
             };
             if let Some(token) = token {
-                let list = self.by_lexical.entry(token).or_default();
-                if !list.contains(&variant) {
-                    list.push(variant);
-                }
+                self.by_lexical.entry(token).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
             }
             match slots {
                 Some((a, b)) => {
                     for slot in a.into_iter().chain(b) {
-                        let list = self.by_slot.entry(slot).or_default();
-                        if !list.contains(&variant) {
-                            list.push(variant);
-                        }
+                        self.by_slot.entry(slot).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
                     }
                 }
                 None => {
                     self.unlinked.insert(variant);
                 }
             }
-            self.memo.insert(variant, (design, query));
+            self.memo.insert(variant, (design, shared, query));
         }
         &self.memo[&variant]
     }
 
-    fn query(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
+    fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (DesignQuery::Missing(definitions.refusal(TableId::VariantDefinitions)), None, None);
+            return (DesignQuery::Missing(definitions.refusal(TableId::VariantDefinitions)), None, None, None, None);
         }
-        let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None) };
-        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
-        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
-        let name = self.name(at, holders, &definitions, slot);
+        let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None, None, None) };
+        let variant_cols = self.variant;
+        let number = |field: usize| definitions.number(variant_cols[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(variant_cols[field], slot).unwrap_or_default();
         let token = number(0) as u32;
         let creator = number(1) as u32;
         let origin = number(2) as u32;
+        let equipment = self.token_cached(at, token);
+        let name = self.name_with(at, holders, &definitions, slot, &equipment);
         let links = self.input(at, LINKS);
         let resolve_slot = |raw: u32| -> Result<Option<u32>, ()> {
             if (raw as i32) <= 0 {
@@ -383,34 +463,67 @@ impl Designs {
             _ => None,
         };
         let facts = Variant { id: variant, creator, origin, active: number(6) as u8, kind: number(7) as u32, icon: bytes(8), flags: number(9) as u64 };
-        (DesignQuery::Read { name, picture: self.picture(at, token, &facts) }, Some(token), slots)
+        let (picture, designer_id, owner_id) = self.picture_with(equipment, &facts);
+        (DesignQuery::Read { name, picture }, Some(token), slots, designer_id, owner_id)
     }
 
-    fn picture(&self, at: &Hour<'_>, token: u32, variant: &Variant<'_>) -> Picked {
-        let entry = || variant_icons::recorded_icon(variant.id, variant.active, variant.kind, variant.icon);
-        let equipment = match self.token(at, token) {
+    fn picture_with(&mut self, equipment: Result<String, String>, variant: &Variant<'_>) -> (Picked, Option<u32>, Option<(u32, u32)>) {
+        let entry = variant_icons::recorded_icon(variant.id, variant.active, variant.kind, variant.icon);
+        let equipment = match equipment {
             Ok(equipment) => equipment,
-            Err(why) => return Picked::Unasked { why, entry: entry() },
+            Err(why) => return (Picked::Unasked { why, entry }, None, None),
         };
-        match self.facts.as_ref() {
-            Ok(facts) => Picked::Asked(Box::new(variant_icons::query(facts, variant, &equipment))),
-            Err(why) => Picked::Unpictured {
-                why: format!("The hour's country facts for equipment icons are unknown: {why}"),
-                entry: entry(),
-                equipment,
-                capital: variant.flags & variant_icons::CAPITAL_FLAG != 0,
-            },
+        match &self.facts {
+            Ok(facts) => {
+                let pool = entry == RecordedIcon::Pool;
+                let (designer, designer_id) = if pool {
+                    let (d, _) = self.designer_cache.entry(variant.creator).or_insert_with(|| {
+                        let d = variant_icons::designer(facts, variant.creator);
+                        let dk = designer_key(&d);
+                        (d, dk)
+                    });
+                    (d.clone(), Some(variant.creator))
+                } else {
+                    (Ok(None), None)
+                };
+                let owner_key_id = (variant.creator, variant.origin);
+                let (o, _) = self.owner_cache.entry(owner_key_id).or_insert_with(|| {
+                    let o = variant_icons::owner_of(facts, variant.creator, variant.origin);
+                    let ok = owner_key(&o);
+                    (o, ok)
+                });
+                let owner = o.clone();
+                let query = VariantIconQuery {
+                    equipment,
+                    entry,
+                    capital: variant.flags & variant_icons::CAPITAL_FLAG != 0,
+                    designer,
+                    owner,
+                };
+                (Picked::Asked(Box::new(query)), designer_id, Some(owner_key_id))
+            }
+            Err(why) => (
+                Picked::Unpictured {
+                    why: format!("The hour's country facts for equipment icons are unknown: {why}"),
+                    entry,
+                    equipment,
+                    capital: variant.flags & variant_icons::CAPITAL_FLAG != 0,
+                },
+                None,
+                None,
+            ),
         }
     }
 
-    fn name(&self, at: &Hour<'_>, holders: &Holders, definitions: &In<'_>, slot: u32) -> NameQuery {
-        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
-        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
+    fn name_with(&self, at: &Hour<'_>, holders: &Holders, definitions: &In<'_>, slot: u32, equipment: &Result<String, String>) -> NameQuery {
+        let variant_cols = self.variant;
+        let number = |field: usize| definitions.number(variant_cols[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(variant_cols[field], slot).unwrap_or_default();
         let own = bytes(4);
         let base = if own.is_empty() {
-            let token = match self.token(at, number(0) as u32) {
-                Ok(token) => token,
-                Err(why) => return NameQuery::Failed(why),
+            let token = match equipment {
+                Ok(token) => token.clone(),
+                Err(why) => return NameQuery::Failed(why.clone()),
             };
             match self.naming_tag(at, holders, number(1) as u32, number(2) as u32) {
                 Ok(tag) => Base::Localised { tag, token },
@@ -426,14 +539,21 @@ impl Designs {
         NameQuery::Made { base, append: number(3) != 0, suffix: suffix.to_owned() }
     }
 
-    fn token(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
+    fn token_cached(&mut self, at: &Hour<'_>, token: u32) -> Result<String, String> {
         let lexical = self.input(at, LEXICAL);
         if !lexical.complete() {
             return Err(lexical.refusal(TableId::LexicalTokens));
         }
+        if let Some(cached) = self.token_cache.get(&token) {
+            return cached.clone();
+        }
         let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
-        let literal = literal.ok_or_else(|| format!("Lexical tokens lack equipment type token {token}"))?;
-        std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "The equipment type token is not UTF-8".to_owned())
+        let made = match literal {
+            Some(literal) => std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "The equipment type token is not UTF-8".to_owned()),
+            None => Err(format!("Lexical tokens lack equipment type token {token}")),
+        };
+        self.token_cache.insert(token, made.clone());
+        made
     }
 
     fn naming_tag(&self, at: &Hour<'_>, holders: &Holders, creator: u32, origin: u32) -> Result<Option<String>, String> {
@@ -711,11 +831,14 @@ fn place_of(key: &NameKey) -> Option<Result<Option<IconPlace>, String>> {
     })
 }
 
-fn icon_key(query: &VariantIconQuery) -> NameKey {
-    let designer = result(&query.designer, |designer| {
+fn designer_key(designer: &Result<Option<IconDesigner>, String>) -> NameKey {
+    result(designer, |designer| {
         optional(designer.as_ref().map(|designer| NameKey::List(vec![place_key(&designer.place), optional(designer.ideology.as_deref().map(words)), words(&designer.culture)])))
-    });
-    let owner = result(&query.owner, |owner| {
+    })
+}
+
+fn owner_key(owner: &Result<Option<IconOwner>, String>) -> NameKey {
+    result(owner, |owner| {
         optional(owner.as_ref().map(|owner| {
             NameKey::List(vec![
                 place_key(&owner.place),
@@ -724,7 +847,12 @@ fn icon_key(query: &VariantIconQuery) -> NameKey {
                 result(&owner.culture_2d, |culture| optional(culture.as_deref().map(words))),
             ])
         }))
-    });
+    })
+}
+
+fn icon_key_with(query: &VariantIconQuery, cached_designer: Option<NameKey>, cached_owner: Option<NameKey>) -> NameKey {
+    let designer = cached_designer.unwrap_or_else(|| designer_key(&query.designer));
+    let owner = cached_owner.unwrap_or_else(|| owner_key(&query.owner));
     NameKey::List(vec![words(&query.equipment), entry_key(&query.entry), flag(query.capital), designer, owner])
 }
 
@@ -747,6 +875,10 @@ fn icon_of(key: &NameKey) -> Option<VariantIconQuery> {
 
 impl DesignQuery {
     pub fn key(&self) -> NameKey {
+        self.key_with(None, None)
+    }
+
+    fn key_with(&self, cached_designer: Option<NameKey>, cached_owner: Option<NameKey>) -> NameKey {
         match self {
             DesignQuery::Missing(why) => NameKey::List(vec![NameKey::Code(MISSING), words(why)]),
             DesignQuery::Read { name, picture } => {
@@ -761,7 +893,7 @@ impl DesignQuery {
                     }
                 };
                 let picture = match picture {
-                    Picked::Asked(query) => NameKey::List(vec![NameKey::Code(0), icon_key(query)]),
+                    Picked::Asked(query) => NameKey::List(vec![NameKey::Code(0), icon_key_with(query, cached_designer, cached_owner)]),
                     Picked::Unasked { why, entry } => NameKey::List(vec![NameKey::Code(1), words(why), entry_key(entry)]),
                     Picked::Unpictured { why, entry, equipment, capital } => NameKey::List(vec![NameKey::Code(2), words(why), entry_key(entry), words(equipment), flag(*capital)]),
                 };

@@ -504,6 +504,15 @@ fn a_key_removed_and_put_back_before_the_hour_settles_keeps_its_handle() {
         "a fold that reads a whole table again (as after a resume) puts back what one reading the hour's changes keeps: the same entries hand over under the same handles"
     );
     assert_eq!(told(|out| cleared.changed(OWN, out, put_number)), told(|out| edited.changed(OWN, out, put_number)), "and the hour names only the entry whose value changed");
+
+    let put_first = |value: &(i64, u8), w: &mut widget_core::model::Writer| w.i64(value.0);
+    let mut derived = Kept::<u128, (i64, u8)>::new();
+    derived.insert(wide(1), (10, 0));
+    derived.settle();
+    assert!(told(|out| derived.changed(OWN, out, put_first)).is_none());
+    derived.insert(wide(1), (10, 1));
+    derived.settle();
+    assert_eq!(told(|out| derived.changed(OWN, out, put_first)), Some(Vec::new()), "an entry whose encoded bytes did not change is not named as changed");
 }
 
 #[test]
