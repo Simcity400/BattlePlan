@@ -94,6 +94,7 @@ pub struct Read {
 pub use dataset::rows::Population;
 
 pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories")];
+pub const LANE_ROWS: &str = "Regions";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {
@@ -319,7 +320,9 @@ impl View {
     }
 
     pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
-        self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)))
+        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)));
+        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
+        listed.or_else(regions)
     }
 
     pub fn ranked(&self) -> bool {

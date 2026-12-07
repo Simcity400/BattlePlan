@@ -13,6 +13,8 @@ use crate::series::{self, Holding, Labels, Tenancy, VARIES};
 use crate::window::{Base, Gain, Slice};
 use crate::Beside;
 
+pub use widget_heat::{HeatLanes, ORDER, PICKS};
+
 #[derive(Clone, Copy, Debug)]
 pub enum Swatch {
     Plain,
