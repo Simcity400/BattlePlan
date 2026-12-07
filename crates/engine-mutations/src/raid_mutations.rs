@@ -691,7 +691,9 @@ pub fn daily_certify(
 
 #[inline(always)]
 unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
-    if !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>()) {
+    if addr < 0x10000
+        || !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>())
+    {
         return None;
     }
     Some(unsafe { core::ptr::read_unaligned(addr as *const T) })

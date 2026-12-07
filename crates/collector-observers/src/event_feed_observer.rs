@@ -385,7 +385,6 @@ enum Role {
     DelayedWriter,
     DelayedPass,
     DecisionWriter,
-    PoliticalBalance,
     Refusal,
     BoundaryPrepare,
     BoundarySeal,
@@ -393,7 +392,7 @@ enum Role {
     Detach,
     Staging,
 }
-const ROLES: usize = 16;
+const ROLES: usize = 15;
 impl Role {
     fn held(self) -> u8 {
         self as u8 + 1

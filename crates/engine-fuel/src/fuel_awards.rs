@@ -212,45 +212,7 @@ pub fn start_held(
     }
     let owner = u64_at(fuel::COUNTRY) as usize;
     let game_state = u64::from_le_bytes(singleton_bytes) as usize;
-    let (country, taken, country_instance) = if let Some(held) = held
-        && held.owner == owner
-        && let Some(expected_country) = sites
-            .and_then(|s| s.country_vtable)
-            .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
-            .map(|at| at as u64)
-        && let Some((backlink_val, surrender_val)) = (|| -> Option<(u64, u32)> {
-            let mut owner_vtable = [0_u8; 8];
-            let mut backlink = [0_u8; 8];
-            let mut surrender = [0_u8; 4];
-            let mut owner_id = [0_u8; 4];
-            let addresses = [
-                owner,
-                owner.checked_add(ccountry::FUEL_STATUS)?,
-                owner.checked_add(ccountry::SURRENDER_TARGET)?,
-                owner.checked_add(ccountry::ID)?,
-            ];
-            if memory.copy_scattered_prefetched(
-                addresses,
-                &mut [
-                    &mut owner_vtable[..],
-                    &mut backlink[..],
-                    &mut surrender[..],
-                    &mut owner_id[..],
-                ],
-            ) != 4
-            {
-                return None;
-            }
-            (u64::from_le_bytes(owner_vtable) == expected_country
-                && u32::from_le_bytes(owner_id) == held.country.id)
-                .then_some((u64::from_le_bytes(backlink), u32::from_le_bytes(surrender)))
-        })()
-    {
-        if backlink_val != status as u64 {
-            return Err("fuel award owner backlink mismatch");
-        }
-        (held.country, true, surrender_val)
-    } else {
+    let (country, taken, country_instance) = {
         let expected_country = sites
             .and_then(|s| s.country_vtable)
             .or_else(|| engine_sites::at(base, ccountry::VTABLE_RVA))
@@ -296,31 +258,42 @@ pub fn start_held(
                 ccountry::Reader::from_arrays(memory, base, game_state, [countries, links])?
             };
             let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
-            let country = if authenticated || vtable_ok {
-                let id = u32::from_le_bytes(owner_id);
-                match (id != 0)
-                    .then(|| countries.verify_canonical_pointer(owner, id))
-                    .flatten()
-                {
-                    Some(country) => country,
-                    None => countries.of_pointer(owner)?,
+            let id = u32::from_le_bytes(owner_id);
+            let (country, taken) = match held {
+                Some(held) if held.owner == owner && (authenticated || vtable_ok) && id == held.country.id => {
+                    (held.country, true)
                 }
-            } else {
-                countries.of_pointer(owner)?
+                _ => {
+                    let country = if authenticated || vtable_ok {
+                        match (id != 0)
+                            .then(|| countries.verify_canonical_pointer(owner, id))
+                            .flatten()
+                        {
+                            Some(country) => country,
+                            None => countries.of_pointer(owner)?,
+                        }
+                    } else {
+                        countries.of_pointer(owner)?
+                    };
+                    (country, false)
+                }
             };
             if u64::from_le_bytes(backlink) != status as u64 {
                 return Err("fuel award owner backlink mismatch");
             }
-            (country, false, u32::from_le_bytes(surrender))
+            (country, taken, u32::from_le_bytes(surrender))
         } else {
             let countries = ccountry::Reader::new(memory, base, game_state)?;
-            let country = countries.of_pointer(owner)?;
+            let (country, taken) = match held {
+                Some(held) if held.owner == owner => (held.country, true),
+                _ => (countries.of_pointer(owner)?, false),
+            };
             if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
                 return Err("fuel award owner backlink mismatch");
             }
             let country_instance =
                 value(memory, owner, ccountry::SURRENDER_TARGET).map_err(|_| UNREADABLE)?;
-            (country, false, country_instance)
+            (country, taken, country_instance)
         }
     };
     let started = Started {
@@ -674,7 +647,9 @@ fn finish_hinted_name(
 
 #[inline(always)]
 unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
-    if !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>()) {
+    if addr < 0x10000
+        || !engine_native_memory::memory::is_canonical_range(addr, core::mem::size_of::<T>())
+    {
         return None;
     }
     Some(unsafe { core::ptr::read_unaligned(addr as *const T) })
@@ -682,7 +657,7 @@ unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
 
 #[inline(always)]
 unsafe fn live_copy(addr: usize, out: &mut [u8]) -> bool {
-    if !engine_native_memory::memory::is_canonical_range(addr, out.len()) {
+    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, out.len()) {
         return false;
     }
     unsafe {
@@ -754,6 +729,7 @@ pub unsafe fn unit_with_name_hinted_live(
                     && let Some(member_addr) =
                         pointer.checked_add(engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER)
                     && let Some(member) = unsafe { live_read::<u64>(member_addr) }
+                    && member >= 0x10000
                 {
                     (member as usize).checked_add(engine_native::cname_group_member::CACHED_NAME)
                 } else {
