@@ -14,10 +14,26 @@ use crate::window::{Base, Gain, Slice};
 use crate::Beside;
 
 #[derive(Clone, Copy, Debug)]
+pub enum Swatch {
+    Plain,
+    Series(u8),
+    Ramp(widget_heat::Ramp, u16),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Code {
     pub value: i64,
     pub key: &'static str,
     pub label: &'static str,
+    pub swatch: Swatch,
+}
+
+fn category(code: &Code) -> Category {
+    match code.swatch {
+        Swatch::Plain => Category::new(code.key, code.label, None),
+        Swatch::Series(slot) => Category::new(code.key, code.label, Some(widget_core::model::Paint::Series(slot))),
+        Swatch::Ramp(ramp, at) => Category::on_ramp(code.key, code.label, ramp, at),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,7 +179,7 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: &[u64]) -> Result<Valid<LanesModel>, String> {
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_core::legend_at::LegendAt) -> Result<Valid<LanesModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = series::origin(read);
@@ -185,7 +201,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     if let Some(tenancy) = names.tenancy() {
         return held_lanes(look, &names, tenancy, read, &keys, &gains, &bands, first, hour, slice.through);
     }
-    if !only.is_empty() {
+    if let Some(only) = only {
         keys.retain(|key| only.contains(key));
     }
     for &key in &keys {
@@ -206,14 +222,16 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
         }
     }
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale(look));
+    b.legend(legend);
     if let Tiles::Category(codes) = look.tiles {
         for code in codes {
-            b.category(Category::new(code.key, code.label, None));
+            b.category(category(code));
         }
     }
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
+    let only = only.unwrap_or_default();
     let mut order: Vec<u64> = Vec::with_capacity(lanes.len().max(only.len()));
     for &key in only {
         if !order.contains(&key) {
@@ -263,7 +281,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
     let mut b = LanesBuilder::new(hour, (first, through.max(hour)), scale(look));
     if let Tiles::Category(codes) = look.tiles {
         for code in codes {
-            b.category(Category::new(code.key, code.label, None));
+            b.category(category(code));
         }
     }
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
@@ -336,7 +354,7 @@ enum Open {
     Added(usize),
 }
 
-pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: &[u64]) -> Result<(), String> {
+pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
     let names = Labels::from(beside, look.names);
     if let Some(tenancy) = names.tenancy() {
         let base = model.hour;
@@ -347,7 +365,7 @@ pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: 
     step(look, slice, model, gains, hour, only)
 }
 
-pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: &[u64]) -> Result<(), String> {
+pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
@@ -382,7 +400,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
             if *key == RECORDED {
                 return Err(RECOVERED.to_owned());
             }
-            if !only.is_empty() && !only.contains(key) {
+            if only.is_some_and(|only| !only.contains(key)) {
                 continue;
             }
             let lane = RowKey::new(lane_key(*key));
@@ -415,4 +433,68 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
+}
+
+pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
+    crate::OptionSpec { name: widget_heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
+}
+
+pub fn manual(options: &crate::Options) -> Vec<String> {
+    options.rows(widget_heat::ORDER).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub key: String,
+    pub active: bool,
+    pub latest: i32,
+}
+
+pub fn arrange(manual: &[String], picked: &[String], mut seen: Vec<Seen>) -> Vec<String> {
+    let mut base: Vec<String> = Vec::new();
+    if picked.is_empty() {
+        seen.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| b.latest.cmp(&a.latest)).then_with(|| a.key.cmp(&b.key)));
+        base.extend(seen.into_iter().map(|s| s.key));
+    } else {
+        for key in picked {
+            if !base.contains(key) {
+                base.push(key.clone());
+            }
+        }
+    }
+    let mut out: Vec<String> = manual.iter().filter(|key| base.contains(key)).cloned().collect();
+    out.dedup();
+    let rest: Vec<String> = base.into_iter().filter(|key| !out.contains(key)).collect();
+    out.extend(rest);
+    out
+}
+
+pub fn entered(key: &str, name: widget_core::TextValue, manual: bool, lanes: usize) -> widget_core::model::TableDelta<widget_core::model::Cell> {
+    use widget_core::model::Cell;
+    let row = Row::new(RowKey::new(key), vec![Cell::Text(name), Cell::Empty, Cell::Empty]);
+    let at = if manual { u32::try_from(lanes).unwrap_or(u32::MAX) } else { 0 };
+    widget_core::model::TableDelta { inserted: vec![row], moves: vec![(RowKey::new(key), at)], ..widget_core::model::TableDelta::default() }
+}
+
+#[cfg(test)]
+mod arrange_tests {
+    use super::*;
+
+    fn seen(key: &str, active: bool, latest: i32) -> Seen {
+        Seen { key: key.to_owned(), active, latest }
+    }
+
+    #[test]
+    fn lanes_arrange_by_hand_first_then_the_rest_and_a_pick_is_exactly_the_picked_regions() {
+        let defaults = || vec![seen("1", false, 50), seen("2", true, 10), seen("3", true, 90), seen("4", false, 70)];
+        assert_eq!(arrange(&[], &[], defaults()), ["3", "2", "4", "1"], "active at the playhead first, then the latest activity");
+        let by_hand = ["4".to_owned(), "1".to_owned()];
+        assert_eq!(arrange(&by_hand, &[], defaults()), ["4", "1", "3", "2"], "a manual order keeps its regions in place and newcomers follow at the end");
+        let picked = ["2".to_owned(), "9".to_owned(), "4".to_owned()];
+        assert_eq!(arrange(&by_hand, &picked, defaults()), ["4", "2", "9"], "a pick shows exactly the picked regions; one removed keeps the others' order");
+        let entered = entered("7", widget_core::TextValue::Known(widget_core::Text::new("Seven").unwrap()), false, 3);
+        assert_eq!(entered.moves, [(RowKey::new("7"), 0)], "without a manual order a newly active region enters at the top");
+        let entered = super::entered("7", widget_core::TextValue::Known(widget_core::Text::new("Seven").unwrap()), true, 3);
+        assert_eq!(entered.moves, [(RowKey::new("7"), 3)], "with one it enters at the end");
+    }
 }
