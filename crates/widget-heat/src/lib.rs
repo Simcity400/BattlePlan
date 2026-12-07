@@ -25,12 +25,12 @@ pub(crate) mod work {
     }
 }
 
-pub use lanes::family::HeatLanes;
-pub use lanes::layout::{LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, TileLook};
+pub use lanes::family::{HeatLanes, ORDER, PICKS};
+pub use lanes::layout::{Drag, LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, Size, TileLook};
 pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Tile};
 pub use matrix::facts::cell_tips;
 pub use matrix::family::HeatMatrix;
 pub use matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedCell, PlacedRow};
 pub use matrix::model::{Entry, Head, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec, TipFact};
-pub use scale::{Category, Ramp, Range, Scale};
+pub use scale::{Category, PER_MILLE, Ramp, Range, Scale};
 pub use span::Span;

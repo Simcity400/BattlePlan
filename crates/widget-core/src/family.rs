@@ -216,4 +216,5 @@ pub enum Intent {
     Copy { text: String },
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
+    Rows { option: &'static str, keys: Vec<Arc<str>> },
 }

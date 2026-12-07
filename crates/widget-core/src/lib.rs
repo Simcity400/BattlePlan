@@ -9,6 +9,7 @@ pub mod fixed;
 pub mod format;
 pub mod frame;
 pub mod icons;
+pub mod legend_at;
 pub mod list;
 pub mod missing;
 pub mod model;
