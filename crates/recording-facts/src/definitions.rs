@@ -1108,6 +1108,10 @@ impl Decoded {
         Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
     }
 
+    pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
+        Ok(self.equipment(from)?.reworkable(archetype))
+    }
+
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
         let orders = loaded(&self.air_orders, || {
@@ -1539,6 +1543,10 @@ mod source {
 
         fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
             self.decoded.equipment_can_convert(&*self.content, token)
+        }
+
+        fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, archetype)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

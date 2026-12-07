@@ -278,11 +278,11 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::spending::named),
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
-    resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key"], native_production::produced_types::named),
+    resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "type-key"], native_production::produced_types::named),
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key"],
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks"],
         native_production::detail::produced::named,
     ),
 ];
