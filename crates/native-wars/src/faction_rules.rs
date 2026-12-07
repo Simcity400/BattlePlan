@@ -24,12 +24,12 @@ pub const UPGRADE_SECTION: &str = "upgrade";
 pub const RULES_STATUS_KEY: &str = "status/rules";
 pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
-pub const SINCE_BEFORE: &str = "Held when the recording began, so when it began is not recorded";
+pub const SINCE_BEFORE: &str = "Held when the recording began, and the game keeps no date for when a faction rule or upgrade began";
 pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so when is not recorded";
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 1,
+    version: 2,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
@@ -37,7 +37,7 @@ pub static FACTION_RULES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A rule or upgrade held at the stretch's first hour or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
+    missing: "A rule or upgrade's start date is carried across a load that missed no hours; one held at the branch's first hour or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -57,7 +57,7 @@ pub static DATASET: Dataset = Dataset {
         definitions::LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(FactionRules::new(facts), facts, DATASET.inputs),
 };
@@ -528,7 +528,7 @@ impl FactionRules {
 impl Fold for FactionRules {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset();
+            self.lexicon.forget();
         }
         let held = at.holders();
         let rules_in = at.input(RULES_AT);

@@ -9,16 +9,14 @@ use game_model::autonomy::{is_active_subject, progress_milli};
 use replay_data::rows::TableId;
 
 pub const ABSENT: &str = "The country is not a subject at this hour";
-pub const NO_AUTONOMY_ROW: &str = "The subject's autonomy is not recorded at this hour";
 pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
-pub const OUT_OF_RANGE: &str = "The subject's autonomy progress is out of range";
 pub const UNREADABLE: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
 
-pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress from the lower score bound of the subject's current autonomy tier to its upper bound, in percent points (100 is the upper bound), from Autonomy's score and bounds as recorded").label("Within Level").unit("%").decimals(3);
+pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress through the subject's current autonomy tier in percent points, as the game's autonomy bar reads it from Autonomy's score and bounds: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100").label("Within Level").unit("%").decimals(3);
 
 pub static AUTONOMY: Descriptor = Descriptor {
     name: "diplomacy.autonomy",
-    version: 1,
+    version: 2,
     title: "Autonomy over time",
     shape: Shape::Series,
     key: "The subject's holder slot (the slot of world.countries' TAG#slot rows), resolved from the subject id Subjects holds through who holds each tag at the hour; a country has a value only while it is the subject of a relation that is not cancelled and not past its recorded end",
@@ -26,7 +24,7 @@ pub static AUTONOMY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while Subjects or who holds each tag is not complete, or Subjects holds a relation it does not record in full; while Autonomy is not complete or holds no row for a subject, the subject's value is not recorded with the reason; a tier whose upper bound is not above its lower bound is not recorded with 'No autonomy range'; a country that is not a subject is absent, never zero",
+    missing: "The hour is dark while Subjects or who holds each tag is not complete, or Subjects holds a relation it does not record in full; while Autonomy is not complete the subject's value is not recorded with the reason; a subject the complete Autonomy holds no row for has no autonomy object in the game and is absent, as is a country that is not a subject, never zero",
 };
 
 const INPUTS: [Input; 4] = [
@@ -108,17 +106,13 @@ impl Default for AutonomySeries {
 }
 
 impl AutonomySeries {
-    fn reading(&self, subject: u32) -> Reading {
+    fn reading(&self, subject: u32) -> Option<Reading> {
         if let Some(why) = &self.scores_refused {
-            return Reading::Missing(Arc::from(format!("Autonomy is not recorded at this hour: {why}")));
+            return Some(Reading::Missing(Arc::from(format!("Autonomy is not recorded at this hour: {why}"))));
         }
-        let Some(&[score, lower, upper]) = self.scores.get(&u64::from(subject)) else { return Reading::Missing(Arc::from(NO_AUTONOMY_ROW)) };
-        let (Some(score), Some(lower), Some(upper)) = (score, lower, upper) else { return Reading::Missing(Arc::from(NO_SCORE)) };
-        match progress_milli(score, lower, upper) {
-            Ok(Some(milli)) => Reading::Value(milli),
-            Ok(None) => Reading::Missing(Arc::from(OUT_OF_RANGE)),
-            Err(why) => Reading::Missing(Arc::from(why)),
-        }
+        let &[score, lower, upper] = self.scores.get(&u64::from(subject))?;
+        let (Some(score), Some(lower), Some(upper)) = (score, lower, upper) else { return Some(Reading::Missing(Arc::from(NO_SCORE))) };
+        Some(Reading::Value(progress_milli(score, lower, upper)))
     }
 
     fn place(&mut self, hour: i32) {
@@ -133,7 +127,7 @@ impl AutonomySeries {
                 next_end = Some(next_end.map_or(relation.end, |end| end.min(relation.end)));
             }
             let subject = key as u32;
-            let reading = self.reading(subject);
+            let Some(reading) = self.reading(subject) else { continue };
             for slot in self.holding.slots_of_id(subject).filter(|&slot| self.holding.held(slot)) {
                 next.entry(u64::from(slot)).or_insert_with(|| reading.clone());
             }
