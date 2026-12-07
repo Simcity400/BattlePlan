@@ -471,10 +471,25 @@ impl LossTracker {
             self.bank.stale();
             false
         } else if table.whole || self.stale {
-            self.entries.clear();
             self.runs = [None, None];
+            let mut next: BTreeMap<Holder, Entries> = BTreeMap::new();
             for (row, key) in table.rows() {
-                self.put(table, Some(row), key);
+                let (slot, country, attribution, kind) = key_parts(key);
+                if attribution > SUNK_BY || kind > CONVOYS {
+                    continue;
+                }
+                if slot == NavalLossTotalRow::RUN && country == NavalLossTotalRow::RUN {
+                    self.put(table, Some(row), key);
+                    continue;
+                }
+                let entry = Entry { total: table.number(self.fields[0], row), unknown: table.number(self.fields[1], row) };
+                next.entry((slot, country)).or_default()[usize::from(attribution)][usize::from(kind)] = Some(entry);
+            }
+            self.entries.retain(|holder, _| next.contains_key(holder));
+            for (holder, entries) in next {
+                if self.entries.get(&holder) != Some(&entries) {
+                    self.entries.insert(holder, entries);
+                }
             }
             self.stale = false;
             self.mirror();

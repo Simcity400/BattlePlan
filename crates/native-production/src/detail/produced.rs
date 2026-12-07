@@ -337,6 +337,11 @@ impl ProducedModels {
         self.refused = true;
     }
 
+    fn unread(&mut self) {
+        self.designs_bank.unread();
+        self.rockets_bank.unread();
+    }
+
     fn read_cov(&self, coverage: &In<'_>, key: u128) -> Option<ProductionCoverage> {
         if !coverage.complete() {
             return None;
@@ -593,11 +598,13 @@ impl Fold for ProducedModels {
         let changed = self.designs.changes(at, held);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
+            self.unread();
             return self.refuse(&why);
         }
         let links = at.input(LINKS);
         if !links.complete() {
             let why = links.refusal(TableId::CountryLinks);
+            self.unread();
             return self.refuse(&why);
         }
         let (totals, countries) = (at.input(TOTALS), at.input(COUNTRIES));
@@ -699,6 +706,40 @@ impl Fold for ProducedModels {
         let designs = self.designs_bank.changed(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed(ROCKETS_BANK, out);
         scalars && shown && keyed && reasons && held_reasons && looks && designs && rockets
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.keyed.export_by_key(out)
+            && self.reasons.export_by_key(REASONS, out, put_reason)
+            && (!self.designs_bank.holds_unread() || self.held_reasons.export_by_key(HELD_REASONS, out, put_reason))
+            && self.looks.export_by_key(LOOKS, out, put_look)
+            && self.designs_bank.export_kept(DESIGNS_BANK, out)
+            && self.rockets_bank.export_kept(ROCKETS_BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let parts: Vec<u8> = [handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        handover::claimed(records, &parts)?;
+        self.keyed.import_by_key(records)?;
+        self.reasons.import_by_key(REASONS, records, reason_of)?;
+        self.held_reasons.import_by_key(HELD_REASONS, records, reason_of)?;
+        self.looks.import_by_key(LOOKS, records, look_of)?;
+        self.designs_bank.import_kept(DESIGNS_BANK, records)?;
+        self.rockets_bank.import_kept(ROCKETS_BANK, records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let keyed = self.keyed.changed_by_key(out);
+        let reasons = self.reasons.changed_by_key(REASONS, out, put_reason);
+        let held_reasons = self.held_reasons.changed_by_key(HELD_REASONS, &mut |_, _| {}, put_reason);
+        let looks = self.looks.changed_by_key(LOOKS, out, put_look);
+        let designs = self.designs_bank.changed_kept(DESIGNS_BANK, out);
+        let rockets = self.rockets_bank.changed_kept(ROCKETS_BANK, out);
+        keyed && reasons && held_reasons && looks && designs && rockets
     }
 
     fn keys(&self) -> Option<&Keyed> {

@@ -562,17 +562,20 @@ impl Fold for AirLosses {
             self.stale = true;
             self.bank.stale();
         } else if table.whole || self.stale {
-            self.raw_rows.clear();
-            self.by_holder.clear();
-            self.extra_causes.clear();
-            self.bank.fresh();
-            self.bank.clear_held();
+            let mut next: BTreeMap<RawKey, RawEntry> = BTreeMap::new();
             for (row_slot, raw_key) in table.rows() {
                 let key = decode_key(raw_key);
-                if !self.filter.admits(key) {
-                    continue;
+                if self.filter.admits(key) {
+                    next.insert(key, self.read_entry(&table, row_slot));
                 }
-                let entry = self.read_entry(&table, row_slot);
+            }
+            let gone: Vec<RawKey> = self.raw_rows.keys().filter(|key| !next.contains_key(key)).copied().collect();
+            for key in gone {
+                self.remove_raw(key);
+            }
+            self.bank.fresh();
+            self.bank.hold_all(next.iter().map(|(&key, &entry)| (key, banked_of(entry))));
+            for (key, entry) in next {
                 self.insert_raw(key, entry);
             }
             self.stale = false;
@@ -715,6 +718,7 @@ impl Fold for AirLosses {
         };
         (self.stale, self.refused, self.unattributed_flags, self.events_read) =
             handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?), r.bool()?)))?;
+        self.seen_holders = u64::MAX;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;

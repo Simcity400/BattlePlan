@@ -286,6 +286,60 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         true
     }
 
+    fn stable(key: &K) -> u128 {
+        let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+        for byte in bytes(|w| key.put(w)) {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+        hash & LOW
+    }
+
+    pub fn export_by_key(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        self.export_by_key_where(part, out, put, |_, _| true)
+    }
+
+    pub fn export_by_key_where(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        for (key, (_, value)) in self.map.iter().filter(|(key, (_, value))| keep(key, value)) {
+            out(self::key(part, Self::stable(key)), Self::record(key, value, &put).as_slice());
+        }
+        true
+    }
+
+    pub fn import_by_key(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        for (_, record) in of(records, part) {
+            let (key, value) = read("kept entry", record, |r| Ok((K::take(r)?, take(r)?)))?;
+            if self.map.contains_key(&key) {
+                return Err(format!("the handed-over map holds entry {key:?} twice"));
+            }
+            self.insert(key, value);
+        }
+        self.settle();
+        Ok(())
+    }
+
+    pub fn changed_by_key(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        for (key, was) in told.was {
+            let now = self.map.get(&key).map(|(_, value)| value);
+            if was.as_ref().map(|(_, value)| value) != now {
+                out(self::key(part, Self::stable(&key)), now.map(|value| Self::record(&key, value, &put)).as_deref());
+            }
+        }
+        true
+    }
+
     pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
         if !self.map.is_empty() || self.next != 1 {
             return Err("a kept map is handed over only into a freshly opened fold".to_owned());

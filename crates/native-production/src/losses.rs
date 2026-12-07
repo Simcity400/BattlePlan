@@ -588,6 +588,7 @@ pub struct Losses {
     costs: DesignCosts,
     convoys: BTreeSet<u32>,
     convoy_types: Option<BTreeSet<u32>>,
+    imported: bool,
 }
 
 fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Result<Option<Category>, String>> {
@@ -641,6 +642,7 @@ impl Losses {
             costs: DesignCosts::new(),
             convoys: BTreeSet::new(),
             convoy_types: None,
+            imported: false,
         }
     }
 
@@ -686,6 +688,21 @@ impl Losses {
             }
         }
         entries
+    }
+
+    fn recount(&mut self, hour: i32) {
+        self.sunk.clear();
+        self.pending.clear();
+        for (&pair, by_sig) in &mut self.ships {
+            for (&listing, entry) in by_sig.iter_mut() {
+                entry.counted = entry.visible_hour <= hour;
+                if entry.counted {
+                    tally(&mut self.sunk, pair, entry, true);
+                } else {
+                    self.pending.insert((entry.visible_hour, pair, listing));
+                }
+            }
+        }
     }
 
     fn reset(&mut self) {
@@ -1045,18 +1062,7 @@ impl Losses {
         for (row, key) in totals.rows() {
             self.index_row(totals, row, key);
         }
-        self.sunk.clear();
-        self.pending.clear();
-        for (&pair, by_sig) in &mut self.ships {
-            for (&listing, entry) in by_sig.iter_mut() {
-                entry.counted = entry.visible_hour <= at.hour;
-                if entry.counted {
-                    tally(&mut self.sunk, pair, entry, true);
-                } else {
-                    self.pending.insert((entry.visible_hour, pair, listing));
-                }
-            }
-        }
+        self.recount(at.hour);
         self.shown.clear();
         self.emitted.clear();
         self.unplaced.clear();
@@ -1385,6 +1391,9 @@ impl Fold for Losses {
         if at.fresh {
             self.reset();
         }
+        if std::mem::take(&mut self.imported) {
+            self.recount(at.hour);
+        }
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let design_changes = self.designs.changes(at, held);
@@ -1400,6 +1409,7 @@ impl Fold for Losses {
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
+            self.loss_bank.unread();
             return self.refuse(&why);
         }
         let totals = at.input(TOTALS);
@@ -1529,6 +1539,7 @@ impl Fold for Losses {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
+        self.imported = true;
         Ok(())
     }
 
@@ -1544,6 +1555,52 @@ impl Fold for Losses {
             out(key, self.record(key).as_deref());
         }
         shown && keyed && banks
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(HEADER, &self.header());
+        for (&pair, coverage) in &self.country_cov {
+            out(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1), &Self::coverage_bytes(coverage));
+        }
+        for (&pair, by_sig) in &self.ships {
+            for (&listing, entry) in by_sig {
+                out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
+            }
+        }
+        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out) && self.keyed.export_by_key(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let banks: Vec<u8> = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2].into_iter().chain(COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        handover::claimed(records, &[&[handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
+        self.reset();
+        self.keyed.import_by_key(records)?;
+        self.loss_bank.import_kept(LOSS_BANK, records)?;
+        self.ship_bank.import_tally(SHIP_BANK, records)?;
+        self.costs.import_kept(COST_BANK, records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.records = Records::default();
+        self.imported = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let keyed = self.keyed.changed_by_key(out);
+        let banks = self.loss_bank.changed_kept(LOSS_BANK, out) & self.ship_bank.changed_tally(SHIP_BANK, out) & self.costs.changed_kept(COST_BANK, out);
+        if std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            out(key, self.record(key).as_deref());
+        }
+        keyed && banks
     }
 
     fn keys(&self) -> Option<&Keyed> {

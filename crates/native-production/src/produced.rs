@@ -129,6 +129,16 @@ impl Measure {
             Measure::Total => None,
         }
     }
+
+    pub fn reach(self) -> u32 {
+        const UNREAD: u32 = 7 * 24;
+        match self {
+            Measure::Day => 24 + UNREAD + 1,
+            Measure::Week => 7 * 24 + UNREAD + 1,
+            Measure::Month => 31 * 24 + UNREAD + 1,
+            Measure::Total => 1,
+        }
+    }
 }
 
 pub fn month_before(hour: i32) -> Option<i32> {
@@ -169,6 +179,7 @@ const READS: u8 = handover::OWN;
 const POINTS: u8 = handover::OWN + 1;
 const HOLDERS: u8 = handover::OWN + 2;
 const BANK: u8 = handover::OWN + 3;
+const RUN_FIRST: u8 = BANK + Banked::<(u32, u32), 2>::PARTS;
 
 fn counts(reading: &Reading) -> [i64; 2] {
     match reading {
@@ -249,6 +260,9 @@ pub struct Produced {
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
     bank: Banked<(u32, u32), 2>,
+    run_first: Option<i32>,
+    last: Option<i32>,
+    told_first: handover::Scalars,
 }
 
 impl Produced {
@@ -275,7 +289,27 @@ impl Produced {
             points: Kept::new(),
             holders: Kept::new(),
             bank: Banked::default(),
+            run_first: None,
+            last: None,
+            told_first: handover::Scalars::default(),
         }
+    }
+
+    fn first_bytes(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.run_first, |w, hour| w.i64(i64::from(*hour))))
+    }
+
+    fn import_first(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.told_first.import();
+        for (_, bytes) in handover::of(records, RUN_FIRST) {
+            self.run_first = handover::read("produced run's first hour", bytes, |r| r.opt(hour_of))?;
+        }
+        Ok(())
+    }
+
+    fn inherited(&self, from: i32) -> bool {
+        let replayed = self.last.map(|last| last.saturating_sub(i32::try_from(self.measure.reach()).unwrap_or(i32::MAX) - 1));
+        self.run_first.into_iter().chain(replayed).max().is_some_and(|first| from < first)
     }
 
     fn read_row(&self, rows: &In<'_>, slot: u32) -> Reading {
@@ -409,6 +443,10 @@ impl Produced {
 
 impl Stream for Produced {
     fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.run_first = Some(at.hour);
+        }
+        self.last = Some(at.hour);
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
@@ -419,6 +457,7 @@ impl Stream for Produced {
             return;
         }
         if let Some(why) = self.holding.refused() {
+            self.bank.unread();
             self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
             return;
@@ -540,14 +579,19 @@ impl Stream for Produced {
             && self.points.export(POINTS, out, put_points)
             && self.holders.export(HOLDERS, out, put_holder)
             && self.bank.export(BANK, out)
+            && {
+                out(handover::key(RUN_FIRST, 0), &self.first_bytes());
+                true
+            }
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2, RUN_FIRST])?;
         self.out.import(handover::SERIES, records)?;
         self.reads.import(READS, records, unit_of)?;
         self.points.import(POINTS, records, points_of)?;
         self.holders.import(HOLDERS, records, holder_of)?;
+        self.import_first(records)?;
         self.bank.import(BANK, records)
     }
 
@@ -563,7 +607,33 @@ impl Stream for Produced {
         let points = self.points.changed(POINTS, out, put_points);
         let holders = self.holders.changed(HOLDERS, out, put_holder);
         let bank = self.bank.changed(BANK, out);
-        series && reads && points && holders && bank
+        let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
+        series && reads && points && holders && bank && first
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(self.measure.reach())
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(RUN_FIRST, 0), &self.first_bytes());
+        self.bank.export_kept(BANK, out)
+            && self.points.export_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| self.inherited(hour)))
+            && self.holders.export_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| self.inherited(from))
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, POINTS, HOLDERS, RUN_FIRST])?;
+        self.import_first(records)?;
+        self.points.import_by_key(POINTS, records, points_of)?;
+        self.holders.import_by_key(HOLDERS, records, holder_of)?;
+        self.bank.import_kept(BANK, records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
+        let bank = self.bank.changed_kept(BANK, out);
+        first && bank && self.measure == Measure::Total
     }
 }
 
