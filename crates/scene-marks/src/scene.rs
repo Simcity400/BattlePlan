@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Color, Key, Nudge, Point, Rect, Transform, Tween, Wave};
+use crate::{BandEdges, Key, Nudge, Point, Rect, Transform, Tween, Wave};
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

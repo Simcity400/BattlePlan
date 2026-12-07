@@ -516,7 +516,7 @@ fn above(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
 fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, readout: &str) -> Option<f32> {
     let c = m.kit.c;
     let mut moved = f64::from(value);
-    let response = m.slider(id, &mut moved, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, label);
+    let response = m.slider(id, &mut moved, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width - c.builder_pad_x, label);
     crate::settings_page::readout(m, readout);
     response.changed().then_some(moved as f32)
 }
@@ -988,6 +988,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
         m.boxed(outer, |m| {
             let gap = m.kit.space(SpaceRole::Sm);
             let head = Style { size: taffy::Size { width: auto(), height: length(c.builder_header_height) }, padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::row(gap) };
+            let mut buttons: Vec<Rect> = Vec::new();
             let (drag, ()) = m.hit(id().with("drag"), Look::Bare, Sense::drag(), head, |m, _| {
                 m.text(title, TypeRole::BodyStrong, c.overlay_ink);
                 if let (Some((pick, uses)), false) = (count, state.minimised) {
@@ -995,19 +996,33 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                 } else {
                     m.filler();
                 }
-                if !state.minimised && header_button(m, id().with("inspect button"), Icon::Target, INSPECT, state.inspecting).clicked() {
-                    state.inspecting = !state.inspecting;
-                    state.still = None;
+                if !state.minimised {
+                    let inspect = header_button(m, id().with("inspect button"), Icon::Target, INSPECT, state.inspecting);
+                    buttons.push(inspect.rect);
+                    if inspect.clicked() {
+                        state.inspecting = !state.inspecting;
+                        state.still = None;
+                    }
                 }
                 let fold = if state.minimised { RESTORE } else { MINIMISE };
-                if m.ghost(id().with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, c.popover_action_size, c.popover_small_icon_size).clicked() {
+                let minimise = m.ghost(id().with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, c.popover_action_size, c.popover_small_icon_size);
+                buttons.push(minimise.rect);
+                if minimise.clicked() {
                     state.minimised = !state.minimised;
                 }
-                if m.ghost(id().with("close"), Icon::Close, CLOSE, false, c.popover_action_size, c.popover_small_icon_size).clicked() {
+                let close = m.ghost(id().with("close"), Icon::Close, CLOSE, false, c.popover_action_size, c.popover_small_icon_size);
+                buttons.push(close.rect);
+                if close.clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
                 }
             });
-            if drag.dragged() {
+            let spoken = match (count, state.minimised) {
+                (Some((pick, uses)), false) => format!("{title} · {} · {}", pick.label(), uses_label(uses)),
+                _ => title.to_owned(),
+            };
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken.as_str()));
+            let on_button = drag.ctx.input(|input| input.pointer.press_origin()).is_some_and(|origin| buttons.iter().any(|rect| rect.contains(origin)));
+            if drag.dragged() && !on_button {
                 state.at = Some(at + drag.drag_delta());
             }
             if state.minimised && folding >= 1.0 {
@@ -1090,6 +1105,66 @@ mod tests {
         assert_eq!(accent.contains(&Paint::Role(ColourRole::BackdropGlowA)), shares, "Accent probes Glow's roles too when the two inputs hold one value");
         let background = paints(&live, half, Pick::Background);
         assert_eq!(background.first(), Some(&Paint::Role(ColourRole::SurfaceCanvas)));
+    }
+
+    #[test]
+    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+        let (mut app, _) = App::new(app_state::app::Start {
+            catalogue: crate::catalogue::build(),
+            pages: app_state::notice::Restored::Missing,
+            settings: app_state::notice::Restored::Read(app_state::settings::Settings::default()),
+            notes: app_state::notice::Restored::Missing,
+            updates_off: None,
+            content_ready: true,
+            launch: None,
+            session: app_state::settings::Folders::default(),
+            set_aside: app_state::settings::Folders::default(),
+            paths: app_state::settings::PathSyntax::Unix,
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+        });
+        let mut draft = app_state::look::built_in_theme(app_state::look::reference());
+        draft.id = "theme-1".to_owned();
+        assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: Half::Dark })).applied());
+        let refused = DraftRefused::default();
+        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
+            time += 0.05;
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                let seen = Seen { refused: &refused, fonts: None, uses: &[], inspected };
+                panel(ui.ctx(), &kit, &app, &seen, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().zip(node.bounds()).map(|(label, at)| (label.to_owned(), Pos2::new(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))).collect::<Vec<_>>()).unwrap_or_default()
+        };
+        frame(Vec::new(), None);
+        let nodes = frame(Vec::new(), None);
+        let button = nodes.iter().find(|(label, _)| label == INSPECT).map(|(_, at)| *at).expect("the Inspect button");
+        let click = |at: Pos2| [vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }], vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]];
+        for events in click(button) {
+            frame(events, None);
+        }
+        let over = Pos2::new(140.0, 110.0);
+        frame(vec![egui::Event::PointerMoved(over)], None);
+        assert!(asks(&ctx).1.is_none(), "nothing is asked before the hover delay");
+        frame(Vec::new(), None);
+        frame(Vec::new(), None);
+        frame(Vec::new(), None);
+        let ask = asks(&ctx).1.expect("after the delay the mark under the pointer is asked for");
+        assert_eq!(ask.at, over);
+        let found = Inspected { at: over, found: Some((ColourRole::FocusRing, mark)) };
+        frame(Vec::new(), Some(&found));
+        let overlay = crate::menu::host::spotted(&ctx);
+        assert_eq!(overlay.hover.as_ref().map(|(shown, label)| (shown.rect, label.as_str())), Some((mark.rect, "Focus Ring")), "the resolved mark is outlined and named");
+        for events in click(over) {
+            frame(events, Some(&found));
+        }
+        frame(Vec::new(), None);
+        assert_eq!(asks(&ctx).0.map(|ask| ask.paints), Some(vec![Paint::Role(ColourRole::FocusRing)]), "the click selects that role");
+        assert!(asks(&ctx).1.is_none() && crate::menu::host::spotted(&ctx).hover.is_none(), "and Inspect disarms");
     }
 
     #[test]

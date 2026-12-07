@@ -553,7 +553,7 @@ pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: H
 
 pub fn row_label(m: &mut Menu<'_>, title: &str) {
     let c = m.kit.c;
-    m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(title, TypeRole::BodyStrong, c.overlay_ink, false));
+    m.boxed(Style { flex_grow: 1.0, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
 }
 
 pub fn trailing(m: &mut Menu<'_>, control: impl FnOnce(&mut Menu<'_>)) {

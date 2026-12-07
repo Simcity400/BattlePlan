@@ -371,13 +371,13 @@ enum Marked {
 }
 
 #[derive(Debug, Default)]
-struct Usage {
-    asked: Option<Vec<app_base::chrome_host::Paint>>,
+pub(crate) struct Usage {
+    pub(crate) asked: Option<Vec<app_base::chrome_host::Paint>>,
     matched: Vec<(Marked, scene_marks::Key)>,
     probed: f64,
     changes: u64,
-    uses: Vec<app_base::chrome_host::Use>,
-    inspected: Option<app_base::chrome_host::Inspected>,
+    pub(crate) uses: Vec<app_base::chrome_host::Use>,
+    pub(crate) inspected: Option<app_base::chrome_host::Inspected>,
 }
 
 pub struct Shell {
@@ -505,7 +505,7 @@ pub struct Shell {
     maximised: bool,
     frame_scenes: Vec<(app_base::chrome_host::FramePlane, scene_render::WidgetId, scene_marks::Scene, bool)>,
     menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
-    usage: Usage,
+    pub(crate) usage: Usage,
     frame_wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
     brand_art: Option<scene_marks::ArtId>,
     pub popout_drawn: u64,
@@ -2874,6 +2874,14 @@ impl Shell {
         }
         self.renderer_size = self.size;
         self.frame_wants = built.wants;
+    }
+
+    pub(crate) fn inspect_shown(&self) -> bool {
+        self.menu_scene.as_ref().is_some_and(|(_, scene)| scene.painted_bounds(scene_marks::Key::of("inspect box")).is_some())
+    }
+
+    pub(crate) fn spotlight_shown(&self) -> bool {
+        self.menu_scene.as_ref().is_some_and(|(_, scene)| scene.painted_bounds(scene_marks::Key::of(("spotlight glow", 0_usize))).is_some())
     }
 
     fn usage_pass(&mut self) {
