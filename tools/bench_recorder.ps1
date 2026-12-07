@@ -25,6 +25,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Mode = $Mode.ToLowerInvariant()
 if (-not [Environment]::Is64BitProcess) {
     throw 'Run tools/bench_recorder.ps1 in 64-bit PowerShell.'
 }
@@ -261,10 +262,9 @@ if ($sourceModDir -and (Test-Path -LiteralPath $sourceModDir -PathType Container
 }
 
 $resolvedModDescriptors = New-Object System.Collections.Generic.List[object]
-$seenModSpecs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-$seenModIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$seenModPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$usedStagedLeaves = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($spec in $requestedMods) {
-    if (-not $seenModSpecs.Add($spec)) { continue }
     $descriptorPath = ''
     if (Test-Path -LiteralPath $spec -PathType Leaf) {
         $descriptorPath = (Resolve-Path -LiteralPath $spec).ProviderPath
@@ -280,15 +280,19 @@ foreach ($spec in $requestedMods) {
     if (-not $descriptorPath) {
         throw "Required mod descriptor '$spec' could not be resolved. Pass the .mod file path or set -SourceUserDir."
     }
+    if (-not $seenModPaths.Add($descriptorPath)) { continue }
     $leaf = [IO.Path]::GetFileName($descriptorPath)
-    $relativeId = "mod/$leaf"
-    if ($seenModIds.Add($relativeId)) {
-        $resolvedModDescriptors.Add([pscustomobject]@{
-            SourcePath = $descriptorPath
-            RelativeId = $relativeId
-            Leaf = $leaf
-        })
+    if (-not $usedStagedLeaves.Add($leaf)) {
+        $baseLeaf = [IO.Path]::GetFileNameWithoutExtension($leaf)
+        $extLeaf = [IO.Path]::GetExtension($leaf)
+        $leaf = "${baseLeaf}_$(Get-ShortHash $descriptorPath 8)${extLeaf}"
+        $null = $usedStagedLeaves.Add($leaf)
     }
+    $resolvedModDescriptors.Add([pscustomobject]@{
+        SourcePath = $descriptorPath
+        RelativeId = "mod/$leaf"
+        Leaf = $leaf
+    })
 }
 
 $enabledModIds = @($resolvedModDescriptors | ForEach-Object { $_.RelativeId })
@@ -302,12 +306,59 @@ if ($profileDir.Contains('-')) {
 $profileSavesDir = Join-Path $profileDir 'save games'
 $profileModDir = Join-Path $profileDir 'mod'
 
+if (-not ('BenchWin32Native' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class BenchWin32Native {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string lpPathName, IntPtr lpSecurityAttributes);
+
+    [DllImport("shell32.dll", SetLastError = true)]
+    private static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string lpCmdLine, out int pNumArgs);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    public static bool TryAcquireDirectoryLock(string path, out int lastError) {
+        if (CreateDirectoryW(path, IntPtr.Zero)) {
+            lastError = 0;
+            return true;
+        }
+        lastError = Marshal.GetLastWin32Error();
+        return false;
+    }
+
+    public static string[] SplitCommandLine(string cmdLine) {
+        if (string.IsNullOrEmpty(cmdLine)) return new string[0];
+        int count = 0;
+        IntPtr argv = CommandLineToArgvW(cmdLine, out count);
+        if (argv == IntPtr.Zero) return new string[0];
+        try {
+            string[] result = new string[count];
+            for (int i = 0; i < count; i++) {
+                IntPtr ptr = Marshal.ReadIntPtr(argv, i * IntPtr.Size);
+                result[i] = Marshal.PtrToStringUni(ptr) ?? "";
+            }
+            return result;
+        } finally {
+            LocalFree(argv);
+        }
+    }
+}
+'@
+}
+
 $lockParent = Split-Path -Parent $lockPath
 New-Item -ItemType Directory -Path $lockParent -Force | Out-Null
-if (Test-Path -LiteralPath $lockPath) {
-    throw "Shared game lock is held: $lockPath"
+$lockErr = 0
+if (-not [BenchWin32Native]::TryAcquireDirectoryLock($lockPath, [ref]$lockErr)) {
+    if ($lockErr -eq 183) {
+        throw "Shared game lock is held: $lockPath"
+    }
+    throw "Failed to acquire shared game lock '$lockPath' (Win32 error $lockErr)."
 }
-$null = New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop
 $lockOwnerToken = 'bench-recorder-' + [Guid]::NewGuid().ToString()
 $lockHeld = $false
 try {
@@ -418,8 +469,14 @@ $scenarioLabel = if ($Scenario) { $Scenario } else { $saveStem }
 if (-not $Tag) {
     $Tag = "${scenarioLabel}_${Mode}_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
 }
-$runsRoot = Join-Path $WorkRoot 'runs'
-$runDir = Join-Path $runsRoot $Tag
+if ($Tag -eq '.' -or $Tag -eq '..' -or $Tag -notmatch '^[A-Za-z0-9_.-]+$') {
+    throw "Invalid -Tag '$Tag': must be a single directory name matching ^[A-Za-z0-9_.-]+$."
+}
+$runsRoot = [IO.Path]::GetFullPath((Join-Path $WorkRoot 'runs'))
+$runDir = [IO.Path]::GetFullPath((Join-Path $runsRoot $Tag))
+if ([IO.Path]::GetFullPath((Split-Path -Parent $runDir)) -ine $runsRoot) {
+    throw "Refusing run directory outside '$runsRoot': $runDir"
+}
 $cacheDir = Join-Path $WorkRoot 'cache'
 if (Test-Path -LiteralPath $runDir) {
     if (-not $Force) {
@@ -559,9 +616,22 @@ function Read-JsonSafe([string]$Path) {
             throw "ExistingPid $ExistingPid is not running."
         }
         $cmdLine = [string]$procInfo.CommandLine
-        $expectedArg = "-userdir=$profileDir"
-        if ($procInfo.Name -ine 'hoi4.exe' -or $cmdLine.IndexOf($expectedArg, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-            throw "Refusing -ExistingPid ${ExistingPid}: process must be hoi4.exe launched with '$expectedArg' (saw name='$($procInfo.Name)', cmd='$cmdLine')."
+        $argv = [BenchWin32Native]::SplitCommandLine($cmdLine)
+        $expectedProfileNorm = [IO.Path]::GetFullPath($profileDir).TrimEnd('\')
+        $matchedUserDir = $false
+        foreach ($arg in $argv) {
+            if ($arg -match '^(?i)-userdir=(.+)$') {
+                $argPath = $Matches[1].Trim('"').TrimEnd('\')
+                try {
+                    if ([IO.Path]::GetFullPath($argPath).TrimEnd('\') -ieq $expectedProfileNorm) {
+                        $matchedUserDir = $true
+                        break
+                    }
+                } catch {}
+            }
+        }
+        if ($procInfo.Name -ine 'hoi4.exe' -or -not $matchedUserDir) {
+            throw "Refusing -ExistingPid ${ExistingPid}: process must be hoi4.exe launched with exact '-userdir=$expectedProfileNorm' (saw name='$($procInfo.Name)', cmd='$cmdLine')."
         }
         $gamePid = $ExistingPid
         Write-Host "[$Tag] Reusing verified isolated HOI4 PID=$gamePid..."
@@ -799,6 +869,17 @@ function Read-JsonSafe([string]$Path) {
 
     if ($hoursAdvanced -le 0) {
         throw "Game clock did not advance during measurement (start=$($clkStart.hour), end=$($clkEnd.hour))."
+    }
+    if ($Mode -eq 'record') {
+        $stStartObj = Read-JsonSafe $statusStartDest
+        $stEndObj = Read-JsonSafe $statusEndDest
+        if (-not $stStartObj -or -not $stEndObj) {
+            throw 'Failed to parse status_start.json or status_end.json.'
+        }
+        $statusHoursDelta = [int]$stEndObj.hours - [int]$stStartObj.hours
+        if ($statusHoursDelta -le 0) {
+            throw "Collector status hours did not advance during measurement (start=$($stStartObj.hours), end=$($stEndObj.hours))."
+        }
     }
 
     $result = [ordered]@{
