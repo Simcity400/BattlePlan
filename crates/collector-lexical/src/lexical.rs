@@ -766,7 +766,8 @@ fn copy_token_text(
     true
 }
 
-const HEAP_BATCH: usize = 32;
+const HEAP_BATCH: usize = 16;
+const HEAP_SPANS: usize = HEAP_BATCH * 2;
 const HEAP_BATCH_MAX_LEN: usize = 4096;
 
 #[derive(Clone, Copy, Default)]
@@ -789,15 +790,26 @@ fn flush_heap_batch(
         return true;
     }
     let mut total_bytes = 0usize;
+    let mut span_count = 0usize;
+    let mut addresses = [0usize; HEAP_SPANS];
+    let mut lengths = [0usize; HEAP_SPANS];
+    let mut span_tokens = [0usize; HEAP_SPANS];
+    let mut span_is_payload = [false; HEAP_SPANS];
+    let mut span_offsets = [0usize; HEAP_SPANS];
     let mut all_valid = !job.overflowed;
-    for entry in &batch[..n] {
+    for (entry_index, entry) in batch[..n].iter().enumerate() {
+        let Some(term_addr) = entry.source.checked_add(entry.len) else {
+            all_valid = false;
+            break;
+        };
         let Some(copy_len) = entry.len.checked_add(1) else {
             all_valid = false;
             break;
         };
         if entry.source == 0
-            || entry.source.checked_add(copy_len).is_none()
-            || !crate::raw::is_canonical_range(entry.source, copy_len)
+            || term_addr.checked_add(1).is_none()
+            || !crate::raw::is_canonical_range(term_addr, 1)
+            || (entry.len != 0 && !crate::raw::is_canonical_range(entry.source, entry.len))
         {
             all_valid = false;
             break;
@@ -806,6 +818,20 @@ fn flush_heap_batch(
             all_valid = false;
             break;
         };
+        addresses[span_count] = term_addr;
+        lengths[span_count] = 1;
+        span_tokens[span_count] = entry_index;
+        span_is_payload[span_count] = false;
+        span_offsets[span_count] = total_bytes;
+        span_count += 1;
+        if entry.len != 0 {
+            addresses[span_count] = entry.source;
+            lengths[span_count] = entry.len;
+            span_tokens[span_count] = entry_index;
+            span_is_payload[span_count] = true;
+            span_offsets[span_count] = total_bytes + 1;
+            span_count += 1;
+        }
         total_bytes = next_total;
     }
     let base_len = job.bytes.len();
@@ -816,46 +842,53 @@ fn flush_heap_batch(
         && engine_allocation::reserve(&mut job.bytes, total_bytes).is_ok()
     {
         job.bytes.resize(base_len + total_bytes, 0);
-        let mut addresses = [0usize; HEAP_BATCH];
-        let mut lengths = [0usize; HEAP_BATCH];
-        for i in 0..n {
-            addresses[i] = batch[i].source;
-            lengths[i] = batch[i].len + 1;
-        }
         let mut rest = &mut job.bytes[base_len..];
-        let mut destinations: [&mut [u8]; HEAP_BATCH] = std::array::from_fn(|i| {
+        let mut destinations: [&mut [u8]; HEAP_SPANS] = std::array::from_fn(|i| {
             let len = lengths[i];
             let (head, tail) = std::mem::take(&mut rest).split_at_mut(len);
             rest = tail;
             head
         });
         let completed = memory.copy_scattered_prefetched(addresses, &mut destinations);
-        if completed == HEAP_BATCH {
-            let mut offset = base_len;
-            for entry in &batch[..n] {
-                let packet = &mut job.tokens[entry.token_index];
-                packet.terminator = Observation::Copied((offset + entry.len) as u32);
-                job.spans += 1;
-                job.raw_bytes += 1;
-                if entry.len != 0 {
-                    packet.payload = Observation::Copied(offset as u32);
-                    job.spans += 1;
-                    job.raw_bytes += entry.len as u64;
-                }
-                offset += entry.len + 1;
+        let completed_spans = completed.min(span_count);
+        let mut keep_bytes = base_len;
+        for s in 0..completed_spans {
+            let entry = &batch[span_tokens[s]];
+            let packet = &mut job.tokens[entry.token_index];
+            let at = (base_len + span_offsets[s]) as u32;
+            if span_is_payload[s] {
+                packet.payload = Observation::Copied(at);
+            } else {
+                packet.terminator = Observation::Copied(at);
             }
+            job.spans += 1;
+            job.raw_bytes += lengths[s] as u64;
+            keep_bytes = base_len + span_offsets[s] + lengths[s];
+        }
+        if completed_spans == span_count {
             job.update_charge();
             return true;
         }
-        job.bytes.truncate(base_len);
+        let fail_entry = &batch[span_tokens[completed_spans]];
+        let packet = &mut job.tokens[fail_entry.token_index];
+        if span_is_payload[completed_spans] {
+            packet.payload = Observation::Failed;
+        } else {
+            packet.terminator = Observation::Failed;
+        }
+        job.spans += 1;
+        job.fault = true;
+        job.bytes.truncate(keep_bytes);
+        job.tokens.truncate(fail_entry.token_index + 1);
+        job.update_charge();
+        return false;
     }
-    for (pos, entry) in batch[..n].iter().enumerate() {
+    for entry in &batch[..n] {
         let mut packet = job.tokens[entry.token_index];
         let complete = copy_token_text(job, memory, &mut packet, entry.header_address);
         job.tokens[entry.token_index] = packet;
         if !complete || job.overflowed {
             job.tokens.truncate(entry.token_index + 1);
-            let _ = pos;
             return false;
         }
     }
@@ -919,17 +952,7 @@ fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
                 };
                 let inline = u64::from_le_bytes(header[24..].try_into().unwrap())
                     == engine_native_memory::msvc_string::INLINE_CAPACITY;
-                if inline {
-                    job.spans += 1;
-                    job.raw_bytes += 1;
-                    job.tokens.push(TokenPacket {
-                        header: header_obs,
-                        terminator: Observation::Copied(header_start + text.len() as u32),
-                        payload: Observation::Missing,
-                    });
-                    continue;
-                }
-                if text.len() <= HEAP_BATCH_MAX_LEN {
+                if inline || text.len() <= HEAP_BATCH_MAX_LEN {
                     let token_index = job.tokens.len();
                     job.tokens.push(TokenPacket {
                         header: header_obs,
@@ -938,8 +961,12 @@ fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
                     heap_batch[heap_count] = PendingHeap {
                         token_index,
                         header_address,
-                        source: text.source(),
-                        len: text.len(),
+                        source: if inline {
+                            text.source() + text.len()
+                        } else {
+                            text.source()
+                        },
+                        len: if inline { 0 } else { text.len() },
                     };
                     heap_count += 1;
                     if heap_count == HEAP_BATCH

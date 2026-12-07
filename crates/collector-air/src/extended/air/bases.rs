@@ -2413,6 +2413,15 @@ fn copy_air_bases_pass_with_context(
     if job.log.overflowed || !aces_active {
         return;
     }
+    copy_air_aces_pass(job, memory, base, ticks);
+}
+
+fn copy_air_aces_pass(
+    job: &mut AirBasesJob,
+    memory: &impl engine_native_memory::Memory,
+    base: usize,
+    ticks: &mut [u64; AIR_BASES_N],
+) {
     let _reads = read_accounting::table(TableId::AirAces);
     let aces_started = qpc();
     let mut ace_index = 0;
@@ -2986,9 +2995,16 @@ impl AirBasesShard {
     }
 
     pub fn capture<M: Memory>(&mut self, memory: &M) {
-        use collector_observers::air_base_carry_changes::Work;
         self.ok = true;
         self.ace_failed = false;
+        self.capture_bases(memory);
+        if !self.ace_countries.is_empty() && !self.log.overflowed {
+            self.capture_aces(memory);
+        }
+    }
+
+    fn capture_bases<M: Memory>(&mut self, memory: &M) {
+        use collector_observers::air_base_carry_changes::Work;
         let base = self.base;
         let base_vtables = BaseVtables::resolve(base);
         let changes = self.carry_run.changes;
@@ -3269,55 +3285,57 @@ impl AirBasesShard {
                 }
             }
         }
-        if !self.ace_countries.is_empty() {
-            let _reads = read_accounting::table(TableId::AirAces);
-            let mut ace_index = 0;
-            let mut country_ptrs = [0usize; ACE_BATCH];
-            while ace_index < self.ace_countries.len() {
-                let chunk = (self.ace_countries.len() - ace_index).min(ACE_BATCH);
-                for (dst, &(pointer, _)) in country_ptrs[..chunk]
-                    .iter_mut()
-                    .zip(&self.ace_countries[ace_index..ace_index + chunk])
-                {
-                    *dst = pointer;
-                }
-                let Some((hdr_start, completed)) = self.ace_log.take_records(
-                    memory,
-                    engine_native_memory::memory::RecordSources::Pointers(&country_ptrs[..chunk]),
-                    &COUNTRY_ACES_LAYOUT,
-                    AIR_ACES_MASK,
-                ) else {
-                    self.ace_failed = true;
+    }
+
+    fn capture_aces<M: Memory>(&mut self, memory: &M) {
+        let base = self.base;
+        let _reads = read_accounting::table(TableId::AirAces);
+        let mut ace_index = 0;
+        let mut country_ptrs = [0usize; ACE_BATCH];
+        while ace_index < self.ace_countries.len() {
+            let chunk = (self.ace_countries.len() - ace_index).min(ACE_BATCH);
+            for (dst, &(pointer, _)) in country_ptrs[..chunk]
+                .iter_mut()
+                .zip(&self.ace_countries[ace_index..ace_index + chunk])
+            {
+                *dst = pointer;
+            }
+            let Some((hdr_start, completed)) = self.ace_log.take_records(
+                memory,
+                engine_native_memory::memory::RecordSources::Pointers(&country_ptrs[..chunk]),
+                &COUNTRY_ACES_LAYOUT,
+                AIR_ACES_MASK,
+            ) else {
+                self.ace_failed = true;
+                break;
+            };
+            if self.ace_log.overflowed {
+                self.ace_failed = true;
+                break;
+            }
+            let mut failed = completed < chunk;
+            for i in 0..completed {
+                let (pointer, slot) = self.ace_countries[ace_index + i];
+                let mut raw = [0u8; 16];
+                raw.copy_from_slice(
+                    &self.ace_log.bytes[hdr_start + i * 16..hdr_start + i * 16 + 16],
+                );
+                let Some(roster) = Array::from_header(raw, 8) else {
+                    failed = true;
                     break;
                 };
-                if self.ace_log.overflowed {
-                    self.ace_failed = true;
+                if !copy_air_aces_roster(&mut self.ace_log, memory, base, pointer, slot, &roster)
+                    || self.ace_log.overflowed
+                {
+                    failed = true;
                     break;
                 }
-                let mut failed = completed < chunk;
-                for i in 0..completed {
-                    let (pointer, slot) = self.ace_countries[ace_index + i];
-                    let mut raw = [0u8; 16];
-                    raw.copy_from_slice(
-                        &self.ace_log.bytes[hdr_start + i * 16..hdr_start + i * 16 + 16],
-                    );
-                    let Some(roster) = Array::from_header(raw, 8) else {
-                        failed = true;
-                        break;
-                    };
-                    if !copy_air_aces_roster(&mut self.ace_log, memory, base, pointer, slot, &roster)
-                        || self.ace_log.overflowed
-                    {
-                        failed = true;
-                        break;
-                    }
-                }
-                if failed {
-                    self.ace_failed = true;
-                    break;
-                }
-                ace_index += chunk;
             }
+            if failed {
+                self.ace_failed = true;
+                break;
+            }
+            ace_index += chunk;
         }
     }
 }
@@ -3341,6 +3359,31 @@ fn merge_carrier_demand(
     }
 }
 
+fn finish_aborted_parallel_vectors(
+    job: &mut AirBasesJob,
+    memory: &impl Memory,
+    base: usize,
+    aces_active: bool,
+    run_aces: bool,
+    ticks: &mut [u64; AIR_BASES_N],
+    total_started: i64,
+) -> AirBasesCopyReport {
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.finish(false);
+    }
+    ticks[0] = elapsed(total_started);
+    if run_aces && aces_active && !job.log.overflowed {
+        copy_air_aces_pass(job, memory, base, ticks);
+    }
+    let state_inputs_started = qpc();
+    super::state_fuel_inputs::capture(job, memory, base);
+    ticks[1] += elapsed(state_inputs_started);
+    AirBasesCopyReport {
+        raw_ok: !job.log.overflowed,
+        copy_ticks: *ticks,
+    }
+}
+
 pub fn copy_air_bases_parallel(
     memory: &impl Memory,
     ctx: AirBasesCopyContext,
@@ -3348,15 +3391,12 @@ pub fn copy_air_bases_parallel(
     lanes: usize,
     run_shards: impl FnOnce(Vec<AirBasesShard>, &mut dyn FnMut()) -> Option<Vec<AirBasesShard>>,
 ) -> AirBasesCopyReport {
-    if lanes <= 1 {
+    if lanes <= 1 || job.registration_store.is_none() {
         return copy_air_bases_refresh(memory, ctx, job);
     }
     job.slot_run = crate::air_base_changes::SlotRun::current();
     job.carry = CarryRun::default();
-    let report = match copy_air_bases_parallel_inner(memory, ctx, job, lanes, run_shards) {
-        Ok(report) => report,
-        Err(_) => copy_air_bases_with_settings(memory, ctx, job),
-    };
+    let report = copy_air_bases_parallel_inner(memory, ctx, job, lanes, run_shards);
     crate::air_base_changes::record(&job.slot_report);
     collector_observers::air_base_carry_changes::record_work(&job.registration_work);
     if let Some(store) = job.registration_store.as_deref() {
@@ -3380,7 +3420,7 @@ pub(super) fn copy_air_bases_parallel_inner(
     job: &mut AirBasesJob,
     lanes: usize,
     run_shards: impl FnOnce(Vec<AirBasesShard>, &mut dyn FnMut()) -> Option<Vec<AirBasesShard>>,
-) -> Result<AirBasesCopyReport, &'static str> {
+) -> AirBasesCopyReport {
     use collector_observers::air_base_carry_changes::Work;
     let total_started = qpc();
     let mut ticks = [0u64; AIR_BASES_N];
@@ -3388,9 +3428,6 @@ pub(super) fn copy_air_bases_parallel_inner(
     job.clear();
     job.game_state = ctx.game_state;
     job.aces_active = aces_active;
-    if job.registration_store.is_none() {
-        return Err("no registration store");
-    }
     let census_mask = if aces_active {
         AIR_BASES_CENSUS_MASK
     } else {
@@ -3409,19 +3446,38 @@ pub(super) fn copy_air_bases_parallel_inner(
         )
     });
     if job.log.overflowed {
-        return Err("census overflowed");
+        ticks[0] = elapsed(total_started);
+        let state_inputs_started = qpc();
+        super::state_fuel_inputs::capture(job, memory, ctx.base);
+        ticks[1] += elapsed(state_inputs_started);
+        return AirBasesCopyReport {
+            raw_ok: false,
+            copy_ticks: ticks,
+        };
     }
-    let (links, countries) = census.ok_or("census none")?;
+    let Some((links, countries)) = census else {
+        ticks[0] = elapsed(total_started);
+        copy_air_bases_vectors(job, memory, ctx.base, None, &mut ticks);
+        let state_inputs_started = qpc();
+        super::state_fuel_inputs::capture(job, memory, ctx.base);
+        ticks[1] += elapsed(state_inputs_started);
+        return AirBasesCopyReport {
+            raw_ok: !job.log.overflowed,
+            copy_ticks: ticks,
+        };
+    };
     let mut carrier_index = super::carrier_memory::ExactIndex::new(&mut job.carrier.index);
     job.carrier.seed = super::carrier_memory::seed_census(
         job.carrier.log.get_mut(),
         &job.log,
         &mut carrier_index,
     );
-    let store = job.registration_store.as_deref_mut().ok_or("no store")?;
-    store.begin();
+    job.carrier.required_index = carrier_index.required_slots();
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.begin();
+    }
     let manager_spans = job.log.spans.len();
-    let manager = bspan(
+    let Some(manager) = bspan(
         &mut job.log,
         memory,
         ctx.game_state.checked_add(cgame_state::STRATEGIC_AIR_MANAGER),
@@ -3429,13 +3485,23 @@ pub(super) fn copy_air_bases_parallel_inner(
         BASE_VECTORS_MASK,
     )
     .and_then(|start| usize::try_from(bases_pool_u64(&job.log, start)).ok())
-    .filter(|&p| p != 0)
-    .ok_or("manager")?;
-    let vtable = bspan(&mut job.log, memory, Some(manager), 8, BASE_VECTORS_MASK).ok_or("vtable")?;
-    let expected_manager = engine_sites::at(ctx.base, cstrategic_air_manager::VTABLE_RVA).ok_or("expected_manager")?;
-    if bases_pool_u64(&job.log, vtable) != expected_manager as u64 {
-        return Err("manager vtable mismatch");
-    }
+    .filter(|&p| p != 0) else {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    };
+    let vtable = bspan(&mut job.log, memory, Some(manager), 8, BASE_VECTORS_MASK);
+    let expected_manager = engine_sites::at(ctx.base, cstrategic_air_manager::VTABLE_RVA);
+    let mut headers_ok = match (vtable, expected_manager) {
+        (Some(start), Some(expected)) => bases_pool_u64(&job.log, start) == expected as u64,
+        _ => false,
+    };
     let mut headers = [(0usize, 0u32, true); 4];
     for (slot, (offset, indexed)) in [
         (cstrategic_air_manager::STATE_AIR_BASES, true),
@@ -3446,66 +3512,127 @@ pub(super) fn copy_air_bases_parallel_inner(
     .into_iter()
     .enumerate()
     {
-        let start = bspan(
+        match bspan(
             &mut job.log,
             memory,
             manager.checked_add(offset),
             16,
             BASE_VECTORS_MASK,
-        )
-        .ok_or("header")?;
-        let mut raw = [0u8; 16];
-        raw.copy_from_slice(&job.log.bytes[start..start + 16]);
-        let array = Array::from_header(raw, 8).ok_or("header array")?;
-        headers[slot] = (start, array.count, indexed);
+        ) {
+            Some(start) => {
+                let mut raw = [0u8; 16];
+                raw.copy_from_slice(&job.log.bytes[start..start + 16]);
+                match Array::from_header(raw, 8) {
+                    Some(array) => headers[slot] = (start, array.count, indexed),
+                    None => headers_ok = false,
+                }
+            }
+            None => headers_ok = false,
+        }
         if job.log.overflowed {
-            return Err("header overflowed");
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
         }
     }
     let changes = job.carry.changes;
     let membership = changes.membership();
-    store.census.read(job.log.spans.len() - manager_spans);
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.census.read(job.log.spans.len() - manager_spans);
+    }
+    if !headers_ok {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    }
 
     let mut array_ranges = [(0usize, 0usize, true); 4];
+    let mut vectors_complete = true;
     for (array, (header_start, _count, indexed)) in headers.into_iter().enumerate() {
         let mut raw = [0u8; 16];
         raw.copy_from_slice(&job.log.bytes[header_start..header_start + 16]);
-        let slots = Array::from_header(raw, 8).ok_or("slots header")?;
+        let Some(slots) = Array::from_header(raw, 8) else {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        };
         let (first_span, start) = (job.log.spans.len(), job.log.bytes.len());
         let held = if indexed {
-            store.census.slots(array, slots, membership)
+            job.registration_store
+                .as_deref_mut()
+                .and_then(|store| store.census.slots(array, slots, membership))
         } else {
             None
         };
         let copied = match held {
             Some((spans, bytes)) => {
                 if !job.log.splice(spans, bytes) {
-                    return Err("splice slots");
+                    return finish_aborted_parallel_vectors(
+                        job,
+                        memory,
+                        ctx.base,
+                        aces_active,
+                        true,
+                        &mut ticks,
+                        total_started,
+                    );
                 }
                 slots.count as usize
             }
             None => {
                 let copied = take_slots(&mut job.log, memory, slots);
-                if indexed {
-                    let fresh = super::census_store::Fresh {
-                        spans: &job.log.spans[first_span..],
-                        bytes: &job.log.bytes[start..],
-                        start,
-                    };
-                    let complete = copied == slots.count as usize && !job.log.overflowed;
-                    store
-                        .census
-                        .hold_slots(array, slots, membership, complete, &fresh);
-                } else {
-                    store.census.read(job.log.spans.len() - first_span);
+                if let Some(store) = job.registration_store.as_deref_mut() {
+                    if indexed {
+                        let fresh = super::census_store::Fresh {
+                            spans: &job.log.spans[first_span..],
+                            bytes: &job.log.bytes[start..],
+                            start,
+                        };
+                        let complete = copied == slots.count as usize && !job.log.overflowed;
+                        store
+                            .census
+                            .hold_slots(array, slots, membership, complete, &fresh);
+                    } else {
+                        store.census.read(job.log.spans.len() - first_span);
+                    }
                 }
                 copied
             }
         };
-        if copied != slots.count as usize || job.log.overflowed {
-            return Err("slots copied");
-        }
         array_ranges[array] = (start, copied, indexed);
+        if copied != slots.count as usize || job.log.overflowed {
+            vectors_complete = false;
+            break;
+        }
+    }
+    if job.log.overflowed {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
     }
 
     let planned = job.slot_run.dense;
@@ -3523,6 +3650,7 @@ pub(super) fn copy_air_bases_parallel_inner(
     let mut host_items: Vec<usize> = Vec::new();
     let mut carried_demand = [0usize; 2];
 
+    let mut plan_ok = true;
     for (array, (start, copied, indexed)) in array_ranges.into_iter().enumerate() {
         for index in 0..copied as u32 {
             let pointer =
@@ -3535,30 +3663,41 @@ pub(super) fn copy_air_bases_parallel_inner(
                         if indexed {
                             continue;
                         }
-                        return Err("null host pointer");
+                        vectors_complete = false;
+                        break;
                     }
                 };
             if !indexed {
+                if allocation::advisory(|| allocation::reserve(&mut host_items, 1)).is_err() {
+                    plan_ok = false;
+                    break;
+                }
                 host_items.push(pointer);
                 continue;
             }
             let slot = (array, index);
-            let carried_row = store
-                .census
-                .row(pointer, slot, |handle| changes.sequence(handle))
+            let carried_row = job
+                .registration_store
+                .as_deref_mut()
+                .and_then(|store| store.census.row(pointer, slot, |handle| changes.sequence(handle)))
                 .and_then(|held| {
                     let out = (held.handle, held.certificate, held.row);
                     job.log.splice(held.spans, held.bytes).then_some(out)
                 });
             if job.log.overflowed {
-                return Err("carried row overflowed");
+                plan_ok = false;
+                break;
             }
             if let Some((handle, cert, row)) = carried_row {
                 let reg_started = qpc();
-                store.visit();
-                if let Some(held) = store.carryable(handle, pointer, Some(cert), planned) {
-                    let (rows, segment, raw) = (held.demand, held.segment, held.raw);
-                    let resolved = held.links.iter().all(|&(country, link_slot)| {
+                let carry_hit = job.registration_store.as_deref_mut().and_then(|store| {
+                    store.visit();
+                    store
+                        .carryable(handle, pointer, Some(cert), planned)
+                        .map(|held| (held.demand, held.segment, held.raw, held.links))
+                });
+                if let Some((rows, segment, raw, held_links)) = carry_hit {
+                    let resolved = held_links.iter().all(|&(country, link_slot)| {
                         resolve_link(
                             &mut job.log,
                             memory,
@@ -3571,15 +3710,27 @@ pub(super) fn copy_air_bases_parallel_inner(
                             && !job.log.overflowed
                     });
                     if job.log.overflowed {
-                        return Err("carried link overflowed");
+                        plan_ok = false;
+                        break;
                     }
                     if resolved {
-                        carried_demand = [
-                            carried_demand[0].checked_add(rows[0]).ok_or("carried demand 0")?,
-                            carried_demand[1].checked_add(rows[1]).ok_or("carried demand 1")?,
-                        ];
-                        store.carried();
+                        let (Some(d0), Some(d1)) = (
+                            carried_demand[0].checked_add(rows[0]),
+                            carried_demand[1].checked_add(rows[1]),
+                        ) else {
+                            plan_ok = false;
+                            break;
+                        };
+                        carried_demand = [d0, d1];
+                        if let Some(store) = job.registration_store.as_deref_mut() {
+                            store.carried();
+                        }
                         job.registration_work.note(Work::CARRIED, reg_started);
+                        if allocation::advisory(|| allocation::reserve(&mut state_plan, 1)).is_err()
+                        {
+                            plan_ok = false;
+                            break;
+                        }
                         state_plan.push(StateSlot::Carried {
                             handle,
                             pointer,
@@ -3588,6 +3739,15 @@ pub(super) fn copy_air_bases_parallel_inner(
                         });
                         continue;
                     }
+                }
+                if allocation::advisory(|| {
+                    allocation::reserve(&mut fresh_items, 1)?;
+                    allocation::reserve(&mut state_plan, 1)
+                })
+                .is_err()
+                {
+                    plan_ok = false;
+                    break;
                 }
                 let fresh_idx = fresh_items.len();
                 fresh_items.push(StateWorkItem {
@@ -3598,6 +3758,15 @@ pub(super) fn copy_air_bases_parallel_inner(
                 });
                 state_plan.push(StateSlot::Fresh(fresh_idx));
             } else {
+                if allocation::advisory(|| {
+                    allocation::reserve(&mut fresh_items, 1)?;
+                    allocation::reserve(&mut state_plan, 1)
+                })
+                .is_err()
+                {
+                    plan_ok = false;
+                    break;
+                }
                 let fresh_idx = fresh_items.len();
                 fresh_items.push(StateWorkItem {
                     array,
@@ -3608,6 +3777,20 @@ pub(super) fn copy_air_bases_parallel_inner(
                 state_plan.push(StateSlot::Fresh(fresh_idx));
             }
         }
+        if !plan_ok {
+            break;
+        }
+    }
+    if !plan_ok {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
     }
 
     let ace_count = if aces_active { job.census.len() } else { 0 };
@@ -3631,7 +3814,9 @@ pub(super) fn copy_air_bases_parallel_inner(
                 }
             }
         }
-        job.registration_demand = Some(carried_demand);
+        if vectors_complete {
+            job.registration_demand = Some(carried_demand);
+        }
         job.carrier.required_index = carrier_index.required_slots();
         job.carrier.demand = cair_base::CarrierDemand::default();
         job.carrier.bases.install(
@@ -3642,15 +3827,17 @@ pub(super) fn copy_air_bases_parallel_inner(
             cair_base::CarrierLengths::default(),
             cair_base::CarrierDemand::default(),
         );
-        store.finish(true);
+        if let Some(store) = job.registration_store.as_deref_mut() {
+            store.finish(vectors_complete);
+        }
         ticks[0] = elapsed(total_started);
         let state_inputs_started = qpc();
         super::state_fuel_inputs::capture(job, memory, ctx.base);
         ticks[1] += elapsed(state_inputs_started);
-        return Ok(AirBasesCopyReport {
+        return AirBasesCopyReport {
             raw_ok: !job.log.overflowed,
             copy_ticks: ticks,
-        });
+        };
     }
     let shard_count = if total_work < 4 {
         1
@@ -3674,8 +3861,17 @@ pub(super) fn copy_air_bases_parallel_inner(
     shard_carrier_demand.failure = None;
     if job.shards.len() < shard_count {
         let missing = shard_count - job.shards.len();
-        allocation::advisory(|| allocation::reserve(&mut job.shards, missing))
-            .map_err(|_| "shard reserve")?;
+        if allocation::advisory(|| allocation::reserve(&mut job.shards, missing)).is_err() {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        }
         job.shards.resize_with(shard_count, AirBasesShard::default);
     }
     for shard in &mut job.shards[..shard_count] {
@@ -3689,6 +3885,26 @@ pub(super) fn copy_air_bases_parallel_inner(
             link_cap,
         );
     }
+    let state_cap = fresh_items.len().div_ceil(shard_count);
+    let host_cap = host_items.len().div_ceil(shard_count);
+    for shard in &mut job.shards[..shard_count] {
+        if allocation::advisory(|| {
+            allocation::reserve(&mut shard.state_items, state_cap)?;
+            allocation::reserve(&mut shard.host_items, host_cap)
+        })
+        .is_err()
+        {
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                true,
+                &mut ticks,
+                total_started,
+            );
+        }
+    }
     for (i, item) in fresh_items.into_iter().enumerate() {
         job.shards[i % shard_count].state_items.push(item);
     }
@@ -3700,16 +3916,49 @@ pub(super) fn copy_air_bases_parallel_inner(
             shard.presize_carrier(shard_carrier_demand);
         }
     }
-    if aces_active {
-        for (i, &entry) in job.census.iter().enumerate() {
-            job.shards[i % shard_count].ace_countries.push(entry);
+    if aces_active && !job.census.is_empty() {
+        let ace_width = job.census.len().div_ceil(shard_count);
+        for (shard_idx, chunk) in job.census.chunks(ace_width).enumerate() {
+            if allocation::advisory(|| {
+                allocation::reserve(&mut job.shards[shard_idx].ace_countries, chunk.len())
+            })
+            .is_err()
+            {
+                return finish_aborted_parallel_vectors(
+                    job,
+                    memory,
+                    ctx.base,
+                    aces_active,
+                    true,
+                    &mut ticks,
+                    total_started,
+                );
+            }
+            job.shards[shard_idx].ace_countries.extend_from_slice(chunk);
         }
     }
+
+    let prepared_vecs = allocation::advisory(|| {
+        let workers: Vec<AirBasesShard> = allocation::vec(shard_count.saturating_sub(1))?;
+        let completed: Vec<AirBasesShard> = allocation::vec(job.shards.len())?;
+        Ok::<_, std::io::Error>((workers, completed))
+    });
+    let Ok((mut workers, mut completed)) = prepared_vecs else {
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            true,
+            &mut ticks,
+            total_started,
+        );
+    };
 
     let mut pool = std::mem::take(&mut job.shards);
     let mut drained = pool.drain(..shard_count);
     let mut local = drained.next().unwrap();
-    let workers: Vec<AirBasesShard> = drained.collect();
+    workers.extend(drained);
     let returned = if workers.is_empty() {
         local.capture(memory);
         Some(Vec::new())
@@ -3718,39 +3967,66 @@ pub(super) fn copy_air_bases_parallel_inner(
             local.capture(memory);
         })
     };
-    let mut completed = Vec::with_capacity(shard_count + pool.len());
     completed.push(local);
     let Some(worker_shards) = returned else {
         completed.extend(pool);
         job.shards = completed;
-        return Err("run_shards none");
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            false,
+            &mut ticks,
+            total_started,
+        );
     };
     completed.extend(worker_shards);
     completed.extend(pool);
     job.shards = completed;
 
-    for shard in &job.shards[..shard_count] {
-        let fail = if !shard.ok {
-            Some("shard !ok")
-        } else if shard.log.overflowed {
-            Some("shard log overflowed")
-        } else if shard.ace_log.overflowed {
-            Some("shard ace_log overflowed")
-        } else if shard.carrier_log.borrow().overflowed {
-            Some("shard carrier_log overflowed")
-        } else {
-            None
-        };
-        if let Some(reason) = fail {
-            for s in &job.shards[..shard_count] {
-                merge_carrier_demand(&mut job.carrier.demand, s.carrier_demand);
+    let shard_failed = job.shards[..shard_count].iter().any(|shard| {
+        !shard.ok
+            || shard.log.overflowed
+            || shard.ace_log.overflowed
+            || shard.carrier_log.borrow().overflowed
+    });
+    if shard_failed {
+        let mut any_ace_failed = false;
+        for shard in &job.shards[..shard_count] {
+            if shard.log.overflowed || shard.ace_log.overflowed {
+                job.log.overflowed = true;
             }
-            return Err(reason);
+            let _ = job.log.append_log(&shard.log);
+            job.slot_report.merge(&shard.slot_report);
+            job.registration_work.merge(&shard.registration_work);
+            merge_carrier_demand(&mut job.carrier.demand, shard.carrier_demand);
         }
+        if aces_active {
+            for shard in &job.shards[..shard_count] {
+                if !any_ace_failed {
+                    if !job.log.append_log(&shard.ace_log) {
+                        break;
+                    }
+                    if shard.ace_failed {
+                        any_ace_failed = true;
+                    }
+                }
+            }
+        }
+        return finish_aborted_parallel_vectors(
+            job,
+            memory,
+            ctx.base,
+            aces_active,
+            false,
+            &mut ticks,
+            total_started,
+        );
     }
 
-    let store = job.registration_store.as_deref_mut().ok_or("no store 2")?;
     let mut total_demand = carried_demand;
+    let mut merge_ok = true;
     for slot in state_plan {
         match slot {
             StateSlot::Carried {
@@ -3771,47 +4047,53 @@ pub(super) fn copy_air_bases_parallel_inner(
             StateSlot::Fresh(fresh_idx) => {
                 let shard = &mut job.shards[fresh_idx % shard_count];
                 let out = &mut shard.state_outcomes[fresh_idx / shard_count];
-                if let Some(row) = out.row {
-                    let fresh_row = super::census_store::Fresh {
-                        spans: &shard.log.spans[out.row_spans.clone()],
-                        bytes: &shard.log.bytes[out.row_bytes.clone()],
-                        start: out.row_bytes.start,
-                    };
-                    store.census.hold_row(
-                        out.pointer,
-                        out.slot,
-                        out.handle,
-                        out.certificate,
-                        row,
-                        &fresh_row,
-                    );
-                }
-                if out.row.is_some() {
-                    store.visit();
-                }
-                total_demand = [
-                    total_demand[0].checked_add(out.reg_demand[0]).ok_or("demand 0")?,
-                    total_demand[1].checked_add(out.reg_demand[1]).ok_or("demand 1")?,
-                ];
-                if let Some((segment, raw)) = store.install_held(
-                    out.handle,
-                    out.pointer,
-                    planned,
-                    out.reg_demand,
-                    out.built.take(),
-                ) {
-                    if let Some(containers) = out.fuel_containers.take() {
-                        store
-                            .state_inputs
-                            .install_precomputed(out.handle, segment, containers);
+                if let Some(store) = job.registration_store.as_deref_mut() {
+                    if let Some(row) = out.row {
+                        let fresh_row = super::census_store::Fresh {
+                            spans: &shard.log.spans[out.row_spans.clone()],
+                            bytes: &shard.log.bytes[out.row_bytes.clone()],
+                            start: out.row_bytes.start,
+                        };
+                        store.census.hold_row(
+                            out.pointer,
+                            out.slot,
+                            out.handle,
+                            out.certificate,
+                            row,
+                            &fresh_row,
+                        );
+                        store.visit();
                     }
-                    if allocation::advisory(|| allocation::reserve(&mut job.segments, 1)).is_ok() {
-                        job.segments.push(HeldSegment {
-                            handle: out.handle,
-                            pointer: out.pointer,
-                            id: segment,
-                            carried_raw: Some(raw),
-                        });
+                    if let (Some(d0), Some(d1)) = (
+                        total_demand[0].checked_add(out.reg_demand[0]),
+                        total_demand[1].checked_add(out.reg_demand[1]),
+                    ) {
+                        total_demand = [d0, d1];
+                    } else {
+                        merge_ok = false;
+                    }
+                    if let Some((segment, raw)) = store.install_held(
+                        out.handle,
+                        out.pointer,
+                        planned,
+                        out.reg_demand,
+                        out.built.take(),
+                    ) {
+                        if let Some(containers) = out.fuel_containers.take() {
+                            store
+                                .state_inputs
+                                .install_precomputed(out.handle, segment, containers);
+                        }
+                        if allocation::advisory(|| allocation::reserve(&mut job.segments, 1))
+                            .is_ok()
+                        {
+                            job.segments.push(HeldSegment {
+                                handle: out.handle,
+                                pointer: out.pointer,
+                                id: segment,
+                                carried_raw: Some(raw),
+                            });
+                        }
                     }
                 }
             }
@@ -3823,24 +4105,34 @@ pub(super) fn copy_air_bases_parallel_inner(
 
     for shard in &job.shards[..shard_count] {
         if !job.log.append_log(&shard.log) {
-            return Err("append shard log");
+            merge_ok = false;
         }
         job.slot_report.merge(&shard.slot_report);
         job.registration_work.merge(&shard.registration_work);
-        store.census.read(shard.host_census_spans);
-        total_demand = [
-            total_demand[0].checked_add(shard.host_demand[0]).ok_or("host demand 0")?,
-            total_demand[1].checked_add(shard.host_demand[1]).ok_or("host demand 1")?,
-        ];
+        if let Some(store) = job.registration_store.as_deref_mut() {
+            store.census.read(shard.host_census_spans);
+        }
+        if let (Some(d0), Some(d1)) = (
+            total_demand[0].checked_add(shard.host_demand[0]),
+            total_demand[1].checked_add(shard.host_demand[1]),
+        ) {
+            total_demand = [d0, d1];
+        } else {
+            merge_ok = false;
+        }
         if !shard.host_items.is_empty() && job.carrier.seed.is_ok() {
             let src_log = shard.carrier_log.borrow();
-            allocation::advisory(|| {
+            if allocation::advisory(|| {
                 super::carrier_memory::merge_log(
                     job.carrier.log.get_mut(),
                     &src_log,
                     &mut carrier_index,
                 )
-            })?;
+            })
+            .is_err()
+            {
+                merge_ok = false;
+            }
             merge_carrier_demand(&mut merged_carrier_demand, shard.carrier_demand);
         }
     }
@@ -3848,16 +4140,14 @@ pub(super) fn copy_air_bases_parallel_inner(
         for shard in &job.shards[..shard_count] {
             if !any_ace_failed {
                 if !job.log.append_log(&shard.ace_log) {
-                    return Err("append ace log");
+                    merge_ok = false;
+                    break;
                 }
                 if shard.ace_failed {
                     any_ace_failed = true;
                 }
             }
         }
-    }
-    if job.log.overflowed {
-        return Err("job log overflowed");
     }
 
     job.carrier.required_index = carrier_index.required_slots();
@@ -3868,8 +4158,13 @@ pub(super) fn copy_air_bases_parallel_inner(
     job.carrier
         .registrations
         .install(cair_base::CarrierLengths::default(), merged_carrier_demand);
-    job.registration_demand = Some(total_demand);
-    store.finish(true);
+    let complete = merge_ok && vectors_complete && !job.log.overflowed;
+    if complete {
+        job.registration_demand = Some(total_demand);
+    }
+    if let Some(store) = job.registration_store.as_deref_mut() {
+        store.finish(complete);
+    }
 
     let parallel_ticks = elapsed(total_started);
     ticks[0] = parallel_ticks;
@@ -3884,10 +4179,10 @@ pub(super) fn copy_air_bases_parallel_inner(
         .native_bytes
         .saturating_add(shard_fuel_bytes);
     ticks[1] += elapsed(state_inputs_started);
-    Ok(AirBasesCopyReport {
+    AirBasesCopyReport {
         raw_ok: !job.log.overflowed,
         copy_ticks: ticks,
-    })
+    }
 }
 
 pub fn copy_air_bases_refresh(

@@ -2655,7 +2655,7 @@ fn acquire_partitioned(
                                             memory, context, country, work,
                                         );
                                     collector_observers::event_feed_observer::publish_delayed_country(
-                                        memory, context, country, work, prepared,
+                                        memory, context, country, prepared,
                                     );
                                 }
                             }
@@ -2856,7 +2856,7 @@ fn acquire_partitioned(
                                             memory, context, country, work,
                                         )
                                     });
-                                    batch.push((country, work, prepared));
+                                    batch.push((country, prepared));
                                 }
                             }
                             collector_observers::event_feed_observer::publish_delayed_batch(
@@ -2874,7 +2874,7 @@ fn acquire_partitioned(
                                         )
                                     });
                                     collector_observers::event_feed_observer::publish_delayed_country(
-                                        memory, context, country, work, prepared,
+                                        memory, context, country, prepared,
                                     );
                                 }
                             }
@@ -2889,7 +2889,7 @@ fn acquire_partitioned(
                         memory, context, country, work,
                     );
                     collector_observers::event_feed_observer::publish_delayed_country(
-                        memory, context, country, work, prepared,
+                        memory, context, country, prepared,
                     );
                 }
             }

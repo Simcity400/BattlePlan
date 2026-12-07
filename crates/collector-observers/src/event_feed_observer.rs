@@ -171,24 +171,41 @@ pub fn delayed_country_work(
     work.into_iter().any(|work| work).then_some(work)
 }
 
+pub type PreparedRegistries = [Option<Result<PreparedOwner, &'static str>>; 2];
+
+const DELAYED_REGISTRIES: [crate::event_feed_history::OwnerRegistry; 2] = [
+    crate::event_feed_history::OwnerRegistry::Decisions,
+    crate::event_feed_history::OwnerRegistry::Delayed,
+];
+
 pub fn read_delayed_country(
     memory: &impl Memory,
     context: DelayedCensus,
     country: engine_native_memory::country_identity::Country,
     work: [bool; 2],
-) -> Result<PreparedOwner, &'static str> {
-    crate::event_feed_history::recovery::PreparedOwner::read(
-        memory,
-        context.base,
-        context.generation,
-        context.state,
-        context.hour,
-        country,
-        work,
-    )
+) -> PreparedRegistries {
+    let mut out: PreparedRegistries = [None, None];
+    for registry in DELAYED_REGISTRIES {
+        let slot = registry as usize;
+        if !work[slot] {
+            continue;
+        }
+        let mut selected = [false; 2];
+        selected[slot] = true;
+        out[slot] = Some(crate::event_feed_history::recovery::PreparedOwner::read(
+            memory,
+            context.base,
+            context.generation,
+            context.state,
+            context.hour,
+            country,
+            selected,
+        ));
+    }
+    out
 }
 
-pub fn publish_delayed_country(
+fn publish_delayed_registry(
     memory: &impl Memory,
     context: DelayedCensus,
     country: engine_native_memory::country_identity::Country,
@@ -269,13 +286,29 @@ pub fn publish_delayed_country(
     });
 }
 
+pub fn publish_delayed_country(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    country: engine_native_memory::country_identity::Country,
+    mut prepared: PreparedRegistries,
+) {
+    for registry in DELAYED_REGISTRIES {
+        let slot = registry as usize;
+        let Some(result) = prepared[slot].take() else {
+            continue;
+        };
+        let mut selected = [false; 2];
+        selected[slot] = true;
+        publish_delayed_registry(memory, context, country, selected, result);
+    }
+}
+
 pub fn publish_delayed_batch(
     memory: &impl Memory,
     context: DelayedCensus,
     items: &mut [(
         engine_native_memory::country_identity::Country,
-        [bool; 2],
-        Result<PreparedOwner, &'static str>,
+        PreparedRegistries,
     )],
 ) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
@@ -284,20 +317,28 @@ pub fn publish_delayed_batch(
     if items.is_empty() {
         return;
     }
-    let mut index = 0_usize;
-    while index < items.len() {
+    let total_steps = items.len() * DELAYED_REGISTRIES.len();
+    let mut step = 0_usize;
+    while step < total_steps {
         let progressed = owner.worker(Role::Census, |store| {
             if retained()
                 || !owner.armed.load(Ordering::SeqCst)
                 || crate::world_lifetime::token() != Some(context.generation)
             {
-                return (items.len(), false);
+                return (total_steps, false);
             }
             install_offered(store);
-            let mut cursor = index;
-            while cursor < items.len() {
-                let (country, work, ref mut prepared) = items[cursor];
-                match prepared {
+            let mut cursor = step;
+            while cursor < total_steps {
+                let (country, ref mut prepared) = items[cursor / 2];
+                let slot = DELAYED_REGISTRIES[cursor % 2] as usize;
+                let Some(ref mut result) = prepared[slot] else {
+                    cursor += 1;
+                    continue;
+                };
+                let mut selected = [false; 2];
+                selected[slot] = true;
+                match result {
                     Err(_) => {
                         store.refuse_owner_preparation(
                             memory,
@@ -305,15 +346,16 @@ pub fn publish_delayed_batch(
                             context.generation,
                             context.hour,
                             country,
-                            work,
+                            selected,
                         );
                         script_demands(store);
                         cursor += 1;
                     }
                     Ok(plan) => {
                         if !store.prepare_owner_demand_fits(plan) {
-                            for (_, _, rest) in &items[cursor + 1..] {
-                                if let Ok(rest_plan) = rest {
+                            for rest_step in (cursor + 1)..total_steps {
+                                let rest_slot = DELAYED_REGISTRIES[rest_step % 2] as usize;
+                                if let Some(Ok(rest_plan)) = &items[rest_step / 2].1[rest_slot] {
                                     store.prepare_owner_demand(rest_plan);
                                 }
                             }
@@ -339,10 +381,10 @@ pub fn publish_delayed_batch(
         });
         match progressed {
             Ok((next, true)) => {
-                index = next;
+                step = next;
                 presize(0);
-                let (country, work, ref mut prepared) = items[index];
-                if let Ok(plan) = prepared {
+                let slot = DELAYED_REGISTRIES[step % 2] as usize;
+                if let Some(Ok(plan)) = &mut items[step / 2].1[slot] {
                     let _ = owner.worker(Role::Census, |store| {
                         if retained()
                             || !owner.armed.load(Ordering::SeqCst)
@@ -363,13 +405,11 @@ pub fn publish_delayed_batch(
                         script_demands(store);
                         script_capacities(store);
                     });
-                } else {
-                    let _ = (country, work);
                 }
-                index += 1;
+                step += 1;
             }
             Ok((next, false)) => {
-                index = next;
+                step = next;
             }
             Err(_) => return,
         }
@@ -385,7 +425,7 @@ pub fn baseline_delayed_country(
         return;
     };
     let prepared = read_delayed_country(memory, context, country, work);
-    publish_delayed_country(memory, context, country, work, prepared);
+    publish_delayed_country(memory, context, country, prepared);
 }
 pub fn finish_delayed_census(context: DelayedCensus, complete: bool) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {

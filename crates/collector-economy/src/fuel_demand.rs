@@ -370,13 +370,17 @@ impl Captured {
             let mut map = engine_allocation::vec(part.contexts_len)
                 .map_err(|_| "fuel demand context merge allocation failed")?;
             for ctx in &part.contexts[..part.contexts_len] {
-                let global_idx = if let Some(&existing) = ctx_by_ptr.get(&ctx.pointer) {
+                let global_idx = if let Some(&existing) = ctx_by_ptr.get(&ctx.pointer)
+                    && self.contexts[existing] == *ctx
+                {
                     existing
                 } else {
                     let idx = contexts_len;
                     self.contexts[idx] = *ctx;
                     contexts_len += 1;
-                    ctx_by_ptr.insert(ctx.pointer, idx);
+                    if ctx.reason.is_none() {
+                        ctx_by_ptr.insert(ctx.pointer, idx);
+                    }
                     idx
                 };
                 map.push(global_idx);

@@ -112,9 +112,10 @@ pub enum Part {
     IntelResidualWait,
     OrdinaryNaviesWait,
     PresentationSpeedTermsWait,
+    FanoutWait,
 }
 
-const PARTS: [&str; 26] = [
+const PARTS: [&str; 27] = [
     "settle_sources",
     "settle_certify",
     "settle_daily",
@@ -141,6 +142,7 @@ const PARTS: [&str; 26] = [
     "intel_residual_wait",
     "ordinary_navies_wait",
     "presentation_speed_terms_wait",
+    "fanout_wait",
 ];
 
 pub fn record_part(part: Part, started: i64, ended: i64) {

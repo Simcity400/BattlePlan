@@ -585,11 +585,12 @@ impl<R: Held> LeaderCarry<R> {
             };
             if same {
                 let entry = &mut self.entries[visit.entry.unwrap()];
+                let same_certificate = entry.certificate == certificate;
                 visit.carryable = true;
                 entry.certificate = certificate;
                 entry.character = visit.character;
                 entry.seen = true;
-                entry.daily_complete |= daily;
+                entry.daily_complete = daily || (entry.daily_complete && same_certificate);
                 self.added_rows.truncate(rows_start);
                 self.added_text.truncate(text_start);
                 continue;

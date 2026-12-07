@@ -407,16 +407,18 @@ fn carry(
                                 .and_then(|address| engine_native_memory::read::<u64>(memory, address))
                                 .and_then(|state| usize::try_from(state).ok());
                         }
-                        row.fort_bunker = fort_bunker(
-                            memory,
-                            base,
-                            game_state,
-                            held.pointer,
-                            held.state_ptr,
-                            row.controller,
-                            &mut countries,
-                            &mut store.bunker_cache,
-                        );
+                        row.fort_bunker = held.state_ptr.and_then(|state_ptr| {
+                            fort_bunker(
+                                memory,
+                                base,
+                                game_state,
+                                held.pointer,
+                                Some(state_ptr),
+                                row.controller,
+                                &mut countries,
+                                &mut store.bunker_cache,
+                            )
+                        });
                         held.row.fort_bunker = row.fort_bunker;
                         store.counts.refreshed += 1;
                     }
