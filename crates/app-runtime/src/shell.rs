@@ -221,7 +221,7 @@ pub enum Done {
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
-    EncodersProbed { backend: app_state::settings::ExportBackend, note: String },
+    EncodersProbed { backend: app_state::settings::ExportBackend, found: app_base::chrome_host::Encoders },
     EncoderPicked(Option<PathBuf>),
     ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
@@ -361,6 +361,25 @@ struct LiveLane {
     state: Mutex<LiveLaneState>,
 }
 
+const PROBE_REVISION: u64 = 1 << 63;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Frame(app_base::chrome_host::FramePlane),
+    Menus,
+    Widget(scene_render::WidgetId),
+}
+
+#[derive(Debug, Default)]
+struct Usage {
+    asked: Option<Vec<app_base::chrome_host::Paint>>,
+    matched: Vec<(Marked, scene_marks::Key)>,
+    probed: f64,
+    changes: u64,
+    uses: Vec<app_base::chrome_host::Use>,
+    inspected: Option<app_base::chrome_host::Inspected>,
+}
+
 pub struct Shell {
     pub(crate) app: App,
     pub(crate) gpu: Gpu,
@@ -422,7 +441,7 @@ pub struct Shell {
     export_jobs: u64,
     export_counts: Option<(u64, f64)>,
     export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
-    encoders: Option<(app_state::settings::ExportBackend, Option<String>)>,
+    encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
@@ -486,6 +505,7 @@ pub struct Shell {
     maximised: bool,
     frame_scenes: Vec<(app_base::chrome_host::FramePlane, scene_render::WidgetId, scene_marks::Scene, bool)>,
     menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
+    usage: Usage,
     frame_wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
     brand_art: Option<scene_marks::ArtId>,
     pub popout_drawn: u64,
@@ -817,6 +837,7 @@ impl Shell {
             maximised: false,
             frame_scenes: Vec::new(),
             menu_scene: None,
+            usage: Usage::default(),
             frame_wants: Vec::new(),
             brand_art: None,
             popout_drawn: 0,
@@ -1478,6 +1499,7 @@ impl Shell {
         self.passes.end(Pass::Details);
         self.paint_frame(dt);
         self.paint_menus();
+        self.usage_pass();
         self.dashboard.raise_previews(&mut self.renderer);
         if let Some(target) = target {
             let map_clip = self.map_clip();
@@ -1587,7 +1609,6 @@ impl Shell {
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
-        let inks = if matches!(self.app.theme(), app_state::settings::ThemeEditor::Editing { .. }) { self.inks() } else { Vec::new() };
         let windows = if self.details_shown() {
             let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
@@ -1601,7 +1622,7 @@ impl Shell {
         };
         let shown = crate::chrome::Shown {
             export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref(), summary: export_summary.as_ref() },
-            encoders: encoders.as_deref(),
+            encoders: encoders.as_ref(),
             grid_height,
             semantics: self.seen.frames(),
             app: &self.app,
@@ -1628,7 +1649,8 @@ impl Shell {
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
-            inks: &inks,
+            uses: &self.usage.uses,
+            inspected: self.usage.inspected.as_ref(),
             fonts: match &self.installed {
                 Installed::Ready(catalogue) => Some(catalogue.families()),
                 Installed::Unasked | Installed::Listing => None,
@@ -2141,7 +2163,7 @@ impl Shell {
     }
 
     fn follow_visual_mods(&mut self, refresh: bool) {
-        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Map)) || self.app.page() == Location::Map;
+        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Map(_))) || self.app.page() == Location::Map;
         let folders = self.app.folders();
         let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
         let folders = crate::map_mods::Folders { game, user };
@@ -2854,15 +2876,136 @@ impl Shell {
         self.frame_wants = built.wants;
     }
 
-    fn inks(&self) -> Vec<(egui::Rect, Vec<scene_marks::Color>)> {
-        let s = self.pixels_per_point;
-        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / s, r.y0 / s), egui::pos2(r.x1 / s, r.y1 / s));
-        let mut out: Vec<(scene_marks::Rect, Vec<scene_marks::Color>)> = self.frame_scenes.iter().flat_map(|(_, _, scene, _)| scene.inks()).collect();
-        out.extend(self.dashboard.inks());
-        if let Some((_, scene)) = &self.menu_scene {
-            out.extend(scene.inks());
+    fn usage_pass(&mut self) {
+        let ask = self.chrome.usage_ask();
+        let paints = ask.as_ref().map(|ask| ask.paints.clone());
+        let changes = self.app.changes();
+        let refresh = f64::from(self.styles.chrome.usage_refresh_ms) / 1000.0;
+        let changed = changes != self.usage.changes || self.redraw || self.dashboard.patched;
+        if paints != self.usage.asked {
+            self.usage.asked.clone_from(&paints);
+            self.usage.matched = paints.as_deref().map(|paints| self.probe_usage(paints)).unwrap_or_default();
+            (self.usage.probed, self.usage.changes) = (self.time, changes);
+        } else if let Some(paints) = paints.as_deref().filter(|_| changed) {
+            let since = self.time - self.usage.probed;
+            if since >= refresh {
+                self.usage.matched = self.probe_usage(paints);
+                (self.usage.probed, self.usage.changes) = (self.time, changes);
+            } else {
+                self.due_for("colour usage refresh", refresh - since);
+            }
         }
-        out.into_iter().map(|(rect, colours)| (points(rect), colours)).collect()
+        self.usage.uses = ask.map(|ask| self.uses_now(&ask.skip)).unwrap_or_default();
+        let inspect = self.chrome.inspect_ask();
+        let cached = self.usage.inspected.filter(|held| inspect.as_ref().is_some_and(|ask| ask.at == held.at));
+        self.usage.inspected = match (cached, inspect) {
+            (Some(held), _) => Some(held),
+            (None, Some(ask)) => Some(app_base::chrome_host::Inspected { at: ask.at, found: self.inspect_at(&ask) }),
+            (None, None) => None,
+        };
+    }
+
+    fn probe_usage(&mut self, paints: &[app_base::chrome_host::Paint]) -> Vec<(Marked, scene_marks::Key)> {
+        let probe_tokens = app_base::usage::probing(&self.tokens, paints);
+        let (s, tier) = (self.pixels_per_point, self.renderer.tier());
+        let revision = self.revision ^ PROBE_REVISION;
+        let probe = widget_core::Ctx::new(&probe_tokens, &self.styles, &*self.text, revision).with_art(&self.art);
+        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let mut out = Vec::new();
+        for (plane, build) in self.chrome.probe_frame(&probe, s, tier) {
+            let Some((_, _, scene, _)) = self.frame_scenes.iter().find(|(held, ..)| *held == plane) else { continue };
+            let mut probed = scene_marks::Scene::new();
+            probed.reconcile(build, scene_marks::Fades::NONE);
+            out.extend(app_base::usage::used(&scene.painted(), &probed.painted()).into_iter().map(|key| (Marked::Frame(plane), key)));
+        }
+        if let Some((_, scene)) = &self.menu_scene {
+            let mut probed = scene_marks::Scene::new();
+            probed.reconcile(self.chrome.probe_menus(&probe, s), scene_marks::Fades::NONE);
+            out.extend(app_base::usage::used(&scene.painted(), &probed.painted()).into_iter().map(|key| (Marked::Menus, key)));
+        }
+        if self.app.page() == Location::Analytics {
+            out.extend(self.dashboard.probe(&probe, &live, &mut self.renderer).into_iter().map(|(id, key)| (Marked::Widget(id), key)));
+        }
+        out
+    }
+
+    fn bounds_of(&self, marked: Marked, key: scene_marks::Key) -> Option<(scene_marks::Rect, f32)> {
+        match marked {
+            Marked::Frame(plane) => self.frame_scenes.iter().find(|(held, ..)| *held == plane).and_then(|(_, _, scene, _)| scene.painted_bounds(key)),
+            Marked::Menus => self.menu_scene.as_ref().and_then(|(_, scene)| scene.painted_bounds(key)),
+            Marked::Widget(id) => self.dashboard.painted_bounds(id, key),
+        }
+    }
+
+    fn uses_now(&self, skip: &[egui::Rect]) -> Vec<app_base::chrome_host::Use> {
+        let s = self.pixels_per_point;
+        let found = self.usage.matched.iter().filter_map(|(marked, key)| self.bounds_of(*marked, *key)).map(|(rect, radius)| app_base::chrome_host::Use { rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / s, rect.y0 / s), egui::pos2(rect.x1 / s, rect.y1 / s)), radius: radius / s });
+        app_base::usage::merged(found.filter(|shown| !skip.iter().any(|own| own.contains_rect(shown.rect))))
+    }
+
+    fn inspect_at(&mut self, ask: &app_base::chrome_host::InspectAsk) -> Option<(scene_style::ColourRole, app_base::chrome_host::Use)> {
+        let s = self.pixels_per_point;
+        let (x, y) = (ask.at.x * s, ask.at.y * s);
+        let holds = |rect: &scene_marks::Rect| x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
+        let smallest = |painted: &[scene_marks::Painted], bounds: &dyn Fn(scene_marks::Key) -> Option<(scene_marks::Rect, f32)>| {
+            let mut best: Option<(scene_marks::Key, [u32; 2], scene_marks::Rect, f32)> = None;
+            for mark in painted.iter().filter(|mark| mark.at == 0 && (mark.inks[0] >> 24 > 0 || mark.inks[1] >> 24 > 0)) {
+                let Some((rect, radius)) = bounds(mark.key).filter(|(rect, _)| holds(rect)) else { continue };
+                if best.is_none_or(|(_, _, held, _)| rect.width() * rect.height() < held.width() * held.height()) {
+                    best = Some((mark.key, mark.inks, rect, radius));
+                }
+            }
+            best
+        };
+        let mut found: Option<(Marked, scene_marks::Key, [u32; 2], scene_marks::Rect, f32)> = None;
+        if let Some((_, scene)) = &self.menu_scene {
+            found = smallest(&scene.painted(), &|key| scene.painted_bounds(key)).map(|(key, inks, rect, radius)| (Marked::Menus, key, inks, rect, radius));
+        }
+        if found.is_none() && self.app.page() == Location::Analytics
+            && let Some(id) = self.dashboard.widget_at([x, y]).and_then(|at| self.dashboard.widget_id(at))
+            && let Some((painted, _)) = self.dashboard.painted_of(id)
+        {
+            found = smallest(&painted, &|key| self.dashboard.bounds_in(id, key)).map(|(key, inks, rect, radius)| (Marked::Widget(id), key, inks, rect, radius));
+        }
+        if found.is_none() {
+            for (plane, _, scene, _) in self.frame_scenes.iter().rev() {
+                if let Some((key, inks, rect, radius)) = smallest(&scene.painted(), &|key| scene.painted_bounds(key)) {
+                    found = Some((Marked::Frame(*plane), key, inks, rect, radius));
+                    break;
+                }
+            }
+        }
+        let (marked, key, inks, rect, radius) = found?;
+        let candidates = app_base::usage::candidates(&self.tokens, inks);
+        let role = app_base::usage::resolve(&candidates, |role| self.repaints(marked, key, role))?;
+        Some((role, app_base::chrome_host::Use { rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / s, rect.y0 / s), egui::pos2(rect.x1 / s, rect.y1 / s)), radius: radius / s }))
+    }
+
+    fn repaints(&mut self, marked: Marked, key: scene_marks::Key, role: scene_style::ColourRole) -> bool {
+        let probe_tokens = app_base::usage::probing(&self.tokens, &[app_base::chrome_host::Paint::Role(role)]);
+        let (s, tier) = (self.pixels_per_point, self.renderer.tier());
+        let probe = widget_core::Ctx::new(&probe_tokens, &self.styles, &*self.text, self.revision ^ PROBE_REVISION).with_art(&self.art);
+        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let (before, after) = match marked {
+            Marked::Frame(plane) => {
+                let Some((_, _, scene, _)) = self.frame_scenes.iter().find(|(held, ..)| *held == plane) else { return false };
+                let Some((_, build)) = self.chrome.probe_frame(&probe, s, tier).into_iter().find(|(held, _)| *held == plane) else { return false };
+                let mut probed = scene_marks::Scene::new();
+                probed.reconcile(build, scene_marks::Fades::NONE);
+                (scene.painted(), probed.painted())
+            }
+            Marked::Menus => {
+                let Some((_, scene)) = &self.menu_scene else { return false };
+                let mut probed = scene_marks::Scene::new();
+                probed.reconcile(self.chrome.probe_menus(&probe, s), scene_marks::Fades::NONE);
+                (scene.painted(), probed.painted())
+            }
+            Marked::Widget(id) => match self.dashboard.probe_one(id, &probe, &live, &mut self.renderer) {
+                Some(pair) => pair,
+                None => return false,
+            },
+        };
+        app_base::usage::used(&before, &after).contains(&key)
     }
 
     fn paint_menus(&mut self) {
@@ -4721,7 +4864,7 @@ impl Shell {
         }
     }
 
-    fn encoders_shown(&mut self) -> Option<String> {
+    fn encoders_shown(&mut self) -> Option<app_base::chrome_host::Encoders> {
         if self.app.location() != Location::Settings(app_state::app::Section::About) {
             self.encoders = None;
             return None;
@@ -4734,12 +4877,12 @@ impl Shell {
             self.pool.run(
                 move || {
                     let found = video_export::probe_backends(ffmpeg.as_deref());
-                    Done::EncodersProbed { backend, note: crate::settings_page::encoders_note(&found.media_foundation, &found.ffmpeg) }
+                    Done::EncodersProbed { backend, found: crate::settings_page::encoders(&found.media_foundation, &found.ffmpeg) }
                 },
-                move |why| Done::EncodersProbed { backend: failed, note: why },
+                move |why| Done::EncodersProbed { backend: failed, found: app_base::chrome_host::Encoders { media_foundation: Some(why.clone()), ffmpeg: Some(why) } },
             );
         }
-        self.encoders.as_ref().and_then(|(_, note)| note.clone())
+        self.encoders.as_ref().and_then(|(_, found)| found.clone())
     }
 
     fn export_probe(&mut self) {
@@ -5466,9 +5609,9 @@ impl Shell {
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
             },
             Done::ExportProbed(note) => self.export_encoder = Some(note),
-            Done::EncodersProbed { backend, note } => {
+            Done::EncodersProbed { backend, found } => {
                 if self.encoders.as_ref().is_some_and(|(probed, _)| *probed == backend) {
-                    self.encoders = Some((backend, Some(note)));
+                    self.encoders = Some((backend, Some(found)));
                 }
             }
             Done::EncoderPicked(Some(path)) => {

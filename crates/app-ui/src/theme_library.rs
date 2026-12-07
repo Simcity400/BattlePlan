@@ -8,7 +8,7 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Confirmation, MenuItem};
 use crate::icons::Icon;
 use crate::menu::{Kind, Look, Menu, Wire, build};
-use crate::settings_page::{self as page, DELETE_THEME, DELETE_THEME_DETAIL, DELETE_THEME_TITLE, DUPLICATE_THEME, EDIT_THEME, EXPORT_THEME, THEME_ACTIONS};
+use crate::settings_page::{self as page, DELETE_THEME, DELETE_THEME_TITLE, DUPLICATE_THEME, EDIT_THEME, EXPORT_THEME, THEME_ACTIONS};
 
 fn wire(theme: &Theme, mode: Mode) -> Option<Wire> {
     let derived = app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
@@ -70,10 +70,6 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
     });
 }
 
-fn colour_of(text: &str) -> Option<scene_marks::Color> {
-    app_state::look::parse_colour(text).ok().map(Into::into)
-}
-
 struct Card<'a> {
     theme: &'a Theme,
     subtitle: &'a str,
@@ -89,31 +85,41 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let theme = card.theme;
     let chosen = settings.appearance.theme == theme.id;
     let id = menu_id(theme);
-    let gap = m.kit.tokens.space.get(SpaceRole::Sm);
-    let style = Style { size: Size { width: auto(), height: length(c.settings_theme_card_height) }, padding: taffy::Rect { left: length(c.settings_tile_pad + c.settings_tile_pad), right: length(c.settings_tile_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(gap) };
-    let mut more = None;
-    let (response, ()) = m.hit(id.with("card"), Look::Tile { selected: chosen, filled: false }, Sense::click(), style, |m, _| {
-        let dot = c.settings_theme_dot_size;
-        m.boxed(build::fixed(dot + c.settings_theme_dot_step, dot), |m| {
-            for (at, half) in [&theme.light, &theme.dark].into_iter().enumerate() {
-                let (Some(base), Some(accent)) = (colour_of(&half.canvas), colour_of(&half.accent)) else { continue };
-                let left = c.settings_theme_dot_step * at as f32;
-                m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: auto() }, size: build::sq(dot, dot), ..Default::default() }, Kind::Dot { base, accent });
-            }
-        });
-        m.boxed(build::grow(build::column(0.0)), |m| {
-            m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false);
-            m.label(card.subtitle, TypeRole::Label, c.quiet_ink, false);
-        });
-        more = Some(m.ghost(id.with("more"), Icon::More, &format!("{THEME_ACTIONS}: {}", theme.name), false, c.popover_action_size, c.popover_small_icon_size));
-    });
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
-    let Some(more) = more else { return };
     let ctx = m.ctx();
     let open = ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-    if more.clicked() {
+    let Wires { light, dark } = wires(&ctx, theme);
+    let pad = c.settings_tile_pad;
+    let style = Style { padding: build::pad(pad, pad), ..build::grow(build::column(m.kit.tokens.space.get(SpaceRole::Xs))) };
+    let mut more = None;
+    let (response, ()) = m.hit(id.with("card"), Look::Tile { selected: chosen, filled: false }, Sense::click(), style, |m, response| {
+        let radius = m.kit.tokens.radius.get(c.control_radius);
+        let edge = Style { padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
+        let at = m.add(edge, Kind::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
+        m.inside(at, |m| {
+            let preview = Style { size: Size { width: auto(), height: length(c.settings_theme_preview_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
+            m.boxed(preview, |m| {
+                for one in [light, dark].into_iter().flatten() {
+                    m.add(build::grow(Style::default()), Kind::Wire(one));
+                }
+            });
+        });
+        m.row(m.kit.tokens.space.get(SpaceRole::Xs), |m| {
+            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) }, |m| {
+                m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false);
+                m.label(card.subtitle, TypeRole::Label, c.quiet_ink, false);
+            });
+            if chosen || open || response.hovered() || response.has_focus() {
+                more = Some(m.ghost(id.with("more"), Icon::More, &format!("{THEME_ACTIONS}: {}", theme.name), false, c.popover_action_size, c.popover_small_icon_size));
+            } else {
+                m.add(build::fixed(c.popover_action_size, c.popover_action_size), Kind::Box);
+            }
+        });
+    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
+    let pressed_more = more.as_ref().is_some_and(egui::Response::clicked);
+    if pressed_more {
         ctx.data_mut(|data| data.insert_temp(id, !open));
-        if !open {
+        if let (false, Some(more)) = (open, more.as_ref()) {
             kit_ui::popover_open(&ctx, id.with("menu"), Some(more.id));
         }
     } else if response.clicked() && !chosen {
@@ -121,6 +127,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
         next.appearance.theme = theme.id.clone();
         out.push(next);
     }
+    let Some(more) = more else { return };
     if !ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
         return;
     }
@@ -131,7 +138,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             MenuItem::new(EDIT_THEME).icon(Icon::Edit),
             MenuItem::new(DUPLICATE_THEME).icon(Icon::Copy),
             MenuItem::new(EXPORT_THEME).icon(Icon::Download),
-            MenuItem::new(DELETE_THEME).icon(Icon::Trash).danger(true).confirm(Confirmation { title: DELETE_THEME_TITLE, detail: DELETE_THEME_DETAIL, action: DELETE_THEME }),
+            MenuItem::new(DELETE_THEME).icon(Icon::Trash).danger(true).confirm(Confirmation { title: DELETE_THEME_TITLE, detail: "", action: DELETE_THEME }),
         ]
     };
     let outcome = kit_ui::context_menu(&ctx, &m.kit, id.with("menu"), kit_ui::AnchorRect::of(more.rect), THEME_ACTIONS, &items);
@@ -152,20 +159,21 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     }
 }
 
-pub fn columns(kit: &crate::components::Kit, room: f32) -> usize {
+pub fn columns(kit: &crate::components::Kit, room: f32, compact: bool) -> usize {
     let c = &kit.c;
     let gap = kit.tokens.space.get(SpaceRole::Sm);
     let fit = ((room + gap) / (c.settings_theme_card_min_width + gap)).floor().max(1.0) as usize;
-    fit.min(c.settings_theme_columns_count.max(1) as usize)
+    let most = if compact { c.settings_theme_columns_compact_count } else { c.settings_theme_columns_count };
+    fit.min(most.max(1) as usize)
 }
 
-fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, room: f32, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, (room, compact): (f32, bool), out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     if cards.is_empty() {
         return;
     }
     let gap = m.kit.tokens.space.get(SpaceRole::Sm);
-    let columns = columns(&m.kit, room);
+    let columns = columns(&m.kit, room, compact);
     m.column(gap, |m| {
         m.text(title, c.group_font, c.quiet_ink);
         for chunk in cards.chunks(columns) {
@@ -181,7 +189,7 @@ fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, 
     });
 }
 
-pub fn library(m: &mut Menu<'_>, settings: &Settings, room: f32, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+pub fn library(m: &mut Menu<'_>, settings: &Settings, room: (f32, bool), out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let gap = m.kit.tokens.space.get(SpaceRole::Sm);
     m.column(gap, |m| {
         let yours: Vec<Card<'_>> = settings.themes.iter().map(|theme| Card { theme, subtitle: page::CUSTOM, built_in: false }).collect();

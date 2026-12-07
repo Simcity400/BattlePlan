@@ -535,6 +535,13 @@ class Gen:
         self.w("        }")
         self.w("    }")
         self.w()
+        self.w("    pub fn get_mut(&mut self, role: ColourRole) -> &mut Colour {")
+        self.w("        match role {")
+        for r in roles:
+            self.w(f"            ColourRole::{pascal(r)} => &mut self.{snake(r)},")
+        self.w("        }")
+        self.w("    }")
+        self.w()
         self.w(f"    pub(crate) const fn from_array(c: [Colour; {len(roles)}]) -> Self {{")
         self.w("        Self {")
         for i, r in enumerate(roles):

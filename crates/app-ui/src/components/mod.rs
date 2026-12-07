@@ -1354,7 +1354,7 @@ pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(
     }
     let c = kit.c;
     let painter = crate::menu::paint::Painter { cx, c: &c, s: 1.0 };
-    painter.build(&crate::menu::sheets(&ctx), &[]).0
+    painter.build(&crate::menu::sheets(&ctx), &crate::spotlight::Overlay::default(), &[], scene_marks::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)).0
 }
 
 #[cfg(test)]

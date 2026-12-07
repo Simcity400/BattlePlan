@@ -1,26 +1,25 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use app_state::app::{App, AppEvent, Location, Section};
+use app_state::app::{App, AppEvent, Location, MapPage, Section};
 use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent};
 use egui::Sense;
-use scene_style::{SpaceRole, ThemeKind, TypeRole};
+use scene_style::{Mode, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
+use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Severity, Size};
 use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Look, Menu, build};
 
 pub const CHOOSE: &str = "Choose…";
-pub use app_base::chrome_host::{EXPORT_THEME, IMPORT_THEME, STORE_IMAGE};
+pub use app_base::chrome_host::{EXPORT_THEME, Encoders, IMPORT_THEME, STORE_IMAGE};
 pub const NEW_THEME: &str = "New Theme";
 pub const EDIT_THEME: &str = "Edit";
 pub const DUPLICATE_THEME: &str = "Duplicate";
 pub const DELETE_THEME: &str = "Delete";
 pub const DELETE_THEME_TITLE: &str = "Delete this theme?";
-pub const DELETE_THEME_DETAIL: &str = "It can’t be brought back unless you exported it.";
 pub const THEME_ACTIONS: &str = "Theme Actions";
 pub const BUILT_IN: &str = "BattlePlan";
 pub const WORKING: &str = "Working on the file…";
@@ -34,8 +33,6 @@ pub const DETECT_FOLDERS: &str = "Detect Folders";
 pub const EXPORT_ENCODING: &str = "Export";
 pub const ENCODER: &str = "Video Encoder";
 pub use app_base::chrome_host::FFMPEG_PATH;
-pub const ENCODERS_PROBING: &str = "Checking which encoders this computer has…";
-pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so flags, portraits and map art can be drawn.";
 pub const NONE_CHOSEN: &str = "None Chosen";
 pub const FOUND_ON_PATH: &str = "Found On This Computer";
 pub const YOURS: &str = "Yours";
@@ -45,39 +42,60 @@ pub const SIGNATURE: &str = "Signature";
 pub const COPY_SUFFIX: &str = "Copy";
 pub const MATCH_GAME: &str = "Match The Game Settings";
 pub const MATCH_GAME_SCALE: &str = "Match The Game’s Map Scale";
-pub const MAP_LAYERS: &str = "Map Layers";
-pub const MAP_PARTS: &str = "Map Parts";
 pub const MODS_FOR_ART: &str = "Mods Used For Map Art";
 pub const NO_CAMPAIGN_OPEN: &str = "No Campaign Open";
 pub const COPY_REPORT: &str = "Copy Report";
+pub const SHOW_REPORT: &str = "Show Report";
+pub const HIDE_REPORT: &str = "Hide Report";
 pub const SUPPORT_REPORT: &str = "Support Report";
 pub const DIAGNOSTICS: &str = "Diagnostics";
+pub const DATA: &str = "Data";
 pub const RESET_PAGES: &str = "Reset Pages";
 pub const BUILT_IN_PAGES: &str = "Built-In Pages";
 pub const RESET_PAGES_TITLE: &str = "Reset every analytics page?";
-pub const RESET_PAGES_DETAIL: &str = "Pages you added and every layout change are removed. This can’t be undone.";
 pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
-pub const FRAME_LIMIT_HINT: &str = "Use 1–1000, or leave empty for no limit.";
 pub const NO_LIMIT: &str = "No Limit";
+pub const FPS: &str = "FPS";
+pub const RECORDING: &str = "Recording";
+pub const HISTORY_SHOWN: &str = "History Shown";
+pub const AUTOMATIC: &str = "Automatic";
+pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
+pub const FFMPEG: &str = "FFmpeg";
 
 pub use app_base::ui_types::Folder;
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map, "Map"), (Section::About, "About & Data")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::About, "About & Data")];
+pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
+
+pub fn same_section(a: Section, b: Section) -> bool {
+    std::mem::discriminant(&a) == std::mem::discriminant(&b)
+}
 
 pub fn section_label(section: Section) -> &'static str {
-    SECTIONS.iter().find(|(at, _)| *at == section).map_or("", |(_, label)| *label)
+    SECTIONS.iter().find(|(at, _)| same_section(*at, section)).map_or("", |(_, label)| *label)
+}
+
+pub fn page_label(section: Section) -> &'static str {
+    match section {
+        Section::Map(page) => map_page_label(page),
+        _ => section_label(section),
+    }
+}
+
+pub fn map_page_label(page: MapPage) -> &'static str {
+    MAP_PAGES.iter().find(|(at, _)| *at == page).map_or("", |(_, label)| *label)
 }
 
 fn section_icon(section: Section) -> Icon {
     match section {
         Section::Folders => Icon::Folder,
         Section::Appearance => Icon::Palette,
-        Section::Map => Icon::Map,
+        Section::Map(_) => Icon::Map,
         Section::About => Icon::Info,
     }
 }
@@ -89,6 +107,11 @@ pub struct SettingEntry {
     pub title: &'static str,
     pub keywords: &'static str,
 }
+
+const GRAPHICS: Section = Section::Map(MapPage::Graphics);
+const LAYERS: Section = Section::Map(MapPage::Layers);
+const SOUND: Section = Section::Map(MapPage::Sound);
+const VISUAL_MODS: Section = Section::Map(MapPage::VisualMods);
 
 const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "folders.game", section: Section::Folders, title: "Game Folder", keywords: "install steam executable flags art hoi4" },
@@ -102,26 +125,31 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.font_size", section: Section::Appearance, title: FONT_SIZE, keywords: "text typography size larger smaller" },
     SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: WORD_WRAP, keywords: "tables text lines wrap" },
-    SettingEntry { id: "map.game", section: Section::Map, title: MATCH_GAME, keywords: "revert defaults graphics game follow" },
-    SettingEntry { id: "map.anti_aliasing", section: Section::Map, title: "Anti-Aliasing", keywords: "msaa samples smooth edges" },
-    SettingEntry { id: "map.texture", section: Section::Map, title: "Texture Quality", keywords: "textures high medium low" },
-    SettingEntry { id: "map.vsync", section: Section::Map, title: "Vertical Sync", keywords: "vsync tear frame rate display" },
-    SettingEntry { id: "map.frame_limit", section: Section::Map, title: FRAME_LIMIT, keywords: "fps cap battery limit maps" },
-    SettingEntry { id: "map.interface_scale", section: Section::Map, title: "Interface Scale", keywords: "zoom ui size dpi" },
-    SettingEntry { id: "map.map_scale", section: Section::Map, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
-    SettingEntry { id: "map.quality", section: Section::Map, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
-    SettingEntry { id: "map.sound", section: Section::Map, title: "Sound", keywords: "volume music ambient voice audio" },
-    SettingEntry { id: "map.layers", section: Section::Map, title: MAP_LAYERS, keywords: "world labels tooltips units counters plans parts aircraft missions" },
-    SettingEntry { id: "map.visual_mods", section: Section::Map, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
-    SettingEntry { id: "map.fog", section: Section::Map, title: "Fog Of War", keywords: "shroud visibility" },
-    SettingEntry { id: "map.muted", section: Section::Map, title: "Mute Map Audio", keywords: "sound volume quiet" },
-    SettingEntry { id: "map.diagnostics", section: Section::Map, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
+    SettingEntry { id: "map.game", section: GRAPHICS, title: MATCH_GAME, keywords: "revert defaults graphics game follow" },
+    SettingEntry { id: "map.anti_aliasing", section: GRAPHICS, title: "Anti-Aliasing", keywords: "msaa samples smooth edges" },
+    SettingEntry { id: "map.texture", section: GRAPHICS, title: "Texture Quality", keywords: "textures high medium low" },
+    SettingEntry { id: "map.vsync", section: GRAPHICS, title: "Vertical Sync", keywords: "vsync tear frame rate display" },
+    SettingEntry { id: "map.frame_limit", section: GRAPHICS, title: FRAME_LIMIT, keywords: "fps cap battery limit maps" },
+    SettingEntry { id: "map.diagnostics", section: GRAPHICS, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
+    SettingEntry { id: "map.interface_scale", section: GRAPHICS, title: "Interface Scale", keywords: "zoom ui size dpi" },
+    SettingEntry { id: "map.map_scale", section: GRAPHICS, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
+    SettingEntry { id: "map.quality", section: GRAPHICS, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
+    SettingEntry { id: "map.world", section: LAYERS, title: "World", keywords: "map layers water borders rivers trees railways buildings weather sky" },
+    SettingEntry { id: "map.labels", section: LAYERS, title: "Labels And Tooltips", keywords: "map layers country city names floating text tooltips" },
+    SettingEntry { id: "map.units", section: LAYERS, title: "Units", keywords: "map layers 3d units counters icons nato arrows" },
+    SettingEntry { id: "map.air_missions", section: LAYERS, title: crate::map_gear::AIR_MISSIONS_TITLE, keywords: "map layers aircraft air missions flights patrol bombing" },
+    SettingEntry { id: "map.counters", section: LAYERS, title: crate::map_gear::COUNTERS_SHOWN_FOR, keywords: "map counters players countries" },
+    SettingEntry { id: "map.plans", section: LAYERS, title: "Plans", keywords: "map layers battle plans front lines allied" },
+    SettingEntry { id: "map.fog", section: LAYERS, title: "Fog Of War", keywords: "shroud visibility map view" },
+    SettingEntry { id: "map.muted", section: SOUND, title: "Mute Map Audio", keywords: "sound volume quiet" },
+    SettingEntry { id: "map.sound", section: SOUND, title: "Volumes", keywords: "sound volume music ambient voice audio" },
+    SettingEntry { id: "map.visual_mods", section: VISUAL_MODS, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
-    SettingEntry { id: "about.pages", section: Section::About, title: BUILT_IN_PAGES, keywords: "reset analytics pages layouts defaults restore" },
-    SettingEntry { id: "about.hidden", section: Section::About, title: SHOW_HIDDEN, keywords: "hidden ideas events regions keys game content debug" },
-    SettingEntry { id: "diagnostics.recording", section: Section::About, title: "Recording", keywords: "campaign open branch diagnostics" },
+    SettingEntry { id: "about.pages", section: Section::About, title: BUILT_IN_PAGES, keywords: "reset analytics pages layouts defaults restore data" },
+    SettingEntry { id: "about.hidden", section: Section::About, title: SHOW_HIDDEN, keywords: "hidden ideas events regions keys game content debug data" },
+    SettingEntry { id: "diagnostics.recording", section: Section::About, title: RECORDING, keywords: "campaign open branch diagnostics history" },
     SettingEntry { id: "diagnostics.report", section: Section::About, title: SUPPORT_REPORT, keywords: "copy log support cache diagnostics" },
 ];
 
@@ -133,10 +161,15 @@ pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
     ENTRIES
         .iter()
         .filter(|entry| {
-            let haystack = format!("{} {} {}", entry.title, entry.keywords, section_label(entry.section)).to_lowercase();
+            let haystack = format!("{} {} {} {}", entry.title, entry.keywords, section_label(entry.section), page_label(entry.section)).to_lowercase();
             terms.iter().all(|term| haystack.contains(term.as_str()))
         })
         .collect()
+}
+
+pub fn marked(title: &str, query: &str) -> Option<(usize, usize)> {
+    let lower = title.to_lowercase();
+    query.split_whitespace().map(str::to_lowercase).find_map(|term| lower.find(&term).map(|at| (at, at + term.len()))).filter(|(from, to)| title.is_char_boundary(*from) && title.is_char_boundary(*to))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -162,25 +195,72 @@ fn search_flash_key() -> egui::Id {
     egui::Id::new("settings search flash")
 }
 
-fn match_game_key() -> egui::Id {
-    egui::Id::new("settings match game asked")
-}
-
 fn modal_id() -> egui::Id {
     egui::Id::new("settings modal")
 }
 
-fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Icon, current: bool, add: impl FnOnce(&mut Menu<'_>)) -> egui::Response {
+pub fn eased(ctx: &egui::Context, kit: &Kit, motion: scene_style::Motion, started: f64) -> f32 {
+    let seconds = f64::from(motion.seconds());
+    if kit.reduced || seconds <= 0.0 {
+        return 1.0;
+    }
+    let elapsed = (ctx.input(|input| input.time) - started).max(0.0);
+    if elapsed >= seconds {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    motion.progress(elapsed as f32)
+}
+
+pub fn since<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &egui::Context, key: egui::Id, value: &T) -> (f64, Option<T>) {
+    let now = ctx.input(|input| input.time);
+    let held = ctx.data(|data| data.get_temp::<(T, f64, Option<T>)>(key));
+    match held {
+        Some((was, at, before)) if was == *value => (at, before),
+        Some((was, ..)) => {
+            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), now, Some(was.clone()))));
+            (now, Some(was))
+        }
+        None => {
+            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), f64::NEG_INFINITY, None::<T>)));
+            (f64::NEG_INFINITY, None)
+        }
+    }
+}
+
+fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, child: bool, add: impl FnOnce(&mut Menu<'_>)) -> egui::Response {
     let c = m.kit.c;
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.nav_row_height) }, padding: build::pad(c.nav_row_pad_x, 0.0), ..build::row(c.nav_row_gap) };
-    let (response, ()) = m.hit(id, Look::Row { checked: current, danger: false }, Sense::click(), style, |m, _| {
-        m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_glyph_size, c.quiet_ink, false));
-        m.boxed(build::grow(build::column(0.0)), add);
+    let (height, pad_left) = if child { (c.settings_nav_child_height, c.settings_nav_child_inset) } else { (c.nav_row_height, c.nav_row_pad_x) };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_row_pad_x), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_row_gap) };
+    let (response, ()) = m.hit(id, Look::Bare, Sense::click(), style, |m, response| {
+        let ground = if current {
+            Some(c.shell_press_ground)
+        } else if response.hovered() || response.has_focus() {
+            Some(c.shell_hover_ground)
+        } else {
+            None
+        };
+        if let Some(role) = ground {
+            let radius = m.kit.tokens.radius.get(c.chip_radius);
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Mark::Fill { role, radius, opacity: 1.0 });
+        }
+        if let Some(icon) = icon {
+            m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, c.quiet_ink, false));
+        }
+        m.boxed(build::grow(build::row(0.0)), add);
     });
     response
 }
 
-fn nav(m: &mut Menu<'_>, section: Section, height: f32, acts: &mut Vec<Act>) {
+fn nav_info(response: &egui::Response, label: &str, selected: bool) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
+        info.selected = Some(selected);
+        info
+    });
+}
+
+fn nav(m: &mut Menu<'_>, at: Section, height: f32, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let ctx = m.ctx();
     let mut query = ctx.data(|data| data.get_temp::<String>(search_query_key())).unwrap_or_default();
@@ -214,15 +294,17 @@ fn nav(m: &mut Menu<'_>, section: Section, height: f32, acts: &mut Vec<Act>) {
     m.space(c.sidebar_pad);
     let mut activate: Option<&'static SettingEntry> = None;
     if query.trim().is_empty() {
-        for &(at, label) in SECTIONS {
-            let response = nav_row(m, egui::Id::new(("settings nav", label)), section_icon(at), at == section, |m| m.label(label, c.nav_font, c.row_ink, false));
-            response.widget_info(|| {
-                let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
-                info.selected = Some(at == section);
-                info
-            });
-            if response.clicked() && at != section {
-                acts.push(Act::app(AppEvent::Go(Location::Settings(at))));
+        for &(section, label) in SECTIONS {
+            let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
+            let current = same_section(section, at) && !on_map;
+            let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_parent_font };
+            let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
+            nav_info(&response, label, same_section(section, at));
+            if response.clicked() && !same_section(section, at) {
+                acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
+            }
+            if matches!(section, Section::Map(_)) {
+                map_children(m, at, acts);
             }
         }
     } else {
@@ -234,15 +316,8 @@ fn nav(m: &mut Menu<'_>, section: Section, height: f32, acts: &mut Vec<Act>) {
         } else {
             m.scroll(egui::Id::new("settings search results"), height, |m| {
                 for (index, &entry) in results.iter().enumerate() {
-                    let response = nav_row(m, egui::Id::new(("settings result", entry.id)), section_icon(entry.section), index == selected, |m| {
-                        m.label(entry.title, c.nav_font, c.row_ink, false);
-                        m.label(section_label(entry.section), c.nav_detail_font, c.quiet_ink, false);
-                    });
-                    response.widget_info(|| {
-                        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} · {}", entry.title, section_label(entry.section)));
-                        info.selected = Some(index == selected);
-                        info
-                    });
+                    let response = nav_row(m, egui::Id::new(("settings result", entry.id)), None, index == selected, false, |m| result_line(m, entry, &query));
+                    nav_info(&response, &format!("{} · {}", entry.title, page_label(entry.section)), index == selected);
                     if response.clicked() {
                         activate = Some(entry);
                     }
@@ -268,7 +343,47 @@ fn nav(m: &mut Menu<'_>, section: Section, height: f32, acts: &mut Vec<Act>) {
     });
 }
 
-fn change(acts: &mut Vec<Act>, next: Settings) {
+fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
+    let c = m.kit.c;
+    let title = entry.title;
+    match marked(title, query) {
+        Some((from, to)) => {
+            if from > 0 {
+                m.text(&title[..from], c.nav_parent_font, c.row_ink);
+            }
+            m.text(&title[from..to], c.nav_parent_current_font, c.row_ink);
+            m.label(&title[to..], c.nav_parent_font, c.row_ink, false);
+        }
+        None => m.label(title, c.nav_parent_font, c.row_ink, false),
+    }
+    m.text(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+}
+
+fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    let ctx = m.ctx();
+    let open = matches!(at, Section::Map(_));
+    let (changed, before) = since(&ctx, egui::Id::new("settings map children"), &open);
+    let progress = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
+    let shown = if open { progress } else { 1.0 - progress };
+    if shown <= 0.0 {
+        return;
+    }
+    let full = c.settings_nav_child_height * MAP_PAGES.len() as f32;
+    m.scroll(egui::Id::new("settings map children clip"), full * shown, |m| {
+        for &(page, label) in MAP_PAGES {
+            let current = at == Section::Map(page);
+            let font = if current { c.nav_child_current_font } else { c.nav_child_font };
+            let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, c.quiet_ink, false));
+            nav_info(&response, label, current);
+            if response.clicked() && !current {
+                acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
+            }
+        }
+    });
+}
+
+pub fn change(acts: &mut Vec<Act>, next: Settings) {
     acts.push(Act::app(AppEvent::Settings(next)));
 }
 
@@ -277,17 +392,25 @@ pub use app_base::ui_types::DraftRefused;
 pub struct Inputs<'a> {
     pub diagnostics: Option<&'a str>,
     pub map: &'a crate::map_gear::Inputs<'a>,
-    pub encoders: Option<&'a str>,
+    pub encoders: Option<&'a Encoders>,
 }
 
 pub fn closed(ctx: &egui::Context) {
     crate::menu::modal::closed(ctx, modal_id());
 }
 
-fn hairline(m: &mut Menu<'_>, across: bool) {
+pub fn hairline(m: &mut Menu<'_>, across: bool) {
     let hairline = m.kit.hairline();
     let size = if across { taffy::Size { width: auto(), height: length(hairline) } } else { taffy::Size { width: length(hairline), height: auto() } };
     m.add(Style { size, flex_shrink: 0.0, align_self: Some(AlignSelf::STRETCH), ..Default::default() }, Mark::Rule);
+}
+
+pub fn nav_width(c: &scene_style::ChromeStyle, window: f32) -> f32 {
+    if window < c.settings_nav_compact_below { c.settings_nav_compact_width } else { c.settings_nav_width }
+}
+
+pub fn compact(c: &scene_style::ChromeStyle, window: f32) -> bool {
+    window < c.settings_nav_compact_below
 }
 
 pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
@@ -298,26 +421,51 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     let size = if fill { screen.size() } else { egui::vec2((screen.width() - margin - margin).min(c.settings_modal_max_width), (screen.height() - margin - margin).min(c.settings_modal_max_height)) };
     let mut close = false;
     let shape = crate::menu::Modal { id: modal_id(), label: SETTINGS, width: size.x, height: Some(size.y), radius: (!fill).then_some(c.overlay_radius) };
+    let window = screen.width();
     let out = crate::menu::modal(ctx, kit, &shape, |m| {
         let whole = Style { size: taffy::Size { width: auto(), height: length(size.y) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
         m.boxed(whole, |m| {
             let gap = m.kit.space(SpaceRole::Xs);
-            let nav_width = if fill { c.settings_nav_compact_width } else { c.settings_nav_width };
-            let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
+            let nav_width = nav_width(&c, window);
+            let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, flex_shrink: 0.0, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);
             m.boxed(side, |m| nav(m, at, results, acts));
             hairline(m, false);
             m.boxed(build::grow(build::column(0.0)), |m| {
-                let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_modal_header_height) }, padding: build::pad(c.settings_modal_header_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Xs)) };
+                let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_modal_header_height) }, flex_shrink: 0.0, padding: build::pad(c.settings_modal_header_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Xs)) };
                 m.boxed(head, |m| {
                     m.text(SETTINGS, TypeRole::Body, c.quiet_ink);
                     m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
-                    m.label(section_label(at), TypeRole::BodyStrong, c.overlay_ink, false);
+                    match at {
+                        Section::Map(page) => {
+                            m.text(section_label(at), TypeRole::Body, c.quiet_ink);
+                            m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
+                            m.label(map_page_label(page), TypeRole::BodyStrong, c.overlay_ink, false);
+                        }
+                        _ => m.label(section_label(at), TypeRole::BodyStrong, c.overlay_ink, false),
+                    }
                     close = m.ghost(egui::Id::new("settings close"), Icon::Close, CLOSE_SETTINGS, false, c.popover_action_size, c.popover_small_icon_size).clicked();
                 });
                 hairline(m, true);
                 let body = (size.y - c.settings_modal_header_height - c.control_stroke).max(0.0);
-                m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, size.x - nav_width - c.control_stroke, acts));
+                let width = size.x - nav_width - c.control_stroke;
+                let light = m.kit.tokens.mode == Mode::Light;
+                let ground = if light { Mark::Fill { role: c.settings_body_band, radius: 0.0, opacity: c.settings_body_opacity } } else { Mark::Box };
+                let holder = m.add(Style { size: taffy::Size { width: auto(), height: length(body) }, ..build::column(0.0) }, ground);
+                m.inside(holder, |m| {
+                    let ctx = m.ctx();
+                    let (switched, before) = since(&ctx, egui::Id::new("settings page shown"), &at);
+                    if before.is_some() && switched >= ctx.input(|input| input.time) {
+                        crate::menu::build::set_offset(&ctx, egui::Id::new(("settings page", at)), 0.0);
+                    }
+                    m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, (width, window), acts));
+                    let shown = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.page, switched) } else { 1.0 };
+                    if shown < 1.0 {
+                        m.overlay(|m| {
+                            m.add(build::grow(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }), Mark::Fill { role: c.overlay_plate, radius: 0.0, opacity: 1.0 - shown });
+                        });
+                    }
+                });
             });
         });
     });
@@ -327,18 +475,32 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     }
 }
 
-fn section(m: &mut Menu<'_>, title: &str, actions: impl FnOnce(&mut Menu<'_>), add: impl FnOnce(&mut Menu<'_>)) {
+pub fn section(m: &mut Menu<'_>, title: &str, count: Option<&str>, actions: impl FnOnce(&mut Menu<'_>), add: impl FnOnce(&mut Menu<'_>)) {
+    heading(m, title, count, actions);
+    group(m, add);
+    m.space(m.kit.c.settings_block_gap);
+}
+
+pub fn heading(m: &mut Menu<'_>, title: &str, count: Option<&str>, actions: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
-    let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_section_head_height) }, padding: taffy::Rect { left: length(m.kit.space(SpaceRole::Xs)), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::row(c.button_gap) };
+    let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_section_head_height) }, padding: taffy::Rect { left: length(m.kit.space(SpaceRole::Xs)), right: length(m.kit.space(SpaceRole::Xs)), top: length(0.0), bottom: length(0.0) }, ..build::row(c.button_gap) };
     m.boxed(head, |m| {
         m.label(title, c.heading_font, c.overlay_ink, false);
+        if let Some(count) = count {
+            m.text(count, TypeRole::Label, c.quiet_ink);
+        }
         actions(m);
     });
     m.space(m.kit.space(SpaceRole::Sm));
+}
+
+pub fn group(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>)) {
+    let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.overlay_radius);
-    let at = m.add(build::column(0.0), Mark::Plate { fill: Some((c.menu_control_band, 1.0)), line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
+    let light = m.kit.tokens.mode == Mode::Light;
+    let (opacity, line) = if light { (c.settings_group_light_opacity, c.divider_line) } else { (c.settings_group_dark_opacity, c.overlay_edge) };
+    let at = m.add(build::column(0.0), Mark::Plate { fill: Some((c.settings_group_band, opacity)), line: Some((line, 1.0)), width: c.control_stroke, radius });
     m.inside(at, add);
-    m.space(c.settings_block_gap);
 }
 
 fn flash(m: &Menu<'_>, target_id: &str) -> Option<(f32, bool)> {
@@ -356,15 +518,33 @@ fn flash(m: &Menu<'_>, target_id: &str) -> Option<(f32, bool)> {
     Some((strength, !flash.scrolled))
 }
 
-fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, add: impl FnOnce(&mut Menu<'_>)) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Height {
+    Row,
+    Tight,
+}
+
+pub fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, add: impl FnOnce(&mut Menu<'_>)) {
+    settings_row_in(m, target_id, first, height, None, add);
+}
+
+pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<scene_style::ColourRole>, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     if !first {
         hairline(m, true);
     }
     let shown = flash(m, target_id);
     let key = m.auto_id();
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.settings_row_min_height) }, padding: build::pad(c.settings_row_pad_x, c.settings_row_pad_y), justify_content: JustifyContent::CENTER, ..build::column(c.popover_compact_pad) };
-    let kind = shown.map_or(Mark::Box, |(strength, _)| Mark::Fill { role: c.placeholder_band, radius: 0.0, opacity: strength });
+    let (min, pad_y) = match height {
+        Height::Row => (c.settings_row_min_height, c.settings_row_pad_y),
+        Height::Tight => (c.settings_row_tight_height, m.kit.space(SpaceRole::Xs)),
+    };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(min) }, padding: build::pad(c.settings_row_pad_x, pad_y), justify_content: JustifyContent::CENTER, ..build::column(c.popover_compact_pad) };
+    let kind = match (shown, ground) {
+        (Some((strength, _)), _) => Mark::Fill { role: c.placeholder_band, radius: 0.0, opacity: strength },
+        (None, Some(role)) => Mark::Fill { role, radius: 0.0, opacity: 1.0 },
+        (None, None) => Mark::Box,
+    };
     let at = m.keyed(key, style, kind);
     m.inside(at, add);
     if let Some((_, true)) = shown
@@ -380,28 +560,25 @@ fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, add: impl FnOnce
     }
 }
 
-pub fn row_label(m: &mut Menu<'_>, title: &str, hint: Option<&str>) {
+pub fn row_label(m: &mut Menu<'_>, title: &str) {
     let c = m.kit.c;
-    let style = Style { max_size: taffy::Size { width: length(c.settings_hint_max_width), height: auto() }, min_size: taffy::Size { width: auto(), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) };
-    m.boxed(style, |m| {
-        m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
-        if let Some(hint) = hint {
-            m.wrapped(hint, TypeRole::Label, c.quiet_ink);
-        }
-    });
+    m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(title, TypeRole::BodyStrong, c.overlay_ink, false));
 }
 
-fn trailing(m: &mut Menu<'_>, control: impl FnOnce(&mut Menu<'_>)) {
+pub fn trailing(m: &mut Menu<'_>, control: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(c.button_gap) }, control);
 }
 
-fn row(m: &mut Menu<'_>, target_id: &str, first: bool, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
-    settings_row(m, target_id, first, |m| {
+pub fn row(m: &mut Menu<'_>, target_id: &str, first: bool, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
+    lined(m, target_id, first, Height::Row, title, control);
+}
+
+pub fn lined(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
+    settings_row(m, target_id, first, height, |m| {
         let gap = m.kit.c.menu_row_gap;
         m.row(gap, |m| {
-            row_label(m, title, None);
-            m.filler();
+            row_label(m, title);
             trailing(m, control);
         });
     });
@@ -412,26 +589,26 @@ fn status(m: &mut Menu<'_>, text: &str) {
     m.text(text, TypeRole::Body, ink);
 }
 
-fn note(m: &mut Menu<'_>, text: &str) {
-    let ink = m.kit.c.quiet_ink;
-    m.wrapped(text, TypeRole::Label, ink);
-}
-
 fn path_field(m: &mut Menu<'_>, id: egui::Id, draft: &mut String, name: &str, placeholder: &str) -> egui::Response {
     let width = m.kit.c.settings_path_width;
     m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| m.field(id, draft, name, placeholder, None))
+}
+
+pub fn held_tip(m: &mut Menu<'_>, response: egui::Response, tip: &str) -> egui::Response {
+    let kit = m.kit.clone();
+    kit_ui::on_hover_tooltip(response, &kit, tip, false)
 }
 
 fn page_pad(c: &scene_style::ChromeStyle, width: f32) -> f32 {
     if width <= c.settings_narrow_below { c.settings_narrow_pad_x } else { c.page_pad_x }
 }
 
-fn row_room(c: &scene_style::ChromeStyle, width: f32) -> f32 {
+pub fn row_room(c: &scene_style::ChromeStyle, width: f32) -> f32 {
     let pad_x = page_pad(c, width);
     (width - pad_x - pad_x).min(c.settings_max_width) - c.settings_row_pad_x - c.settings_row_pad_x - c.control_stroke - c.control_stroke
 }
 
-fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, width: f32, acts: &mut Vec<Act>) {
+fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, (width, window): (f32, f32), acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let settings = app.settings().value();
     let pad_x = page_pad(&c, width);
@@ -445,10 +622,11 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
                 }
                 m.space(c.settings_row_pad_x);
             }
+            let compact = compact(&c, window);
             match at {
                 Section::Folders => folders(m, app, drafts, acts),
-                Section::Appearance => appearance(m, app, settings, row_room(&c, width), acts),
-                Section::Map => map(m, app, settings, inputs.map, acts),
+                Section::Appearance => appearance(m, app, settings, (row_room(&c, width), compact), acts),
+                Section::Map(page) => crate::settings_map::page(m, app, settings, inputs.map, page, compact, acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
         });
@@ -462,60 +640,63 @@ pub fn for_this_session(path: &std::path::Path) -> String {
 fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     let session = app.session();
-    settings_row(m, folder.search_id(), first, |m| {
+    let given = match folder {
+        Folder::Game => session.game.as_ref(),
+        Folder::User => session.user.as_ref(),
+        Folder::Recordings => session.recordings.as_ref(),
+    };
+    lined(m, folder.search_id(), first, Height::Row, folder.label(), |m| {
+        let c = m.kit.c;
         let saved = folder.get(settings).map(|path| path.display().to_string()).unwrap_or_default();
-        let gap = m.kit.c.menu_row_gap;
-        m.row(gap, |m| {
-            row_label(m, folder.label(), None);
-            m.filler();
-            trailing(m, |m| {
-                let id = egui::Id::new(("folder", folder));
-                let focused = m.ctx().memory(|memory| memory.has_focus(id));
-                let draft = drafts.entry(folder).or_insert_with(|| saved.clone());
-                if !focused && *draft != saved {
-                    draft.clone_from(&saved);
-                }
-                let response = path_field(m, id, draft, folder.label(), NONE_CHOSEN);
-                if response.lost_focus() && draft.trim() != saved {
-                    let typed = draft.trim();
-                    change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
-                }
-                let choose = m.button_as(id.with("choose"), Kind::Secondary, Size::Small, None, CHOOSE, true);
-                if kit_ui::on_hover_tooltip(choose, &m.kit, &format!("Choose the {}", folder.label().to_lowercase()), false).clicked() {
-                    acts.push(Act::PickFolder(folder));
-                }
-            });
-        });
-        let given = match folder {
-            Folder::Game => session.game.as_ref(),
-            Folder::User => session.user.as_ref(),
-            Folder::Recordings => session.recordings.as_ref(),
-        };
+        let id = egui::Id::new(("folder", folder));
+        let focused = m.ctx().memory(|memory| memory.has_focus(id));
+        let draft = drafts.entry(folder).or_insert_with(|| saved.clone());
+        if !focused && *draft != saved {
+            draft.clone_from(&saved);
+        }
+        let response = path_field(m, id, draft, folder.label(), NONE_CHOSEN);
+        if response.lost_focus() && draft.trim() != saved {
+            let typed = draft.trim();
+            change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
+        }
+        if !focused && !saved.is_empty() {
+            held_tip(m, response, &saved);
+        }
         if let Some(path) = given {
-            note(m, &for_this_session(path));
+            let size = c.popover_action_size;
+            let (clock, ()) = m.hit(id.with("session"), Look::Bare, Sense::hover(), build::centred(build::fixed(size, size)), |m, _| m.icon(Icon::Clock, c.popover_small_icon_size, c.warning_ink, false));
+            clock.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, for_this_session(path)));
+            held_tip(m, clock, &for_this_session(path));
+        }
+        let choose = m.button_as(id.with("choose"), Kind::Secondary, Size::Small, None, CHOOSE, true);
+        if kit_ui::on_hover_tooltip(choose, &m.kit, &format!("Choose the {}", folder.label().to_lowercase()), false).clicked() {
+            acts.push(Act::PickFolder(folder));
         }
     });
 }
 
 fn folders(m: &mut Menu<'_>, app: &App, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
     let resolved = app.folders();
-    if resolved.game.is_none() || resolved.user.is_none() {
-        m.accent_note(Icon::Sparkle, WELCOME);
-        m.space(c.settings_block_gap);
+    let missing = resolved.game.is_none() || resolved.user.is_none();
+    let mut detect = false;
+    section(
+        m,
+        "Game",
+        None,
+        |m| {
+            m.filler();
+            let kind = if missing { Kind::Primary } else { Kind::Quiet };
+            detect = m.button_as(egui::Id::new("detect folders"), kind, Size::Small, Some(Icon::Search), DETECT_FOLDERS, true).clicked();
+        },
+        |m| {
+            folder_row(m, app, Folder::Game, true, drafts, acts);
+            folder_row(m, app, Folder::User, false, drafts, acts);
+        },
+    );
+    if detect {
+        acts.push(Act::DetectFolders);
     }
-    section(m, "Game", |_| {}, |m| {
-        folder_row(m, app, Folder::Game, true, drafts, acts);
-        folder_row(m, app, Folder::User, false, drafts, acts);
-        settings_row(m, "folders.detect", false, |m| {
-            trailing(m, |m| {
-                if m.button_as(egui::Id::new("detect folders"), Kind::Secondary, Size::Small, Some(Icon::Search), DETECT_FOLDERS, true).clicked() {
-                    acts.push(Act::DetectFolders);
-                }
-            });
-        });
-    });
-    section(m, "Recordings", |_| {}, |m| folder_row(m, app, Folder::Recordings, true, drafts, acts));
+    section(m, "Recordings", None, |_| {}, |m| folder_row(m, app, Folder::Recordings, true, drafts, acts));
 }
 
 pub fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: egui::Id, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
@@ -529,26 +710,62 @@ pub fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: egui::Id, current: T, o
     }
 }
 
-fn select<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str, current: &T, options: &[(T, String)]) -> Option<T> {
+pub fn select<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str, current: &T, options: &[(T, String)]) -> Option<T> {
     let width = m.kit.c.settings_select_width;
     m.select(id, label, current, options, width)
 }
 
-fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: u16, range: std::ops::RangeInclusive<f32>) -> Option<u16> {
+pub fn readout(m: &mut Menu<'_>, text: &str) {
+    let c = m.kit.c;
+    let readout = Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
+    m.boxed(readout, |m| m.text(text, TypeRole::Data, c.quiet_ink));
+}
+
+pub fn percent_readout(value: f64) -> String {
+    format!("{}%", value.round())
+}
+
+pub fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: u16, range: std::ops::RangeInclusive<f32>) -> Option<u16> {
     let c = m.kit.c;
     let mut shown = f64::from(value);
     let response = m.slider(id, &mut shown, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, label);
-    let readout = Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
-    m.boxed(readout, |m| m.text(&format!("{}%", shown.round()), TypeRole::Data, c.quiet_ink));
+    readout(m, &percent_readout(shown));
     (response.changed() && shown.round() as u16 != value).then_some(shown.round() as u16)
 }
 
-fn switch(m: &mut Menu<'_>, id: &str, value: bool, label: &str) -> Option<bool> {
+pub fn switch(m: &mut Menu<'_>, id: &str, value: bool, label: &str) -> Option<bool> {
     let mut on = value;
     m.switch(egui::Id::new(("settings switch", id)), &mut on, label).changed().then_some(on)
 }
 
-fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts: &mut Vec<Act>) {
+pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, open: bool, title: &str, action: &str) -> bool {
+    let ctx = m.ctx();
+    if open {
+        kit_ui::popover_toggle(&ctx, id, Some(opener.id));
+    }
+    if !kit_ui::popover_is_open(&ctx, id) {
+        return false;
+    }
+    let mut confirmed = false;
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(&ctx, id));
+    let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
+        let just = m.scope.just_opened;
+        match m.confirm(Confirmation { title, detail: "", action }, just) {
+            ConfirmChoice::Confirm => {
+                confirmed = true;
+                m.scope.close();
+            }
+            ConfirmChoice::Cancel => m.scope.close(),
+            ConfirmChoice::Pending => {}
+        }
+    });
+    if out.closed {
+        kit_ui::popover_close(&ctx, id, true);
+    }
+    confirmed
+}
+
+fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact): (f32, bool), acts: &mut Vec<Act>) {
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
         let mut next = settings.clone();
@@ -556,15 +773,17 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts:
         next
     };
     let mut out = Vec::new();
-    section(m, "Colour Scheme", |_| {}, |m| {
-        settings_row(m, "appearance.scheme", true, |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
+    section(m, "Colour Scheme", None, |_| {}, |m| {
+        settings_row(m, "appearance.scheme", true, Height::Row, |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
     });
     let mut asked = Vec::new();
     section(
         m,
         "Themes",
+        None,
         |m| {
-            if m.button_as(egui::Id::new("import theme"), Kind::Secondary, Size::Small, None, IMPORT_THEME, true).clicked() {
+            m.filler();
+            if m.button_as(egui::Id::new("import theme"), Kind::Quiet, Size::Small, None, IMPORT_THEME, true).clicked() {
                 asked.push(Act::PickTheme);
             }
             if m.button_as(egui::Id::new("new theme"), Kind::Secondary, Size::Small, Some(Icon::Plus), NEW_THEME, true).clicked() {
@@ -575,12 +794,12 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts:
             }
         },
         |m| {
-            settings_row(m, "appearance.themes", true, |m| crate::theme_library::library(m, settings, room, &mut out, acts));
+            settings_row(m, "appearance.themes", true, Height::Row, |m| crate::theme_library::library(m, settings, (room, compact), &mut out, acts));
             files_status(m, app, acts);
         },
     );
     acts.extend(asked);
-    section(m, "Motion", |_| {}, |m| {
+    section(m, "Motion", None, |_| {}, |m| {
         row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
         row(m, "appearance.chart_motion", false, "Chart Motion", |m| {
             choice(m, egui::Id::new("settings chart motion"), look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
@@ -589,7 +808,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts:
             choice(m, egui::Id::new("settings frame rate"), look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
         });
     });
-    section(m, "Text", |_| {}, |m| {
+    section(m, "Text", None, |_| {}, |m| {
         row(m, "appearance.font_size", true, FONT_SIZE, |m| {
             let range = app_state::settings::TEXT_SIZE;
             let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
@@ -616,7 +835,7 @@ fn files_status(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {
     use app_state::files::Files;
     match app.files().state() {
         Files::Idle => {}
-        Files::Busy { .. } => settings_row(m, "appearance.file_status", false, |m| {
+        Files::Busy { .. } => settings_row(m, "appearance.file_status", false, Height::Row, |m| {
             let gap = m.kit.c.button_gap;
             m.row(gap, |m| {
                 status(m, WORKING);
@@ -625,7 +844,7 @@ fn files_status(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {
                 }
             });
         }),
-        Files::Failed { why, .. } => settings_row(m, "appearance.file_status", false, |m| {
+        Files::Failed { why, .. } => settings_row(m, "appearance.file_status", false, Height::Row, |m| {
             if m.notice(Severity::Error, why, Some(crate::chrome::DISMISS)) {
                 acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
             }
@@ -647,226 +866,36 @@ pub fn kind_label(kind: ThemeKind) -> &'static str {
     }
 }
 
-fn layers_count(scoped: &crate::map_gear::Scoped, switches: impl Iterator<Item = app_state::map_settings::Switch>) -> (usize, usize) {
-    switches.fold((0, 0), |(on, all), switch| {
-        let value = scoped.own.switches.get(&switch).copied().or_else(|| crate::map_settings::shown(&scoped.parent.graphics, switch));
-        (on + usize::from(value == Some(true)), all + 1)
-    })
-}
-
-fn chooser(m: &mut Menu<'_>, id: egui::Id, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
-    let trigger = m.button_as(id.with("trigger"), Kind::Secondary, Size::Small, None, CHOOSE, true);
-    trigger.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Choose {label}")));
-    let ctx = m.ctx();
-    if trigger.clicked() {
-        kit_ui::popover_toggle(&ctx, id, Some(trigger.id));
-    }
-    if !kit_ui::popover_is_open(&ctx, id) {
-        return;
-    }
-    let c = m.kit.c;
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).width(c.widget_settings_width).max_height(c.sub_popover_max_height).opener(kit_ui::popover_opener(&ctx, id));
-    let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
-        let c = m.kit.c;
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::column(c.popover_gap) }, add);
-    });
-    if out.closed {
-        kit_ui::popover_close(&ctx, id, true);
-    }
-}
-
-fn map(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &crate::map_gear::Inputs<'_>, acts: &mut Vec<Act>) {
-    use crate::map_gear as gear;
-    use app_state::map_settings::{MapChange, MapScope};
-    let map = &settings.map;
-    let scoped = gear::Scoped::of(app, inputs, MapScope::Global);
-    let mut out = Vec::new();
-    section(m, gear::GAME_SETTINGS, |_| {}, |m| {
-        settings_row(m, "map.game", true, |m| {
-            let following = !scoped.own.overrides();
-            let ctx = m.ctx();
-            let gap = m.kit.c.menu_row_gap;
-            m.row(gap, |m| {
-                row_label(m, MATCH_GAME, None);
-                m.filler();
-                let mut on = following;
-                if m.dimmed(following, |m| m.switch(egui::Id::new("settings match game"), &mut on, MATCH_GAME)).changed() && on {
-                    ctx.data_mut(|data| data.insert_temp(match_game_key(), true));
-                }
-            });
-            let asked = ctx.data(|data| data.get_temp::<bool>(match_game_key()).unwrap_or(false));
-            if asked && !following {
-                gear::reset_scope(m, &scoped, &gear::changed_groups(&scoped.own), acts);
-            }
-            if following {
-                ctx.data_mut(|data| data.remove::<bool>(match_game_key()));
-            }
-            gear::failure_line(m, &scoped, acts);
-        });
-        if let Some(why) = &inputs.game.why {
-            settings_row(m, "map.game_unread", false, |m| {
-                m.notice(Severity::Warning, &format!("{} {why}", gear::GAME_UNREAD), None);
-            });
-        }
-    });
-    section(m, "Display", |_| {}, |m| {
-        settings_row(m, "map.anti_aliasing", true, |m| gear::samples_row(m, &scoped, dashboard_core::map_settings::sample_counts().as_deref(), acts));
-        settings_row(m, "map.texture", false, |m| gear::texture_row(m, &scoped, acts));
-        row(m, "map.vsync", false, "Vertical Sync", |m| {
-            if let Some(vsync) = switch(m, "vsync", map.vsync, "Vertical Sync") {
-                let mut next = settings.clone();
-                next.map.vsync = vsync;
-                out.push(next);
-            }
-        });
-        frame_limit_row(m, settings, &mut out);
-        let scales = [
-            Some(("map.interface_scale", "Interface Scale", map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16))),
-            map.map_scale.map(|scale| ("map.map_scale", "Map Interface Scale", scale, app_state::settings::MAP_SCALE, (|s: &mut Settings, v: u16| s.map.map_scale = Some(v)) as fn(&mut Settings, u16))),
-        ];
-        for (target_id, label, value, range, set) in scales.into_iter().flatten() {
-            row(m, target_id, false, label, |m| {
-                if let Some(picked) = slider(m, egui::Id::new(("settings scale", target_id)), label, value, range) {
-                    let mut next = settings.clone();
-                    set(&mut next, picked);
-                    out.push(next);
-                }
-            });
-        }
-        row(m, "map.map_scale", false, MATCH_GAME_SCALE, |m| {
-            if let Some(matched) = switch(m, "match map scale", map.map_scale.is_none(), MATCH_GAME_SCALE) {
-                let mut next = settings.clone();
-                next.map.map_scale = (!matched).then(|| app_state::settings::map_percent(inputs.game.map_scale));
-                out.push(next);
-            }
-        });
-    });
-    section(m, "Quality", |_| {}, |m| {
-        for (index, (switch, label)) in gear::QUALITY.iter().enumerate() {
-            settings_row(m, "map.quality", index == 0, |m| gear::switch_row(m, &scoped, *switch, label, acts));
-        }
-    });
-    section(m, gear::SOUND, |_| {}, |m| {
-        for (index, (sound, label)) in gear::SOUNDS.iter().enumerate() {
-            settings_row(m, "map.sound", index == 0, |m| gear::volume_row(m, &scoped, *sound, label, acts));
-        }
-    });
-    section(m, MAP_LAYERS, |_| {}, |m| {
-        for (index, (group, items)) in gear::GROUPS.iter().enumerate() {
-            let (on, all) = layers_count(&scoped, items.iter().map(|item| item.switch));
-            row(m, "map.layers", index == 0, group, |m| {
-                status(m, &format!("{on} Of {all} On"));
-                chooser(m, egui::Id::new(("settings map layers", index)), group, |m| {
-                    for item in *items {
-                        gear::switch_row(m, &scoped, item.switch, item.label, acts);
-                    }
-                    if *group == "Units" {
-                        gear::counters_row(m, app, &scoped, acts);
-                    }
-                });
-            });
-        }
-        let (on, all) = layers_count(&scoped, gear::parts().flat_map(|(_, rows)| rows.iter().map(|(switch, _)| *switch)));
-        row(m, "map.layers", false, MAP_PARTS, |m| {
-            status(m, &format!("{on} Of {all} On"));
-            chooser(m, egui::Id::new("settings map parts"), MAP_PARTS, |m| {
-                m.note(gear::PARTS_NOTE);
-                for (title, rows) in gear::parts() {
-                    m.group(title);
-                    for (switch, label) in rows {
-                        gear::switch_row(m, &scoped, *switch, label, acts);
-                    }
-                }
-            });
-        });
-    });
-    section(m, crate::map_mods::VISUAL_MODS, |_| {}, |m| {
-        row(m, "map.visual_mods", true, MODS_FOR_ART, |m| {
-            status(m, &crate::map_mods::count(crate::map_mods::chosen(&scoped).len()));
-            chooser(m, egui::Id::new("settings visual mods"), MODS_FOR_ART, |m| crate::map_mods::section(m, inputs, &scoped, acts));
-        });
-    });
-    section(m, "Map View", |_| {}, |m| {
-        row(m, "map.fog", true, "Fog Of War", |m| {
-            if let Some(fog) = switch(m, "fog", map.fog, "Fog Of War") {
-                acts.push(Act::app(AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(fog)))));
-            }
-        });
-        for (target_id, label, value, set) in [
-            ("map.muted", "Mute Map Audio", map.muted, (|s: &mut Settings, v: bool| s.map.muted = v) as fn(&mut Settings, bool)),
-            ("map.diagnostics", "Technical Overlay", map.diagnostics, |s, v| s.map.diagnostics = v),
-        ] {
-            row(m, target_id, false, label, |m| {
-                if let Some(on) = switch(m, target_id, value, label) {
-                    let mut next = settings.clone();
-                    set(&mut next, on);
-                    out.push(next);
-                }
-            });
-        }
-    });
-    for next in out {
-        change(acts, next);
-    }
-}
-
 pub fn frame_limit(text: &str) -> Option<Option<u16>> {
     let text = text.trim();
     if text.is_empty() {
         return Some(None);
     }
-    let limit: u16 = text.parse().ok()?;
-    app_state::settings::FRAME_LIMIT.contains(&f32::from(limit)).then_some(Some(limit))
+    let range = app_state::settings::FRAME_LIMIT;
+    let limit: f64 = text.parse().ok().filter(|limit: &f64| limit.is_finite())?;
+    Some(Some(limit.round().clamp(f64::from(*range.start()), f64::from(*range.end())) as u16))
 }
 
-fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
-    let c = m.kit.c;
-    let saved = settings.map.frame_limit.map(|limit| limit.to_string()).unwrap_or_default();
-    let id = egui::Id::new("map frame limit");
-    let invalid_id = id.with("invalid");
-    let ctx = m.ctx();
-    settings_row(m, "map.frame_limit", false, |m| {
-        m.row(c.menu_row_gap, |m| {
-            row_label(m, FRAME_LIMIT, None);
-            m.filler();
-            let focused = ctx.memory(|memory| memory.has_focus(id));
-            let mut draft = if focused { ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone()) } else { saved.clone() };
-            let response = m.boxed(Style { size: taffy::Size { width: length(c.settings_hex_width), height: auto() }, ..build::row(0.0) }, |m| m.field(id, &mut draft, FRAME_LIMIT, NO_LIMIT, None));
-            ctx.data_mut(|data| data.insert_temp(id, draft.clone()));
-            if response.lost_focus() {
-                match frame_limit(&draft) {
-                    Some(limit) => {
-                        ctx.data_mut(|data| data.remove::<bool>(invalid_id));
-                        if limit != settings.map.frame_limit {
-                            let mut next = settings.clone();
-                            next.map.frame_limit = limit;
-                            out.push(next);
-                        }
-                    }
-                    None => ctx.data_mut(|data| {
-                        data.insert_temp(invalid_id, true);
-                    }),
-                }
-            }
-        });
-        if ctx.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false) {
-            note(m, FRAME_LIMIT_HINT);
-        }
-    });
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Encoder {
+    Auto,
+    MediaFoundation,
+    Ffmpeg,
 }
 
-pub use app_base::chrome_host::encoders_note;
+pub fn encoder_unfound(encoders: Option<&Encoders>, name: &str) -> Option<String> {
+    let found = encoders?;
+    match name {
+        MEDIA_FOUNDATION => found.media_foundation.clone(),
+        FFMPEG => found.ffmpeg.clone(),
+        _ => None,
+    }
+}
 
 fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, acts: &mut Vec<Act>) {
     use app_state::settings::{Channel, ExportBackend};
-    #[derive(Clone, Copy, PartialEq)]
-    enum Encoder {
-        Auto,
-        MediaFoundation,
-        Ffmpeg,
-    }
     let mut out = Vec::new();
-    section(m, "Version And Channel", |_| {}, |m| {
+    section(m, "Version And Channel", None, |_| {}, |m| {
         row(m, "about.version", true, "Version", |m| status(m, env!("CARGO_PKG_VERSION")));
         row(m, "about.channel", false, "Channel", |m| {
             let options = [(Channel::Stable, "Stable".to_owned()), (Channel::Nightly, "Nightly".to_owned())];
@@ -886,10 +915,14 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
         ExportBackend::Ffmpeg(path) => path.clone(),
         _ => None,
     };
-    section(m, EXPORT_ENCODING, |_| {}, |m| {
+    section(m, EXPORT_ENCODING, None, |_| {}, |m| {
         row(m, "export.encoder", true, ENCODER, |m| {
-            let options = [(Encoder::Auto, "Automatic".to_owned()), (Encoder::MediaFoundation, "Windows Media Foundation".to_owned()), (Encoder::Ffmpeg, "FFmpeg".to_owned())];
-            if let Some(picked) = select(m, egui::Id::new("settings encoder"), ENCODER, &chosen, &options) {
+            let names = [(Encoder::Auto, AUTOMATIC), (Encoder::MediaFoundation, MEDIA_FOUNDATION), (Encoder::Ffmpeg, FFMPEG)];
+            let options: Vec<(Encoder, String)> = names.iter().map(|(value, name)| (*value, (*name).to_owned())).collect();
+            let warned: Vec<(usize, String)> = names.iter().enumerate().filter_map(|(at, (_, name))| encoder_unfound(inputs.encoders, name).map(|why| (at, why))).collect();
+            let warn: Vec<(usize, &str)> = warned.iter().map(|(at, why)| (*at, why.as_str())).collect();
+            let width = m.kit.c.settings_select_width;
+            if let Some(picked) = m.select_marked(egui::Id::new("settings encoder"), ENCODER, &chosen, &options, width, &crate::menu::build::Marks { rules: &[], warn: &warn, find: None }) {
                 let mut next = settings.clone();
                 next.export_backend = match picked {
                     Encoder::Auto => ExportBackend::Auto,
@@ -918,92 +951,79 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
                 }
             });
         }
-        settings_row(m, "export.available", false, |m| note(m, inputs.encoders.unwrap_or(ENCODERS_PROBING)));
     });
-    section(m, "Pages", |_| {}, |m| {
-        reset_pages(m, app, acts);
-        row(m, "about.hidden", false, SHOW_HIDDEN, |m| {
+    section(m, DATA, None, |_| {}, |m| {
+        row(m, "about.hidden", true, SHOW_HIDDEN, |m| {
             if let Some(shown) = switch(m, "show hidden game content", settings.show_hidden, SHOW_HIDDEN) {
                 let mut next = settings.clone();
                 next.show_hidden = shown;
                 out.push(next);
             }
         });
+        reset_pages(m, app, acts);
     });
-    section(m, DIAGNOSTICS, |_| {}, |m| {
-        match app.campaigns().shown_role().zip(app.campaigns().shown()) {
-            Some((role, (recording, branch))) => {
-                let mut first = true;
-                let row = |m: &mut Menu<'_>, target_id: &str, add: &mut dyn FnMut(&mut Menu<'_>)| settings_row(m, target_id, std::mem::take(&mut first), add);
-                crate::recording_diagnostics::rows(m, (role, recording, branch.id), row, acts);
-            }
-            None => row(m, "diagnostics.recording", true, "Recording", |m| status(m, NO_CAMPAIGN_OPEN)),
+    section(m, DIAGNOSTICS, None, |_| {}, |m| {
+        match app.campaigns().shown() {
+            Some((recording, branch)) => crate::recording_diagnostics::rows(m, recording, branch.id),
+            None => row(m, "diagnostics.recording", true, RECORDING, |m| status(m, NO_CAMPAIGN_OPEN)),
         }
-        row(m, "diagnostics.report", false, SUPPORT_REPORT, |m| {
-            if m.button_as(egui::Id::new("copy report"), Kind::Secondary, Size::Small, Some(Icon::Copy), COPY_REPORT, true).clicked() {
-                acts.push(Act::CopyDiagnostics);
-            }
-        });
-        if let Some(text) = inputs.diagnostics {
-            let wrap = settings.typography.word_wrap;
-            settings_row(m, "diagnostics.report_text", false, |m| {
-                let kit = m.kit.clone();
-                m.slot(egui::Id::new("diagnostics report slot"), |ui| report(ui, &kit, wrap, text, egui::Id::new("diagnostics report")));
-            });
-        }
+        report_rows(m, settings, inputs.diagnostics, acts);
     });
     for next in out {
         change(acts, next);
     }
 }
 
-pub fn report(ui: &mut egui::Ui, kit: &Kit, wrap: bool, text: &str, id: egui::Id) {
-    let mut shown = text;
-    if wrap {
-        ui.add(egui::TextEdit::multiline(&mut shown).id(id).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-        return;
+fn report_shown_key() -> egui::Id {
+    egui::Id::new("settings report shown")
+}
+
+fn report_rows(m: &mut Menu<'_>, settings: &Settings, text: Option<&str>, acts: &mut Vec<Act>) {
+    let ctx = m.ctx();
+    let shown = ctx.data(|data| data.get_temp::<bool>(report_shown_key())).unwrap_or(false);
+    let mut toggled = false;
+    row(m, "diagnostics.report", false, SUPPORT_REPORT, |m| {
+        toggled = m.button_as(egui::Id::new("show report"), Kind::Quiet, Size::Small, None, if shown { HIDE_REPORT } else { SHOW_REPORT }, true).clicked();
+        if m.button_as(egui::Id::new("copy report"), Kind::Secondary, Size::Small, Some(Icon::Copy), COPY_REPORT, true).clicked() {
+            acts.push(Act::CopyDiagnostics);
+        }
+    });
+    if toggled {
+        ctx.data_mut(|data| data.insert_temp(report_shown_key(), !shown));
     }
-    let font = crate::style::font_of(&kit.tokens, &kit.tokens.diagnostics);
-    let ink = kit.ink(kit.c.overlay_ink);
-    let room = ui.available_width();
-    let mut unwrapped = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(buffer.as_str().to_owned(), font.clone(), ink));
-    egui::ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, |ui| {
-        ui.add(egui::TextEdit::multiline(&mut shown).id(id).font(egui::TextStyle::Monospace).desired_width(room).layouter(&mut unwrapped));
+    if let (true, Some(text)) = (shown, text) {
+        let wrap = settings.typography.word_wrap;
+        settings_row(m, "diagnostics.report_text", false, Height::Row, |m| report(m, egui::Id::new("diagnostics report"), wrap, text));
+    }
+}
+
+pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
+    let c = m.kit.c;
+    let radius = m.kit.tokens.radius.get(c.control_radius);
+    let pad = m.kit.space(SpaceRole::Sm);
+    let at = m.add(Style { padding: build::pad(pad, pad), ..build::column(0.0) }, Mark::Fill { role: c.button_band, radius, opacity: 1.0 });
+    m.inside(at, |m| {
+        m.scroll(id, c.settings_report_max_height, |m| {
+            m.add(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..Default::default() }, Mark::Mono { text: text.to_owned(), ink: c.overlay_ink, wrap });
+        });
+        let laid = m.prev_scroll(id);
+        if laid.is_some_and(|(offset, content, view)| offset + view < content - 1.0) {
+            let fade = c.settings_report_fade_height;
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: auto(), bottom: length(0.0) }, size: taffy::Size { width: auto(), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius });
+        }
     });
 }
 
 fn reset_pages(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {
-    let confirming_id = egui::Id::new("settings reset pages confirming");
-    let ctx = m.ctx();
+    let id = egui::Id::new("settings reset pages");
     let at_defaults = app.pages().at_defaults();
-    let confirming = !at_defaults && ctx.data(|data| data.get_temp::<bool>(confirming_id).unwrap_or(false));
-    let mut next = confirming;
-    settings_row(m, "about.pages", true, |m| {
-        let gap = m.kit.c.menu_row_gap;
-        m.row(gap, |m| {
-            if confirming {
-                row_label(m, RESET_PAGES_TITLE, Some(RESET_PAGES_DETAIL));
-            } else {
-                row_label(m, BUILT_IN_PAGES, None);
-            }
-            m.filler();
-            trailing(m, |m| {
-                if confirming {
-                    if m.button_as(confirming_id.with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() {
-                        next = false;
-                    }
-                    if m.button_as(confirming_id.with("reset"), Kind::Danger, Size::Small, None, RESET_PAGES, true).clicked() {
-                        acts.push(Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages)));
-                        next = false;
-                    }
-                } else if m.button_as(confirming_id.with("ask"), Kind::Secondary, Size::Small, None, RESET_PAGES, !at_defaults).clicked() {
-                    next = true;
-                }
-            });
-        });
+    let mut confirmed = false;
+    row(m, "about.pages", false, BUILT_IN_PAGES, |m| {
+        let ask = m.button_as(id.with("ask"), Kind::Secondary, Size::Small, None, RESET_PAGES, !at_defaults);
+        confirmed = confirm_from(m, id.with("confirm"), &ask, ask.clicked(), RESET_PAGES_TITLE, RESET_PAGES);
     });
-    if next != confirming {
-        ctx.data_mut(|data| data.insert_temp(confirming_id, next));
+    if confirmed {
+        acts.push(Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages)));
     }
 }
 
@@ -1018,7 +1038,8 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     let Some(prompt) = app.prompt() else { return };
     let id = egui::Id::new(if asking { "leave prompt" } else { "leave finishing" });
     let out = crate::menu::modal::dialog(ctx, kit, id, prompt.title, |m| {
-        note(m, &prompt.detail);
+        let ink = m.kit.c.quiet_ink;
+        m.wrapped(&prompt.detail, TypeRole::Label, ink);
         m.buttons(|m| {
             if m.button_as(id.with("keep"), Kind::Secondary, Size::Regular, None, prompt.keep, true).clicked() {
                 acts.push(leave(LeavingEvent::Stay));
@@ -1040,40 +1061,53 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 mod tests {
     use super::*;
 
+    fn kit(mode: scene_style::Mode) -> Kit {
+        use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+        let scale = Scale::new(1.0).expect("a unit scale");
+        Kit::new(&Tokens::resolve(Theme::built_in(mode), scale), &FamilyStyles::at(scale), true)
+    }
+
     #[test]
-    fn settings_sections_are_the_four_pages() {
+    fn settings_sections_are_the_four_pages_and_map_holds_four_more() {
         let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
-        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map, Section::About]);
+        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::About]);
         assert_eq!(section_label(Section::About), "About & Data");
+        assert_eq!((section_label(Section::Map(MapPage::Layers)), page_label(Section::Map(MapPage::Layers))), ("Map", "Layers"));
+        assert_eq!(MAP_PAGES.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Graphics", "Layers", "Sound", "Visual Mods"]);
     }
 
     #[test]
     fn the_theme_grid_drops_columns_before_it_squeezes_names() {
-        use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
-        let scale = Scale::new(1.0).expect("a unit scale");
-        let kit = Kit::new(&Tokens::resolve(Theme::built_in(Mode::Light), scale), &FamilyStyles::at(scale), true);
+        let kit = kit(scene_style::Mode::Light);
         let c = &kit.c;
         let shown = |window: f32| {
             let fill = window < c.settings_modal_fill_below;
             let modal = if fill { window } else { (window - c.settings_modal_margin - c.settings_modal_margin).min(c.settings_modal_max_width) };
-            let nav = if fill { c.settings_nav_compact_width } else { c.settings_nav_width };
-            crate::theme_library::columns(&kit, row_room(c, modal - nav - c.control_stroke))
+            crate::theme_library::columns(&kit, row_room(c, modal - nav_width(c, window) - c.control_stroke), compact(c, window))
         };
-        assert_eq!(shown(1600.0), 3);
+        assert_eq!(shown(1600.0), 4, "a full-width Settings shows four cards a row");
+        assert_eq!(shown(999.0), 2, "below a 1,000 px window two cards a row");
         assert_eq!(shown(680.0), 2, "a full-window Settings at 680 px keeps two named columns");
         assert_eq!(shown(360.0), 1);
+        assert_eq!((nav_width(c, 1600.0), nav_width(c, 999.0)), (c.settings_nav_width, c.settings_nav_compact_width));
     }
 
     #[test]
-    fn settings_search_matches_multi_word_queries_across_titles_keywords_and_sections() {
+    fn settings_search_matches_multi_word_queries_across_titles_keywords_and_pages() {
         assert!(matching_settings("").is_empty());
         assert!(matching_settings("   ").is_empty());
-        assert!(matching_settings("fog map").iter().any(|entry| entry.id == "map.fog" && entry.section == Section::Map));
+        assert!(matching_settings("fog map").iter().any(|entry| entry.id == "map.fog" && entry.section == Section::Map(MapPage::Layers)));
         assert!(matching_settings("steam flags").iter().any(|entry| entry.id == "folders.game" && entry.section == Section::Folders));
         assert!(matching_settings("release channel").iter().any(|entry| entry.section == Section::About));
         assert!(matching_settings("theme corners").iter().any(|entry| entry.id == "appearance.themes"));
         assert!(matching_settings("nonexistent-xyz-setting").is_empty());
         assert!(matching_settings("reset pages").iter().any(|entry| entry.id == "about.pages" && entry.section == Section::About));
+        let aircraft = matching_settings("aircraft");
+        assert!(aircraft.iter().any(|entry| entry.title == "Aircraft Missions" && entry.section == Section::Map(MapPage::Layers)), "{aircraft:?}");
+        assert!(matching_settings("volume").iter().all(|entry| entry.section == Section::Map(MapPage::Sound)));
+        assert!(matching_settings("graphics anti").iter().any(|entry| entry.id == "map.anti_aliasing"), "a page's name finds its settings");
+        assert_eq!(marked("Aircraft Missions", "missions"), Some((9, 17)));
+        assert_eq!(marked("Aircraft Missions", "flights"), None, "a keyword match marks nothing in the title");
     }
 
     #[test]
@@ -1129,29 +1163,41 @@ mod tests {
         assert!(nodes.iter().any(|(label, disabled, _)| label == RESET_PAGES && *disabled), "at the defaults Reset Pages is offered but disabled: {nodes:?}");
         let mut changed = start();
         assert!(changed.step(AppEvent::Pages(app_state::pages::PagesEvent::AddPage)).applied());
-        let press = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str| {
-            let at = nodes.iter().find(|(name, disabled, _)| name == label && !disabled).and_then(|(.., at)| *at).unwrap_or_else(|| panic!("{label} is offered: {nodes:?}"));
+        let press = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str, skip: usize| {
+            let at = nodes.iter().filter(|(name, disabled, _)| name == label && !disabled).nth(skip).and_then(|(.., at)| *at).unwrap_or_else(|| panic!("{label} is offered: {nodes:?}"));
             let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             vec![vec![egui::Event::PointerMoved(at), click(true)], vec![click(false)]]
         };
         let (nodes, _) = frame(&changed, Vec::new());
         let mut acts = Vec::new();
-        for events in press(&nodes, RESET_PAGES) {
+        for events in press(&nodes, RESET_PAGES, 0) {
             acts.extend(frame(&changed, events).1);
         }
         assert!(acts.is_empty(), "the first press only asks: {acts:?}");
+        frame(&changed, Vec::new());
         let (asking, _) = frame(&changed, Vec::new());
-        assert!(asking.iter().any(|(label, ..)| label == CANCEL), "the row asks before it resets: {asking:?}");
-        for events in press(&asking, RESET_PAGES) {
+        assert!(asking.iter().any(|(label, ..)| label == RESET_PAGES_TITLE) && asking.iter().any(|(label, ..)| label == CANCEL), "a menu from the button asks one question: {asking:?}");
+        let confirms = asking.iter().filter(|(label, ..)| label == RESET_PAGES).count();
+        for events in press(&asking, RESET_PAGES, confirms - 1) {
             acts.extend(frame(&changed, events).1);
         }
         assert_eq!(acts, [Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages))], "confirming resets every page");
     }
 
     #[test]
-    fn frame_limit_accepts_blank_or_bounded_fps() {
-        assert_eq!(super::frame_limit(" "), Some(None));
-        assert_eq!(super::frame_limit("144"), Some(Some(144)));
-        assert_eq!((super::frame_limit("0"), super::frame_limit("1001"), super::frame_limit("fast")), (None, None, None));
+    fn frame_limit_takes_blank_as_no_limit_clamps_numbers_and_refuses_words() {
+        assert_eq!(frame_limit(" "), Some(None));
+        assert_eq!(frame_limit("144"), Some(Some(144)));
+        assert_eq!(frame_limit("2000"), Some(Some(1000)), "a number above the range clamps to 1,000");
+        assert_eq!(frame_limit("0"), Some(Some(1)), "a number below the range clamps to 1");
+        assert_eq!(frame_limit("59.6"), Some(Some(60)));
+        assert_eq!((frame_limit("abc"), frame_limit("fast"), frame_limit("NaN")), (None, None, None), "anything not a number keeps the saved value");
+    }
+
+    #[test]
+    fn an_encoder_the_probe_could_not_find_carries_its_reason() {
+        let found = Encoders { media_foundation: None, ffmpeg: Some("FFmpeg was not found on this computer.".into()) };
+        assert_eq!(encoder_unfound(Some(&found), FFMPEG).as_deref(), Some("FFmpeg was not found on this computer."));
+        assert_eq!((encoder_unfound(Some(&found), MEDIA_FOUNDATION), encoder_unfound(Some(&found), AUTOMATIC), encoder_unfound(None, FFMPEG)), (None, None, None));
     }
 }

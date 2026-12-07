@@ -1,27 +1,25 @@
-use app_state::app::AppEvent;
-use app_state::session::{CampaignEvent, Notice, Recording, Role};
+use app_state::session::{Notice, Recording};
 use scene_style::TypeRole;
+use taffy::prelude::*;
 use widget_core::date::format_date_time;
 
-use crate::chrome::Act;
-use crate::components::{Kind, Size};
-use crate::menu::Menu;
+use crate::icons::Icon;
+use crate::menu::{Kind, Menu, build};
 use crate::missing::RECORDING_GAP;
+use crate::settings_page::{Height, HISTORY_SHOWN, lined, row_label, settings_row};
 
 pub const COMPLETE: &str = "Complete";
 pub const DAMAGED: &str = "Damaged";
-pub const STOPPED_EARLY: &str = "Stopped early";
-pub const DAMAGED_ROW: &str = "Damaged or modified";
+pub const STOPPED_EARLY: &str = "Stopped Early";
+pub const DAMAGED_ROW: &str = "Damaged Or Modified";
 pub const COVERAGE: &str = "Coverage";
-pub const RECORDED_THROUGHOUT: &str = "Recorded throughout";
-pub const NO_RECORDED_GAPS: &str = "No recorded gaps";
-pub const NO_RECORDED_TIME: &str = "No recorded time";
+pub const RECORDED_THROUGHOUT: &str = "Recorded Throughout";
+pub const NO_RECORDED_GAPS: &str = "No Recorded Gaps";
+pub const NO_RECORDED_TIME: &str = "No Recorded Time";
 pub const GAME_VERSION: &str = "Game Version";
-pub const SHOWING: &str = "Showing";
 pub const EVENTS_INCOMPLETE: &str = "Events Incomplete";
 pub const EVENT_LOSSES: &str = "Event Losses";
 pub const GAME_VERSION_NOTES: &str = "Game Version Notes";
-pub const SHOW: &str = "Show";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coverage {
@@ -174,22 +172,38 @@ pub fn notes(recording: &Recording) -> Vec<(&'static str, String)> {
     out
 }
 
-pub fn rows(m: &mut Menu<'_>, (role, recording, shown): (Role, &Recording, u64), mut row: impl FnMut(&mut Menu<'_>, &str, &mut dyn FnMut(&mut Menu<'_>)), acts: &mut Vec<Act>) {
+fn tag(m: &mut Menu<'_>, text: &str, good: bool) {
+    let c = m.kit.c;
+    let (ink, icon) = if good { (c.positive_ink, Icon::Check) } else { (c.warning_ink, Icon::Alert) };
+    let radius = m.kit.tokens.radius.get(c.chip_radius);
+    let style = Style { size: taffy::Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), flex_shrink: 0.0, ..build::centred(build::row(c.edit_button_gap)) };
+    let at = m.add(style, Kind::Fill { role: ink, radius, opacity: c.notice_opacity });
+    m.inside(at, |m| {
+        m.icon(icon, c.popover_small_icon_size, ink, false);
+        m.text(text, TypeRole::Label, ink);
+    });
+}
+
+pub fn rows(m: &mut Menu<'_>, recording: &Recording, shown: u64) {
     let c = m.kit.c;
     let title = recording.path.file_stem().map_or_else(|| recording.name.clone(), |stem| stem.to_string_lossy().into_owned());
-    let folder = recording.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
     let status = status(recording);
-    row(m, "diagnostics.recording", &mut |m| {
+    settings_row(m, "diagnostics.recording", true, Height::Row, |m| {
         m.row(c.menu_row_gap, |m| {
-            crate::settings_page::row_label(m, &title, Some(&format!("{} · {folder}", span(recording))));
-            m.filler();
-            m.text(&status, TypeRole::Data, c.quiet_ink);
+            m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) }, |m| {
+                m.label(&title, TypeRole::BodyStrong, c.overlay_ink, false);
+                m.label(&span(recording), TypeRole::Label, c.quiet_ink, false);
+            });
+            tag(m, &status, status == COMPLETE);
         });
     });
     let (builds, lost) = (build_notes(recording), losses(recording));
     for (label, detail) in notes(recording) {
-        row(m, "diagnostics.recording_note", &mut |m| {
-            crate::settings_page::row_label(m, label, Some(&detail));
+        settings_row(m, "diagnostics.recording_note", false, Height::Row, |m| {
+            m.row(c.menu_row_gap, |m| {
+                row_label(m, label);
+                m.boxed(Style { max_size: taffy::Size { width: length(c.settings_hint_max_width), height: auto() }, min_size: taffy::Size { width: length(0.0), height: auto() }, flex_shrink: 1.0, ..build::column(0.0) }, |m| m.wrapped(&detail, TypeRole::Body, c.quiet_ink));
+            });
             match label {
                 GAME_VERSION if builds.len() > 1 => list(m, GAME_VERSION_NOTES, &builds),
                 EVENT_LOSSES => list(m, EVENT_LOSSES, &lost),
@@ -197,27 +211,21 @@ pub fn rows(m: &mut Menu<'_>, (role, recording, shown): (Role, &Recording, u64),
             }
         });
     }
-    for history in coverage(recording, shown) {
-        row(m, "diagnostics.coverage", &mut |m| {
-            m.row(c.menu_row_gap, |m| {
-                crate::settings_page::row_label(m, &history.title, Some(&history.summary));
-                m.filler();
-                if recording.branches.len() > 1 {
-                    if history.shown {
-                        m.text(SHOWING, TypeRole::Label, c.quiet_ink);
-                    } else {
-                        let show = m.button_as(egui::Id::new(("show branch", history.branch)), Kind::Quiet, Size::Small, None, SHOW, true);
-                        show.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{SHOW} {}", history.title)));
-                        if show.clicked() {
-                            acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(history.branch))));
-                        }
-                    }
-                }
-            });
-            if !history.gaps.is_empty() {
+    let histories = coverage(recording, shown);
+    let labels = crate::chrome::history_labels(&recording.branches);
+    if let Some(at) = histories.iter().position(|history| history.shown) {
+        let name = labels.get(&shown).cloned().unwrap_or_else(|| histories[at].title.clone());
+        lined(m, "diagnostics.history", false, Height::Row, HISTORY_SHOWN, |m| m.text(&format!("{name} · {} Of {}", at + 1, histories.len()), TypeRole::Body, c.quiet_ink));
+        let history = &histories[at];
+        if !history.gaps.is_empty() {
+            settings_row(m, "diagnostics.coverage", false, Height::Row, |m| {
+                m.row(c.menu_row_gap, |m| {
+                    row_label(m, COVERAGE);
+                    m.text(&history.summary, TypeRole::Body, c.quiet_ink);
+                });
                 list(m, crate::chrome::RECORDING_GAPS, &history.gaps);
-            }
-        });
+            });
+        }
     }
 }
 
@@ -244,7 +252,7 @@ mod tests {
         assert_eq!(status(&gapped), "2 gaps");
         let histories = coverage(&gapped, 2);
         assert_eq!(histories.iter().map(|history| (history.title.as_str(), history.shown)).collect::<Vec<_>>(), [("Main History", false), (histories[1].title.as_str(), true)]);
-        assert!(histories[1].title.starts_with("Left behind "), "a history left behind by a load is named by where it was left: {histories:?}");
+        assert!(histories[1].title.starts_with("Left Behind "), "a history left behind by a load is named by where it was left: {histories:?}");
         assert!(histories[0].summary.starts_with("40 hours missing in 2 gaps · from "), "{histories:?}");
         assert_eq!(histories[0].gaps.len(), 2);
         assert!(histories[0].gaps.iter().all(|gap| gap.starts_with(&format!("{RECORDING_GAP} · ")) && !gap.contains("because")), "a gap is named with its dates and no reason: {:?}", histories[0].gaps);
