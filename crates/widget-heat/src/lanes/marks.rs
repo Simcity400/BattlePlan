@@ -106,7 +106,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
             }
             None => {
                 let enter = l.drill.entering.contains(&p.key).then(|| (Point::new(0.0, g.rows_top + p.top + l.drill.shift), UNSCALED));
-                out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, opacity: 1.0 });
+                out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave: None, opacity: 1.0 });
             }
         }
         if p.lifted {
@@ -139,7 +139,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     out.still();
     for (i, (p, from)) in l.drill.leaving.iter().enumerate() {
         let slot = lane_slot(p.key.as_str());
-        out.slide(Slide { key: slot, at: Point::new(0.0, from + l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, *from), UNSCALED)), opacity: 1.0 });
+        out.slide(Slide { key: slot, at: Point::new(0.0, from + l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, *from), UNSCALED)), leave: None, opacity: 1.0 });
         out.group(Key::of(("heat-lanes", "leaving", i)), p.done_stamp, |out| ghost(l, p, cx, out));
     }
     if let Some(d) = &l.detail {
@@ -152,7 +152,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     }
     if let Some((d, stamp)) = &l.drill.leaving_detail {
         let slot = Key::of(("heat-lanes", "slot", "leaving-detail"));
-        out.slide(Slide { key: slot, at: Point::new(0.0, l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, 0.0), UNSCALED)), opacity: 1.0 });
+        out.slide(Slide { key: slot, at: Point::new(0.0, l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, 0.0), UNSCALED)), leave: None, opacity: 1.0 });
         out.group(Key::of(("heat-lanes", "leaving-detail")), *stamp, |out| {
             select(out, slot, Some(l.drill.clip));
             crate::lanes::scores::drawing(d, cx, out);
