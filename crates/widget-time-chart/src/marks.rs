@@ -516,7 +516,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if let Some((_, text)) = &l.unit {
         out.group(Key::of(("tc", "g", "unit")), stamps.unit, |out| {
             out.still();
-            let y0 = l.legend.as_ref().map_or(l.body.y0, |(r, ..)| r.y1);
+            let y0 = l.legend.as_ref().filter(|_| l.placed == widget_core::legend_at::LegendAt::Top).map_or(l.body.y0, |(r, ..)| r.y1);
             out.b.text(Key::of(("tc", "unit")), Point::new(l.body.x0.round(), (y0 + text.ascent).round()), text, cx.ink(cx.styles.time_chart.unit_ink));
         });
     }
@@ -736,6 +736,9 @@ fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry
             noted = true;
         }
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
+        if let Some(id) = &entry.id {
+            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &entry.label, entry.hidden));
+        }
     }
     if !noted && let Some((_, r)) = placed.first() {
         legend(out, key.child("note"), first_row(r), &[], note, cx);

@@ -183,6 +183,20 @@ pub struct TimelineSpec {
     pub gaps: Vec<Gap>,
     pub legend: Vec<Entry>,
     pub empty: Text,
+    pub placed: widget_core::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
+}
+
+impl Entry {
+    pub fn id(&self) -> Arc<str> {
+        Arc::from(match self.paint {
+            Some(Paint::Series(n)) => format!("series:{n}"),
+            Some(Paint::Role(role)) => format!("role:{}", role.name()),
+            Some(Paint::UnknownRole(role)) => format!("role:{}", role.name()),
+            Some(Paint::Recorded(c)) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+            None => "plain".to_owned(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -587,7 +601,7 @@ fn gap_step(gaps: &[Gap], step: &GapStep, hour: i32) -> Result<(), BuildError> {
 }
 
 fn gaps_stepped(old: &TimelineSpec, next: &TimelineSpec, hour: i32) -> Option<Result<(), BuildError>> {
-    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty {
+    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty || next.placed != old.placed || next.hidden != old.hidden {
         return None;
     }
     let keep = old.gaps.len() - usize::from(old.gaps.last().is_some_and(|g| g.last.is_none()));
@@ -854,7 +868,7 @@ pub const NOTHING_YET: &str = "Nothing recorded yet.";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
-        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence") };
+        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), placed: widget_core::legend_at::LegendAt::Top, hidden: Vec::new() };
         Self { hour, spec, lanes: Vec::new(), runs: Vec::new() }
     }
 
@@ -880,6 +894,16 @@ impl TimelineBuilder {
 
     pub fn legend(&mut self, label: TextValue, paint: Option<Paint>) -> &mut Self {
         self.spec.legend.push(Entry { label, paint });
+        self
+    }
+
+    pub fn placed(&mut self, at: widget_core::legend_at::LegendAt) -> &mut Self {
+        self.spec.placed = at;
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.to_vec();
         self
     }
 
@@ -1014,6 +1038,8 @@ impl Codec for TimelineSpec {
         w.list(&self.gaps, |w, g| g.encode(w));
         w.list(&self.legend, |w, e| e.encode(w));
         w.str(self.empty.as_str());
+        self.placed.encode(w);
+        w.list(&self.hidden, |w, id| w.str(id));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1023,7 +1049,9 @@ impl Codec for TimelineSpec {
         let gaps = r.list(Gap::decode)?;
         let legend = r.list(Entry::decode)?;
         let empty = Text::new(r.str()?).map_err(|_| CodecError::BadText)?;
-        Ok(TimelineSpec { first, scope, height, gaps, legend, empty })
+        let placed = widget_core::legend_at::LegendAt::decode(r)?;
+        let hidden = r.list(Reader::str)?;
+        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, placed, hidden })
     }
 }
 

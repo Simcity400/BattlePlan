@@ -7,6 +7,7 @@ use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_labels};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
@@ -33,13 +34,14 @@ pub enum BarTarget {
     Part(RowKey, Arc<str>),
     Opponent(RowKey, Option<RowKey>),
     Head(Head),
+    Legend(Arc<str>),
 }
 
 impl BarTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             BarTarget::Row(k) | BarTarget::Side(k, _) | BarTarget::Part(k, _) | BarTarget::Opponent(k, _) => Some(k),
-            BarTarget::Head(_) => None,
+            BarTarget::Head(_) | BarTarget::Legend(_) => None,
         }
     }
 }
@@ -459,6 +461,8 @@ pub struct BarsLayout {
     pub ticks: Option<AxisTicks>,
     pub caption: Option<Rect>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
+    pub legend_at: LegendAt,
+    pub legend_note: Option<Rect>,
     pub foot: Option<Foot>,
     pub info: Option<(Rect, ShapedText)>,
     pub heads: Vec<HeadPlace>,
@@ -526,6 +530,9 @@ impl Rows<BarTarget> for RowsOf<'_> {
         if let BarTarget::Head(h) = target {
             return self.layout.heads.iter().any(|p| p.head == Some(*h)).then_some(0);
         }
+        if let BarTarget::Legend(id) = target {
+            return self.layout.legend.as_ref().is_some_and(|(_, entries)| entries.iter().any(|e| e.id.as_ref() == Some(id))).then_some(0);
+        }
         let slot = self.layout.index_of(self.model, target.row()?)?;
         let i = self.layout.model_row(slot);
         let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
@@ -541,7 +548,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
                 }
                 BarTarget::Side(..) => form == Form::Paired,
                 BarTarget::Opponent(_, opp) => form == Form::Split && held(c.opp_value) && cell(t, i, c.opp).key() == opp.as_ref(),
-                BarTarget::Head(_) => false,
+                BarTarget::Head(_) | BarTarget::Legend(_) => false,
             };
         valid.then_some(slot)
     }
@@ -739,9 +746,13 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
     let mixed = form == Form::Shares;
-    let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none();
-    let keyed = matches!(form, Form::Shares | Form::Stacked) || keyed_race;
-    let on_top = mixed || keyed_race;
+    let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
+    let keyed = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;
+    let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
+    let side = keyed && legend_at == LegendAt::Side;
+    let on_top = keyed && legend_at != LegendAt::Bottom;
+    let side_gap = cx.styles.legend.entry_gap;
+    let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - cx.styles.legend.side_width - side_gap).max(body.x0), body.y1) } else { body };
     if keyed {
         cols.fold(t, shown, usize::try_from(st.part_count).unwrap_or(usize::MAX), Paint::Role(st.other_part_mark));
     }
@@ -755,12 +766,12 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let has_caption = !headed && (spec.caption.is_some() || form == Form::StackedPair);
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if keyed {
-        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry { label: crate::facts::OTHER.to_owned(), colour: p.resolve(cx.tokens), hatched: false, dash: None, pattern: Pattern::Solid });
+        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry::new(crate::facts::OTHER, p.resolve(cx.tokens)));
         cols.parts
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None, pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid } }
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden)
             })
             .chain(other)
             .collect()
@@ -770,10 +781,19 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let unit_said = spec.unit.as_deref().map(|unit| if mixed && !spec.counts { format!("{SHARE_OF} {unit}") } else { unit.to_owned() });
     let keyed_readout = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
     let note = if keyed_race { keyed_readout } else { unit_said.as_deref().filter(|_| !mixed) };
-    let legend_h = if legend_entries.is_empty() && note.is_none() || !keyed {
+    let fold_lines = if side {
+        ((h - st.pad_top - st.pad_bottom) / cx.styles.legend.row_height).floor() as usize
+    } else if h >= cx.styles.legend.wrap_min_height {
+        1 + 1
+    } else {
+        1
+    };
+    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { plot_body.width() }, fold_lines, if side { None } else { note }, legend_at, cx);
+    let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
+    let legend_h = if band.is_empty() && note.is_none() || !keyed {
         0.0
     } else {
-        legend_height(&legend_entries, body.width(), h, note, cx)
+        legend_height(band, plot_body.width(), h, note, cx)
     };
     let foot_h = if mixed && unit_said.is_some() {
         st.share_unit_height
@@ -837,7 +857,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         _ => {
             let any = |c: Option<usize>| c.is_some_and(|c| (0..shown).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
             let has_media = any(cols.art) || any(cols.opp_art);
-            geometry(model, &cols, shown, body, w, has_media, cx, &mut name_widths)
+            geometry(model, &cols, shown, plot_body, plot_body.width() + pad2, has_media, cx, &mut name_widths)
         }
     };
 
@@ -944,10 +964,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         })
     });
     let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
-    let legend = (legend_h > 0.0).then(|| match on_top {
-        true => (Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h), legend_entries),
-        false => (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries),
-    });
+    let band_rect = Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h);
+    let legend_note = (side && legend_h > 0.0).then_some(band_rect);
+    let legend = match legend_at {
+        LegendAt::Side if keyed && !legend_entries.is_empty() => Some((Rect::new((geo.right + side_gap).min(body.x1), rows_top, body.x1, rows_bottom), legend_entries)),
+        LegendAt::Side => None,
+        LegendAt::Top => (legend_h > 0.0).then_some((band_rect, legend_entries)),
+        LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries)),
+    };
     let below = if on_top || headed { foot_h } else { legend_h };
     let foot = if headed {
         let top = rows_top + extent.min(viewport);
@@ -1036,6 +1060,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         ticks,
         caption,
         legend,
+        legend_at,
+        legend_note,
         foot,
         info,
         heads,

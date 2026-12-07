@@ -4,6 +4,7 @@ use std::sync::Arc;
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
 use scene_style::{RampKind, TypeRole};
 use widget_core::art::unshown;
+use widget_core::legend_at::LegendAt;
 use widget_core::ctx::readable_on;
 use widget_core::model::RowKey;
 use widget_core::stamp::{row_stamp, unchanged};
@@ -26,13 +27,14 @@ pub enum MatrixTarget {
     Cell(RowKey, Arc<str>),
     Margin(RowKey),
     Column(Arc<str>),
+    Legend(Arc<str>),
 }
 
 impl MatrixTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => Some(k),
-            MatrixTarget::Column(_) => None,
+            MatrixTarget::Column(_) | MatrixTarget::Legend(_) => None,
         }
     }
 }
@@ -115,6 +117,7 @@ pub struct Band {
 pub struct Geo {
     pub body: Rect,
     pub top: f32,
+    pub placed: LegendAt,
     pub band_h: f32,
     pub col_name_h: f32,
     pub col_head_h: f32,
@@ -213,6 +216,7 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
     fn position(&self, target: &MatrixTarget) -> Option<usize> {
         match target {
             MatrixTarget::Column(c) => self.model.columns.position(&RowKey(c.clone())).map(|_| 0),
+            MatrixTarget::Legend(_) => None,
             MatrixTarget::Row(k) => self.model.rows.position(k),
             MatrixTarget::Cell(k, c) => {
                 let i = self.model.rows.position(k)?;
@@ -385,9 +389,14 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let (widest, trailing) = (sums.widest(), sums.widest_trailing());
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
+    let full = body;
+    let placed = spec.placed.shown(widget_core::paint::wide(full, cx));
+    let side_w = cx.styles.legend.side_width.min(full.width());
+    let body = if placed == LegendAt::Side && !legend.is_empty() { Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1) } else { full };
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::lines(legend, width, 1 + 1, st.legend_step_width, cx) as f32 };
-    let top = (body.y0 + legend_h).min(body.y1);
+    let legend_h = if legend.is_empty() || placed == LegendAt::Side { 0.0 } else { st.legend_height * legend::lines(legend, width, 1 + 1, st.legend_step_width, cx) as f32 };
+    let top = if placed == LegendAt::Top { (body.y0 + legend_h).min(body.y1) } else { body.y0 };
+    let floor = if placed == LegendAt::Bottom { (body.y1 - legend_h).max(top) } else { body.y1 };
     let band_h = if sums.group_cols { st.group_band_height } else { 0.0 };
     let flags = sums.flags();
     let names = width >= if spec.wide { st.wide_compact_below } else { st.compact_below };
@@ -408,7 +417,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let grid_x0 = body.x0 + gutter;
     let grid_x1 = (body.x1 - margin_w).max(grid_x0);
     let grid_y0 = (top + head_h).min(body.y1);
-    let grid_y1 = body.y1.max(grid_y0);
+    let grid_y1 = floor.max(grid_y0);
     let (rows, cols) = (model.rows.len().max(1) as f32, model.columns.len().max(1) as f32);
     let avail_w = fits(grid_x1 - grid_x0 - trailing_w);
     let avail_h = fits(grid_y1 - grid_y0);
@@ -422,15 +431,22 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     };
     let extent_x = model.columns.len() as f32 * cw + trailing_w;
     let extent_y = model.rows.len() as f32 * ch;
+    let legend_rect = match placed {
+        _ if legend.is_empty() => None,
+        LegendAt::Top => (legend_h > 0.0).then(|| Rect::new(body.x0, body.y0, body.x1, top)),
+        LegendAt::Bottom => (legend_h > 0.0).then(|| Rect::new(body.x0, floor, body.x1, body.y1)),
+        LegendAt::Side => Some(Rect::new(full.x1 - side_w, full.y0, full.x1, full.y1)),
+    };
     Geo {
         body,
         top,
+        placed,
         band_h,
         col_name_h,
         col_head_h,
         grid: Rect::new(grid_x0, grid_y0, grid_x1, grid_y1),
         margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, body.x1, grid_y1)),
-        legend: (legend_h > 0.0).then(|| Rect::new(body.x0, body.y0, body.x1, top)),
+        legend: legend_rect,
         cw,
         ch,
         gutter,
@@ -450,7 +466,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let mut entries: Vec<Entry> = spec
         .categories
         .iter()
-        .map(|c| Entry::key(&c.label, c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens)))))
+        .map(|c| Entry { id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key), ..Entry::key(&c.label, c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens)))) })
         .collect();
     entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry::key(w, Sample::Fill(cx.ink(st.track_ground)))));
     if let Some(own) = &spec.own {
@@ -460,7 +476,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     Legend { states: legend::states(&census.seen, false), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries, states_last: false }
 }
 
-fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
+fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
     match &cell.said {
         Said::Figure(f) => {
             let shown = Shown::of(f.text().look);
@@ -480,6 +496,7 @@ fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Ce
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
+        Said::Category(c) if widget_core::legend_toggle::is_hidden(hidden, &c.key) => (CellLook::Track, Shown::Exact),
         Said::Category(c) => (c.paint.map_or(CellLook::Track, |p| CellLook::Fill(p.resolve(cx.tokens))), Shown::Exact),
     }
 }
@@ -566,7 +583,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
-        let (look, shown) = look_of(&cf, f.census, nf.as_ref().zip(f.next_census), cx);
+        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
         let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let label = cell_label(&cf, &look, rect, m, f.census, cx);
@@ -737,7 +754,13 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width() - st.pad));
         (r.x1 - t.width, t)
     });
-    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, 1 + 1, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
+    let legend_marks = geo
+        .legend
+        .map(|r| match geo.placed {
+            LegendAt::Side => legend::place_column(&legend, r, st.legend_height, st.legend_step_width, st.legend_ramp_radius, cx),
+            LegendAt::Top | LegendAt::Bottom => legend::place(&legend, r, 1 + 1, st.legend_step_width, st.legend_ramp_radius, cx),
+        })
+        .unwrap_or_default();
     let ctx = Context { geo, cols };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());

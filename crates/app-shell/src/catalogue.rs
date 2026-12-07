@@ -16,6 +16,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
+        views::OptionKind::Keys => OptionKind::Keys,
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -25,6 +26,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
             views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
             views::Is::On => Is::Toggle(true),
             views::Is::Off => Is::Toggle(false),
+            views::Is::OffOrHidden => Is::OffOrHidden,
         },
     });
     OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }

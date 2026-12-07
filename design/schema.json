@@ -300,6 +300,9 @@
    "unitMaxRatio",
    "font",
    "ink",
+   "hiddenInk",
+   "sideWidth",
+   "wideMin",
    "missingSwatchMark"
   ],
   "missing": [
@@ -947,7 +950,6 @@
    "labelHeight",
    "removeSize",
    "addHeight",
-   "legendSideWidth",
    "legendLines",
    "leadFloorOpacity",
    "statusWarnRatio",

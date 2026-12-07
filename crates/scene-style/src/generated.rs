@@ -960,6 +960,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.crumbInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.crumbQuietInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "legend.hiddenInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.wordsInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -2375,6 +2376,9 @@ pub struct LegendStyle {
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
+    pub hidden_ink: ColourRole,
+    pub side_width: f32,
+    pub wide_min: f32,
     pub missing_swatch_mark: ColourRole,
 }
 
@@ -2391,6 +2395,9 @@ impl LegendStyle {
             unit_max_ratio: 0.3,
             font: TypeRole::Label,
             ink: ColourRole::TextSecondary,
+            hidden_ink: ColourRole::TextTertiary,
+            side_width: scale.px(132.0),
+            wide_min: scale.px(460.0),
             missing_swatch_mark: ColourRole::Missing,
         }
     }
@@ -3725,7 +3732,6 @@ pub struct HeatLanesStyle {
     pub label_height: f32,
     pub remove_size: f32,
     pub add_height: f32,
-    pub legend_side_width: f32,
     pub legend_lines: f32,
     pub lead_floor_opacity: f32,
     pub status_warn_ratio: f32,
@@ -3792,7 +3798,6 @@ impl HeatLanesStyle {
             label_height: scale.px(16.0),
             remove_size: scale.px(16.0),
             add_height: scale.px(24.0),
-            legend_side_width: scale.px(132.0),
             legend_lines: scale.px(2.0),
             lead_floor_opacity: 0.25,
             status_warn_ratio: 0.6,

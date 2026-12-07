@@ -4,7 +4,9 @@ use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, lift_plate, rank_cues, sort_arrow};
+use widget_core::legend_at::LegendAt;
+use widget_core::legend_toggle;
+use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, lift_plate, rank_cues, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -130,13 +132,19 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.still();
     out.b.set_clip(ClipId::WIDGET);
 
+    let note = match spec.form {
+        Form::Stacked => spec.unit.as_deref(),
+        Form::Race => spec.readout_header.as_deref().filter(|_| l.geo.show_readout),
+        _ => None,
+    };
+    if let Some(band) = l.legend_note {
+        out.group(Key::of(("bars", "legend-note-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend-note")), band, &[], note, cx));
+    }
     if let Some((rect, entries)) = &l.legend {
-        let note = match spec.form {
-            Form::Stacked => spec.unit.as_deref(),
-            Form::Race => spec.readout_header.as_deref().filter(|_| l.geo.show_readout),
-            _ => None,
-        };
-        out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, note, cx));
+        let note = note.filter(|_| l.legend_at != LegendAt::Side);
+        out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend_at(out, Key::of(("bars", "legend")), *rect, entries, note, l.legend_at, cx));
+        let places = legend_places(entries, *rect, note, l.legend_at, cx);
+        legend_toggle::targets(out, Key::of(("bars", "legend-entry")), entries, &places, BarTarget::Legend);
     }
     if let Some(foot) = &l.foot {
         out.group(Key::of(("bars", "foot-group")), l.chrome, |out| {
@@ -172,7 +180,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
                     .into_iter()
                     .flatten()
-                    .map(|label| widget_core::paint::LegendEntry { label: label.to_string(), colour: ink, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid })
+                    .map(|label| widget_core::paint::LegendEntry::new(label.to_string(), ink))
                     .collect();
                 legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
             }

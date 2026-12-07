@@ -85,6 +85,8 @@ pub struct BreakdownSpec {
     pub empty: Option<Arc<str>>,
     pub outside: Vec<Outside>,
     pub details: Vec<(RowKey, Detail)>,
+    pub placed: widget_core::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
 }
 
 impl BreakdownSpec {
@@ -407,6 +409,8 @@ impl BreakdownBuilder {
                 empty: None,
                 outside: Vec::new(),
                 details: Vec::new(),
+                placed: widget_core::legend_at::LegendAt::Top,
+                hidden: Vec::new(),
             },
             table: Table::new(columns),
             error,
@@ -434,6 +438,16 @@ impl BreakdownBuilder {
 
     pub fn labels(&mut self, on: bool) -> &mut Self {
         self.spec.labels = on;
+        self
+    }
+
+    pub fn placed(&mut self, at: widget_core::legend_at::LegendAt) -> &mut Self {
+        self.spec.placed = at;
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.to_vec();
         self
     }
 
@@ -623,6 +637,8 @@ impl Codec for BreakdownSpec {
             k.encode(w);
             d.encode(w);
         });
+        self.placed.encode(w);
+        w.list(&self.hidden, |w, id| w.str(id));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -644,6 +660,8 @@ impl Codec for BreakdownSpec {
             empty: r.opt(Reader::str)?,
             outside: r.list(|r| Ok(Outside { name: r.str()?, value: Value::decode(r)?, unit: r.str()? }))?,
             details: r.list(|r| Ok((RowKey::decode(r)?, Detail::decode(r)?)))?,
+            placed: widget_core::legend_at::LegendAt::decode(r)?,
+            hidden: r.list(Reader::str)?,
         })
     }
 }

@@ -32,8 +32,8 @@ pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 const MIX_MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..MEASURE };
-const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]];
-const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
+const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1], crate::chart::LEGEND, crate::chart::HIDDEN];
+const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(BY_TYPE.name), crate::chart::HIDDEN];
 pub const READ: Read = Read {
     dataset: &dataset::catalogue::ARMY,
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],

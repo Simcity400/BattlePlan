@@ -41,7 +41,7 @@ const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show Score Parts",
 const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort By Faction", kind: OptionKind::Toggle { default: false } };
 
 const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
-const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES];
+const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
 pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };

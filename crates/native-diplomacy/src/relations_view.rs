@@ -1,6 +1,6 @@
 use dataset::State;
 use views::matrix::{MatrixLook, Rank, matrix};
-use views::series::{LABELS, OPTIONS};
+use views::series::{LABELS, MATRIX_OPTIONS};
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
 use widget_core::{Fixed, Format, NumberFormat};
@@ -45,7 +45,7 @@ pub static DEFAULT: View = View {
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: READS,
-    options: OPTIONS,
+    options: MATRIX_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::HeatMatrix(project)),
 };

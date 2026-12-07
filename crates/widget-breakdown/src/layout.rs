@@ -73,6 +73,8 @@ pub enum Mark {
     Own(Option<Piece>),
     Area { piece: Piece, rect: Rect },
     Said { key: Key, rect: Rect, name: String, value: String },
+    Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
+    Toggle { key: Key, rect: Rect, name: String, hidden: bool },
     Shown { subject: Arc<str>, fact: &'static str, shown: Seen },
 }
 
@@ -251,6 +253,7 @@ pub fn piece_key(p: &Piece) -> String {
         Piece::Whole => "~whole".to_owned(),
         Piece::Foot => "~foot".to_owned(),
         Piece::Crumb(d) => format!("~crumb:{d}"),
+        Piece::Legend(k) => format!("~legend:{}", k.as_str()),
     }
 }
 

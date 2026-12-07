@@ -902,6 +902,10 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
+    pub fn moves(&self) -> Vec<(PlacementId, String)> {
+        (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.hosted(at)?.moved()?.to_owned()))).collect()
+    }
+
     pub fn held(&self, at: usize) -> Vec<std::sync::Arc<str>> {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }

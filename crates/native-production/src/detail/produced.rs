@@ -36,10 +36,10 @@ pub const FLAGS: ColumnSpec = ColumnSpec::new(
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
 
-const COLUMNS: [ColumnSpec; 10] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, REWORKS, FLAGS, PAYLOAD];
+const COLUMNS: [ColumnSpec; 11] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, REWORKS, dataset::ART, FLAGS, PAYLOAD];
 
-const NAMED: usize = 8;
-const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
+const NAMED: usize = 9;
+const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
@@ -190,7 +190,7 @@ fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
                 Some(Err(why)) => Cell::Value(Value::NotRecorded(reason(&why))),
                 None => Cell::Value(Value::NotRecorded(reason(TYPE_UNRECORDED))),
             };
-            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key), reworks])
+            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key), reworks, design.art_cell()])
         }
         _ => None,
     }

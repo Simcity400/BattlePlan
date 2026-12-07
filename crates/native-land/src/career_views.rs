@@ -42,6 +42,7 @@ pub const UNRESOLVED: &str = "unresolved";
 pub const TRAINING_LANE: &str = "training";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION];
+const TIMELINE_OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION, views::chart::LEGEND, views::chart::HIDDEN];
 
 const DOSSIER_READS: &[Read] = &[
     Read { dataset: &LEADER_CAREER, params: &[] },
@@ -529,6 +530,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     entries.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
 
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.legend(known_text("Command"), Some(Paint::Series(0)))
         .legend(known_text("Gained trait"), Some(Paint::Series(1)))
         .legend(known_text("Held trait"), Some(Paint::Series(2)));
@@ -641,7 +643,7 @@ pub static TIMELINE: View = View {
     label: "Timeline",
     family: Family::Timeline,
     reads: TIMELINE_READS,
-    options: OPTIONS,
+    options: TIMELINE_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project: project_timeline, step: step_timeline, trailing: |_| None }),
 };

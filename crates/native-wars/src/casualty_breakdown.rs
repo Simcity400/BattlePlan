@@ -1414,4 +1414,4 @@ const BASE: View = View {
 
 pub static PARTS: View = BASE;
 pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_RING], program: Program::Breakdown(ring_form), ..BASE };
-pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY], program: Program::Breakdown(mosaic_form), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(mosaic_form), ..BASE };

@@ -657,6 +657,11 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != widget_core::legend_toggle::OPTION && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
+fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
+    chart.sort_by_key(|option| option.name != views::chart::LEGEND.name);
+    chart
+}
+
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
@@ -779,7 +784,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
                 m.separator();
                 m.caption(CHART);
             }
-            for option in chart {
+            for option in legend_first(chart) {
                 if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
@@ -994,7 +999,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
-        OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
+        OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } | OptionKind::Keys => None,
     }
 }
 

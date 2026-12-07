@@ -36,9 +36,9 @@ pub const SPLIT: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: false }.shown_when(When::equal(KIND.name, "both")),
 };
 
-const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
-const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT];
-const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
+const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 const LINES_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }, HOLDERS];
 const RACE_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }];

@@ -53,6 +53,7 @@ pub enum Axis {
 pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
 pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
 pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
+pub const MATRIX_OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, crate::chart::LEGEND, crate::chart::HIDDEN];
 pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
 pub const EACH_OPTIONS: &[crate::OptionSpec] = &[COUNTRIES, COUNTRY];
 

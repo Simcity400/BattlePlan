@@ -6,6 +6,8 @@ use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, Reason, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, TextValue, Value};
 
+use widget_core::legend_at::LegendAt;
+
 use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, Head, PartSpec, RatioTone, Readout, Who};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +56,10 @@ pub struct Bind {
     pub nothing: Option<Arc<str>>,
     pub ratio: Option<(RatioTone, u8)>,
     pub name_header: Option<Arc<str>>,
+    pub legend: LegendAt,
+    pub hidden: Vec<Arc<str>>,
+    pub own_parts: Option<Vec<(Arc<str>, widget_core::Art)>>,
+    pub kept: Option<widget_core::drill::Kept>,
 }
 
 impl Bind {
@@ -85,6 +91,10 @@ impl Bind {
             nothing: None,
             ratio: None,
             name_header: None,
+            legend: LegendAt::Top,
+            hidden: Vec::new(),
+            own_parts: None,
+            kept: None,
         }
     }
 
@@ -369,7 +379,36 @@ fn unread(table: &Table, measure: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
+fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError> {
+    let (whole, parts) = match &bind.measure {
+        Measure::RaceParts { value, parts } => (value, parts),
+        Measure::Shares { whole, parts } | Measure::Stacked { whole, parts } => (whole, parts),
+        _ => return Ok(None),
+    };
+    let hidden: Vec<usize> = part_columns(table, parts)?.into_iter().filter(|&c| widget_core::legend_toggle::is_hidden(&bind.hidden, &format!("{}{}", crate::model::col::PART, table.columns()[c].key))).collect();
+    if hidden.is_empty() {
+        return Ok(None);
+    }
+    let w = table.column(whole).ok_or_else(|| BindError::Column(whole.clone()))?;
+    let mut shown = Table::new(table.columns().to_vec());
+    for row in table.rows() {
+        let mut cells: Vec<Cell> = row.cells.iter().cloned().collect();
+        let mut left = value_of(&cells[w]);
+        for &c in &hidden {
+            left = left.difference(&value_of(&cells[c])).unwrap_or_else(|_| Value::NotRecorded(Reason::new(HIDDEN_OVERFLOW).expect("fixed reason")));
+            cells[c] = Cell::Value(Value::Zero);
+        }
+        cells[w] = Cell::Value(left);
+        shown.push(row.key.clone(), cells).map_err(|_| BindError::Build(BuildError::DuplicateKey(row.key.clone())))?;
+    }
+    Ok(Some(shown))
+}
+
+const HIDDEN_OVERFLOW: &str = "The figures left after hiding parts could not be summed.";
+
 pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<Valid<BarsModel>, BindError> {
+    let shown = without_hidden(bind, table)?;
+    let table = shown.as_ref().unwrap_or(table);
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
@@ -580,6 +619,14 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         followed_rank = None;
     }
     builder.axis(bind.axis);
+    builder.legend(bind.legend);
+    builder.hidden(&bind.hidden);
+    if let Some(kept) = &bind.kept {
+        builder.kept(kept.clone());
+    }
+    if let Some(art) = &bind.own_parts {
+        builder.own_parts(art.iter().map(|(key, art)| (Arc::from(format!("{}{key}", crate::model::col::PART)), art.clone())).collect());
+    }
     if let Measure::Race { .. } | Measure::RaceParts { .. } | Measure::Need { .. } = bind.measure {
         builder.sorted(bind.direction);
         if bind.ranks {
