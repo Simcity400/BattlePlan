@@ -169,6 +169,12 @@ class BenchAnalyzeTest(unittest.TestCase):
                 bench_analyze.load_run_metrics(rec_dir)
             self.assertEqual(bench_analyze.main([str(rec_dir)]), 1)
 
+            # Missing hours field in status_start.json must fail instead of defaulting to 0.
+            (rec_dir / "status_start.json").write_text(json.dumps({}), encoding="utf-8")
+            (rec_dir / "status_end.json").write_text(json.dumps({"hours": 100}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                bench_analyze.load_run_metrics(rec_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

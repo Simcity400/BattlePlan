@@ -131,11 +131,23 @@ def load_run_metrics(run_dir: Path):
 
     end = json.loads(end_path.read_text(encoding="utf-8"))
     start = json.loads(start_path.read_text(encoding="utf-8"))
-    hours_total = end.get("hours", 0)
-    hours_delta = hours_total - start.get("hours", 0)
+    hours_start = start.get("hours")
+    hours_total = end.get("hours")
+    if (
+        not isinstance(hours_start, int)
+        or isinstance(hours_start, bool)
+        or hours_start < 0
+        or not isinstance(hours_total, int)
+        or isinstance(hours_total, bool)
+        or hours_total < 0
+    ):
+        raise ValueError(
+            f"Missing or invalid non-negative integer hours in {start_path} ({hours_start!r}) or {end_path} ({hours_total!r})"
+        )
+    hours_delta = hours_total - hours_start
     if hours_delta <= 0:
         raise ValueError(
-            f"Status hours did not advance between {start_path} ({start.get('hours', 0)}) and {end_path} ({hours_total})"
+            f"Status hours did not advance between {start_path} ({hours_start}) and {end_path} ({hours_total})"
         )
     wall_s = metrics["wall_sec"]
 
