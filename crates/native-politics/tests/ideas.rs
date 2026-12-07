@@ -6,10 +6,14 @@ use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
+use native_politics::advisor_modifiers::{self, ADVISOR_MODIFIERS};
 use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
 use native_politics::ideas::{self, ACTIVE, ACTIVE_DATASET, CATEGORIES, CATEGORIES_DATASET, DATASET, IDEAS, NAMES, NAMES_DATASET, idea_of, run_key};
 use native_politics::national_spirits;
-use replay_data::rows::{ActiveIdeaRow, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{
+    ActiveIdeaRow, AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, ModifierDefinitionRow, Recorded,
+    SimulationFeatureRow, TableId, TagHolderRow, TagNameRow,
+};
 use timeline::Span;
 use views::{Beside, Gain, OptionValue, Population, Program, Side, Slice, Window};
 use widget_card::col;
@@ -63,6 +67,8 @@ fn names() -> Names {
         ("synth_slot_design", "Design Seat"),
         ("synth_cat_council", "Council"),
         ("synth_seat_civic", "Civic Seat"),
+        ("MODIFIER_ZPLANNING", "Planning Speed"),
+        ("synth_hc_tip", "Commands from the rear"),
     ]))))
 }
 
@@ -802,4 +808,49 @@ fn politics_idea_names_gives_an_advisor_idea_the_seat_of_its_first_recorded_advi
             }
         }
     }
+}
+
+#[test]
+fn politics_advisor_modifiers_list_each_role_cache_entry_by_its_recorded_definition_and_name_what_was_not_recorded() {
+    let rec = recording(1, |s, _| {
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        let definition = ModifierDefinitionRow {
+            index: 9,
+            token: 300,
+            name_key: b"MODIFIER_ZPLANNING".to_vec(),
+            flags: dataset::modifier_values::flags::PERCENT_TIMES_HUNDRED | dataset::modifier_values::flags::POSITIVE_IS_GOOD,
+            precision: 1,
+            ..ModifierDefinitionRow::default()
+        };
+        snapshot(s, TableId::ModifierDefinitions, &[definition]);
+        snapshot(s, TableId::SimulationFeatures, &[SimulationFeatureRow::default()]);
+        let role = |character, cache: Recorded<Option<AdvisorModifierCache>>| AdvisorRoleRow {
+            character,
+            country: KRR,
+            ordinal: 0,
+            key: b"high_command".to_vec(),
+            idea: b"synth_adv_kestrel".to_vec(),
+            slot: b"high_command".to_vec(),
+            modifier_cache: cache,
+            tooltip_keys: Recorded::Value(Some(vec![b"synth_hc_tip".to_vec()])),
+        };
+        let cache = AdvisorModifierCache { entries: vec![CachedModifier { definition: 9, value: 10_000 }, CachedModifier { definition: 77, value: 5_000 }] };
+        snapshot(s, TableId::AdvisorRoles, &[role(7, Recorded::Value(Some(cache))), role(8, Recorded::NotRecorded)]);
+    });
+    let campaign = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 3)],
+        span: Span::new(0, 3).unwrap(),
+        facts: Facts { names: Arc::new(names()), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let read = states(&campaign, Registration::Chain(&advisor_modifiers::DATASET), &ADVISOR_MODIFIERS);
+    let at = &read[&2];
+    let column = |key: &str| at.table.column(key).unwrap_or_else(|| panic!("no column {key}"));
+    assert_eq!(words(cell(at, "7/0/0", column("name"))).as_deref(), Some("Planning Speed"), "a cached modifier is named by its recorded definition");
+    assert_eq!(words(cell(at, "7/0/0", column("text"))).as_deref(), Some("+10.0%"));
+    assert_eq!(words(cell(at, "7/0/0", column("slot"))).as_deref(), Some("high_command"));
+    assert!(why(cell(at, "7/0/1", column("name"))).is_some_and(|why| why.contains("77")), "a cached modifier whose definition was not recorded says so");
+    assert_eq!(words(cell(at, "7/0/2", column("name"))).as_deref(), Some("Commands from the rear"), "the role's tooltip lines follow its modifiers");
+    assert!(why(cell(at, "8/0/0", column("name"))).is_some_and(|why| why.contains("not recorded")), "a role whose modifier cache was not recorded is one row naming why");
 }
