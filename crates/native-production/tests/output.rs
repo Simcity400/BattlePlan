@@ -545,6 +545,15 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     assert_eq!(trail, ["Zeqq Treads Produced", "Heavy Tread Produced"]);
     assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
 
+    let table = &produced_view::TABLE;
+    let Program::Table(project_table) = table.program else { panic!("expected a table") };
+    let drilled = table.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from(armor.as_str()), Arc::from("t:heavy_tread")], root: 0, label: None }));
+    let t = project_table(&drilled, &state, &Population::default(), &Beside::new(table.beside(), &sides), BASE_HOUR).unwrap();
+    let kqa = t.rows().position(&RowKey::new("KQA#0")).unwrap();
+    let cell = |key: &str| t.rows().cell(kqa, t.column(key).unwrap()).value().cloned();
+    assert_eq!(cell("per-unit"), Some(Value::known(Fixed::new(1000, 2).unwrap())), "IC per unit is new production's IC over its units: 100 IC for 10");
+    assert_eq!((cell("new"), cell("conversions")), (Some(Value::known(Fixed::integer(100))), Some(Value::known(Fixed::integer(20)))));
+
     let converted = at(&[&armor, "t:heavy_tread", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
     assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
     let lean = at(&[&armor, "t:heavy_tread"], 0, &[("conversions", O::Toggle(false))]);
