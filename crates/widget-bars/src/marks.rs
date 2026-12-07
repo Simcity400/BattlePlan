@@ -311,16 +311,21 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         let mut rest = &p.marks[..];
         while let Some((m, after)) = rest.split_first() {
             let Mark::Own(Some(t)) = m else {
-                on_axis(l, ai, m, rows, within, &mut next_key, out);
+                on_axis(l, ai, m, rows, (within, None), &mut next_key, out);
                 rest = after;
                 continue;
             };
             let end = after.iter().position(|m| matches!(m, Mark::Own(_))).unwrap_or(after.len());
             let (run, tail) = after.split_at(end);
             if run.iter().any(|m| m.axis() == Some(ai)) {
+                let from = run.iter().find_map(|m| if let Mark::From(r) = m { Some(*r) } else { None });
+                let mut part_key = |kind: &'static str| match t {
+                    BarTarget::Part(_, part) if kind == "bar" => Key::of(("bars", rk, "part", &**part)),
+                    _ => next_key(kind),
+                };
                 out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
                     for m in run {
-                        on_axis(l, ai, m, rows, within, &mut next_key, out);
+                        on_axis(l, ai, m, rows, (within, from), &mut part_key, out);
                     }
                 });
             }
@@ -329,7 +334,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     }
 }
 
-fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, within: Option<Key>, next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
+fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Option<Key>, Option<Rect>), next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
     match m {
         Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
             let a = l.axes[ai];
@@ -344,7 +349,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, within: Option<Key>,
             }
             let key = next_key("bar");
             if let Some(bar) = within {
-                out.eased(Eased::rect(key.child("eased"), bar, *rect));
+                out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from));
             }
             out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
             if let Some(bar) = within {

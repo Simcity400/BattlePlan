@@ -400,10 +400,12 @@ impl Pose {
         let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
         let mut kept = HashMap::with_capacity(picture.eased.len());
         let mut moved = false;
+        let shown = !self.eases.is_empty();
         for e in &picture.eased {
             let (to, shade) = e.at(clock.fraction);
             let before = self.eases.get(&e.key).copied();
-            let now = match before {
+            let from = before.or_else(|| e.enter.filter(|_| shown && !snap).map(|enter| Ease::at(enter, shade)));
+            let now = match from {
                 Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt) },
                 _ => Ease::at(to, shade),
             };

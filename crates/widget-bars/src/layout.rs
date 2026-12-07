@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
@@ -246,6 +247,7 @@ pub enum Mark {
     Rule { rect: Rect, role: ColourRole },
     Shown { field: Field, shown: Shown },
     Own(Option<BarTarget>),
+    From(Rect),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -678,7 +680,41 @@ fn scale_of(a: &AxisPlace) -> (f32, f32, f32, f32) {
     (a.origin, a.sign, a.target, a.scale())
 }
 
+type Spans = HashMap<(RowKey, Arc<str>), Rect>;
+
+fn spans_of(l: &BarsLayout) -> Spans {
+    let mut out = HashMap::new();
+    for p in &l.visible {
+        let mut owner: Option<&Arc<str>> = None;
+        for m in &p.marks {
+            match m {
+                Mark::Own(Some(BarTarget::Part(_, part))) => owner = Some(part),
+                Mark::Own(_) => owner = None,
+                Mark::Bar { axis: 0, rect, .. } | Mark::Hatched { axis: 0, rect, .. } => {
+                    if let Some(part) = owner {
+                        out.insert((p.key.clone(), Arc::clone(part)), rect.from);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn entered_from(before: &Spans, row: &RowKey, part: &Arc<str>) -> Option<Rect> {
+    if before.contains_key(&(row.clone(), Arc::clone(part))) {
+        return None;
+    }
+    let ancestor = part.char_indices().rev().filter(|&(_, c)| c == '/').find_map(|(at, _)| before.get(&(row.clone(), Arc::from(&part[..at]))).copied());
+    ancestor.or_else(|| {
+        let below = format!("{part}/");
+        before.iter().filter(|((r, k), _)| r == row && k.starts_with(&below)).map(|(_, rect)| *rect).reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
+    })
+}
+
 fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+    let before = previous.as_ref().map(|p| spans_of(&p.layout)).unwrap_or_default();
     let next = tween_to(model, next);
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
@@ -1035,8 +1071,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, tops[i]));
         visible.push(match taken {
             Taken::Whole(p) => p,
-            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, state, cx, Some(p)),
-            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, state, cx, None),
+            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, None),
         });
         i += 1;
     }
@@ -1624,7 +1660,7 @@ fn place(
     g: &Geo,
     axes: &[AxisPlace],
     bar_h: f32,
-    state: &BarsState,
+    (state, before): (&BarsState, &Spans),
     cx: &Ctx<'_>,
     earlier: Option<Placed>,
 ) -> Placed {
@@ -1760,6 +1796,9 @@ fn place(
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                         let corners = if last { Corners::ROUND_RIGHT } else { Corners::SQUARE };
                         r.marks.push(Mark::Own(s.index.map(|k| BarTarget::Part(key.clone(), parts[k].key.clone()))));
+                        if let Some(from) = s.index.and_then(|k| entered_from(before, &key, &parts[k].key)) {
+                            r.marks.push(Mark::From(from));
+                        }
                         match s.index.filter(|&k| spec.hatched.contains(&parts[k].key)) {
                             Some(_) => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, colour, radius) }),
                             None => r.marks.push(Mark::Bar { axis: 0, rect, colour, corners, radius, sign: Sign::Any }),
@@ -1898,6 +1937,9 @@ fn place(
                         continue;
                     };
                     r.marks.push(Mark::Own(Some(BarTarget::Part(key.clone(), p.key.clone()))));
+                    if let Some(from) = entered_from(before, &key, &p.key) {
+                        r.marks.push(Mark::From(from));
+                    }
                     match spec.hatched.contains(&p.key) {
                         true => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, pc, radius) }),
                         false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
@@ -2260,7 +2302,7 @@ pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], areas: &[(BarTarget, Rec
         Mark::Bar { rect, .. } | Mark::Hatched { rect, .. } | Mark::Outline { rect, .. } => tween(rect),
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
-        Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
+        Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } | Mark::From(rect) => rect_finite(rect),
         Mark::Shown { .. } | Mark::Own(_) => true,
     };
     marks.iter().all(mark) && labels.iter().all(rect_finite) && areas.iter().all(|(_, r)| rect_finite(r))

@@ -1704,7 +1704,7 @@ fn finite(m: &Mark) -> bool {
         Mark::Bar { rect: r, .. } | Mark::Hatched { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
-        Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
+        Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } | Mark::From(r) => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
         Mark::Shown { .. } | Mark::Own(_) => true,
     }
 }
@@ -2444,7 +2444,7 @@ fn row_drawing(m: &BarsModel, key: &str) -> (Vec<Mark>, Vec<Rect>) {
     let p = l.placed(&RowKey::from(key)).expect("row placed");
     let area = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().any(|r| r.width() > 0.0 && r.height() > 0.0);
     let drawn = |m: &&Mark| match m {
-        Mark::Shown { .. } | Mark::Own(_) => false,
+        Mark::Shown { .. } | Mark::Own(_) | Mark::From(_) => false,
         Mark::Bar { rect, .. } | Mark::Outline { rect, .. } => area(rect),
         _ => true,
     };
@@ -3061,4 +3061,55 @@ fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_name
     assert_eq!(shown_as(&m, l, "a", "rank"), Some(Shown::Withheld), "the withheld rank is still in the reading");
     assert!(l.geo.show_readout, "the readout is shown at 700 px");
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == "Launched \u{b7} Succeeded"), "the readout column says which figure is which");
+}
+
+#[test]
+fn a_part_drilled_into_splits_from_where_it_was_and_merges_back_into_it_on_the_way_out() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |parts: &[(&str, i64)]| {
+        let specs: Vec<PartSpec> = parts.iter().enumerate().map(|(i, (k, _))| PartSpec::new(*k, k.to_uppercase(), Paint::Series(u8::try_from(i).unwrap()))).collect();
+        let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &specs);
+        b.scale_max(Fixed::integer(100));
+        b.row("r", who("Region", 7), known(parts.iter().map(|(_, v)| v).sum())).parts(parts.iter().map(|(k, v)| (Arc::from(*k), known(*v))));
+        b.build().unwrap().into_model()
+    };
+    let body = canvas(&kit, 600.0, 200.0);
+    let state = BarsState::default();
+    let spans = |l: &BarsLayout| -> Vec<(Option<Arc<str>>, Rect)> {
+        let mut owner = None;
+        let mut out = Vec::new();
+        for m in &l.visible[0].marks {
+            match m {
+                Mark::Own(Some(BarTarget::Part(_, k))) => owner = Some(k.clone()),
+                Mark::Own(_) => owner = None,
+                Mark::From(r) => out.push((owner.clone(), *r)),
+                _ => {}
+            }
+        }
+        out
+    };
+    let rect_of = |l: &BarsLayout, part: &str| -> Rect {
+        let mut owner: Option<Arc<str>> = None;
+        l.visible[0].marks.iter().find_map(|m| match m {
+            Mark::Own(t) => {
+                owner = t.as_ref().and_then(|t| if let BarTarget::Part(_, k) = t { Some(k.clone()) } else { None });
+                None
+            }
+            Mark::Bar { rect, .. } if owner.as_deref() == Some(part) => Some(rect.from),
+            _ => None,
+        }).expect("the part is drawn")
+    };
+    let top = model(&[("x", 70), ("y", 30)]);
+    let top_l = Bars::layout(&top, None, &state, body, &cx);
+    let drilled = model(&[("x/a", 40), ("x/b", 30)]);
+    let previous = || widget_core::Previous { model: &top, next: None, state: &state, body, layout: Bars::layout(&top, None, &state, body, &cx) };
+    let drilled_l = Bars::relayout(&drilled, None, &state, body, &cx, previous());
+    let from = spans(&drilled_l);
+    let x = rect_of(&top_l, "part:x");
+    assert_eq!(from, [(Some(Arc::from("part:x/a")), x), (Some(Arc::from("part:x/b")), x)], "each part of the drilled part starts inside the span it had");
+    let back = Bars::relayout(&top, None, &state, body, &cx, widget_core::Previous { model: &drilled, next: None, state: &state, body, layout: drilled_l });
+    let merged = spans(&back);
+    let (a, b) = (rect_of(&Bars::layout(&drilled, None, &state, body, &cx), "part:x/a"), rect_of(&Bars::layout(&drilled, None, &state, body, &cx), "part:x/b"));
+    assert_eq!(merged, [(Some(Arc::from("part:x")), Rect::new(a.x0.min(b.x0), a.y0, a.x1.max(b.x1), a.y1))], "on the way out the part grows from the span its parts held; a sibling with no history snaps in");
 }

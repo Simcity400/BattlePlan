@@ -2867,3 +2867,41 @@ fn an_exported_header_draws_no_controls_and_only_the_parts_the_export_keeps() {
     assert!(none.body.y0 < both.body.y0, "and the body takes its room");
     assert!(shown(true, false).controls.is_empty());
 }
+
+#[test]
+fn a_mark_that_appears_inside_another_starts_from_the_span_it_names_and_reduced_motion_places_it() {
+    use crate::out::Eased;
+    let k = kit();
+    let (row, old, new) = (scene_marks::Key::of("row"), scene_marks::Key::of("old"), scene_marks::Key::of("new"));
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let parent = Rect::new(60.0, 2.0, 100.0, 8.0);
+    let child = Rect::new(10.0, 2.0, 50.0, 8.0);
+    let build = |drilled: bool| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        if drilled {
+            out.eased(Eased::rect(new, row, Tween::from(child)).entering(Some(parent)));
+            out.b.rect(new.child("rect"), child, &fill);
+        } else {
+            out.eased(Eased::rect(old, row, Tween::from(parent)));
+            out.b.rect(old.child("rect"), parent, &fill);
+        }
+        out.finish()
+    };
+    let nudge = |scene: &Scene| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == 10.0).expect("the new mark is drawn").1.nudge;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let run = |clock: Clock| {
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let (b, p) = build(false);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let (b, p) = build(true);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &clock, &k.tokens, &mut scene);
+        nudge(&scene)
+    };
+    let started = run(tick);
+    assert!(started[0] > 40.0 && started[2] > 40.0, "the new mark starts where the span it came from was and is on its way out of it: {started:?}");
+    assert_eq!(run(Clock { reduced: true, ..tick }), [0.0; 4], "reduced motion draws it in place at once");
+}
