@@ -9,7 +9,7 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::losses::{self, ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, OVERFLOW_WHY, TAKEN_COL, TAKEN_PART, UNATTRIBUTED};
 use native_air::losses_view;
-use replay_data::rows::{AirLossEventRow, AirLossTotalRow, Recorded, TableId, TagNameRow};
+use replay_data::rows::{AirLossEventRow, AirLossTotalRow, CountryLinkRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
@@ -487,6 +487,23 @@ fn air_losses_carry_across_a_load() {
     assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
     assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "the events of a partial interval after a load are not all recorded, so the losses from it on are a lower bound");
     assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(losses::MISSED_AT_LOAD)), "and so is the line");
+}
+
+#[test]
+fn air_losses_carried_across_a_load_that_gave_the_country_a_new_object_stay_on_that_country() {
+    const REMADE: u32 = 453;
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let id = if run == 0 { KRR_ID } else { REMADE };
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, id)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: REMADE, canonical_slot: 0 }]);
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, id, 7, 1, 0, 0, (i64::from(ordinal) + 1) * 100_000, 0)]);
+        snapshot::<AirLossEventRow>(synthetic, TableId::AirLossEvents, &[]);
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let last = &states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()))[&9];
+    assert_eq!((last.population.unplaced, last.population.refused.as_ref().map(widget_core::Reason::as_str)), (0, None), "the earlier object's link names the country's slot, so its losses are placed");
+    assert_eq!(cell(last, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "the losses banked by the earlier object carry on under the country");
 }
 
 #[test]

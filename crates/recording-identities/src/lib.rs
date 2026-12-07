@@ -28,6 +28,7 @@ pub struct RunLooks {
     pub looks: HashMap<u32, Look>,
     pub raw_looks: HashMap<u32, Box<[u8]>>,
     pub tags: HashMap<u32, Arc<str>>,
+    pub boundary: Option<u32>,
 }
 
 impl RunLooks {
@@ -41,7 +42,15 @@ impl RunLooks {
                 spans.push((number, look, first, last));
             }
         }
-        Self { spans: one_look_a_tag(spans, &looks), unknown, looks, raw_looks, tags }
+        Self { spans: one_look_a_tag(spans, &looks), unknown, looks, raw_looks, tags, boundary: None }
+    }
+
+    pub fn with_boundary(self, boundary: Option<u32>) -> Self {
+        Self { boundary, ..self }
+    }
+
+    fn vacant(&self, look: &Look) -> bool {
+        self.boundary.is_some_and(|boundary| look.slot >= boundary) && matches!(look.flag.appearance, Some((_, Recorded::Value(Some(reference)), _)) if reference <= 0)
     }
 }
 
@@ -199,13 +208,19 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
     let mut chains: Vec<Chain> = Vec::new();
     let mut chain_numbers: HashMap<Chain, i32> = HashMap::new();
     enum FactEntry {
+        Vacant,
         Fixed([i32; 4]),
         Scripted { slot: u32, colour: Option<[u8; 3]>, key: String, text: String, flag: i32 },
     }
     let mut resolved_facts: Vec<FactEntry> = Vec::with_capacity(unique_looks.len());
     for (tag, run_id, look_number) in &unique_looks {
         check(cancelled)?;
-        let look = &runs_read[run_id].looks[look_number];
+        let run = &runs_read[run_id];
+        let look = &run.looks[look_number];
+        if run.vacant(look) {
+            resolved_facts.push(FactEntry::Vacant);
+            continue;
+        }
         let chain = flag_chain(tag, look);
         let flag = match chain_numbers.get(&chain) {
             Some(&flag) => flag,
@@ -247,6 +262,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         let mut out = Vec::with_capacity(held.len());
         for (first, last, run_id, id) in held {
             match &resolved_facts[id] {
+                FactEntry::Vacant => out.push((first, last, Some(VACANT))),
                 FactEntry::Fixed(fact) => out.push((first, last, Some(*fact))),
                 FactEntry::Scripted { .. } => {
                     scripted_by_run.entry(run_id).or_default().push(ScriptedSpan { tag_idx, first, last, fact_id: id });
@@ -371,6 +387,8 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
     Ok(Built { known, names: names.texts, reasons: reasons.texts, chains, countries })
 }
 
+const VACANT: [i32; 4] = [-2, -1, -1, -1];
+
 fn text(index: i32, from: &[String]) -> Option<&str> {
     usize::try_from(index).ok().and_then(|i| from.get(i)).map(String::as_str)
 }
@@ -397,7 +415,11 @@ pub fn identities(built: &Built) -> Identities {
     }
     for (tag, runs) in &built.countries {
         for &run in runs {
-            out.push(tag, run[0], identity(built, tag, run));
+            if run[1..] == VACANT {
+                out.vacant(tag, run[0]);
+            } else {
+                out.push(tag, run[0], identity(built, tag, run));
+            }
         }
     }
     out
@@ -407,6 +429,28 @@ pub fn identities(built: &Built) -> Identities {
 mod tests {
     use super::Built;
     use content_reader_country_names::flag_chain::Chain;
+
+    #[test]
+    fn a_dynamic_slot_holds_no_country_until_the_game_gives_it_one() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        use replay_data::rows::Recorded;
+        use replay_looks::{FlagInputs, Look};
+
+        let look = |slot: u32, id: u32, reference: i32| Look { slot, id, flag: FlagInputs { appearance: Some((Vec::new(), Recorded::Value(Some(reference)), Recorded::Value(Some(Vec::new())))), ..FlagInputs::default() }, ..Look::default() };
+        let looks = HashMap::from([(1, look(9, 9, 0)), (2, look(9, 40, 3)), (3, look(4, 4, 0))]);
+        let raw = looks.iter().map(|(&number, shown)| (number, shown.encode().into_boxed_slice())).collect();
+        let tags = HashMap::from([(1, Arc::from("D01")), (2, Arc::from("AAA"))]);
+        let spans = [(1u128 << 64 | 1 << 32, 0, 4), (1 << 64 | 2 << 32, 5, 9), (2 << 64 | 3 << 32, 0, 9)];
+        let run = Arc::new(super::RunLooks::from_lifetimes(spans, looks, raw, tags, Vec::new()).with_boundary(Some(5)));
+        let built = super::build(&[super::Stretch { run: 0, first: 0, last: 9 }], &mut |_| Ok(Arc::clone(&run)), Err("no localisation in the test"), &mut |_, _, _, _, _| Err("unexpanded".into()), &AtomicBool::new(false)).unwrap();
+        let identities = super::identities(&built);
+        assert!(!identities.holds_country("D01", 2), "a dynamic slot whose country has no original tag is the game's placeholder, not a country");
+        assert!(identities.holds_country("D01", 6), "the slot holds a country once the game creates one with an original tag");
+        assert!(identities.holds_country("AAA", 2), "a slot below the dynamic boundary is a country whatever its original tag");
+    }
 
     #[test]
     fn a_rows_art_is_the_recorded_flag_chain_whatever_is_installed() {
