@@ -109,18 +109,21 @@ pub(super) fn capacity(
     memory: &impl Memory,
     base: usize,
     wing: usize,
+    registry: &mut creference_registry::HeaderResolver,
 ) -> Result<i32, &'static str> {
     let pool = field::<u64>(memory, wing, engine_native_parts::cair_wing_layout::POOL)? as usize;
     vtable(memory, base, pool, cair_wing_pool::VTABLE_RVA)?;
     let assigned = field::<u64>(memory, pool, cair_wing_pool::AIR_BASE_REFERENCE)?;
-    let air_base = creference_registry::resolve(memory, base, assigned)?
+    let air_base = registry
+        .resolve(memory, base, assigned)?
         .ok_or("fuel demand capacity base reference unresolved")?;
     vtable(memory, base, air_base, engine_native_parts::cair_base_layout::VTABLE_RVA)?;
     let state = field::<u64>(memory, air_base, cair_base::STATE)?;
     let mut kind = 0;
     if state == 0 {
         let host = field::<u64>(memory, air_base, engine_native_parts::cair_base_layout::HOST_REFERENCE)?;
-        let ship = creference_registry::resolve(memory, base, host)?
+        let ship = registry
+            .resolve(memory, base, host)?
             .ok_or("fuel demand capacity host ship reference unresolved")?;
         vtable(memory, base, ship, engine_native::cship::VTABLE_RVA)?;
         kind = if field::<u8>(memory, ship, engine_native::cship::FORMATION_FLAGS)? & 0x80 != 0 {
@@ -199,52 +202,95 @@ pub(super) fn context(
     };
     let start = out.weather.len;
     let read = (|| {
-        let manager = field::<u64>(memory, state, engine_native::cgame_state::WEATHER_MANAGER)? as usize;
-        for slot in 0..24 {
-            let count = field::<i32>(memory, region, engine_native_parts::cstrategic_region::PROVINCES_COUNT)?;
-            result.counts[slot] = count;
-            if count > 0 {
-                vtable(memory, base, manager, engine_native::cweather_manager::VTABLE_RVA)?;
-                let provinces = array(memory, region, engine_native_parts::cstrategic_region::PROVINCES, 8)?;
-                if provinces.count != count as u32 {
-                    return Err("fuel demand context province count changed within read");
+        const ONE: i64 = 100_000;
+        let manager =
+            field::<u64>(memory, state, engine_native::cgame_state::WEATHER_MANAGER)? as usize;
+        let count = field::<i32>(
+            memory,
+            region,
+            engine_native_parts::cstrategic_region::PROVINCES_COUNT,
+        )?;
+        result.counts = [count; 24];
+        if count > 0 {
+            vtable(memory, base, manager, engine_native::cweather_manager::VTABLE_RVA)?;
+            let provinces = array(
+                memory,
+                region,
+                engine_native_parts::cstrategic_region::PROVINCES,
+                8,
+            )?;
+            if provinces.count != count as u32 {
+                return Err("fuel demand context province count changed within read");
+            }
+            let grid = field::<u64>(memory, manager, 0x370)? as usize;
+            let coefficients = [
+                field::<i64>(memory, manager, 0x350)?,
+                field::<i64>(memory, manager, 0x358)?,
+                field::<i64>(memory, manager, 0x360)?,
+            ];
+            let subtract = global::<i64>(memory, base, defines::CONTEXT_SUBTRACT_RVA)?;
+            let scale = global::<i64>(memory, base, defines::CONTEXT_SCALE_RVA)?;
+            let mut ptr_buf = [0u8; 64 * 8];
+            let mut first = 0u32;
+            while first < provinces.count {
+                let batch = ((provinces.count - first) as usize).min(64);
+                let batch_addr = provinces
+                    .element(first, 8)
+                    .ok_or("fuel demand array element address overflow")?;
+                if !engine_native_memory::read_slice(memory, batch_addr, &mut ptr_buf[..batch * 8])
+                {
+                    return Err("fuel demand array element unreadable");
                 }
-                out.weather.demand(provinces.count)?;
-                for ordinal in 0..provinces.count {
-                    let province = pointer(memory, provinces, ordinal)?;
+                for i in 0..batch {
+                    let province =
+                        u64::from_le_bytes(ptr_buf[i * 8..(i + 1) * 8].try_into().unwrap())
+                            as usize;
+                    if province == 0 {
+                        return Err("fuel demand element pointer null");
+                    }
                     vtable(memory, base, province, engine_native::cprovince::VTABLE_RVA)?;
                     let selector = field::<i32>(memory, province, 0xa4)?;
-                    let grid = field::<u64>(memory, manager, 0x370)? as usize;
-                    let offset = (i64::from(selector) * 0x22 + slot as i64) * 0x18;
-                    let cell = grid
+                    let base_offset = i64::from(selector) * 0x22 * 0x18;
+                    let row_addr = grid
                         .checked_add_signed(
-                            isize::try_from(offset)
+                            isize::try_from(base_offset)
                                 .map_err(|_| "fuel demand weather index overflow")?,
                         )
                         .ok_or("fuel demand weather address overflow")?;
-                    out.weather.push(Weather {
-                        slot: slot as u8,
-                        selector,
-                        coefficients: [
-                            field(memory, manager, 0x350)?,
-                            field(memory, manager, 0x358)?,
-                            field(memory, manager, 0x360)?,
-                        ],
-                        cell: {
-                            let bytes = field::<[u8; 24]>(memory, cell, 0)?;
-                            std::array::from_fn(|index| {
-                                i64::from_le_bytes(std::array::from_fn(|byte| {
-                                    bytes[index * 8 + byte]
-                                }))
-                            })
-                        },
-                        subtract: global(memory, base, defines::CONTEXT_SUBTRACT_RVA)?,
-                        scale: global(memory, base, defines::CONTEXT_SCALE_RVA)?,
-                    })?;
+                    let mut row_bytes = [0u8; 24 * 24];
+                    if !engine_native_memory::read_slice(memory, row_addr, &mut row_bytes) {
+                        return Err("fuel demand operand unreadable");
+                    }
+                    for slot in 0..24 {
+                        let off = slot * 24;
+                        let c0 = i64::from_le_bytes(
+                            row_bytes[off..off + 8].try_into().unwrap(),
+                        );
+                        let c1 = i64::from_le_bytes(
+                            row_bytes[off + 8..off + 16].try_into().unwrap(),
+                        );
+                        let c2 = i64::from_le_bytes(
+                            row_bytes[off + 16..off + 24].try_into().unwrap(),
+                        );
+                        let weighted = coefficients[0]
+                            .wrapping_mul(c0)
+                            .wrapping_div(ONE)
+                            .wrapping_add(coefficients[2].wrapping_mul(c2).wrapping_div(ONE))
+                            .wrapping_add(coefficients[1].wrapping_mul(c1).wrapping_div(ONE));
+                        result.sums[slot] = result.sums[slot].wrapping_add(
+                            weighted
+                                .wrapping_sub(subtract)
+                                .wrapping_mul(scale)
+                                .wrapping_div(ONE)
+                                .clamp(0, ONE),
+                        );
+                    }
                 }
+                first += batch as u32;
             }
-            result.thresholds[slot] = global(memory, base, defines::CONTEXT_THRESHOLD_RVA)?;
         }
+        let threshold = global::<i64>(memory, base, defines::CONTEXT_THRESHOLD_RVA)?;
+        result.thresholds = [threshold; 24];
         Ok(())
     })();
     result.weather = out.weather.span(start);
@@ -267,6 +313,7 @@ fn inputs<M: Memory>(
     state: usize,
     countries: &ccountry::Reader<'_, M>,
     wing: usize,
+    registry: &mut creference_registry::HeaderResolver,
     out: &mut Buffers<'_>,
 ) -> Result<(AirInputs, Span, Option<usize>, Option<(u32, i32)>), &'static str> {
     let mut result = AirInputs {
@@ -289,8 +336,9 @@ fn inputs<M: Memory>(
         }
         result.override_reference = field(memory, wing, cair_wing::BASE_OVERRIDE)?;
         if result.override_reference != 0 {
-            result.override_resolved =
-                creference_registry::resolve(memory, base, result.override_reference)?.is_some();
+            result.override_resolved = registry
+                .resolve(memory, base, result.override_reference)?
+                .is_some();
             if result.override_resolved {
                 return Ok((result, Span::default(), None, None));
             }
@@ -309,7 +357,7 @@ fn inputs<M: Memory>(
             .checked_add_signed(class as isize * 8)
             .ok_or("fuel demand capacity threshold address overflow")?;
         result.capacity_threshold = field(memory, selected, 0)?;
-        result.capacity_divisor = capacity(memory, base, wing)?;
+        result.capacity_divisor = capacity(memory, base, wing, registry)?;
         if !capacity_gate(
             result.planes,
             result.capacity_divisor,
@@ -337,7 +385,7 @@ fn inputs<M: Memory>(
     result.base_fuel = field(memory, wing, cair_wing::BASE_FUEL)?;
     result.ace = field(memory, wing, cair_wing::ACE_REFERENCE)?;
     if result.ace != 0
-        && let Some(ace) = creference_registry::resolve(memory, base, result.ace)?
+        && let Some(ace) = registry.resolve(memory, base, result.ace)?
     {
         vtable(memory, base, ace, engine_native_air::cace::VTABLE_RVA)?;
         result.ace_alive = field(memory, ace, engine_native_air::cace::ALIVE)?;
@@ -345,8 +393,7 @@ fn inputs<M: Memory>(
             result.ace_modifier = modifier(memory, base, ace, engine_native_air::cace::MODIFIERS, 0x19e)?;
             result.ace_assigned_wing = field(memory, ace, engine_native_air::cace::ASSIGNED_WING_REFERENCE)?;
             if result.ace_assigned_wing != 0
-                && let Some(assigned) =
-                    creference_registry::resolve(memory, base, result.ace_assigned_wing)?
+                && let Some(assigned) = registry.resolve(memory, base, result.ace_assigned_wing)?
                 && assigned != 0x10
             {
                 let assigned = assigned
@@ -432,6 +479,7 @@ fn site<M: Memory>(
     country: engine_native_memory::country_identity::Country,
     pointer: usize,
     row: &mut Site,
+    registry: &mut creference_registry::HeaderResolver,
     out: &mut Buffers<'_>,
 ) -> Result<(), &'static str> {
     row.base = identity(
@@ -441,6 +489,7 @@ fn site<M: Memory>(
         engine_native_parts::cair_base_layout::VTABLE_RVA,
         engine_native_parts::cair_base_layout::HANDLE,
         0,
+        registry,
     )?;
     let containers = array(memory, pointer, cair_base::COUNTRY_CONTAINERS, 8)?;
     let entry = self::pointer(memory, containers, slot(memory, countries, country.id)?)?;
@@ -491,8 +540,9 @@ fn site<M: Memory>(
                     engine_native_parts::cair_wing_layout::VTABLE_RVA,
                     engine_native_parts::cair_wing_layout::REFERENCE_TYPE,
                     engine_native_parts::cair_wing_layout::SECONDARY,
+                    registry,
                 )?;
-                let value = inputs(memory, base, state, countries, wing, out);
+                let value = inputs(memory, base, state, countries, wing, registry, out);
                 let stored = name(memory, at(wing, cair_wing::NAME), out);
                 let (inputs, weather, context, owner, reason) = match value {
                     Ok((inputs, weather, context, owner)) => {
@@ -538,6 +588,7 @@ pub(super) fn country<M: Memory>(
     state: usize,
     countries: &ccountry::Reader<'_, M>,
     country: engine_native_memory::country_identity::Country,
+    registry: &mut creference_registry::HeaderResolver,
     out: &mut Buffers<'_>,
 ) -> Result<(), &'static str> {
     let manager = field::<u64>(memory, state, engine_native::cgame_state::STRATEGIC_AIR_MANAGER)? as usize;
@@ -572,7 +623,7 @@ pub(super) fn country<M: Memory>(
             row.reason = site_pointer
                 .and_then(|pointer| {
                     site(
-                        memory, base, state, countries, country, pointer, &mut row, out,
+                        memory, base, state, countries, country, pointer, &mut row, registry, out,
                     )
                 })
                 .err();

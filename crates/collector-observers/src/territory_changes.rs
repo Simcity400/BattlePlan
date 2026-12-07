@@ -23,6 +23,7 @@ pub enum Table {
 
 pub struct Domain {
     provinces: DirtySet,
+    building_provinces: DirtySet,
     states: DirtySet,
     province_states: DirtySet,
     modifier_states: DirtySet,
@@ -44,6 +45,7 @@ impl Domain {
     pub const fn new() -> Self {
         Self {
             provinces: DirtySet::new(),
+            building_provinces: DirtySet::new(),
             states: DirtySet::new(),
             province_states: DirtySet::new(),
             modifier_states: DirtySet::new(),
@@ -53,9 +55,10 @@ impl Domain {
         }
     }
 
-    fn sets(&self) -> [&DirtySet; 4] {
+    fn sets(&self) -> [&DirtySet; 5] {
         [
             &self.provinces,
+            &self.building_provinces,
             &self.states,
             &self.province_states,
             &self.modifier_states,
@@ -98,7 +101,7 @@ impl Domain {
         self.buildings[0].fetch_add(1, Ordering::Relaxed);
         let id = (location != 0).then_some(location as usize);
         Marks([
-            (flags & PROVINCE_FLAG != 0).then(|| self.mark(&self.provinces, id)),
+            (flags & PROVINCE_FLAG != 0).then(|| self.mark(&self.building_provinces, id)),
             (flags & STATE_FLAG != 0).then(|| self.mark(&self.states, id)),
         ])
     }
@@ -106,7 +109,7 @@ impl Domain {
     pub fn building_unnamed(&self) -> Marks<'_> {
         self.buildings[1].fetch_add(1, Ordering::Relaxed);
         Marks([
-            Some(self.provinces.notify_every()),
+            Some(self.building_provinces.notify_every()),
             Some(self.states.notify_every()),
         ])
     }
@@ -121,6 +124,7 @@ impl Domain {
     pub fn enabled(states: usize, provinces: usize) -> Self {
         let domain = Self::new();
         domain.provinces.offer(provinces);
+        domain.building_provinces.offer(provinces);
         domain.states.offer(states);
         domain.province_states.offer(states);
         domain.modifier_states.offer(states);
@@ -151,6 +155,7 @@ pub trait Changes: Sync {
         provinces: &mut dyn FnMut(usize),
         states: &mut dyn FnMut(usize),
     ) -> Option<[u64; 2]>;
+    fn take_building_provinces(&self, visit: &mut dyn FnMut(usize)) -> Option<u64>;
     fn take_modifier_states(&self, visit: &mut dyn FnMut(usize)) -> Option<u64>;
 }
 
@@ -166,6 +171,9 @@ impl Changes for Domain {
         let provinces = self.provinces.take(provinces);
         let states = self.province_states.take(states);
         Some([provinces?, states?])
+    }
+    fn take_building_provinces(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
+        self.building_provinces.take(visit)
     }
     fn take_modifier_states(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
         self.modifier_states.take(visit)
@@ -183,6 +191,9 @@ impl Changes for Observer {
         states: &mut dyn FnMut(usize),
     ) -> Option<[u64; 2]> {
         DOMAIN.take_provinces(provinces, states)
+    }
+    fn take_building_provinces(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
+        DOMAIN.take_building_provinces(visit)
     }
     fn take_modifier_states(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
         DOMAIN.take_modifier_states(visit)
@@ -281,6 +292,7 @@ pub fn presize() {
     }
     if provinces != 0 {
         DOMAIN.provinces.offer(provinces);
+        DOMAIN.building_provinces.offer(provinces);
     }
 }
 
@@ -400,8 +412,8 @@ impl Hooks {
         {
             return Ok(false);
         }
-        let [provinces, states, province_states, _] = DOMAIN.sets();
-        for set in [provinces, states, province_states] {
+        let [provinces, building_provinces, states, province_states, _] = DOMAIN.sets();
+        for set in [provinces, building_provinces, states, province_states] {
             set.set_enabled(enabled && !self.hooks.is_empty());
         }
         HOOKS_ENABLED.store(enabled && !self.hooks.is_empty(), Ordering::SeqCst);
@@ -644,18 +656,23 @@ mod tests {
     fn building_writes_mark_their_location() {
         use engine_native::cprovince::buildings::{PROVINCE_FLAG, STATE_FLAG};
         let domain = Domain::enabled(64, 1024);
+        let take_building = |domain: &Domain| {
+            let mut ids = Vec::new();
+            let epoch = domain.take_building_provinces(&mut |id| ids.push(id));
+            (epoch, ids)
+        };
         let states = take_states(&domain).0.unwrap();
         let provinces = take_provinces(&domain).0.unwrap();
+        let buildings = take_building(&domain).0.unwrap();
         drop(domain.building(PROVINCE_FLAG, 300));
         drop(domain.building(STATE_FLAG, 12));
         assert_eq!(take_states(&domain), (Some(states), vec![12]));
-        assert_eq!(
-            take_provinces(&domain),
-            (Some(provinces), vec![300], vec![])
-        );
+        assert_eq!(take_provinces(&domain), (Some(provinces), vec![], vec![]));
+        assert_eq!(take_building(&domain), (Some(buildings), vec![300]));
         drop(domain.building_unnamed());
         assert_ne!(take_states(&domain).0, Some(states));
-        assert_ne!(take_provinces(&domain).0.unwrap()[0], provinces[0]);
+        assert_eq!(take_provinces(&domain), (Some(provinces), vec![], vec![]));
+        assert_ne!(take_building(&domain).0, Some(buildings));
     }
 
     #[test]

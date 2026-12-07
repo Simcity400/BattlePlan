@@ -18,7 +18,7 @@ const OVERFLOW_SENTINEL: usize = THREAD_SLOTS;
 const QUIESCENCE_OFF: u8 = 0;
 const QUIESCENCE_ARMING: u8 = 1;
 const QUIESCENCE_ACTIVE: u8 = 2;
-const BROKEN_WORDS: usize = 4;
+const TAG_BUCKETS: usize = 64;
 
 #[repr(align(64))]
 struct ThreadSlot {
@@ -36,36 +36,36 @@ impl ThreadSlot {
 }
 
 #[repr(align(64))]
-struct BrokenTags([AtomicU64; BROKEN_WORDS]);
+struct TagCounters([AtomicU64; TAG_BUCKETS]);
 
 static SLOTS: [ThreadSlot; THREAD_SLOTS] = [const { ThreadSlot::new() }; THREAD_SLOTS];
 static CLAIMED: AtomicUsize = AtomicUsize::new(0);
 static QUIESCENCE: AtomicU8 = AtomicU8::new(QUIESCENCE_OFF);
-static BROKEN_TAGS: BrokenTags = BrokenTags([const { AtomicU64::new(0) }; BROKEN_WORDS]);
+static TAG_WRITES: TagCounters = TagCounters([const { AtomicU64::new(0) }; TAG_BUCKETS]);
+static TAG_CLEANSED: TagCounters = TagCounters([const { AtomicU64::new(0) }; TAG_BUCKETS]);
 
 thread_local! {
     static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
+const _: () = assert!(TAG_BUCKETS == 64);
+
 #[inline(always)]
-fn tag_bit(tag: usize) -> (usize, u64) {
-    let hash = (tag as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
-    let index = (hash >> 6) as usize;
-    let bit = 1_u64 << (hash & 63);
-    (index, bit)
+fn tag_bucket(tag: usize) -> usize {
+    ((tag as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
 }
 
 #[inline(always)]
 fn tag_broken(tag: usize) -> bool {
-    let (index, bit) = tag_bit(tag);
-    BROKEN_TAGS.0[index].load(SeqCst) & bit != 0
+    let bucket = tag_bucket(tag);
+    TAG_WRITES.0[bucket].load(SeqCst) != TAG_CLEANSED.0[bucket].load(SeqCst)
 }
 
 #[cold]
 #[inline(never)]
 fn mark_tag_broken(tag: usize) {
-    let (index, bit) = tag_bit(tag);
-    BROKEN_TAGS.0[index].fetch_or(bit, SeqCst);
+    let bucket = tag_bucket(tag);
+    TAG_WRITES.0[bucket].fetch_add(1, SeqCst);
 }
 
 #[inline(always)]
@@ -206,12 +206,13 @@ impl Drop for CaptureQuiescence {
 }
 
 pub fn begin_capture_quiescence(_all_other_hooks_quiet: impl FnMut() -> bool) -> CaptureQuiescence {
-    for word in &BROKEN_TAGS.0 {
-        word.store(0, SeqCst);
-    }
     QUIESCENCE.store(QUIESCENCE_ARMING, SeqCst);
     // SAFETY: `FlushProcessWriteBuffers` is a stateless kernel32 synchronization barrier.
     unsafe { FlushProcessWriteBuffers() };
+    let mut snapshot = [0_u64; TAG_BUCKETS];
+    for (dst, src) in snapshot.iter_mut().zip(&TAG_WRITES.0) {
+        *dst = src.load(SeqCst);
+    }
     let count = CLAIMED.load(Acquire);
     for slot in &SLOTS[..count] {
         let mut mask = slot.active_mask.load(SeqCst);
@@ -223,6 +224,9 @@ pub fn begin_capture_quiescence(_all_other_hooks_quiet: impl FnMut() -> bool) ->
                 mark_tag_broken(tag);
             }
         }
+    }
+    for (cleansed, &value) in TAG_CLEANSED.0.iter().zip(&snapshot) {
+        cleansed.fetch_max(value, SeqCst);
     }
     QUIESCENCE.store(QUIESCENCE_ACTIVE, SeqCst);
     CaptureQuiescence { active: true }
@@ -244,13 +248,44 @@ pub fn flush_writers_for(tag: usize) -> bool {
     if is_quiescent_for(tag) {
         return false;
     }
-    flush_writers_uncached()
+    let bucket = tag_bucket(tag);
+    let active_before = QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE;
+    let writes_before = if active_before {
+        TAG_WRITES.0[bucket].load(SeqCst)
+    } else {
+        0
+    };
+    let flushed = flush_writers_uncached();
+    if active_before && QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE {
+        let count = CLAIMED.load(Acquire);
+        let mut busy = false;
+        'scan: for slot in &SLOTS[..count] {
+            let mut mask = slot.active_mask.load(SeqCst);
+            while mask != 0 {
+                let entry = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let active_tag = slot.active[entry].load(SeqCst);
+                if active_tag != 0 && tag_bucket(active_tag) == bucket {
+                    busy = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !busy && TAG_WRITES.0[bucket].load(SeqCst) == writes_before {
+            TAG_CLEANSED.0[bucket].fetch_max(writes_before, SeqCst);
+        }
+    }
+    flushed
 }
 
 #[inline]
 pub fn flush_writers() -> bool {
     if QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE
-        && BROKEN_TAGS.0.iter().all(|word| word.load(SeqCst) == 0)
+        && TAG_WRITES
+            .0
+            .iter()
+            .zip(&TAG_CLEANSED.0)
+            .all(|(writes, cleansed)| writes.load(SeqCst) == cleansed.load(SeqCst))
     {
         return false;
     }
@@ -674,6 +709,8 @@ mod tests {
             assert!(!gate.any_active());
             assert!(gate.quiet_epoch().unwrap() > 3);
             assert_eq!(other.quiet_epoch(), Some(11));
+            let _ = flush_writers_for(gate.tag());
+            assert!(!flush_writers_for(gate.tag()));
         }
     }
 }

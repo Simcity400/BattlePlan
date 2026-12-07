@@ -1200,6 +1200,49 @@ fn run(
     }
     // SAFETY: Runtime attach prepares operation-log storage before callback publication.
     unsafe { sizing.extended.operation_outcomes.prepare() };
+    collector_observers::event_feed_observer::presize(slots);
+    collector_observers::naval_tree_changes::division_trees(slots.saturating_mul(8).max(1024));
+    collector_observers::air_base_carry_changes::demand(sizing.core[3].max(1024));
+    collector_governance::party_changes::demand(slots.saturating_mul(8).max(2048));
+    collector_governance::party_leader_changes::demand(slots.saturating_mul(8).max(2048));
+    collector_intel::flag_changes::presize();
+    collector_construction::building_changes::presize();
+    // SAFETY: Runtime attach owns live watch presizing before hooks are published.
+    unsafe { collector_observers::advisor_pool_changes::presize() };
+    collector_governance::party_leader_changes::presize();
+    collector_intel::variable_changes::presize();
+    collector_governance::party_changes::presize();
+    collector_observers::wing_changes::presize();
+    // SAFETY: Runtime attach owns live mission-watch presizing before hooks are published.
+    unsafe { collector_missions::mission_changes::presize() };
+    collector_observers::rail_changes::presize();
+    collector_observers::territory_changes::presize();
+    collector_division_parts::army_stat_changes::presize();
+    collector_observers::country_input_changes::presize();
+    collector_production::production::design_changes::presize();
+    collector_observers::raid_changes::presize();
+    collector_observers::naval_tree_changes::presize();
+    collector_observers::unit_leader_changes::presize();
+    collector_observers::orders_group_changes::presize();
+    collector_observers::retreat_ban_changes::presize();
+    collector_observers::unit_leader_trait_changes::presize();
+    collector_model_inputs::local_subunit_changes::presize();
+    collector_divisions::province_unit_changes::presize();
+    collector_observers::province_combat_changes::presize();
+    // SAFETY: Runtime attach offers faction/template watch storage before hooks are published.
+    unsafe {
+        collector_factions::faction_goal_changes::presize();
+        collector_factions::faction_companion_changes::presize();
+        collector_division_templates::template_changes::presize();
+    }
+    collector_ship_models::ship_model_changes::presize();
+    collector_observers::air_base_carry_changes::presize();
+    collector_observers::character_changes::presize(
+        collector_characters::extended::characters::census::initial_len()
+            .max(slots.saturating_mul(16))
+            .max(1024),
+    );
+    collector_workers::private_heap::PRIVATE_HEAP.prewarm();
     progress.step("inputs_sized", None);
     let combat_hints = CombatHints::observe(&memory, base);
     for reason in combat_hints.failures.into_iter().flatten() {
@@ -5590,7 +5633,7 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
                 Duration::from_secs(300)
             }
         };
-        if (reclaim_now && last_reclaim.elapsed() >= Duration::from_secs(60))
+        if (reclaim_now && last_reclaim.elapsed() >= Duration::from_secs(300))
             || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims)
         {
             last_reclaim = Instant::now();

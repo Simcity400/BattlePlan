@@ -28,6 +28,7 @@ pub(super) fn walk_projected(
             expected_primary: engine_sites::at(base, VTABLE_RVA),
             expected_secondary: engine_sites::at(base, SECONDARY_VTABLE_RVA),
             regions: RegionMemo::new(),
+            groups: GroupMemo::new(),
             resolver: std::cell::RefCell::new(creference_registry::ScopedResolver::new(base)),
         };
         let countries = ccountry::Reader::new(memory, base, game_state)?;

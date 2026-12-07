@@ -553,9 +553,16 @@ impl Variants {
     ) -> [u64; N] {
         self.baseline_admitted = false;
         let recovery = design_changes::needs_full();
+        let skipped = matches!(
+            variants.outcome,
+            Outcome::Unavailable {
+                reason: replay_data::cadence::SKIPPED_REASON
+            }
+        );
         if !full
             && !recovery
-            && !replay_data::cadence::should_walk(TableId::VariantDefinitions, hour, false)
+            && (skipped
+                || !replay_data::cadence::should_walk(TableId::VariantDefinitions, hour, false))
         {
             self.fail(replay_data::cadence::SKIPPED_REASON, hour, false);
             return [0; N];
@@ -1598,8 +1605,8 @@ mod design_template_changes;
 pub mod registry;
 mod rest;
 pub use rest::{
-    ProductionRestCopyContext, ProductionRestCopyReport, ProductionRestJob,
-    copy_production_rest_refresh,
+    ProductionRestChunk, ProductionRestCopyContext, ProductionRestCopyReport, ProductionRestJob,
+    copy_production_rest_parallel, copy_production_rest_refresh,
 };
 
 impl Captured {

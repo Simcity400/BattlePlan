@@ -975,7 +975,8 @@ fn rejected_allocating_worker_preserves_payload_without_callback_reads() {
         collector_certificates::slicing::SliceFingerprints::new(),
     ));
     let store = std::ptr::from_ref(payload.fingerprints.as_deref().unwrap());
-    let request = acquisition::Job::Relations(acquisition::RawRequest {
+    let request = acquisition::Job::Relations(acquisition::RelationsRequest {
+        workers: Default::default(),
         countries: engine_allocation::shared(Cache::try_with_capacity(1).unwrap()).unwrap(),
         context: collector_intel::intel::RelationsCopyContext {
             base: 0,

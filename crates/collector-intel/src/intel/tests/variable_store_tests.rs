@@ -373,7 +373,7 @@ fn a_hooked_write_rereads_only_its_store() {
         (1, 1, 4)
     );
     assert_eq!(hour.stores_read, [1]);
-    assert_eq!(hour.node_reads, 2);
+    assert_eq!(hour.node_reads, 1);
     let mut expected = first.rows();
     expected[1].2[0].1 = -5;
     assert_eq!(hour.rows(), expected);
@@ -705,7 +705,8 @@ fn a_capture_lists_the_scopes_that_may_differ_from_the_held_one() {
     let reseeded = next(&bytes, &mut store);
     assert!(!reseeded.counts.quiet && reseeded.delta.same_scopes);
     assert_eq!((reseeded.counts.read, reseeded.counts.reused), (0, 5));
-    assert_eq!(reseeded.delta.changed, [2]);
+    assert!(reseeded.delta.changed.is_empty());
+    assert_eq!(reseeded.delta.seed_only, [2]);
 
     let historical = 0x5000 + ccharacter_manager::HISTORICAL_CHARACTERS;
     put(&mut bytes, historical + 8, &3_u32.to_le_bytes());

@@ -26,6 +26,7 @@ impl Gate {
 
 fn character(part: usize, dispatch: &Arc<acquisition::FinalInputsDispatch>) -> acquisition::Job {
     acquisition::Job::Characters(acquisition::CharactersRequest {
+        workers: Default::default(),
         final_inputs: Some(Arc::clone(dispatch)),
         context: collector_characters::extended::characters::CharactersCopyContext {
             base: 0,
@@ -87,12 +88,16 @@ fn final_sources_early_join_requires_every_successful_report_without_consuming_a
                 raw_ok,
                 ..Default::default()
             }),
-            4 => acquisition::Report::Variants([0; collector_production::production::N]),
+            4 => acquisition::Report::Economy(collector_economy::economy::EconomyRestCopyReport {
+                raw_ok,
+                ..Default::default()
+            }),
+            5 => acquisition::Report::Variants([0; collector_production::production::N]),
             _ => unreachable!(),
         }
     });
     let mut batch = acquisition::Batch::new(&pool);
-    let producers: [PendingAcquisition; 4] = std::array::from_fn(|index| unsafe {
+    let producers: [PendingAcquisition; 5] = std::array::from_fn(|index| unsafe {
         submit_acquisition(&shared, &mut batch, source(index, 0))
     });
     batch.wait_ready(|batch| {
@@ -108,16 +113,22 @@ fn final_sources_early_join_requires_every_successful_report_without_consuming_a
         ));
         assert!(final_sources_published(
             &batch,
-            [Some(&producers[0]), Some(&producers[1]), None, None]
+            [
+                Some(&producers[0]),
+                Some(&producers[1]),
+                None,
+                None,
+                Some(&producers[4]),
+            ]
         ));
     });
-    assert_eq!(pool.calibration().executor.uncollected, 4);
-    for index in [0, 1] {
+    assert_eq!(pool.calibration().executor.uncollected, 5);
+    for index in [0, 1, 4] {
         let mut refs = producers.each_ref().map(Some);
         refs[index] = None;
         assert!(!final_sources_published(&batch, refs));
     }
-    for index in 1..4 {
+    for index in 1..5 {
         let bad = unsafe { submit_acquisition(&shared, &mut batch, source(index, 1)) };
         batch.wait_ready(|batch| pending_complete(batch, &bad).then_some(()));
         let mut refs = producers.each_ref().map(Some);
@@ -508,7 +519,7 @@ fn final_inputs_dispatches_while_the_unrelated_variant_job_is_still_running() {
     let pool = acquisition::Pool::with_test_runner(2, {
         let gate = Arc::clone(&gate);
         move |job| match job {
-            acquisition::Job::Provinces(request) if request.base == 4 => {
+            acquisition::Job::Provinces(request) if request.base == 5 => {
                 started.send(()).unwrap();
                 gate.wait();
                 acquisition::Report::Variants([0; collector_production::production::N])
@@ -529,6 +540,12 @@ fn final_inputs_dispatches_while_the_unrelated_variant_job_is_still_running() {
                     raw_ok: true,
                     ..Default::default()
                 }),
+                4 => acquisition::Report::Economy(
+                    collector_economy::economy::EconomyRestCopyReport {
+                        raw_ok: true,
+                        ..Default::default()
+                    },
+                ),
                 _ => unreachable!(),
             },
             acquisition::Job::FinalInputs(_) => {
@@ -539,11 +556,11 @@ fn final_inputs_dispatches_while_the_unrelated_variant_job_is_still_running() {
         }
     });
     let mut batch = acquisition::Batch::new(&pool);
-    let variant = unsafe { submit_acquisition(&shared, &mut batch, source(4, 0)) };
+    let variant = unsafe { submit_acquisition(&shared, &mut batch, source(5, 0)) };
     start
         .recv_timeout(collector_test_support::TEST_HANG_GUARD)
         .unwrap();
-    let producers: [PendingAcquisition; 4] = std::array::from_fn(|index| unsafe {
+    let producers: [PendingAcquisition; 5] = std::array::from_fn(|index| unsafe {
         submit_acquisition(&shared, &mut batch, source(index, 0))
     });
     batch.wait_ready(|batch| {

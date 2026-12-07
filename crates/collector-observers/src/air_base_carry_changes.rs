@@ -44,6 +44,18 @@ impl Work {
         self.spliced[1] += bytes as u64;
     }
 
+    pub fn merge(&mut self, other: &Self) {
+        for (dst, src) in self.bases.iter_mut().zip(other.bases) {
+            *dst += src;
+        }
+        for (dst, src) in self.ticks.iter_mut().zip(other.ticks) {
+            *dst += src;
+        }
+        for (dst, src) in self.spliced.iter_mut().zip(other.spliced) {
+            *dst += src;
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn bases(&self) -> [u64; 3] {
         self.bases
@@ -228,6 +240,10 @@ pub fn active() -> usize {
 
 pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
+}
+
+pub fn demand(bases: usize) {
+    BASES.fetch_max(bases, Ordering::Relaxed);
 }
 
 pub fn presize() {

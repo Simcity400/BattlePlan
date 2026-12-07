@@ -361,8 +361,8 @@ impl Part {
     }
 }
 
-pub const MAX_PARTS: usize = 4;
-const SPLIT_COUNTRIES: usize = 16;
+pub const MAX_PARTS: usize = 12;
+const SPLIT_COUNTRIES: usize = 6;
 
 pub struct Captured {
     first: Part,
@@ -376,7 +376,15 @@ pub struct Captured {
 
 impl Captured {
     pub fn with_capacities(capacity: &Capacities) -> Self {
-        Self::of(Part::with_capacities(capacity))
+        let mut captured = Self::of(Part::with_capacities(capacity));
+        if capacity.countries != 0 || capacity.lines != 0 {
+            for extra in &mut captured.extra {
+                if !crate::allocation::failed() {
+                    *extra = engine_allocation::boxed(Part::vacant()).ok();
+                }
+            }
+        }
+        captured
     }
     pub fn vacant() -> Self {
         Self::of(Part::vacant())
@@ -800,13 +808,15 @@ mod tests {
             reason: "slow acquisition failed",
         };
         assert_eq!(split.outcomes(), [refused; N]);
-        assert_eq!(split.next_starts(([7, 0, 0], 1)), ([7, 0, 0], 1));
+        let mut seven = [0; MAX_PARTS - 1];
+        seven[0] = 7;
+        assert_eq!(split.next_starts((seven, 1)), (seven, 1));
         let many: Vec<_> = (1..=20).map(|id| (id, 1_000 + id as usize)).collect();
-        let (starts, parts) = Captured::of(part_of(&many)).next_starts(([0; 3], 0));
+        let (starts, parts) = Captured::of(part_of(&many)).next_starts(([0; MAX_PARTS - 1], 0));
         assert_eq!(parts, MAX_PARTS - 1);
-        assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(starts[0] > 1 && starts[2] <= 20);
-        assert_eq!(whole.next_starts(([7, 0, 0], 1)), ([0; 3], 0));
+        assert!(starts[..parts].windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(starts[0] > 1 && starts[parts - 1] <= 20);
+        assert_eq!(whole.next_starts((seven, 1)), ([0; MAX_PARTS - 1], 0));
 
         struct NoRead;
         impl Memory for NoRead {
@@ -823,6 +833,9 @@ mod tests {
         assert_eq!(recycled.allocated_bytes(), (MAX_PARTS - 1) * size_of::<Part>());
         recycled.grow(&mut capacities);
         assert_eq!(recycled.allocated_bytes(), (MAX_PARTS - 1) * size_of::<Part>());
-        assert_eq!(recycled.prepare_parts(&NoRead, 0, &[5, 10, 15]), MAX_PARTS);
+        assert_eq!(
+            recycled.prepare_parts(&NoRead, 0, &[2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]),
+            MAX_PARTS
+        );
     }
 }

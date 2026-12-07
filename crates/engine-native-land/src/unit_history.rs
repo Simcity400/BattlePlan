@@ -2,6 +2,7 @@ use engine_native_memory::{
     Memory,
     cgame_date,
     cpdx_array::Array,
+    memory::{RecordField, RecordLayout, RecordSources},
     msvc_string::Descriptor,
     read,
 };
@@ -337,6 +338,72 @@ pub fn officer_experience(
 }
 pub fn career_counter(memory: &impl Memory, army: usize) -> Result<i32, &'static str> {
     read(memory, at(army, CAREER_COUNTER)?).ok_or("division career counter unreadable")
+}
+
+const OFFICER_CAREER_STRIDE: usize = 20;
+const OFFICER_CAREER_FIELDS: [RecordField; 3] = [
+    RecordField {
+        source_offset: OFFICER,
+        destination_offset: 0,
+        len: 8,
+    },
+    RecordField {
+        source_offset: OFFICER + OFFICER_EXPERIENCE,
+        destination_offset: 8,
+        len: 8,
+    },
+    RecordField {
+        source_offset: CAREER_COUNTER,
+        destination_offset: 16,
+        len: 4,
+    },
+];
+const OFFICER_CAREER_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&OFFICER_CAREER_FIELDS, OFFICER_CAREER_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("valid officer/career layout"),
+    };
+
+pub fn batch_officer_and_career(
+    memory: &impl Memory,
+    base: usize,
+    armies: &[usize],
+    out: &mut [(Result<i64, &'static str>, Result<i32, &'static str>)],
+) {
+    let total = armies.len().min(out.len());
+    let expected_vtable = engine_sites::at(base, OFFICER_VTABLE_RVA).map(|v| v as u64);
+    let mut raw = [0_u8; 64 * OFFICER_CAREER_STRIDE];
+    let mut offset = 0_usize;
+    while offset < total {
+        let batch = (total - offset).min(64);
+        let slice = &armies[offset..offset + batch];
+        let done = memory.copy_records(
+            RecordSources::Pointers(slice),
+            &OFFICER_CAREER_LAYOUT,
+            &mut raw[..batch * OFFICER_CAREER_STRIDE],
+        ) / OFFICER_CAREER_FIELDS.len();
+        for i in 0..done {
+            let rec = &raw[i * OFFICER_CAREER_STRIDE..(i + 1) * OFFICER_CAREER_STRIDE];
+            let vtable = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+            let officer = match expected_vtable {
+                None => Err("unit history object vtable overflow"),
+                Some(expected) if vtable == expected => {
+                    Ok(i64::from_le_bytes(rec[8..16].try_into().unwrap()))
+                }
+                Some(_) => Err("unit history object vtable mismatch"),
+            };
+            let career = Ok(i32::from_le_bytes(rec[16..20].try_into().unwrap()));
+            out[offset + i] = (officer, career);
+        }
+        for i in done..batch {
+            let army = slice[i];
+            out[offset + i] = (
+                officer_experience(memory, base, army),
+                career_counter(memory, army),
+            );
+        }
+        offset += batch;
+    }
 }
 
 #[cfg(test)]

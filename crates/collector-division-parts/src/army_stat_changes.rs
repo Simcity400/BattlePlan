@@ -350,11 +350,13 @@ pub fn presize() {
     let divisions = DIVISIONS.load(Ordering::Relaxed);
     unit_history_changes::demand(divisions);
     unit_history_changes::presize();
-    collector_observers::division_panel_changes::demand(
-        divisions,
-        divisions,
-        divisions.saturating_mul(2),
-    );
+    if divisions != 0 {
+        collector_observers::division_panel_changes::demand(
+            divisions.saturating_mul(2).max(2048),
+            divisions.saturating_mul(2).max(2048),
+            divisions.saturating_mul(4).max(4096),
+        );
+    }
     collector_observers::division_panel_changes::presize();
     if divisions != 0 {
         WATCHES.registry.offer(divisions.saturating_mul(2));

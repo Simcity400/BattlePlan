@@ -13,10 +13,6 @@ struct Slot {
     returned: Condvar,
     generation: AtomicU64,
 }
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one static slot holds the store inline so a return never allocates"
-)]
 enum State {
     Vacant,
     Ready(Held),

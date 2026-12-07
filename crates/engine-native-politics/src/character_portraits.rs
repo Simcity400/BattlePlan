@@ -16,6 +16,7 @@ pub struct PortraitWalk<'a> {
         &'a dyn crate::portrait_cache::Changes,
     )>,
     pub census: Option<&'a ccharacter_manager::PortraitCensus>,
+    pub quiet_unchanged: bool,
 }
 
 impl Default for PortraitWalk<'_> {
@@ -25,6 +26,7 @@ impl Default for PortraitWalk<'_> {
             parts: 1,
             observation: None,
             census: None,
+            quiet_unchanged: false,
         }
     }
 }
@@ -76,8 +78,16 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
         parts,
         mut observation,
         census,
+        quiet_unchanged,
     } = walk;
     let identities = census.and_then(|census| census.rows(base, state));
+    let prefix = if quiet_unchanged
+        && let (Some(identities), Some((cache, _))) = (identities, observation.as_ref())
+    {
+        cache.prefix_match((base, state, part, parts), identities, part, parts)
+    } else {
+        None
+    };
     if let Some((cache, _)) = observation.as_mut() {
         cache.begin((base, state, part, parts));
     }
@@ -92,21 +102,44 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
         let count = identities.map_or_else(|| roster.unwrap().count() as usize, <[_]>::len);
         let mut len = 0;
         let mut missing = 0;
-        let first = (count * part / parts) as u32;
-        let last = (count * (part + 1) / parts) as u32;
-        output.ensure((last - first) as usize)?;
-        let mut hinted = first;
-        for index in first..last {
+        let part_count = if part < count {
+            (count - part).div_ceil(parts)
+        } else {
+            0
+        };
+        output.ensure(part_count)?;
+        let mut start_slot = 0usize;
+        if let (Some((prefix_rows, prefix_entries)), Some((cache, _))) =
+            (prefix, observation.as_mut())
+            && output.len() >= part_count
+            && entries.len() >= prefix_entries
+        {
+            for (slot, key) in cache.keys()[..prefix_rows].iter().enumerate() {
+                output[slot] = PortraitRow {
+                    character: key.character,
+                    portraits: [key.start, key.count],
+                };
+            }
+            len = prefix_rows;
+            used = prefix_entries;
+            required = prefix_entries;
+            start_slot = prefix_rows;
+            cache.counts.reused_characters += prefix_rows as u64;
+            cache.counts.reused_entries += prefix_entries as u64;
+        }
+        let mut hinted_slot = start_slot;
+        for slot in start_slot..part_count {
+            let index = (part + slot * parts) as u32;
             if let Some(identities) = identities {
-                while hinted < last.min(index + 16) {
-                    if let Some(address) = identities[hinted as usize]
+                while hinted_slot < part_count.min(slot + 16) {
+                    if let Some(address) = identities[part + hinted_slot * parts]
                         .pointer
                         .checked_add(PORTRAIT_DATA)
                         && engine_native_memory::memory::is_canonical_range(address, 16)
                     {
                         memory.prefetch(address, 16);
                     }
-                    hinted += 1;
+                    hinted_slot += 1;
                 }
             }
             let (pointer, character) = if let Some(identities) = identities {
@@ -119,7 +152,6 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
             let array = pointer.wrapping_add(PORTRAIT_DATA);
             let start = used;
             let required_before = required;
-            let slot = (index - first) as usize;
             let live = (|| {
                 let header = if identities.is_some() {
                     let address = pointer
@@ -149,6 +181,7 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
                     character,
                     header,
                     start,
+                    count: a.count as usize,
                     revision,
                 };
                 let hit = observation
@@ -236,6 +269,7 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
                             character,
                             header: image.header,
                             start,
+                            count,
                             revision: None,
                         },
                     );

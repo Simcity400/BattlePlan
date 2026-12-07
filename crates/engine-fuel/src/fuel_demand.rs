@@ -5,7 +5,9 @@ use engine_sites::Rva;
 mod air;
 mod capture;
 mod demand;
-pub use capture::{BufferRows, Buffers, capture};
+pub use capture::{
+    BufferRows, Buffers, capture, capture_countries, capture_navy, capture_topology,
+};
 pub use demand::demand;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +89,7 @@ pub struct Context {
     pub region: u32,
     pub pointer: usize,
     pub weather: Span,
+    pub sums: [i64; 24],
     pub counts: [i32; 24],
     pub thresholds: [i64; 24],
     pub reason: Option<&'static str>,

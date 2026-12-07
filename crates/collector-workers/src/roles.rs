@@ -93,6 +93,7 @@ pub enum Role {
     IntelResidualAux,
     AirSupply,
     ScriptVariables,
+    FuelDemand,
 }
 
 impl Role {
@@ -129,6 +130,7 @@ impl Role {
             Self::ObserverBoundary => T::LandEventCoverage,
             Self::Divisions | Self::DivisionInputs | Self::DivisionInputParts => T::Divisions,
             Self::World | Self::Economy => T::ProvinceSupply,
+            Self::FuelDemand => T::CountryFuel,
             Self::Governance => T::Politics,
             Self::Buildings => T::ProvinceBuildings,
             Self::Variants => T::VariantDefinitions,
@@ -205,6 +207,8 @@ impl Role {
             | Self::PresentationSettle
             | Self::PresentationStatus
             | Self::Presentation
+            | Self::PresentationSpeedTerms
+            | Self::PresentationMovement
             | Self::OrderRoots
             | Self::Orders
             | Self::OrdersPart
@@ -214,83 +218,82 @@ impl Role {
             | Self::ArmyIcons
             | Self::AirWing
             | Self::AirMissions
+            | Self::AirBases
             | Self::Characters
             | Self::ShipModels
             | Self::ShipModelDetails
             | Self::OrdinaryTaskForces
             | Self::OrdinaryNavies
+            | Self::OrdinaryMap
             | Self::GatedProjects
             | Self::Late
             | Self::Variants
-            | Self::FinalInputs => 0,
-            Self::RaidState
-            | Self::RaidStateInputs
-            | Self::PresentationSpeedTerms
-            | Self::ProjectsRestPrimary
-            | Self::ProjectsRestAux
-            | Self::ProjectsRestPaths
-            | Self::AirBases
-            | Self::ScoresRails
-            | Self::Rails
-            | Self::Templates
-            | Self::IntelResidual
-            | Self::IntelResidualAux
-            | Self::Countries
-            | Self::OrdinaryCombat
+            | Self::FinalInputs
+            | Self::ScriptVariables
             | Self::Governance
-            | Self::Buildings
-            | Self::OrdinaryMap
-            | Self::MapCombats
-            | Self::Capitulation
-            | Self::Relations
-            | Self::AdvisorRoles
-            | Self::CountryLeaderRoles
-            | Self::CharacterTraits
-            | Self::CharacterPortraits
-            | Self::ScriptVariables => 1,
-            Self::ObserverBoundary
-            | Self::Intel
+            | Self::RaidState
+            | Self::Stability
+            | Self::SupplyTrains
             | Self::World
             | Self::Economy
-            | Self::PresentationMovement
-            | Self::Radar
-            | Self::Players
+            | Self::FuelDemand
+            | Self::IntelResidual
+            | Self::IntelResidualAux
+            | Self::Slow
+            | Self::WarOverview
+            | Self::ProductionDaily
+            | Self::ProductionModifierParts
+            | Self::IndustrialOrganisations
+            | Self::Projects
             | Self::AirStats
             | Self::Supremacy
             | Self::Sunk
-            | Self::AirSupply
-            | Self::Slow
-            | Self::Stability
-            | Self::WarOverview
-            | Self::IndustrialOrganisations
-            | Self::ProductionDaily
-            | Self::ProductionModifierParts
-            | Self::Gated
-            | Self::Projects
-            | Self::CharacterInputs
-            | Self::Ordinary
-            | Self::OrdinaryNaval
-            | Self::Provinces
-            | Self::Research
-            | Self::DivisionModelInputs
-            | Self::Session => 2,
-            Self::States
-            | Self::Wars
-            | Self::ProvinceUnitOrder
-            | Self::SupplyTrains
-            | Self::Fronts
-            | Self::Weather => 3,
-            Self::Factions
             | Self::Lexical
+            | Self::AdvisorRoles
+            | Self::Research
+            | Self::Relations
+            | Self::Provinces
+            | Self::States
+            | Self::Buildings
+            | Self::Countries
+            | Self::Templates
+            | Self::CharacterInputs
+            | Self::CountryLeaderRoles
+            | Self::CharacterPortraits
+            | Self::Weather => 1,
+            Self::RaidStateInputs
+            | Self::ProjectsRestPrimary
+            | Self::ProjectsRestAux
+            | Self::ProjectsRestPaths
+            | Self::ScoresRails
+            | Self::Rails
+            | Self::OrdinaryCombat
+            | Self::Ordinary
+            | Self::MapCombats
+            | Self::Capitulation
+            | Self::CharacterTraits => 2,
+            Self::ObserverBoundary
+            | Self::Intel
+            | Self::Radar
+            | Self::Players
+            | Self::AirSupply
+            | Self::Gated
+            | Self::OrdinaryNaval
+            | Self::DivisionModelInputs
+            | Self::Session => 3,
+            Self::Wars
+            | Self::ProvinceUnitOrder
+            | Self::Fronts => 4,
+            Self::Factions
             | Self::RaidLaunch
             | Self::RaidTargets
             | Self::AirRelations
-            | Self::AirHistories => 4,
+            | Self::AirHistories => 5,
         }
     }
 }
 
-pub const ROLE_COUNT: usize = 89;
+pub const ROLE_COUNT: usize = 90;
 pub const ROLES: [Role; ROLE_COUNT] = [
     Role::Characters,
     Role::CountryLeaderRoles,
@@ -381,5 +384,6 @@ pub const ROLES: [Role; ROLE_COUNT] = [
     Role::IntelResidualAux,
     Role::AirSupply,
     Role::ScriptVariables,
+    Role::FuelDemand,
 ];
-pub const MAX_JOBS: usize = 253;
+pub const MAX_JOBS: usize = 340;

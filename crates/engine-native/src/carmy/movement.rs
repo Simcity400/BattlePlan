@@ -556,7 +556,7 @@ pub fn capture_movement_inputs_with_extra(
         row.fuel = seed.fuel;
         row.queued_actions = seed.queued_actions;
         if (row.path_total as i32) > 0 {
-            row.base_speed = speeds.read(memory, base, seed).ok();
+            row.base_speed = speeds.read_at(memory, base, seed, index % 64).ok();
         }
         observe(seed, row);
         index += 1;
@@ -588,6 +588,7 @@ struct SpeedBatch {
     pointers: [usize; 64],
     bytes: [u8; 64 * 16],
     complete: [bool; 64],
+    row_slot: [u8; 64],
     len: usize,
 }
 
@@ -597,6 +598,7 @@ impl SpeedBatch {
             pointers: [0; 64],
             bytes: [0; 64 * 16],
             complete: [false; 64],
+            row_slot: [u8::MAX; 64],
             len: 0,
         }
     }
@@ -611,12 +613,21 @@ impl SpeedBatch {
             if seed.division != rows[row].division {
                 continue;
             }
+            self.row_slot[row] = u8::MAX;
             if rows[row].path_total as i32 > 0
                 && let Some(pointer) = seed.stat_block.filter(|&at| at != 0)
-                && !self.pointers[..self.len].contains(&pointer)
             {
-                self.pointers[self.len] = pointer;
-                self.len += 1;
+                let slot = if let Some(existing) =
+                    self.pointers[..self.len].iter().position(|&at| at == pointer)
+                {
+                    existing
+                } else {
+                    let slot = self.len;
+                    self.pointers[slot] = pointer;
+                    self.len += 1;
+                    slot
+                };
+                self.row_slot[row] = slot as u8;
             }
             row += 1;
         }
@@ -630,19 +641,16 @@ impl SpeedBatch {
         );
     }
 
-    fn read(
+    fn read_at(
         &self,
         memory: &impl Memory,
         base: usize,
         seed: &DivisionSeed,
+        chunk_row: usize,
     ) -> Result<i64, &'static str> {
-        let pointer = movement_seed_value(seed.stat_block)?;
-        if let Some(row) = self.pointers[..self.len]
-            .iter()
-            .position(|&at| at == pointer)
-            && self.complete[row]
-        {
-            let bytes = &self.bytes[row * 16..][..16];
+        let slot = self.row_slot[chunk_row] as usize;
+        if slot < self.len && self.complete[slot] {
+            let bytes = &self.bytes[slot * 16..][..16];
             let expected = engine_sites::at(base, engine_native_parts::csub_unit_definition::VTABLE_RVA)
                 .ok_or("module address overflow")? as u64;
             if u64::from_le_bytes(bytes[..8].try_into().unwrap()) != expected {

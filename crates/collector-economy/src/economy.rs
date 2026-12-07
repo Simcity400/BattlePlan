@@ -145,6 +145,7 @@ pub struct Captured {
     exchange_scratch: Vec<cresource_exchange::Membership>,
     purchase_scratch: Vec<cpurchase_contract::Membership>,
     pub rest_raw_mode: bool,
+    pub demand_pre_captured: bool,
     resources_active: bool,
     other_active: bool,
     daily_released: bool,
@@ -184,6 +185,7 @@ impl Captured {
                 cpurchase_contract::Membership::default(),
             )),
             rest_raw_mode: false,
+            demand_pre_captured: false,
             resources_active: false,
             other_active: false,
             daily_released: false,
@@ -319,6 +321,17 @@ impl Captured {
         }
     }
 
+    pub fn take_demand(&mut self) -> super::fuel_demand::Captured {
+        std::mem::replace(
+            &mut self.demand,
+            super::fuel_demand::Captured::with_capacities(&Default::default()),
+        )
+    }
+
+    pub fn restore_demand(&mut self, demand: super::fuel_demand::Captured) {
+        self.demand = demand;
+    }
+
     fn capture_buffers(
         &mut self,
         memory: &impl Memory,
@@ -331,12 +344,15 @@ impl Captured {
         self.set_schedule(hour, force_full);
         let mut ticks = [0; N];
         if self.other_active {
-            self.rehydrate_daily();
-            let _reads = read_accounting::table(TABLES[0]);
-            let begin = qpc();
-            self.demand.capture(memory, base, game_state, hour);
-            
-            ticks[0] = elapsed(begin);
+            if !self.rest_raw_mode {
+                self.rehydrate_daily();
+            }
+            if !self.demand_pre_captured {
+                let _reads = read_accounting::table(TABLES[0]);
+                let begin = qpc();
+                self.demand.capture(memory, base, game_state, hour);
+                ticks[0] = elapsed(begin);
+            }
         }
         if self.rest_raw_mode {
             return ticks;

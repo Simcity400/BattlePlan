@@ -855,36 +855,63 @@ const _: () = {
     assert!(replacement::SETTING == COUNTRY_OVERRIDE + 8);
     assert!(BASE_OVERRIDE == GROUP_HANDLE + 8);
     assert!(AIR_ACCIDENTS == PLANE_COUNT + 8);
+    assert!(DEFAULT_STATS + 0x32 * 8 == BASE_RANGE + 32);
     assert!(DEFAULT_STATS + 0x33 * 8 == BASE_RANGE + 40);
+    assert!(MISSION_STATS == 0x968);
     assert!(MISSION_STAT_INDEXES == 24);
 };
 
-const ROW_SPANS: [(usize, usize); 18] = [
+const ROW_SPANS: [(usize, usize); 17] = [
     (0, 8),
     (SECONDARY, 16),
     (POOL, 8),
-    (GROUP_HANDLE, 16),
-    (PLANE_COUNT, 12),
+    (BASE_OVERRIDE, 8),
+    (PLANE_COUNT, 8),
     (MISSION, 56),
     (MISSION + air_mission::EFFECTIVE_AIRCRAFTS, 4),
     (ELIGIBILITY_VETO, 1),
     (ELIGIBILITY_COUNTER, 8),
-    (EXPERIENCE, 8),
     (ACE_REFERENCE, 8),
-    (BASE_RANGE, 48),
+    (BASE_RANGE, 40),
     (BASE_FUEL, 8),
-    (MISSION_STATS, 25),
+    (MISSION_STATS, 28),
     (NAME, msvc_string::STRIDE),
     (ATTACHED_ORDERS_GROUP, 8),
     (COUNTRY_OVERRIDE, 9),
     (transport_operands::RAID_REFERENCE, 8),
 ];
-const ROW_FIELDS: [RecordField; 18] = packed_fields(ROW_SPANS);
+const ROW_SCORE_SPANS: [(usize, usize); 17] = [
+    (0, 8),
+    (SECONDARY, 16),
+    (POOL, 8),
+    (BASE_OVERRIDE, 8),
+    (PLANE_COUNT, 8),
+    (MISSION, 56),
+    (MISSION + air_mission::EFFECTIVE_AIRCRAFTS, 4),
+    (ELIGIBILITY_VETO, 1),
+    (ELIGIBILITY_COUNTER, 8),
+    (ACE_REFERENCE, 8),
+    (BASE_RANGE, 48),
+    (BASE_FUEL, 8),
+    (MISSION_STATS, 28),
+    (NAME, msvc_string::STRIDE),
+    (ATTACHED_ORDERS_GROUP, 8),
+    (COUNTRY_OVERRIDE, 9),
+    (transport_operands::RAID_REFERENCE, 8),
+];
+const ROW_FIELDS: [RecordField; 17] = packed_fields(ROW_SPANS);
 const ROW_STRIDE: usize = packed_stride(ROW_SPANS);
 const ROW_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&ROW_FIELDS, ROW_STRIDE) {
     Some(layout) => layout,
     None => panic!("air wing row layout"),
 };
+const ROW_SCORE_FIELDS: [RecordField; 17] = packed_fields(ROW_SCORE_SPANS);
+const ROW_SCORE_STRIDE: usize = packed_stride(ROW_SCORE_SPANS);
+const ROW_SCORE_LAYOUT: RecordLayout<'static> =
+    match RecordLayout::new(&ROW_SCORE_FIELDS, ROW_SCORE_STRIDE) {
+        Some(layout) => layout,
+        None => panic!("air wing score row layout"),
+    };
 const POOL_SPANS: [(usize, usize); 1] = [(0, cair_wing_pool::SIZE)];
 const POOL_FIELDS: [RecordField; 1] = packed_fields(POOL_SPANS);
 const POOL_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&POOL_FIELDS, cair_wing_pool::SIZE)
@@ -990,6 +1017,7 @@ fn walk_projected(
         expected_primary: engine_sites::at(base, VTABLE_RVA),
         expected_secondary: engine_sites::at(base, SECONDARY_VTABLE_RVA),
         regions: RegionMemo::new(),
+        groups: GroupMemo::new(),
         resolver: std::cell::RefCell::new(creference_registry::ScopedResolver::new(base)),
     };
     let mut queue = Queue {
@@ -1010,8 +1038,8 @@ fn walk_projected(
                     wings += 1;
                 }
             }
-            let mut records = [0_u8; ROW_BATCH * ROW_STRIDE];
-            let mut gathered: Option<(usize, usize)> = None;
+            let mut records = [0_u8; ROW_BATCH * ROW_SCORE_STRIDE];
+            let mut gathered: Option<(usize, usize, bool)> = None;
             let mut index = 0;
             for step in steps {
                 let (wing, pool, pool_definition, owner, owner_pointer, owner_slot, ordinal, air_base) =
@@ -1098,22 +1126,33 @@ fn walk_projected(
                 }
                 let details = map_needs || source_needs || naval_needs;
                 if details || score_needs {
-                    let (first, rows) = *gathered.get_or_insert_with(|| {
+                    let (first, rows, with_score) = *gathered.get_or_insert_with(|| {
                         let wanted = wings - queued;
+                        let with_score = score.is_some();
+                        let (layout, fields_len, stride) = if with_score {
+                            (&ROW_SCORE_LAYOUT, ROW_SCORE_FIELDS.len(), ROW_SCORE_STRIDE)
+                        } else {
+                            (&ROW_LAYOUT, ROW_FIELDS.len(), ROW_STRIDE)
+                        };
                         let completed = memory.copy_records(
                             RecordSources::Pointers(&pointers[queued..wings]),
-                            &ROW_LAYOUT,
-                            &mut records[..wanted * ROW_STRIDE],
+                            layout,
+                            &mut records[..wanted * stride],
                         );
-                        let rows = completed / ROW_FIELDS.len();
+                        let rows = completed / fields_len;
                         if rows < wanted {
                             fallback();
                         }
-                        (queued, rows)
+                        (queued, rows, with_score)
                     });
                     let fields = if queued - first < rows {
-                        let at = (queued - first) * ROW_STRIDE;
-                        RowFields::gathered(&records[at..at + ROW_STRIDE])
+                        let stride = if with_score {
+                            ROW_SCORE_STRIDE
+                        } else {
+                            ROW_STRIDE
+                        };
+                        let at = (queued - first) * stride;
+                        RowFields::gathered(&records[at..at + stride], with_score)
                     } else {
                         hint_wing(memory, wing);
                         reader.row_fields(wing, details)
@@ -1658,66 +1697,75 @@ struct RowFields {
     group_handle: Option<u64>,
     replacement_setting: Option<u8>,
     score_stat: Option<(i8, [u8; 16], i64)>,
+    strategic_bombing: Option<(i8, [u8; 16], i64)>,
     raid_reference_raw: Option<u64>,
 }
 
 impl RowFields {
-    fn gathered(record: &[u8]) -> Self {
-        fn take<const N: usize>(record: &[u8], field: usize) -> [u8; N] {
-            let at = ROW_FIELDS[field].destination_offset;
-            record[at..at + N].try_into().unwrap()
-        }
-        let group_and_base: [u8; 16] = take(record, 3);
-        let planes_block: [u8; 12] = take(record, 4);
-        let mission_block: [u8; 56] = take(record, 5);
-        let effective_aircraft: [u8; 4] = take(record, 6);
-        let experience: [u8; 8] = take(record, 9);
-        let range_and_default: [u8; 48] = take(record, 11);
-        let base_fuel: [u8; 8] = take(record, 12);
-        let mission_stats: [u8; 25] = take(record, 13);
-        let country_block: [u8; 9] = take(record, 16);
+    fn gathered(record: &[u8], with_score: bool) -> Self {
+        let fields = if with_score {
+            &ROW_SCORE_FIELDS
+        } else {
+            &ROW_FIELDS
+        };
+        let take = |field: usize| {
+            let at = fields[field].destination_offset;
+            let len = fields[field].len;
+            &record[at..at + len]
+        };
+        let planes_block = take(4);
+        let mission_block = take(5);
+        let effective_aircraft = take(6);
+        let range_and_default = take(10);
+        let base_fuel = take(11);
+        let mission_stats = take(12);
+        let country_block = take(15);
         Self {
             completed: MANDATORY_FIELDS,
-            primary: take(record, 0),
-            secondary_and_handle: take(record, 1),
-            pool: take(record, 2),
+            primary: take(0).try_into().unwrap(),
+            secondary_and_handle: take(1).try_into().unwrap(),
+            pool: take(2).try_into().unwrap(),
             planes: planes_block[..4].try_into().unwrap(),
-            base_override: group_and_base[8..16].try_into().unwrap(),
+            base_override: take(3).try_into().unwrap(),
             mask: mission_block[16..20].try_into().unwrap(),
             region: mission_block[48..56].try_into().unwrap(),
             active: [mission_block[32]],
-            veto: take(record, 7),
-            eligibility: take(record, 8),
+            veto: take(7).try_into().unwrap(),
+            eligibility: take(8).try_into().unwrap(),
             country_override: country_block[..4].try_into().unwrap(),
             base_range: range_and_default[..8].try_into().unwrap(),
-            ace: take(record, 10),
-            group: take(record, 15),
-            name: Some(take(record, 14)),
+            ace: take(9).try_into().unwrap(),
+            group: take(14).try_into().unwrap(),
+            name: Some(take(13).try_into().unwrap()),
             crew: Some([
                 i32::from_le_bytes(planes_block[4..8].try_into().unwrap()),
                 i32::from_le_bytes(country_block[4..8].try_into().unwrap()),
             ]),
             fuel: Some(fuel_inputs::Gathered {
-                base_fuel: i64::from_le_bytes(base_fuel),
+                base_fuel: i64::from_le_bytes(base_fuel.try_into().unwrap()),
                 mission_vtable: u64::from_le_bytes(mission_block[..8].try_into().unwrap()),
                 current_type: i32::from_le_bytes(mission_block[20..24].try_into().unwrap()),
-                effective_aircraft: i32::from_le_bytes(effective_aircraft),
+                effective_aircraft: i32::from_le_bytes(effective_aircraft.try_into().unwrap()),
                 context_mode: mission_block[24],
                 wing_backlink: u64::from_le_bytes(mission_block[40..48].try_into().unwrap()),
                 capacity_class: i32::from_le_bytes(mission_block[28..32].try_into().unwrap()),
             }),
-            cumulative: Some((
-                i32::from_le_bytes(planes_block[8..12].try_into().unwrap()),
-                i64::from_le_bytes(experience),
-            )),
-            group_handle: Some(u64::from_le_bytes(group_and_base[..8].try_into().unwrap())),
+            cumulative: None,
+            group_handle: None,
             replacement_setting: Some(country_block[8]),
-            score_stat: Some((
-                mission_stats[24] as i8,
+            score_stat: with_score.then(|| {
+                (
+                    mission_stats[24] as i8,
+                    mission_stats[..16].try_into().unwrap(),
+                    i64::from_le_bytes(range_and_default[40..48].try_into().unwrap()),
+                )
+            }),
+            strategic_bombing: Some((
+                mission_stats[27] as i8,
                 mission_stats[..16].try_into().unwrap(),
-                i64::from_le_bytes(range_and_default[40..48].try_into().unwrap()),
+                i64::from_le_bytes(range_and_default[32..40].try_into().unwrap()),
             )),
-            raid_reference_raw: Some(u64::from_le_bytes(take(record, 17))),
+            raid_reference_raw: Some(u64::from_le_bytes(take(16).try_into().unwrap())),
         }
     }
 }
@@ -1728,7 +1776,35 @@ struct Reader<'a, M> {
     expected_primary: Option<usize>,
     expected_secondary: Option<usize>,
     regions: RegionMemo,
+    groups: GroupMemo,
     resolver: std::cell::RefCell<creference_registry::ScopedResolver>,
+}
+
+struct GroupMemo {
+    cells: [std::cell::Cell<(usize, Option<u64>)>; GroupMemo::CELLS],
+}
+
+impl GroupMemo {
+    const CELLS: usize = 256;
+
+    fn new() -> Self {
+        Self {
+            cells: std::array::from_fn(|_| std::cell::Cell::new((0, None))),
+        }
+    }
+
+    fn slot(pointer: usize) -> usize {
+        ((pointer >> 4) ^ (pointer >> 12)) & (Self::CELLS - 1)
+    }
+
+    fn get(&self, pointer: usize) -> Option<Option<u64>> {
+        let (cached, value) = self.cells[Self::slot(pointer)].get();
+        (cached == pointer).then_some(value)
+    }
+
+    fn set(&self, pointer: usize, value: Option<u64>) {
+        self.cells[Self::slot(pointer)].set((pointer, value));
+    }
 }
 
 struct RegionMemo {
@@ -1878,6 +1954,7 @@ impl<M: Memory> Reader<'_, M> {
             group_handle: _,
             replacement_setting: _,
             score_stat,
+            strategic_bombing,
             raid_reference_raw: _,
         } = *fields;
         let leaf = (|| {
@@ -1949,11 +2026,24 @@ impl<M: Memory> Reader<'_, M> {
         } else {
             match usize::try_from(u64::from_le_bytes(group)) {
                 Ok(0) => Some(0),
-                Ok(group) => corders_group::plan_pointer_handle(self.memory, self.base, group)
-                    .ok()
-                    .filter(|&handle| {
-                        self.resolver.borrow_mut().resolve(self.memory, handle) == Ok(Some(group))
-                    }),
+                Ok(group) => {
+                    if let Some(cached) = self.groups.get(group) {
+                        cached
+                    } else {
+                        let resolved = corders_group::plan_pointer_handle(
+                            self.memory,
+                            self.base,
+                            group,
+                        )
+                        .ok()
+                        .filter(|&handle| {
+                            self.resolver.borrow_mut().resolve(self.memory, handle)
+                                == Ok(Some(group))
+                        });
+                        self.groups.set(group, resolved);
+                        resolved
+                    }
+                }
                 Err(_) => None,
             }
         };
@@ -1987,7 +2077,22 @@ impl<M: Memory> Reader<'_, M> {
             map_flags: None,
             fuel_inputs: None,
             strategic_bombing_raw: (mission_mask & 8 != 0 && mission_mask & 0x202 == 0)
-                .then(|| strategic_bombing_stat(self.memory, pointer))
+                .then(|| match strategic_bombing {
+                    Some((-1, _, default)) => Ok(default),
+                    Some((index, raw_header, _)) => {
+                        let header = Array::from_header(raw_header, 0x270)
+                            .ok_or("strategic bombing mission-stat vector invalid")?;
+                        if index < 0 || index as u32 >= header.count {
+                            return Err("strategic bombing mission index outside vector");
+                        }
+                        let at = header
+                            .element(index as u32, 0x270)
+                            .and_then(|at| at.checked_add(0x32 * 8))
+                            .ok_or("strategic bombing selected stat address overflow")?;
+                        read(self.memory, at).ok_or("strategic bombing selected stat unreadable")
+                    }
+                    None => strategic_bombing_stat(self.memory, pointer),
+                })
                 .and_then(Result::ok),
         }))
     }
