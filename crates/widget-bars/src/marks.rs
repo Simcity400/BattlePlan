@@ -110,7 +110,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down });
+            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down, lift: false });
             out.b.set_slot(slots.plate);
             lift_plate(out, keys.plate, Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height), cx);
             keys

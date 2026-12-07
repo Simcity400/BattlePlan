@@ -58,6 +58,7 @@ pub struct Ranked {
     pub plate: Key,
     pub up: Key,
     pub down: Key,
+    pub lift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

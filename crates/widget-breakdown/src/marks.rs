@@ -89,7 +89,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
     for i in paint {
         let row = &list.rows[i];
         let plate = row.slot.child("plate");
-        let ranked = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, reach: row.height, plate, up: row.slot.child("up"), down: row.slot.child("down") });
+        let ranked = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, reach: row.height, plate, up: row.slot.child("up"), down: row.slot.child("down"), lift: false });
         out.b.set_slot(ranked.plate);
         lift_plate(out, plate, Rect::new(list.rect.x0 - cx.styles.breakdown.lift_outset, 0.0, list.rect.x1 + cx.styles.breakdown.lift_outset, row.height), cx);
         out.b.set_slot(slots[i]);
