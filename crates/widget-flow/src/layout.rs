@@ -111,6 +111,7 @@ pub struct Placed {
     pub edge: bool,
     pub unshown: Vec<Arc<str>>,
     pub enter: Option<Enter>,
+    pub receded: bool,
     pub stamp: Stamp,
 }
 
@@ -601,6 +602,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         edge: false,
         unshown: pen.unshown,
         enter: None,
+        receded: false,
         stamp: Stamp::fresh(),
     }
 }
@@ -723,6 +725,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         edge: true,
         unshown: Vec::new(),
         enter: None,
+        receded: false,
         stamp: Stamp::fresh(),
     })
 }
@@ -899,6 +902,22 @@ fn clicked(was: &FlowModel, model: &FlowModel) -> Option<Arc<str>> {
     was.spec.0.drill.as_ref()?.parts.iter().find(|(_, into)| into.ids == last.ids).map(|(key, _)| Arc::clone(key))
 }
 
+fn recede(lens: Option<&FlowTarget>, plan: &Plan, placed: &mut [&mut Placed]) {
+    let kept: HashSet<&End> = match lens {
+        Some(FlowTarget::Node(n)) => plan.links.iter().filter(|l| &l.from == n || &l.to == n).flat_map(|l| [&l.from, &l.to]).chain([n]).collect(),
+        Some(FlowTarget::Ribbon(a, b)) => [a, b].into_iter().collect(),
+        _ => return,
+    };
+    for p in placed.iter_mut() {
+        p.receded = match (&p.target, lens) {
+            (FlowTarget::Node(e), _) => !kept.contains(e),
+            (FlowTarget::Ribbon(a, b), Some(FlowTarget::Node(n))) => a != n && b != n,
+            (t, Some(lens)) => t != lens,
+            _ => false,
+        };
+    }
+}
+
 fn entering(previous: &Previous<'_, Flow>, model: &FlowModel, cols: &Cols, present: &[Key], placed: &mut [&mut Placed], cx: &Ctx<'_>) {
     let (was, pl) = (previous.model, &previous.layout);
     let before: HashSet<Key> = pl.present.iter().copied().collect();
@@ -996,6 +1015,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         stops.push(Stop { target: p.target.clone(), span: (p.sem.rect.y0, p.sem.rect.height()), name: p.sem.name.clone() });
     }
     let present: Vec<Key> = all_links.iter().chain(&all_nodes).map(|p| p.group).collect();
+    recede(lens(state), &plan, &mut all_links.iter_mut().chain(all_nodes.iter_mut()).collect::<Vec<_>>());
     let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + viewport;
     all_links.retain(|p| visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));

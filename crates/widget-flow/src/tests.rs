@@ -497,6 +497,15 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert_eq!(kept + folded, 40, "every sender is either shown or folded");
     let first: Vec<_> = d.layout.plan.entries.iter().take(3).map(|e| e.end.id()).collect();
     assert_eq!(first, vec!["C0000", "C0001", "C0002"], "the largest first, by the product's rule");
+    let mut topped = many(40, None);
+    topped.spec.0.top = Some(10);
+    for (w, h) in [(640.0, 220.0), (640.0, 320.0), (846.0, 360.0)] {
+        let d = draw(&kit, &topped, w, h);
+        let shown = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left && matches!(e.end, End::Node(_))).count();
+        assert!(shown <= 10, "Countries Shown caps the named senders: {shown}");
+        assert!(d.layout.extent <= d.layout.viewport + 0.5, "at {w}x{h} the nodes fit the height ({} of {}), Others taking the rest", d.layout.extent, d.layout.viewport);
+        assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left)), "and the rest fold into Others");
+    }
 }
 
 #[test]
@@ -625,20 +634,41 @@ fn a_group_is_a_bipartite_flow_with_a_country_on_both_sides() {
 }
 
 #[test]
-fn hover_on_a_ribbon_lifts_it_and_hover_on_a_node_lifts_its_ribbons() {
+fn hover_on_a_ribbon_or_a_node_lifts_it_with_its_partners_and_the_rest_recede() {
     let kit = Kit::new();
     let m = centred(known(26), known(14), known(74));
-    let alpha = |state: &FlowState, t: &FlowTarget| {
-        let d = draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 846.0, 360.0));
-        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap()
-    };
-    let rest = alpha(&FlowState::default(), &ribbon("HOL", "USA"));
+    let drawn = |state: &FlowState| draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 846.0, 360.0));
+    let alpha = |d: &Drawn, t: &FlowTarget| placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap();
+    let opacity = |d: &Drawn, t: &FlowTarget| d.scene.transform(crate::slide_key(placed(&d.layout, t).group)).unwrap().opacity;
+    let dim = kit.styles.breakdown.dim_opacity;
+    let all = [ribbon("HOL", "USA"), ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("HOL"), node("RAJ"), node("USA"), node("ENG")];
+    let calm = drawn(&FlowState::default());
+    assert!(all.iter().all(|t| opacity(&calm, t) == 1.0), "nothing recedes without a hover");
+    let rest = alpha(&calm, &ribbon("HOL", "USA"));
+
     let mut hovered = FlowState::default();
     hovered.list.hover = Some(ribbon("HOL", "USA"));
-    assert!(alpha(&hovered, &ribbon("HOL", "USA")) > rest);
-    assert_eq!(alpha(&hovered, &ribbon("RAJ", "USA")), rest, "other ribbons never dim on hover");
-    hovered.list.hover = Some(node("ENG"));
-    assert!(alpha(&hovered, &ribbon("USA", "ENG")) > rest);
+    let d = drawn(&hovered);
+    assert!(alpha(&d, &ribbon("HOL", "USA")) > rest, "the hovered ribbon lifts");
+    for t in [ribbon("HOL", "USA"), node("HOL"), node("USA")] {
+        assert_eq!(opacity(&d, &t), 1.0, "the pair and its two countries stay at full strength: {t:?}");
+    }
+    for t in [ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("RAJ"), node("ENG")] {
+        assert_eq!(opacity(&d, &t), dim, "every other ribbon and country recedes, still drawn: {t:?}");
+    }
+
+    hovered.list.hover = Some(node("USA"));
+    let d = drawn(&hovered);
+    assert!(all.iter().all(|t| opacity(&d, t) == 1.0), "the centre country keeps every one of its flows and partners");
+    hovered.list.hover = Some(node("HOL"));
+    let d = drawn(&hovered);
+    assert!(alpha(&d, &ribbon("HOL", "USA")) > rest, "a hovered country lifts its ribbons");
+    for t in [ribbon("HOL", "USA"), node("HOL"), node("USA")] {
+        assert_eq!(opacity(&d, &t), 1.0, "its ribbons and the countries at their other ends stay: {t:?}");
+    }
+    for t in [ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("RAJ"), node("ENG")] {
+        assert_eq!(opacity(&d, &t), dim, "the rest recede: {t:?}");
+    }
 }
 
 #[test]
