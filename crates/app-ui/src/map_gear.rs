@@ -13,21 +13,21 @@ use crate::icons::Icon;
 use crate::chrome::Act;
 
 pub const MAP_SETTINGS: &str = "Map Settings";
-pub const FOG_OF_WAR: &str = "Fog of War";
+pub const FOG_OF_WAR: &str = "Fog Of War";
 pub const CAMPAIGN_GRAPHICS: &str = "Campaign Graphics";
 pub const WIDGET_GRAPHICS: &str = "Widget Graphics";
-pub const ANTI_ALIASING: &str = "Anti-aliasing";
+pub const ANTI_ALIASING: &str = "Anti-Aliasing";
 pub const TEXTURE_QUALITY: &str = "Texture Quality";
 pub const COUNTERS_SHOWN_FOR: &str = "Counters Shown For";
 pub const ADVANCED: &str = "Advanced";
 pub const PARTS_NOTE: &str = "Each part shows only while its main switch is on.";
 pub const SOUND: &str = "Sound";
 pub const SOUND_NOTE: &str = "Only the map you’re using plays sound and music, at these volumes.";
-pub const NOT_SAVED: &str = "Not saved";
-pub const SOME_CHANGED: &str = "Some settings changed here";
+pub const NOT_SAVED: &str = "Not Saved";
+pub const SOME_CHANGED: &str = "Some Settings Changed Here";
 pub const GAME_SETTINGS: &str = "Game Settings";
-pub const REVERT_TO_GAME: &str = "Revert to Game Settings";
-pub const FOLLOWING_GAME: &str = "Following the Game";
+pub const REVERT_TO_GAME: &str = "Revert To Game Settings";
+pub const FOLLOWING_GAME: &str = "Following The Game";
 pub const REVERT_TITLE: &str = "Revert to your game settings?";
 pub const REVERT: &str = "Revert";
 pub const RESET: &str = "Reset";
@@ -43,7 +43,7 @@ pub const CAMPAIGN_PARENT: &str = "campaign settings";
 
 pub const QUALITY: &[(Switch, &str)] = &[
     (Switch::FullResolution, "Full Map Resolution"),
-    (Switch::HighGfxShaders, "High-quality Shaders"),
+    (Switch::HighGfxShaders, "High-Quality Shaders"),
     (Switch::WaterReflections, "Water Reflections"),
     (Switch::Shadows, "Shadows"),
     (Switch::DayNight, "Day/Night Cycle"),
@@ -75,7 +75,7 @@ pub const GROUPS: &[(&str, &[Item])] = &[
         item(Switch::Weather, "Weather Effects"),
         item(Switch::Sky, "Sky"),
     ]),
-    ("Labels and Tooltips", &[
+    ("Labels And Tooltips", &[
         item(Switch::CountryNames, "Country Names"),
         item(Switch::CityNames, "City Names"),
         Item {
@@ -94,17 +94,17 @@ pub const GROUPS: &[(&str, &[Item])] = &[
         item(Switch::Tooltips, "Tooltips"),
     ]),
     ("Units", &[
-        Item { switch: Switch::Units, label: "3D units", parts: &[(Switch::UnitFigures, "Unit Figures"), (Switch::Aircraft, "Aircraft")] },
+        Item { switch: Switch::Units, label: "3D Units", parts: &[(Switch::UnitFigures, "Unit Figures"), (Switch::Aircraft, "Aircraft")] },
         Item {
             switch: Switch::Counters,
-            label: "Counters and Icons",
+            label: "Counters And Icons",
             parts: &[
                 (Switch::LandCounters, "Division Counters"),
-                (Switch::RailwayGunCounters, "Railway-gun Counters"),
+                (Switch::RailwayGunCounters, "Railway Gun Counters"),
                 (Switch::NavalCounters, "Naval Counters"),
-                (Switch::PortCounters, "Ships in Port"),
+                (Switch::PortCounters, "Ships In Port"),
                 (Switch::BaseIcons, "Base Icons"),
-                (Switch::TheatrePins, "Theatre pins"),
+                (Switch::TheatrePins, "Theatre Pins"),
                 (Switch::LandCombatMarkers, "Land Combat Markers"),
                 (Switch::NavalMarkers, "Naval Combat Markers"),
                 (Switch::RaidIcons, "Raid Icons"),
@@ -176,11 +176,17 @@ pub fn choice_label(choice: Choice) -> &'static str {
 }
 
 pub fn sentence(label: &str) -> String {
-    let mut chars = label.chars();
-    match (chars.next(), chars.next()) {
-        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first.to_lowercase().chain(label.chars().skip(1)).collect(),
-        _ => label.to_owned(),
-    }
+    label
+        .split(' ')
+        .map(|word| {
+            let mut chars = word.chars();
+            match (chars.next(), chars.next()) {
+                (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first.to_lowercase().chain(word.chars().skip(1)).collect(),
+                _ => word.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn named(names: &[String]) -> String {
@@ -261,7 +267,7 @@ impl Scoped {
         Self { scope, own, parent, write, parent_label, remembered }
     }
 
-    fn set(&self, change: MapChange) -> Act {
+    pub fn set(&self, change: MapChange) -> Act {
         Act::app(AppEvent::MapChoice(self.scope.clone(), change))
     }
 
@@ -269,7 +275,7 @@ impl Scoped {
         self.write.status == WriteStatus::Failed && self.write.unsaved.contains(&choice)
     }
 
-    fn label(&self, label: &str, choice: Choice) -> String {
+    pub fn label(&self, label: &str, choice: Choice) -> String {
         if self.unsaved(choice) { format!("{label} · {NOT_SAVED}") } else { label.to_owned() }
     }
 
@@ -297,24 +303,31 @@ pub fn line<R>(m: &mut Menu<'_>, label: &str, role: TypeRole, trailing: impl FnO
     })
 }
 
-pub fn switch_row(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, acts: &mut Vec<Act>) {
+pub fn switch_value(scoped: &Scoped, switch: Switch) -> Option<bool> {
+    scoped.own.switches.get(&switch).copied().or_else(|| crate::map_settings::shown(&scoped.parent.graphics, switch))
+}
+
+pub fn switch_control(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, acts: &mut Vec<Act>) -> egui::Response {
     let own = scoped.own.switches.get(&switch).copied();
-    let value = own.or_else(|| crate::map_settings::shown(&scoped.parent.graphics, switch));
     let id = egui::Id::new(("map switch", scope_key(&scoped.scope), switch));
+    if own.is_some() && reset_button(m, scoped, label) {
+        acts.push(scoped.set(MapChange::Switch(switch, None)));
+    }
+    match switch_value(scoped, switch) {
+        Some(mut on) => {
+            let response = m.switch(id, &mut on, label);
+            if response.changed() {
+                acts.push(scoped.set(MapChange::Switch(switch, Some(on))));
+            }
+            response
+        }
+        None => m.switch_held(id, label),
+    }
+}
+
+pub fn switch_row(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, acts: &mut Vec<Act>) {
     line(m, &scoped.label(label, Choice::Switch(switch)), TypeRole::Body, |m| {
-        if own.is_some() && reset_button(m, scoped, label) {
-            acts.push(scoped.set(MapChange::Switch(switch, None)));
-        }
-        match value {
-            Some(mut on) => {
-                if m.switch(id, &mut on, label).changed() {
-                    acts.push(scoped.set(MapChange::Switch(switch, Some(on))));
-                }
-            }
-            None => {
-                m.dimmed(true, |m| m.switch(id, &mut false, label));
-            }
-        }
+        switch_control(m, scoped, switch, label, acts);
     });
 }
 
@@ -335,19 +348,29 @@ fn tabs_row<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str, c
     });
 }
 
-pub fn samples_row(m: &mut Menu<'_>, scoped: &Scoped, supported: Option<&[u32]>, acts: &mut Vec<Act>) {
+pub fn samples_options(scoped: &Scoped, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
     let parent = format!("Default ({})", samples_label(scoped.parent.graphics.samples));
     let mut options = vec![(None, parent)];
     options.extend(app_state::map_settings::SAMPLE_COUNTS.iter().filter(|count| supported.is_none_or(|supported| supported.contains(&u32::from(**count)))).map(|count| (Some(*count), samples_label(u32::from(*count)))));
+    options
+}
+
+pub fn texture_options(scoped: &Scoped) -> Vec<(Option<Texture>, String)> {
+    let shown = crate::map_settings::texture(scoped.parent.graphics.texture_quality);
+    let parent = TEXTURES.iter().find(|(texture, _)| *texture == shown).map_or("", |(_, name)| name);
+    let mut options = vec![(None, format!("Default ({parent})"))];
+    options.extend(TEXTURES.iter().map(|(texture, name)| (Some(*texture), (*name).to_owned())));
+    options
+}
+
+pub fn samples_row(m: &mut Menu<'_>, scoped: &Scoped, supported: Option<&[u32]>, acts: &mut Vec<Act>) {
+    let options = samples_options(scoped, supported);
     let label = scoped.label(ANTI_ALIASING, Choice::Samples);
     tabs_row(m, egui::Id::new(("map samples", scope_key(&scoped.scope))), &label, &scoped.own.samples, &options, |samples| acts.push(scoped.set(MapChange::Samples(samples))));
 }
 
 pub fn texture_row(m: &mut Menu<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
-    let shown = crate::map_settings::texture(scoped.parent.graphics.texture_quality);
-    let parent = TEXTURES.iter().find(|(texture, _)| *texture == shown).map_or("", |(_, name)| name);
-    let mut options = vec![(None, format!("Default ({parent})"))];
-    options.extend(TEXTURES.iter().map(|(texture, name)| (Some(*texture), (*name).to_owned())));
+    let options = texture_options(scoped);
     let label = scoped.label(TEXTURE_QUALITY, Choice::Texture);
     tabs_row(m, egui::Id::new(("map texture", scope_key(&scoped.scope))), &label, &scoped.own.texture, &options, |texture| acts.push(scoped.set(MapChange::Texture(texture))));
 }
@@ -360,7 +383,7 @@ enum Shown {
     Chosen,
 }
 
-pub fn counters_row(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mut Vec<Act>) {
+fn counters_options(scoped: &Scoped) -> (Shown, Vec<(Shown, String)>) {
     let current = match &scoped.own.counters {
         None => Shown::Inherit,
         Some(Counters::All) => Shown::All,
@@ -371,22 +394,41 @@ pub fn counters_row(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mut Vec
     if scoped.scope != MapScope::Global {
         options.push((Shown::Chosen, CHOSEN_COUNTRIES.to_owned()));
     }
+    (current, options)
+}
+
+fn counters_chosen(app: &App, scoped: &Scoped, next: Shown, acts: &mut Vec<Act>) {
+    if let (Some(Counters::Countries(tags)), Some(key), Some((recording, _))) = (&scoped.own.counters, counter_scope(&scoped.scope), app.campaigns().shown()) {
+        acts.push(Act::app(AppEvent::Note(NoteEdit::Counter(recording.id.clone(), key, tags.clone()))));
+    }
+    let chosen = match scoped.counters() {
+        CounterFilter::Countries { tags } => tags,
+        _ => scoped.remembered.clone(),
+    };
+    acts.push(scoped.set(MapChange::Counters(match next {
+        Shown::Inherit => None,
+        Shown::All => Some(Counters::All),
+        Shown::Players => Some(Counters::Players),
+        Shown::Chosen => Some(Counters::Countries(chosen)),
+    })));
+}
+
+pub fn counters_row(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mut Vec<Act>) {
+    let (current, options) = counters_options(scoped);
     let label = scoped.label(COUNTERS_SHOWN_FOR, Choice::Counters);
-    tabs_row(m, egui::Id::new(("map counters", scope_key(&scoped.scope))), &label, &current, &options, |next| {
-        if let (Some(Counters::Countries(tags)), Some(key), Some((recording, _))) = (&scoped.own.counters, counter_scope(&scoped.scope), app.campaigns().shown()) {
-            acts.push(Act::app(AppEvent::Note(NoteEdit::Counter(recording.id.clone(), key, tags.clone()))));
-        }
-        let chosen = match scoped.counters() {
-            CounterFilter::Countries { tags } => tags,
-            _ => scoped.remembered.clone(),
-        };
-        acts.push(scoped.set(MapChange::Counters(match next {
-            Shown::Inherit => None,
-            Shown::All => Some(Counters::All),
-            Shown::Players => Some(Counters::Players),
-            Shown::Chosen => Some(Counters::Countries(chosen)),
-        })));
-    });
+    tabs_row(m, egui::Id::new(("map counters", scope_key(&scoped.scope))), &label, &current, &options, |next| counters_chosen(app, scoped, next, acts));
+}
+
+pub fn counters_segments(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mut Vec<Act>) {
+    let (current, options) = counters_options(scoped);
+    let labels: Vec<&str> = options.iter().map(|(_, name)| name.as_str()).collect();
+    let selected = options.iter().position(|(value, _)| *value == current);
+    if let Some(at) = m.segments(egui::Id::new(("map counters", scope_key(&scoped.scope))), &labels, &[], selected, true)
+        && let Some((value, _)) = options.get(at)
+        && *value != current
+    {
+        counters_chosen(app, scoped, value.clone(), acts);
+    }
 }
 
 pub fn chosen_countries(m: &mut Menu<'_>, scoped: &Scoped, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
@@ -406,31 +448,32 @@ pub fn chosen_countries(m: &mut Menu<'_>, scoped: &Scoped, countries: &[crate::h
     });
 }
 
-pub fn volume_row(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, acts: &mut Vec<Act>) {
+pub fn volume_control(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let own = scoped.own.volumes.get(&sound).copied();
     let value = own.map_or_else(|| crate::map_settings::volume(&scoped.parent.audio, sound), f32::from);
     let id = egui::Id::new(("map volume", scope_key(&scoped.scope), sound));
     let ctx = m.ctx();
     let mut moving = f64::from(ctx.data(|data| data.get_temp::<f32>(id)).unwrap_or(value));
-    line(m, &scoped.label(label, Choice::Volume(sound)), TypeRole::Body, |m| {
-        if own.is_some() && reset_button(m, scoped, label) {
-            acts.push(scoped.set(MapChange::Volume(sound, None)));
-        }
-        let loudest = f64::from(app_state::map_settings::LOUDEST);
-        let response = m.slider(id.with("slider"), &mut moving, 0.0..=loudest, 1.0, c.settings_slider_width, label);
-        let readout = Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
-        m.boxed(readout, |m| m.text(&format!("{}", moving.round()), TypeRole::Data, c.overlay_ink));
-        if response.dragged() {
-            ctx.data_mut(|data| data.insert_temp(id, moving as f32));
-        } else {
-            ctx.data_mut(|data| data.remove::<f32>(id));
-        }
-        let settled = response.drag_stopped() || (response.changed() && !response.dragged());
-        if settled && (moving.round() as f32 - value.round()).abs() > f32::EPSILON {
-            acts.push(scoped.set(MapChange::Volume(sound, Some(moving.round().clamp(0.0, loudest) as u8))));
-        }
-    });
+    if own.is_some() && reset_button(m, scoped, label) {
+        acts.push(scoped.set(MapChange::Volume(sound, None)));
+    }
+    let loudest = f64::from(app_state::map_settings::LOUDEST);
+    let response = m.slider(id.with("slider"), &mut moving, 0.0..=loudest, 1.0, c.settings_slider_width, label);
+    crate::settings_page::readout(m, &crate::settings_page::percent_readout(moving / loudest * 100.0));
+    if response.dragged() {
+        ctx.data_mut(|data| data.insert_temp(id, moving as f32));
+    } else {
+        ctx.data_mut(|data| data.remove::<f32>(id));
+    }
+    let settled = response.drag_stopped() || (response.changed() && !response.dragged());
+    if settled && (moving.round() as f32 - value.round()).abs() > f32::EPSILON {
+        acts.push(scoped.set(MapChange::Volume(sound, Some(moving.round().clamp(0.0, loudest) as u8))));
+    }
+}
+
+pub fn volume_row(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, acts: &mut Vec<Act>) {
+    line(m, &scoped.label(label, Choice::Volume(sound)), TypeRole::Body, |m| volume_control(m, scoped, sound, label, acts));
 }
 
 pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {

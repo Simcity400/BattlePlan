@@ -468,6 +468,14 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn repaint(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<(Vec<scene_marks::Painted>, Patch)> {
+        let held = self.widgets.get_mut(widget)?;
+        held.rebuild(probe, Fades::NONE);
+        let painted = held.scene().painted();
+        held.rebuild(live, Fades::NONE);
+        Some((painted, held.patch()))
+    }
+
     pub fn due(&self) -> Option<f32> {
         self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
     }

@@ -93,18 +93,18 @@ pub fn cover(ctx: &egui::Context) {
     });
 }
 
-fn outlines_id() -> Id {
-    Id::new("menu outlines")
+fn spot_id() -> Id {
+    Id::new("menu spotlight")
 }
 
-pub fn outline(ctx: &egui::Context, rects: Vec<egui::Rect>) {
+pub fn spot(ctx: &egui::Context, overlay: crate::spotlight::Overlay) {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|data| data.insert_temp(outlines_id(), (pass, rects)));
+    ctx.data_mut(|data| data.insert_temp(spot_id(), (pass, overlay)));
 }
 
-pub fn outlines(ctx: &egui::Context) -> Vec<scene_marks::Rect> {
+pub fn spotted(ctx: &egui::Context) -> crate::spotlight::Overlay {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data(|data| data.get_temp::<(u64, Vec<egui::Rect>)>(outlines_id())).filter(|(at, _)| at.saturating_add(1) >= pass).map(|(_, rects)| rects.into_iter().map(super::from_egui).collect()).unwrap_or_default()
+    ctx.data(|data| data.get_temp::<(u64, crate::spotlight::Overlay)>(spot_id())).filter(|(at, _)| at.saturating_add(1) >= pass).map(|(_, overlay)| overlay).unwrap_or_default()
 }
 
 pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {

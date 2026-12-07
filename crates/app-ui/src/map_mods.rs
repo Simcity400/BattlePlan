@@ -10,14 +10,14 @@ use crate::map_gear::{Inputs, Scoped};
 use crate::chrome::Act;
 
 pub const VISUAL_MODS: &str = "Visual Mods";
-pub const SEARCH: &str = "Search installed mods";
+pub const SEARCH: &str = "Find A Mod";
 pub const REFRESH: &str = "Refresh";
-pub const READING: &str = "Reading installed mods…";
+pub const READING: &str = "Reading…";
 pub const UNREAD: &str = "Couldn’t refresh installed mods.";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
-pub const NONE_FOUND: &str = "No installed mods found.";
-pub const NONE_MATCH: &str = "No matching installed mods.";
-pub const GONE: &str = "No longer installed";
+pub const NONE_FOUND: &str = "No Installed Mods Found.";
+pub const NONE_MATCH: &str = "No Matching Installed Mods.";
+pub const GONE: &str = "No Longer Installed";
 pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";
@@ -54,7 +54,7 @@ pub fn chosen(scoped: &Scoped) -> Vec<VisualMod> {
 }
 
 pub fn count(chosen: usize) -> String {
-    if chosen == 0 { "None enabled".to_owned() } else { format!("{chosen} enabled") }
+    if chosen == 0 { "None Enabled".to_owned() } else { format!("{chosen} Enabled") }
 }
 
 pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
