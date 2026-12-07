@@ -639,6 +639,16 @@ impl Evaluator<'_, '_> {
         Ok(row.capitulated != 0)
     }
 
+    pub(super) fn major(&self, slot: u32) -> Result<u8, Failure> {
+        const MAJOR: u64 = mask::<replay_data::rows::WarOverviewCountryRow>(&["major"]);
+        let world = self.world();
+        let raw = world.raw_country(slot).ok_or("Countries lacks the major scope country")?;
+        let row = recorded_row::<tables::WarOverviewCountries>(world.tables(), MAJOR, raw.into())?.ok_or_else(|| {
+            Failure::input(tables::WarOverviewCountries::ID, "major", Some(Store::Country(slot)), "whether the country is a major is recorded only while it is at war")
+        })?;
+        Ok(row.major)
+    }
+
     pub(super) fn surrender_progress(&self, slot: u32) -> Result<i64, Failure> {
         use replay_data::rows::{CapitulationRow, CountryGameScoreInputRow};
         let world = self.world();

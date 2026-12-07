@@ -64,6 +64,9 @@ fn capitulation_and_enemy_triggers_read_the_scope_countrys_recorded_state() {
     set::<tables::CountryWars>(&mut frame, vec![replay_data::rows::CountryWarRow { country: 100, enemies_read: 1, enemies: vec![200], ..Default::default() }]);
     assert_eq!(check(&frame, 1, "any_enemy_country = { tag = BBB }"), Ok(true), "an enemy iterator walks the scope country's recorded enemies");
     assert_eq!(check(&frame, 1, "any_enemy_country = { tag = AAA }"), Ok(false));
+    set::<tables::WarOverviewCountries>(&mut frame, vec![replay_data::rows::WarOverviewCountryRow { country: 200, major: 1, ..Default::default() }]);
+    assert_eq!(check(&frame, 1, "any_enemy_country = { is_major = yes }"), Ok(true), "a major is the flag the game keeps on the country");
+    assert_eq!(check(&frame, 2, "is_major = no"), Ok(false));
 }
 
 #[test]
