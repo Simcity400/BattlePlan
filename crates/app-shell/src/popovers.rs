@@ -1046,10 +1046,6 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
         let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
         let picked = padded(m, |m| m.named(menu_id, egui::accesskit::Role::Group, label, |m| m.segments_held(menu_id, &labels, &tips, at, true, &held)));
-        if let Some(why) = held.len().eq(&choices.len()).then(|| tips.first().copied()).flatten().filter(|t| !t.is_empty()) {
-            let c = m.kit.c;
-            padded(m, |m| m.text(why, TypeRole::Label, c.overlay_quiet_ink));
-        }
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
@@ -1964,6 +1960,37 @@ pub(crate) mod tests {
         assert_eq!(applied, Some(Speed::custom(2.5).unwrap()), "Enter applies a speed inside the range: {text:?}");
         assert_eq!(custom_text(Speed::custom(2.5).unwrap()), "2.5", "the field opens on the speed in use");
         assert_eq!(app_state::playback::custom_range(), "Between 0.25 and 1440 game hours per second");
+    }
+
+    #[test]
+    fn a_held_control_lays_out_no_reason_text_and_keeps_it_for_the_hover() {
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let why = "Held For This Test";
+        let labels = |frames: usize| {
+            let mut update = None;
+            for _ in 0..frames {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
+                    crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
+                        held_toggle(m, "Count Refits", why);
+                        choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)]);
+                        m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
+                    });
+                });
+                out.textures_delta.clear();
+                update = out.platform_output.accesskit_update;
+            }
+            let update = update.expect("accesskit update");
+            let labels: Vec<String> = update.nodes.iter().flat_map(|(_, node)| [node.label(), node.value()]).flatten().map(str::to_owned).collect();
+            let described = update.nodes.iter().any(|(_, node)| node.description() == Some(why));
+            (labels, described)
+        };
+        let (labels, described) = labels(3);
+        assert!(["Count Refits", "IC", "Units", "Delete Page"].iter().all(|shown| labels.iter().any(|label| label == shown)), "the held controls are laid out: {labels:?}");
+        assert!(!labels.iter().any(|label| label.contains(why)), "no reason text sits under or beside a held control: {labels:?}");
+        assert!(described, "the reason stays with the control, for its hover and a screen reader");
     }
 
     #[test]
