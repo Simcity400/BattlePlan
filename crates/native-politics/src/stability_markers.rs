@@ -6,9 +6,9 @@ use dataset::stream::Record;
 use dataset::stream_replay::Run;
 use views::series::{self, Labels, MarkerEntry, MarkerSet};
 use views::{Beside, Gain, Options, Side, Slice, WindowSide};
-use widget_core::model::{Cell, Darkness, Paint, RowKey};
+use widget_data::model::{Cell, Darkness, Paint, RowKey};
 use dataset::factions::{FACTION_HISTORY, FACTION_NAMES};
-use widget_core::{ColourRole, Text, TextValue};
+use widget_data::{ColourRole, Text, TextValue};
 
 use crate::focus::{self, FOCUS};
 use crate::idea_timelines::{self, Names};
@@ -193,7 +193,7 @@ fn whole(first: i32, why: &Arc<str>) -> Band {
     (first, None, Darkness::Blind, Arc::clone(why))
 }
 
-fn reason(text: &str) -> widget_core::value::Reason {
+fn reason(text: &str) -> widget_data::value::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
@@ -243,7 +243,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let first = slice.window.first;
     let Some(chosen) = Chosen::of(options, beside, first, hour) else { return MarkerSet::default() };
     for refused in REFUSED {
-        widget_core::missing::met(refused, None, None);
+        widget_data::missing::met(refused, None, None);
     }
     let mut out = Vec::new();
     let mut gaps: Vec<Band> = Vec::new();
@@ -266,7 +266,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     MarkerSet { markers: out, gaps }
 }
 
-pub fn quiet(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &widget_time_chart::TimeChartModel, hour: i32) -> Result<(), String> {
+pub fn quiet(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &widget_models::time_chart::TimeChartModel, hour: i32) -> Result<(), String> {
     let first = slice.window.first;
     let base = model.hour();
     let Some(chosen) = Chosen::of(options, beside, first, hour) else { return Ok(()) };

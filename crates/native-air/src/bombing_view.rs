@@ -2,9 +2,9 @@ use dataset::State;
 use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Form};
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
+use widget_models::breakdown::{BreakdownModel, Form};
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
 
 use crate::bombing::BOMBING;
 

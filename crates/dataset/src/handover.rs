@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::stream::{Dark, Reading};
 use crate::stream_out::Light;

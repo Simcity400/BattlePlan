@@ -5,12 +5,12 @@ use dataset::{ART, NAME, State};
 use game_model::leader_career::{COMMAND_NAVY, GAIN_HELD_BEFORE, KIND_NAVY, experience_whole};
 use views::common::COUNTRY;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Side, Slice, Stepping, View};
-use widget_card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, RowKey, Valid};
-use widget_core::value::Reason;
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
-use widget_timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_models::card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
+use widget_data::value::Reason;
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
+use widget_models::timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::leader_career::{
     ATTACK, CATEGORY, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
@@ -131,7 +131,7 @@ struct ValueRow {
     tone: Tone,
 }
 
-fn value_row(t: &widget_core::model::Table, r: usize, scope: Option<usize>) -> Option<ValueRow> {
+fn value_row(t: &widget_data::model::Table, r: usize, scope: Option<usize>) -> Option<ValueRow> {
     let at = |spec: &dataset::ColumnSpec| t.column(spec.key).map(|c| t.cell(r, c));
     let name = at(&dataset::modifier_values::NAME).and_then(Cell::text).cloned()?;
     let label = match (scope.map(|c| t.cell(r, c)).and_then(known_str), name.text()) {
@@ -155,7 +155,7 @@ const WRITTEN_IN_LINE: &str = "The game writes this value into the line";
 
 const SHOWN_GROUPS: [&str; 6] = [leader_values::GROUP_SKILL, leader_values::GROUP_MODIFIER, leader_values::GROUP_NON_SHARED, leader_values::GROUP_TERRAIN, leader_values::GROUP_SUB_UNIT, leader_values::GROUP_PROXIMITY];
 
-fn trait_values(traits: Option<&State>, art: Option<&widget_core::Art>, name: &TextValue, category: Option<i64>) -> Vec<ValueRow> {
+fn trait_values(traits: Option<&State>, art: Option<&widget_data::Art>, name: &TextValue, category: Option<i64>) -> Vec<ValueRow> {
     let Some(t) = traits.map(|s| &s.table) else { return Vec::new() };
     let (Some(kind_c), Some(token_c), Some(art_c), Some(name_c), Some(parent_c), Some(group_c)) =
         (t.column(leader_values::ROW_KIND.key), t.column(leader_values::TRAIT.key), t.column(leader_values::ART.key), t.column(leader_values::NAME.key), t.column(leader_values::PARENT.key), t.column(leader_values::GROUP.key))
@@ -190,7 +190,7 @@ fn skill_values(skills: Option<&State>, category: Option<i64>, skill: &str, leve
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-fn skill_sprite(leaders: Option<&State>, at: usize) -> Option<widget_core::Art> {
+fn skill_sprite(leaders: Option<&State>, at: usize) -> Option<widget_data::Art> {
     let t = &leaders?.table;
     let row = t.position(&RowKey::new(format!("{SKILL_PARENT}/{at}")))?;
     match t.cell(row, t.column(ART.key)?) {
@@ -214,7 +214,7 @@ fn grouped(n: i64) -> String {
         }
         out.push(ch);
     }
-    if n < 0 { format!("{}{out}", widget_core::format::MINUS) } else { out }
+    if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
 }
 
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
@@ -249,18 +249,18 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     };
 
     let mut b = CardBuilder::new(hour, "Experience", Format::Integer);
-    b.art_shape(ArtShape::Square).strong_titles().meter_figure(widget_meter::Figure::OfMax);
+    b.art_shape(ArtShape::Square).strong_titles().meter_figure(widget_models::meter::Figure::OfMax);
 
     let rank = cell_text(t.cell(row, rank_c), "Commander rank was not recorded");
     let tag = t.column(CAREER_COUNTRY.key).and_then(|c| known_str(t.cell(row, c)));
     let country = tag.map(|tag| country_name(labels, tag).unwrap_or_else(|| tag.to_owned()));
     let sub = match (rank.text(), country) {
-        (Some(rank), Some(country)) => known_text(&format!("{}{}{country}", rank.as_str(), widget_card::SUB_JOIN)),
+        (Some(rank), Some(country)) => known_text(&format!("{}{}{country}", rank.as_str(), widget_models::card::SUB_JOIN)),
         (Some(rank), None) => known_text(rank.as_str()),
         (None, _) => rank,
     };
     let battles = match (whole_i64(t.cell(row, fought_c)), whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c))) {
-        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_card::SUB_JOIN)),
+        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_models::card::SUB_JOIN)),
         _ => TextValue::NotRecorded(cell_value(t.cell(row, fought_c), "Battle counts were not recorded").reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
     };
     let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
@@ -494,10 +494,10 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
         (Some(parent), Some(kind), Some(name), Some(xp), Some(req)) => (0..t.len())
             .filter(|&r| known_str(t.cell(r, parent)) == Some(key) && known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
             .map(|r| {
-                let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_core::missing::DASH.to_owned(), |n| n.as_str().to_owned());
+                let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |n| n.as_str().to_owned());
                 match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
                     (Some(x), Some(q)) if q > 0 => format!("{named} {}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64),
-                    _ => format!("{named} {}", widget_core::missing::DASH),
+                    _ => format!("{named} {}", widget_data::missing::DASH),
                 }
             })
             .collect(),
@@ -506,7 +506,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
     Career { standing: (!standing.is_empty()).then_some(standing), battles, training: (!training.is_empty()).then(|| known_text(&training.join(" \u{00b7} "))) }
 }
 
-fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_core::Art>, Option<TextValue>) {
+fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_data::Art>, Option<TextValue>) {
     let t = &picked.state.table;
     let name = picked.label(&crate::leader_choices::COMMANDER_CHOICES);
     let art = t.column(ART.key).and_then(|c| match t.cell(picked.row, c) {

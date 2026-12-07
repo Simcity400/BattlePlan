@@ -5,8 +5,8 @@ use dataset::log_read::Ask;
 use dataset::testing::{holder, snapshot};
 use dataset::{Facts, Identities, Identity, Registration};
 use replay_data::rows::{PeaceSettlementRow, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, StateRow, TableId, TagNameRow};
-use widget_core::{Text, TextValue};
-use widget_core::model::{Cell, RowKey};
+use widget_data::{Text, TextValue};
+use widget_data::model::{Cell, RowKey};
 
 use crate::peace_deals_view::{DEFAULT, peace_table};
 use crate::peace_log::*;
@@ -45,7 +45,7 @@ fn campaign() -> dataset::testing::Campaign {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
     for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
-        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_data::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
     }
     let facts = Facts { names: crate::test_content::names(&[("SYN_STATE_12", "Lowfen")]), definitions: crate::test_content::states(&[(12, "SYN_STATE_12")]), identities: Arc::new(identities), ..Facts::default() };
     crate::make_campaign!(facts, 10, vec![(0, 0, 5), (0, 7, 9)], |s, h| {

@@ -11,8 +11,8 @@ use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::LandBattleKey;
 use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;

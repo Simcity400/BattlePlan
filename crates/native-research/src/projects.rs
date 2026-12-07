@@ -10,8 +10,8 @@ use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const COL_OWNER: &str = "owner";
 pub const COL_LOCAL: &str = "local";

@@ -4,8 +4,8 @@ use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, Value};
 
 pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Air wings whose mission is in this strategic region").label("Air Wings").unit("Wings");
 

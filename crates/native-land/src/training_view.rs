@@ -1,10 +1,10 @@
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::format::format_shown;
-use widget_core::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::format::format_shown;
+use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment_view::fraction;
@@ -47,7 +47,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
     let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
-    b.density(widget_table::Density::Comfortable);
+    b.density(widget_models::table::Density::Comfortable);
     if let Some(why) = chosen::withheld(population, "training order") {
         b.warn(&why);
     }

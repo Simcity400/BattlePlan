@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_core::date::format_date_time;
-use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
-use widget_table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_data::date::format_date_time;
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
+use widget_models::table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::leader_career::{FOUGHT, LEADER_CAREER, LOST, WON};
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};

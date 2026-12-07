@@ -9,8 +9,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "The ace's recorded callsign, when non-empty").label("Callsign");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");

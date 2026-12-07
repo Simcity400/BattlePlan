@@ -17,7 +17,7 @@ use viewer_native_gui::{
     native_windows::NativeWindows,
     sprites::{NO_TEXTURE, SpriteSheet},
 };
-use viewer_native_gui::tooltip_painter::TooltipDefines;
+use viewer_native_gui::tooltip_state::TooltipDefines;
 
 type PortraitFailures = BTreeMap<String, (Option<native_gui::RefusalKind>, String)>;
 

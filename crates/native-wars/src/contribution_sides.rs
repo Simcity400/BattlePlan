@@ -5,10 +5,10 @@ use dataset::rows::reason;
 use game_model::war_overview::{self, MeasureMember, MeasureSide};
 use views::common::COUNTRY;
 use views::{Beside, Family, Population, Program, View};
-use widget_core::format::NumberFormat;
-use widget_core::model::Valid;
-use widget_core::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
-use widget_table::{BarsMode, Figure, TableBuilder, TableModel, TipLine, Who, kind};
+use widget_data::format::NumberFormat;
+use widget_data::model::Valid;
+use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{BarsMode, Figure, TableBuilder, TableModel, TipLine, Who, kind};
 
 use crate::contributions::{
     AIR_DAMAGE, CASUALTIES, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES, fixed5,
@@ -114,9 +114,9 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
         b.warn(note);
     }
     let country_col = b.who("country", "Country").pinned().priority(0).id();
-    let mut cols: Vec<widget_table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
+    let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_table::Kind::Share).hint(spec.hint).priority((at + 1) as u16).id();
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16).id();
         cols.push(col);
     }
     b.sort(cols[0], Direction::Descending);

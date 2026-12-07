@@ -262,6 +262,7 @@ fn waits(readiness: &Readiness<()>) -> Vec<Wait> {
 
 #[test]
 fn a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hours_10_and_10_5() {
+    app_shell::install();
     let mut rig = Rig::new(&[(1, &SIDED)]);
     let ten = frame(0, 10, 0.0, vec![participant(1, 10, None, 0.0)]);
     let questions = rig.export.begin(&ten);
@@ -297,6 +298,7 @@ fn a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hou
 
 #[test]
 fn a_wrong_revision_line_or_generation_and_a_failed_next_projection_are_rejected() {
+    app_shell::install();
     let mut rig = Rig::new(&[(1, &SIDED)]);
     let ten = frame(0, 10, 0.0, vec![participant(1, 10, None, 0.0)]);
     let questions = rig.export.begin(&ten);
@@ -357,6 +359,7 @@ fn run(reversed: bool) -> Run {
 
 #[test]
 fn settled_pixels_and_named_missing_states_are_equal_across_two_runs() {
+    app_shell::install();
     let (first, second) = (run(false), run(true));
     let gap = Missing { placement: PlacementKey(2), hour: 13, absence: Absence::Gap { first: 13, last: 13 } };
     assert_eq!(first.missing, [vec![gap], vec![gap]], "the gap is recorded for its participant and hour in every frame");

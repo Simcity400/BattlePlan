@@ -8,8 +8,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
 pub const NO_ROW: &str = "No focus row was recorded for this country";

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::model::Column;
+use widget_data::model::Column;
 
 use crate::descriptor::{ART, Cadence, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Seed, Stored};

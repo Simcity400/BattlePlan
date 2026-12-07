@@ -1,8 +1,8 @@
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_bars::{BarsModel, Bind};
-use widget_core::model::{Table, Valid};
+use widget_models::bars::{BarsModel, Bind};
+use widget_data::model::{Table, Valid};
 
 use crate::operative_pairs::PAIRS;
 
@@ -33,8 +33,8 @@ fn pairs(options: &Options, state: &State, population: &Population, _: &Beside<'
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&bind(), &chosen(options, state), &population, hour).map_err(|e| e.to_string())
+    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_models::bars::project_population(&bind(), &chosen(options, state), &population, hour).map_err(|e| e.to_string())
 }
 
 pub static PAIRS_VIEW: View = View {

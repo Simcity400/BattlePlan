@@ -3,9 +3,9 @@ use views::common::COUNTRY;
 use views::months::{MonthTable, month_bars};
 use views::series::HOLDERS;
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::month_totals::MONTH_TOTALS;
 use crate::months::{ABSENT, MONTHS};

@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use dataset::catalogue::PART;
-use widget_bars::{Bind, Parts};
-use widget_core::model::Valid;
-use widget_core::{Direction, Format, NumberFormat};
-use widget_table::TableModel;
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::Valid;
+use widget_data::{Direction, Format, NumberFormat};
+use widget_models::table::TableModel;
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};

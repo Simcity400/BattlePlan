@@ -3,10 +3,10 @@ use dataset::rows::reason;
 use game_model::war_overview;
 use views::common::COUNTRY;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::model::Valid;
-use widget_core::format::NumberFormat;
-use widget_core::{Format, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::model::Valid;
+use widget_data::format::NumberFormat;
+use widget_data::{Format, Text, TextValue, Value};
 
 use crate::contributions::{
     AIR_DAMAGE, CASUALTIES, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES,
@@ -63,9 +63,9 @@ fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool, partial: bo
     let val = if raw_zero && !partial {
         Value::Zero
     } else {
-        widget_core::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known)
+        widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known)
     };
-    let shown = widget_core::fact::printed(&val, &Format::Share).drawn;
+    let shown = widget_data::fact::printed(&val, &Format::Share).drawn;
     if partial { format!("{label} {shown} partial") } else { format!("{label} {shown}") }
 }
 

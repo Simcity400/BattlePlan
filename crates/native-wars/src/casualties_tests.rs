@@ -7,9 +7,9 @@ use dataset::{Instance, Registration, State};
 use replay_data::rows::{CasualtyLifetimeRow, CasualtyTotalRow, CountryLinkRow, FactionMemberRow, FactionRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Bound, Fixed, Value};
-use widget_heat::Entry;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Bound, Fixed, Value};
+use widget_models::heat::Entry;
 
 use crate::casualty_pairs::{self, NOT_AT_WAR};
 use crate::casualty_totals::{self, PARTIAL, UNKNOWN_NOT_RECORDED};
@@ -362,13 +362,13 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_numbered_in_identit
     }
 }
 
-fn keys<C>(rows: &widget_core::model::Table<C>) -> Vec<&str> {
+fn keys<C>(rows: &widget_data::model::Table<C>) -> Vec<&str> {
     rows.rows().iter().map(|row| row.key.as_str()).collect()
 }
 
-fn bar_name(model: &widget_bars::BarsModel, row_key: &str) -> String {
+fn bar_name(model: &widget_models::bars::BarsModel, row_key: &str) -> String {
     let at = model.rows.position(&RowKey::from(row_key)).unwrap_or_else(|| panic!("no bar row {row_key}"));
-    let col = model.rows.column(widget_bars::col::NAME).unwrap();
+    let col = model.rows.column(widget_models::bars::col::NAME).unwrap();
     model.rows.cell(at, col).text().and_then(|t| t.text()).map(|s| s.as_str().to_owned()).unwrap_or_default()
 }
 
@@ -393,8 +393,8 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     by_dealt.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let expected: Vec<String> = by_dealt.into_iter().take(3).map(|(_, k)| k).collect();
     assert_eq!(keys(&model.rows), expected, "the countries that dealt the most casualties first, as the footer says");
-    assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_bars::Head::Right), Some("Top 3 By Casualties Dealt"), Some((widget_bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
-    let (left, right) = (model.rows.column(widget_bars::col::LEFT).unwrap(), model.rows.column(widget_bars::col::RIGHT).unwrap());
+    assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), Some("Top 3 By Casualties Dealt"), Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
+    let (left, right) = (model.rows.column(widget_models::bars::col::LEFT).unwrap(), model.rows.column(widget_models::bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(0, 10))), "casualties taken on the left");
     assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(0, 10))), "casualties dealt on the right");
 
@@ -410,7 +410,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
         .unwrap();
     let state_22 = &totals[&22];
     let race_22 = race(&race_unknown, state_22, &dataset::rows::population(state_22), &empty_beside, 22).unwrap();
-    let val_col = race_22.rows.column(widget_bars::col::VALUE).unwrap();
+    let val_col = race_22.rows.column(widget_models::bars::col::VALUE).unwrap();
     let w01_pos = race_22.rows.position(&RowKey::from(key(1).as_str())).unwrap();
     assert!(
         matches!(race_22.rows.cell(w01_pos, val_col).value(), Some(Value::NotRecorded(why)) if why.as_str() == UNKNOWN_NOT_RECORDED),
@@ -425,8 +425,8 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     assert_ne!(bar_name(&model_75, "W03#3"), bar_name(&model_75, "W03#3@59"), "live and departed W03 are disambiguated");
     assert!(bar_name(&model_75, "W03#3@59").contains("(to "), "departed W03 carries its departure date: {}", bar_name(&model_75, "W03#3@59"));
 
-    let mut custom_table = widget_core::model::Table::new(casualty_totals::table_columns());
-    let text = |s: &str| Cell::Text(widget_core::TextValue::from_option(Some(s), dataset::rows::reason("n")));
+    let mut custom_table = widget_data::model::Table::new(casualty_totals::table_columns());
+    let text = |s: &str| Cell::Text(widget_data::TextValue::from_option(Some(s), dataset::rows::reason("n")));
     custom_table
         .push(
             RowKey::from("KAA#0"),
@@ -451,7 +451,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let b_rank = butterfly(&b_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_rank = race(&r_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1"], "butterfly ranks by dealt (9,000 > 100), and a top list leaves out KCC, which dealt none");
-    let mut fresh_table = widget_core::model::Table::new(casualty_totals::table_columns());
+    let mut fresh_table = widget_data::model::Table::new(casualty_totals::table_columns());
     for key in ["KAA#0", "KBB#1"] {
         fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), Cell::Empty]).unwrap();
     }
@@ -463,13 +463,13 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1"], "unknown attackers add to casualties taken, so the butterfly still ranks by dealt");
-    assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (Some(widget_bars::Head::Right), Some("Top 10 By Casualties Dealt")), "the footer and the arrow name the dealt head the rows are ranked by");
+    assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (Some(widget_models::bars::Head::Right), Some("Top 10 By Casualties Dealt")), "the footer and the arrow name the dealt head the rows are ranked by");
     assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
-    let value = r_unknown.rows.column(widget_bars::col::VALUE).unwrap();
+    let value = r_unknown.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(r_unknown.rows.cell(1, value).value().and_then(Value::measured), Some(Fixed::from(1_300)), "and KCC's bar shows its taken with the unknown share added");
 }
 
-fn entry<'m>(model: &'m widget_heat::MatrixModel, row: &str, column: &str) -> &'m Entry {
+fn entry<'m>(model: &'m widget_models::heat::MatrixModel, row: &str, column: &str) -> &'m Entry {
     let at = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("no matrix row {row}"));
     let entries = model.rows.get(at, model.rows.column("cells").unwrap()).unwrap().entries();
     match entries.binary_search_by(|(k, _)| (**k).cmp(column)) {
@@ -478,13 +478,13 @@ fn entry<'m>(model: &'m widget_heat::MatrixModel, row: &str, column: &str) -> &'
     }
 }
 
-fn margin_value(model: &widget_heat::MatrixModel, row: &str) -> Option<Value> {
+fn margin_value(model: &widget_models::heat::MatrixModel, row: &str) -> Option<Value> {
     let at = model.rows.position(&RowKey::from(row))?;
     let col = model.rows.column("margin")?;
     model.rows.get(at, col)?.base().value().cloned()
 }
 
-fn head_name(model: &widget_heat::MatrixModel, row: &str) -> String {
+fn head_name(model: &widget_models::heat::MatrixModel, row: &str) -> String {
     let at = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("no matrix row {row}"));
     let col = model.rows.column("name").unwrap();
     model.rows.get(at, col).unwrap().base().text().and_then(|t| t.text()).map(|s| s.as_str().to_owned()).unwrap_or_default()
@@ -511,8 +511,8 @@ fn the_matrix_shows_departed_identities_a_total_and_one_order_on_both_axes() {
     assert_eq!(order, keys(&model.columns), "rows and columns share one order, so Self sits on the diagonal");
     let dealt: Vec<i128> = order.iter().map(|k| margin_value(&model, k).and_then(|v| v.measured()).map_or(0, |v| v.trunc())).collect();
     assert!(dealt.windows(2).all(|w| w[0] >= w[1]), "most casualties dealt first: {order:?} {dealt:?}");
-    let tips = widget_heat::cell_tips(&model, model.rows.position(&RowKey::from(key(0).as_str())).unwrap(), &key(1));
-    assert!(tips.iter().any(|t| t.label.ends_with(&format!("\u{2192} {}", head_name(&model, &key(0)))) && t.value == widget_core::tooltip::TipValue::Figure("100".into())), "the hover gives the other direction too: {tips:?}");
+    let tips = widget_models::heat::cell_tips(&model, model.rows.position(&RowKey::from(key(0).as_str())).unwrap(), &key(1));
+    assert!(tips.iter().any(|t| t.label.ends_with(&format!("\u{2192} {}", head_name(&model, &key(0)))) && t.value == widget_data::tooltip::TipValue::Figure("100".into())), "the hover gives the other direction too: {tips:?}");
     let manual = view.options([("top".to_owned(), OptionValue::Count(Some(4))), ("countryOrder".to_owned(), OptionValue::Rows(vec![Arc::from(order[2]), Arc::from(order[0])]))]).unwrap();
     let reordered = project(&manual, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside_10, 10).unwrap();
     assert_eq!(keys(&reordered.rows)[..2], [order[2], order[0]], "a saved manual order leads; the rest follow in rank");
@@ -565,7 +565,7 @@ fn by_opponent_shows_live_and_departed_opponents() {
     let state = &pairs[&10];
     let model = project(&chosen(0), state, &dataset::rows::population(state), &empty_beside, 10).unwrap();
     assert_eq!(keys(&model.rows), [key(1), key(2)], "the opponent with the most casualties both ways first");
-    let (left, right) = (model.rows.column(widget_bars::col::LEFT).unwrap(), model.rows.column(widget_bars::col::RIGHT).unwrap());
+    let (left, right) = (model.rows.column(widget_models::bars::col::LEFT).unwrap(), model.rows.column(widget_models::bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(100)), "taken from them on the left");
     assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(200)), "dealt to them on the right");
     assert_eq!(
@@ -586,11 +586,11 @@ fn by_opponent_shows_live_and_departed_opponents() {
 }
 
 fn text_cell(s: &str) -> Cell {
-    Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(s).unwrap()))
+    Cell::Text(widget_data::TextValue::Known(widget_data::Text::new(s).unwrap()))
 }
 
 fn table_of(columns: &[dataset::ColumnSpec], rows: Vec<(String, Vec<Cell>)>) -> State {
-    let mut t = widget_core::model::Table::new(columns.iter().map(|c| widget_core::model::Column::new(c.key, c.label)).collect());
+    let mut t = widget_data::model::Table::new(columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
     for (k, cells) in rows {
         t.push(RowKey::new(k), cells).unwrap();
     }
@@ -637,7 +637,7 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
     let parts = model.rows.get(at(&a), model.rows.column("parts").unwrap()).unwrap().parts();
     let wars = parts.iter().find(|(c, _)| **c == *b).map(|(_, p)| p.iter().map(|p| (p.name.text().unwrap().as_str().to_owned(), p.value.clone())).collect::<Vec<_>>());
     assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first, each named by the casualty dataset");
-    let tips = widget_heat::cell_tips(&model, at(&b), &a);
-    assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_core::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
+    let tips = widget_models::heat::cell_tips(&model, at(&b), &a);
+    assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_data::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
     assert!(model.rows.get(at(&b), model.rows.column("parts").unwrap()).unwrap().parts().is_empty());
 }

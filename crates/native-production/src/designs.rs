@@ -6,8 +6,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, S
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::TextValue;
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::TextValue;
 
 use crate::organisations::{known_text, spell_token, stirred};
 

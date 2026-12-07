@@ -1,10 +1,10 @@
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Reason, Text, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, TipLine, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Reason, Text, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
 use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_AT, KILLER, NO_WING, SINCE, STATUS, WING};
 
@@ -73,7 +73,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     let wing_col = b.who("wing", "Air Wing").id();
     let since_col = b.date("since", "Ace Since").id();
     b.sort(since_col, Direction::Descending);
-    b.density(widget_table::Density::Comfortable);
+    b.density(widget_models::table::Density::Comfortable);
 
     if let Some(why) = withheld(population) {
         b.warn(&why);

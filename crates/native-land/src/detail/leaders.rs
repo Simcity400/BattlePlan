@@ -7,10 +7,10 @@ use game_model::leader_career::{
     COMMAND_ARMY_GROUP, COMMAND_NAVY, KIND_NAVY, LeaderRank, experience_points_text, experience_progress, experience_whole, leader_rank_cmp,
 };
 use views::{Base, Gain, Slice};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, RowKey};
-use widget_core::value::Reason;
-use widget_core::{Art, Bound, Text, TextValue, Value};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, RowKey};
+use widget_data::value::Reason;
+use widget_data::{Art, Bound, Text, TextValue, Value};
 
 use crate::leader_career::{
     ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_KIND, LOST, MAX_SKILL, PARENT, RANK,

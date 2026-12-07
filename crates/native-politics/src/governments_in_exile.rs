@@ -2,10 +2,10 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::date::format_day;
-use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::date::format_day;
+use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::exiles::EXILES;
 

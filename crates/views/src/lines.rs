@@ -2,9 +2,9 @@ use std::sync::LazyLock;
 
 use dataset::catalogue::FACTORY_GROUPS;
 use dataset::factories::FACTORY_TYPES;
-use widget_core::model::Valid;
-use widget_core::Format;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_data::model::Valid;
+use widget_data::Format;
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::army_size::{COUNT_FOR, HAS_PARTS, MEASURE, has_parts, measured};
 use crate::chart::{AXIS, AXIS_FROM, AXIS_TO, SPLIT_END_LABELS, SPLIT_LOG, WINDOW};

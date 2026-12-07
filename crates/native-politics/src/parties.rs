@@ -9,8 +9,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::series::part_key;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Text, TextValue};
 
 pub const UNNAMED_PART: u32 = 0;
 const FALLBACK_PART_BIT: u32 = 0x8000_0000;

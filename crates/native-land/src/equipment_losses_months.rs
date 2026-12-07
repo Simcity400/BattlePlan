@@ -8,7 +8,7 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
 use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
-use widget_core::{Fixed, Value};
+use widget_data::{Fixed, Value};
 
 use crate::losses_month_totals::{ARMY_INPUTS, Armies, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
 use crate::template;

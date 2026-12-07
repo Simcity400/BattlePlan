@@ -9,8 +9,8 @@ use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{DockyardRepairRateRow, TableId};
-use widget_core::model::{CodecError, Reader, Writer};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{CodecError, Reader, Writer};
+use widget_data::{Bound, Fixed, Value};
 
 use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, LINKS, NOT_RECORDED, design_part};
 use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};

@@ -10,8 +10,8 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape
 use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum, leader_rank_cmp};
 use replay_data::rows::TableId;
 use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, hold_battles, person, person_of, portrait_key, portrait_of};
 

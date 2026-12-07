@@ -58,8 +58,8 @@ fn retire_state(state: Arc<State>) {
     let _ = tx.send(state);
 }
 
-use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
-use widget_core::{Fixed, Format, NumberFormat, Reason, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
+use widget_data::{Fixed, Format, NumberFormat, Reason, Value};
 
 use crate::{ColumnSpec, Descriptor};
 

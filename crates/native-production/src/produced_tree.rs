@@ -5,8 +5,8 @@ use dataset::State;
 use dataset::categories::{self, Category, Factory};
 use dataset::rows::reason;
 use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, ProducedCount, ProducedUnknown, ProductionCoverage, decode_design_rows};
-use widget_core::model::Cell;
-use widget_core::{Art, Fixed, Text, TextValue, Value};
+use widget_data::model::Cell;
+use widget_data::{Art, Fixed, Text, TextValue, Value};
 
 use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, REWORKS, TYPE_KEY, TYPE_NAME};
 use crate::tree::{SCALE, Sum};
@@ -301,8 +301,8 @@ pub struct Level {
 
 fn qualified(v: Value, missed: bool) -> Value {
     match (v, missed) {
-        (Value::Known(x), true) => Value::partial(x.get(), reason(MISSED), widget_core::Bound::AtLeast),
-        (Value::Zero, true) => Value::partial(Fixed::ZERO, reason(MISSED), widget_core::Bound::AtLeast),
+        (Value::Known(x), true) => Value::partial(x.get(), reason(MISSED), widget_data::Bound::AtLeast),
+        (Value::Zero, true) => Value::partial(Fixed::ZERO, reason(MISSED), widget_data::Bound::AtLeast),
         (v, _) => v,
     }
 }

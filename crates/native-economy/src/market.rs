@@ -8,8 +8,8 @@ use dataset::rows::{Population, reason};
 use dataset::definitions::Definitions;
 use dataset::{Descriptor, Names, Shown, State};
 use replay_data::rows::{MarketPool, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const FIXED5: u8 = 5;
 

@@ -9,9 +9,9 @@ use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME,
 use game_model::nukes::{stockpile_total, type_token};
 use replay_data::rows::{NukeRow, TableId};
 use views::{Family, Program, Read, View};
-use widget_bars::{Bind, Parts};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Format, Reason, TextValue};
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Format, Reason, TextValue};
 
 use crate::air_force_parts::localised_label;
 

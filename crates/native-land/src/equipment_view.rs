@@ -2,10 +2,10 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Format, TextValue, Value};
-use widget_table::{Figure, TableBuilder, TableModel, TipLine, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Fixed, Format, TextValue, Value};
+use widget_models::table::{Figure, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment::DIVISION_EQUIPMENT;
@@ -51,7 +51,7 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     let key = t.rows()[row].key.as_str();
     let designs = rows.iter().copied().filter(|&design| chosen::text(t, design, c[1]).text().is_some_and(|parent| parent.as_str() == key));
     for (at, design) in designs.enumerate() {
-        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_core::missing::DASH.to_owned(), |name| name.as_str().to_owned());
+        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |name| name.as_str().to_owned());
         let line = TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent();
         tips.push(if at == 0 { line.divider() } else { line });
     }

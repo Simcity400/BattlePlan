@@ -1,9 +1,9 @@
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
-use widget_time_chart::TimeChartModel;
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
+use widget_models::time_chart::TimeChartModel;
 
 use crate::resource_names::RESOURCE_NAMES;
 use crate::resource_series::{ABSENT, NET, RESOURCE_SERIES};

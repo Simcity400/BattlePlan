@@ -4,8 +4,8 @@ use dataset::fold::{self, Dataset, Fold, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, Value};
 
 const fn multiplier(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).decimals(5)

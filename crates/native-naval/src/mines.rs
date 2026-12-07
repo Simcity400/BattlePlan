@@ -6,8 +6,8 @@ use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";

@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dataset::keyed::{NameKey, Named};
 use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
-use widget_core::TextValue;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::TextValue;
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
 pub const UNRESOLVED: &str = "names not resolved";
 
@@ -381,7 +381,7 @@ pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
     let why = dataset::fold::reason(&format!("{UNRESOLVED}: {why}"));
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
-        CellKind::Value => Cell::Value(widget_core::Value::NotRecorded(why)),
+        CellKind::Value => Cell::Value(widget_data::Value::NotRecorded(why)),
         CellKind::Paint | CellKind::Art => Cell::Empty,
     }
 }
@@ -593,7 +593,7 @@ pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identi
 #[cfg(test)]
 mod tests {
     use dataset::{Identities, Identity};
-    use widget_core::model::Cell;
+    use widget_data::model::Cell;
 
     use super::{Shared, named, vacant};
 

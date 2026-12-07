@@ -8,8 +8,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, St
 use game_model::air_losses::cause_name;
 use replay_data::rows::TableId;
 use views::{Choices, OptionKind, OptionSpec, Options, Unset};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Text, TextValue};
 
 use crate::missions::region_name;
 

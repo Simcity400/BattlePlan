@@ -5,8 +5,8 @@ use dataset::{Registration, State};
 use replay_data::rows::{MarketEventRow, TableId};
 use timeline::Span;
 use views::{Beside, Side};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Bound, Fixed, Value};
 
 use super::requests::terms;
 use super::*;
@@ -148,7 +148,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(page: &Page, labels: State, countries: &[&str]) -> widget_table::TableModel {
+fn table(page: &Page, labels: State, countries: &[&str]) -> widget_models::table::TableModel {
     let sides = [Side::Read(std::sync::Arc::new(labels))];
     let beside = Beside::new(LEDGER_VIEW.beside(), &sides);
     let given = (!countries.is_empty()).then(|| ("countries".to_owned(), views::OptionValue::Countries(countries.iter().map(|&c| c.into()).collect()))).into_iter();
@@ -168,7 +168,7 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let request = model.rows().position(&RowKey::from("1-0")).expect("the request's row");
     assert_eq!(model.rows().position(&RowKey::from("2-1/0")).map(|_| ()), Some(()), "its events are child rows");
     let parties = model.column("parties").unwrap();
-    let text = widget_table::exact_text(&model, sale, parties);
+    let text = widget_models::table::exact_text(&model, sale, parties);
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1, "the gap is placed");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);

@@ -11,11 +11,11 @@ use views::pairs;
 use views::common::TOP;
 use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Paint, Valid};
-use widget_core::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
-use widget_flow::FlowModel;
-use widget_heat::{MatrixModel, Scale};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_data::model::{Paint, Valid};
+use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::flow::FlowModel;
+use widget_models::heat::{MatrixModel, Scale};
+use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::trade::{COL_DELIVERED, COL_IC, IC_PART, PART, TRADE, TRADE_UNREAD};
 

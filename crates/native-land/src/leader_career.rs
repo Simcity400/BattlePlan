@@ -13,8 +13,8 @@ use game_model::leader_career::{
     fold_trait_date, maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
 };
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
 use crate::leaders::{BattleBank, battle_columns, battle_counts, hold_battles, person, portrait_key, rank};

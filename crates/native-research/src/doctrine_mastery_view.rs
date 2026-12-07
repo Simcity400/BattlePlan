@@ -5,11 +5,11 @@ use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Valid};
-use widget_core::value::Reason;
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_meter::{Figure, MeterBuilder, MeterModel, Who};
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Cell, Valid};
+use widget_data::value::Reason;
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::meter::{Figure, MeterBuilder, MeterModel, Who};
 
 use crate::doctrine::{
     COL_ART, COL_BANK, COL_COMPLETED, COL_DAILY, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_NEXT_REWARD,
@@ -383,8 +383,8 @@ mod tests {
     use std::sync::Arc;
 
     use views::{OptionValue, Side};
-    use widget_core::model::RowKey;
-    use widget_meter::col;
+    use widget_data::model::RowKey;
+    use widget_models::meter::col;
 
     use super::*;
     use crate::doctrine::tests::doctrine_campaign;

@@ -10,8 +10,8 @@ use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scope, Scripted, Shape, Shown, State, Stream, StreamDataset};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const LAW: &str = "Law";
 pub const ADVISOR: &str = "Advisor";
@@ -507,7 +507,7 @@ fn look_of(naming: Naming<'_>, token: &str, seat: Option<&str>, read: &AuxRead, 
     }
 }
 
-fn idea_art(definitions: &Definitions, token: &str, character: Option<&str>, tag: Option<&str>, short: &str) -> Option<widget_core::Art> {
+fn idea_art(definitions: &Definitions, token: &str, character: Option<&str>, tag: Option<&str>, short: &str) -> Option<widget_data::Art> {
     match definitions.idea_icon(token, character, tag) {
         Ok(Some(asset)) => Some(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, asset.art(short))),
         Ok(None) => Some(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, short)),

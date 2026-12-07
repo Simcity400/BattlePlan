@@ -2,9 +2,9 @@ use views::chart;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
-use widget_core::{Format, NumberFormat};
-use widget_core::model::Valid;
-use widget_time_chart::{TimeChartDelta, TimeChartModel};
+use widget_data::{Format, NumberFormat};
+use widget_data::model::Valid;
+use widget_models::time_chart::{TimeChartDelta, TimeChartModel};
 
 macro_rules! lines {
     ($view:ident, $look:ident, $project:ident, $step:ident, $kind:literal, $name:literal, $title:literal, $group:literal, $label:literal, $dataset:path, $options:expr) => {
@@ -160,7 +160,7 @@ fn political_power_look(options: &Options) -> Look {
 
 fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     if series::single_country_tag(options).is_some() {
-        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+        widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
     let mut model = series::chart(&political_power_look(options), &Lines::of(options, beside), slice, hour)?;
     if options.toggle(AREA.name) && options.countries(COUNTRIES.name).len() == 1 {

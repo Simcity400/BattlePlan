@@ -19,7 +19,7 @@ replay-capture-spool.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true
 timeline.workspace = true
-widget-core.workspace = true
+widget-data.workspace = true
 
 [lints]
 workspace = true

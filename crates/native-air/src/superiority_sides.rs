@@ -11,8 +11,8 @@ use game_model::air_superiority::assignment::{self, AssignedSide};
 use game_model::air_superiority::compose::{self, Compose, Operands, Pair, Roster, View};
 use replay_data::rows::TableId;
 use views::{Choices, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::missions::region_name;
 
@@ -266,7 +266,7 @@ impl AirSuperioritySides {
 
         let name = if !side.factions.is_empty() {
             let mut parts = Vec::with_capacity(side.factions.len());
-            let mut partial_why: Option<widget_core::Reason> = None;
+            let mut partial_why: Option<widget_data::Reason> = None;
             for &id in &side.factions {
                 let resolved = self.faction_name_for(factions, tokens, id);
                 match &resolved {

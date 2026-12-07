@@ -6,8 +6,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, St
 use game_model::air_statistics::{PAIRS, localisation_key};
 use replay_data::rows::TableId;
 use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Text, TextValue};
 
 use crate::statistics::channel_label;
 

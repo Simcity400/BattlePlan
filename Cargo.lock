@@ -213,6 +213,95 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-base"
+version = "0.1.0"
+dependencies = [
+ "app-capture",
+ "app-state",
+ "blake3",
+ "catalogue",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-image",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-military",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-parser",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-effects",
+ "dashboard-text",
+ "dataset",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "engagement-fold",
+ "engine-executable",
+ "engine-heap",
+ "engine-native-land",
+ "game-model",
+ "getrandom 0.4.3",
+ "mio",
+ "native-air",
+ "notify",
+ "once_cell",
+ "platform",
+ "playback-clock",
+ "png",
+ "recorder-derive-framework",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "replay",
+ "replay-capture-spool",
+ "replay-data",
+ "replay-files",
+ "replay-frame",
+ "replay-identity",
+ "replay-recording",
+ "replay-settings",
+ "rfd",
+ "same-file",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "serde",
+ "serde_json",
+ "shader-pipeline",
+ "slotmap",
+ "test-unify",
+ "timeline",
+ "tracing",
+ "unheld",
+ "uuid",
+ "video-export",
+ "viewer",
+ "viewer-audio",
+ "viewer-playback",
+ "viewer-runtime",
+ "viewer-scene-base",
+ "views",
+ "wgpu",
+ "widget-data",
+ "widget-models",
+ "windows",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "winit",
+ "x11rb",
+]
+
+[[package]]
 name = "app-capture"
 version = "0.1.0"
 dependencies = [
@@ -244,6 +333,182 @@ dependencies = [
  "video-export",
  "wgpu",
  "windows",
+]
+
+[[package]]
+name = "app-details"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-state",
+ "blake3",
+ "catalogue",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-image",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-military",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-parser",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-effects",
+ "dashboard-live",
+ "dashboard-text",
+ "dataset",
+ "egui",
+ "egui-winit",
+ "engagement-fold",
+ "engine-executable",
+ "engine-native-land",
+ "game-model",
+ "getrandom 0.4.3",
+ "mio",
+ "native-air",
+ "native-economy",
+ "native-intelligence",
+ "native-land",
+ "native-naval",
+ "native-politics",
+ "native-production",
+ "native-research",
+ "native-wars",
+ "native-world",
+ "once_cell",
+ "platform",
+ "playback-clock",
+ "recorder-derive-framework",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "replay",
+ "replay-capture-spool",
+ "replay-data",
+ "replay-files",
+ "replay-frame",
+ "replay-identity",
+ "replay-recording",
+ "replay-settings",
+ "rfd",
+ "same-file",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "serde",
+ "serde_json",
+ "slotmap",
+ "test-unify",
+ "tracing",
+ "unheld",
+ "uuid",
+ "viewer",
+ "viewer-playback",
+ "viewer-scene-base",
+ "views",
+ "wgpu",
+ "widget-data",
+ "widget-models",
+ "windows",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
+name = "app-details-ui"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-details",
+ "app-state",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dataset",
+ "egui",
+ "egui-winit",
+ "engagement-fold",
+ "engine-native-land",
+ "game-model",
+ "getrandom 0.4.3",
+ "mio",
+ "once_cell",
+ "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
+ "replay-files",
+ "replay-identity",
+ "scene-marks",
+ "scene-style",
+ "slotmap",
+ "test-unify",
+ "tracing",
+ "uuid",
+ "viewer",
+ "viewer-playback",
+ "viewer-scene-base",
+ "widget-data",
+ "widget-models",
+ "windows",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
+name = "app-dev"
+version = "0.1.0"
+dependencies = [
+ "app-details-ui",
+ "app-runtime",
+ "app-ui",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dashboard-host",
+ "dataset",
+ "dev-dylib-runtime",
+ "engagement-fold",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "mio",
+ "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
+ "replay-files",
+ "replay-identity",
+ "test-unify",
+ "viewer-playback",
+ "viewer-scene-base",
+ "viewer-tooltip",
+ "widget-frame",
+ "widget-models",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -290,8 +555,10 @@ dependencies = [
  "widget-card",
  "widget-core",
  "widget-flow",
+ "widget-frame",
  "widget-heat",
  "widget-meter",
+ "widget-models",
  "widget-table",
  "widget-time-chart",
  "widget-timeline",
@@ -303,12 +570,107 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-runtime"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-capture",
+ "app-details",
+ "app-state",
+ "app-update",
+ "app-update-linux",
+ "blake3",
+ "catalogue",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-effects",
+ "dashboard-engine",
+ "dashboard-text",
+ "dataset",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "engagement-fold",
+ "engine-executable",
+ "engine-heap",
+ "engine-native-land",
+ "game-model",
+ "getrandom 0.4.3",
+ "libc",
+ "mio",
+ "native-air",
+ "native-land",
+ "native-naval",
+ "notify",
+ "platform",
+ "playback-clock",
+ "png",
+ "pollster 1.0.1",
+ "recorder-derive-framework",
+ "recorder-forms",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "replay",
+ "replay-capture-spool",
+ "replay-data",
+ "replay-files",
+ "replay-frame",
+ "replay-identity",
+ "replay-recording",
+ "replay-settings",
+ "rfd",
+ "same-file",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "serde",
+ "serde_json",
+ "shader-pipeline",
+ "slotmap",
+ "test-unify",
+ "timeline",
+ "unheld",
+ "video-export",
+ "viewer",
+ "viewer-audio",
+ "viewer-playback",
+ "viewer-runtime",
+ "viewer-scene-base",
+ "views",
+ "wgpu",
+ "widget-core",
+ "widget-models",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "winit",
+ "x11rb",
+]
+
+[[package]]
 name = "app-shell"
 version = "0.1.0"
 dependencies = [
+ "app-base",
  "app-capture",
+ "app-details",
+ "app-details-ui",
  "app-harness",
+ "app-runtime",
  "app-state",
+ "app-ui",
  "app-update",
  "app-update-linux",
  "blake3",
@@ -333,6 +695,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-engine",
+ "dashboard-host",
  "dashboard-text",
  "dataset",
  "egui",
@@ -394,6 +757,7 @@ dependencies = [
  "viewer-playback",
  "viewer-runtime",
  "viewer-scene-base",
+ "viewer-tooltip",
  "views",
  "wgpu",
  "widget-bars",
@@ -401,8 +765,10 @@ dependencies = [
  "widget-card",
  "widget-core",
  "widget-flow",
+ "widget-frame",
  "widget-heat",
  "widget-meter",
+ "widget-models",
  "widget-table",
  "widget-time-chart",
  "widget-timeline",
@@ -422,6 +788,66 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+]
+
+[[package]]
+name = "app-ui"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-state",
+ "content-reader-abilities",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-politics",
+ "content-reader-sound",
+ "content-reader-weather",
+ "dashboard-core",
+ "dataset",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "engagement-fold",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "mio",
+ "native-air",
+ "native-production",
+ "native-wars",
+ "once_cell",
+ "playback-clock",
+ "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
+ "replay-files",
+ "replay-identity",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "serde_json",
+ "taffy",
+ "test-unify",
+ "tracing",
+ "unheld",
+ "uuid",
+ "video-export",
+ "viewer-playback",
+ "viewer-scene-base",
+ "views",
+ "wgpu",
+ "widget-core",
+ "widget-models",
+ "windows",
+ "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
+ "winit",
+ "x11rb",
 ]
 
 [[package]]
@@ -931,6 +1357,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "views",
+ "widget-models",
 ]
 
 [[package]]
@@ -1061,6 +1488,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
 ]
@@ -3424,6 +3852,7 @@ dependencies = [
  "syn 2.0.119",
  "synthetic-game",
  "test-unify",
+ "widget-models",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
 ]
@@ -3646,6 +4075,7 @@ dependencies = [
  "smallvec",
  "synthetic-game",
  "test-unify",
+ "widget-models",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
 ]
@@ -4803,6 +5233,7 @@ dependencies = [
  "test-unify",
  "uuid",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-core",
@@ -4903,6 +5334,119 @@ dependencies = [
 name = "dashboard-engine"
 version = "0.1.0"
 dependencies = [
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "dashboard-live",
+ "dashboard-text",
+ "dataset",
+ "either",
+ "engagement-fold",
+ "engine-executable",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "log",
+ "once_cell",
+ "platform",
+ "rayon",
+ "recorder-derive-framework",
+ "recorder-forms",
+ "recording",
+ "recording-facts",
+ "recording-identities",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "scene-marks",
+ "shader-pipeline",
+ "smallvec",
+ "test-unify",
+ "timeline",
+ "unheld",
+ "uuid",
+ "views",
+ "wgpu",
+ "widget-core",
+ "widget-models",
+ "winapi-util",
+ "windows",
+ "windows-core",
+ "windows-link",
+]
+
+[[package]]
+name = "dashboard-host"
+version = "0.1.0"
+dependencies = [
+ "catalogue",
+ "content-reader-focus",
+ "content-reader-gui",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "dashboard-engine",
+ "dashboard-text",
+ "dataset",
+ "dataset-fixtures",
+ "either",
+ "engagement-fold",
+ "engine-executable",
+ "engine-native-land",
+ "log",
+ "native-world",
+ "once_cell",
+ "platform",
+ "proptest",
+ "recorder-derive-framework",
+ "recorder-forms",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "recording-identities",
+ "recording-writer",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "replay-journal",
+ "scene-marks",
+ "scene-style",
+ "shader-pipeline",
+ "smallvec",
+ "test-unify",
+ "timeline",
+ "unheld",
+ "uuid",
+ "views",
+ "wgpu",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-frame",
+ "widget-heat",
+ "widget-meter",
+ "widget-models",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+ "winapi-util",
+ "windows",
+ "windows-core",
+ "windows-link",
+]
+
+[[package]]
+name = "dashboard-live"
+version = "0.1.0"
+dependencies = [
  "catalogue",
  "content-reader-focus",
  "content-reader-gui",
@@ -4937,7 +5481,6 @@ dependencies = [
  "replay-identity",
  "replay-journal",
  "scene-marks",
- "scene-style",
  "shader-pipeline",
  "smallvec",
  "test-unify",
@@ -4946,16 +5489,9 @@ dependencies = [
  "uuid",
  "views",
  "wgpu",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
  "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-core",
@@ -5062,7 +5598,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "timeline",
- "widget-core",
+ "widget-data",
 ]
 
 [[package]]
@@ -5097,7 +5633,99 @@ dependencies = [
  "smallvec",
  "test-unify",
  "timeline",
+ "widget-data",
+]
+
+[[package]]
+name = "dev-dylib-base"
+version = "0.1.0"
+dependencies = [
+ "app-state",
+ "app-update-linux",
+ "branch-links",
+ "content-reader-script",
+ "engagement-fold",
+ "engine-fuel",
+ "engine-heap",
+ "engine-occupation",
+ "engine-power-balance",
+ "game-model",
+ "map-display-data",
+ "notify",
+ "playhead",
+ "png",
+ "pollster 1.0.1",
+ "recording-writer",
+ "replay-capture-spool",
+ "rfd",
+ "taffy",
+ "timeline",
+ "widget-models",
+ "winit",
+]
+
+[[package]]
+name = "dev-dylib-catalogue"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-capture",
+ "catalogue",
+ "dashboard-base",
+ "dashboard-live",
+ "dev-dylib-viewer",
+ "recorder-forms",
+ "recording-identities",
+ "replay-files",
+ "video-export",
+ "viewer",
+ "viewer-layers-counters",
+ "viewer-layers-forces",
+ "viewer-layers-infrastructure",
+ "viewer-layers-political",
+]
+
+[[package]]
+name = "dev-dylib-engine"
+version = "0.1.0"
+dependencies = [
+ "app-update",
+ "content-reader-naval-combat-defines",
+ "content-reader-naval-path",
+ "content-reader-sound",
+ "content-reader-unit-path",
+ "content-reader-weather",
+ "content-witness",
+ "dashboard-effects",
+ "dev-dylib-base",
+ "egui-wgpu",
+ "egui-winit",
+ "map-snow",
+ "recorder-derive",
+ "replay-journal",
+ "scene-render",
+]
+
+[[package]]
+name = "dev-dylib-runtime"
+version = "0.1.0"
+dependencies = [
+ "app-details",
+ "app-runtime",
+ "dashboard-engine",
+ "dev-dylib-catalogue",
  "widget-core",
+]
+
+[[package]]
+name = "dev-dylib-viewer"
+version = "0.1.0"
+dependencies = [
+ "dev-dylib-engine",
+ "map-products",
+ "viewer-counters",
+ "viewer-raids",
+ "viewer-world",
 ]
 
 [[package]]
@@ -7441,16 +8069,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7485,16 +8105,9 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
+ "widget-data",
+ "widget-models",
  "widget-table",
- "widget-time-chart",
- "widget-timeline",
 ]
 
 [[package]]
@@ -7529,16 +8142,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7573,16 +8178,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7618,16 +8215,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7662,16 +8251,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7706,16 +8287,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7751,16 +8324,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7797,16 +8362,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7842,16 +8399,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -7904,16 +8453,9 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
+ "widget-data",
+ "widget-models",
  "widget-table",
- "widget-time-chart",
- "widget-timeline",
 ]
 
 [[package]]
@@ -7949,16 +8491,8 @@ dependencies = [
  "test-unify",
  "timeline",
  "views",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -9041,6 +9575,7 @@ dependencies = [
  "synthetic-game",
  "test-unify",
  "uuid",
+ "widget-models",
  "winapi-util",
  "windows-sys 0.61.2",
  "zstd",
@@ -9110,6 +9645,7 @@ dependencies = [
  "test-unify",
  "wgpu",
  "widget-core",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.52.0",
@@ -9364,6 +9900,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -9421,7 +9958,8 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
- "widget-core",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -9462,6 +10000,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9579,6 +10118,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -9618,6 +10158,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9657,6 +10198,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9695,6 +10237,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9738,6 +10281,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9776,6 +10320,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9816,6 +10361,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9859,6 +10405,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9901,6 +10448,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9939,6 +10487,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -9977,6 +10526,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10018,6 +10568,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10056,6 +10607,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10093,6 +10645,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10130,6 +10683,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10169,6 +10723,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10217,6 +10772,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
 ]
@@ -10257,6 +10813,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10294,6 +10851,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10337,6 +10895,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10378,6 +10937,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10417,6 +10977,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10455,6 +11016,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10499,6 +11061,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10537,6 +11100,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10575,6 +11139,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10616,6 +11181,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10654,6 +11220,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10690,6 +11257,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10731,6 +11299,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10770,6 +11339,7 @@ dependencies = [
  "replay-recording",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10808,6 +11378,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10849,6 +11420,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10886,6 +11458,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10931,6 +11504,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -10972,6 +11546,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11010,6 +11585,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11048,6 +11624,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11084,6 +11661,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11122,6 +11700,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11159,6 +11738,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11196,6 +11776,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11233,6 +11814,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11271,6 +11853,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11312,6 +11895,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11348,6 +11932,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11385,6 +11970,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11422,6 +12008,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11461,6 +12048,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11524,6 +12112,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "weather-period",
+ "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -11574,6 +12163,7 @@ dependencies = [
  "replay-recording",
  "smallvec",
  "test-unify",
+ "widget-models",
 ]
 
 [[package]]
@@ -11692,7 +12282,7 @@ dependencies = [
  "test-unify",
  "uuid",
  "wgpu",
- "widget-core",
+ "widget-data",
  "winapi-util",
  "windows",
  "windows-core",
@@ -11814,6 +12404,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -11961,6 +12552,7 @@ dependencies = [
  "replay-settings",
  "smallvec",
  "test-unify",
+ "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -13796,6 +14388,7 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "viewer-world",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.52.0",
@@ -14024,6 +14617,7 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -14480,6 +15074,7 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -14541,6 +15136,7 @@ dependencies = [
  "viewer-unit-history",
  "viewer-unit-reads",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -14602,6 +15198,7 @@ dependencies = [
  "viewer-unit-models",
  "viewer-unit-reads",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -14667,6 +15264,7 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -14733,6 +15331,7 @@ dependencies = [
  "viewer-unit-history",
  "viewer-world",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.61.2",
@@ -15066,6 +15665,7 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
+ "widget-models",
  "winapi-util",
  "windows",
  "windows-sys 0.52.0",
@@ -15301,6 +15901,35 @@ dependencies = [
  "viewer-runtime",
  "viewer-scene-base",
  "viewer-terrain",
+ "wgpu",
+ "winapi-util",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "viewer-tooltip"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "content-reader-defines",
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "content-reader-script",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "once_cell",
+ "replay-capture-spool",
+ "replay-identity",
+ "test-unify",
+ "uuid",
+ "viewer-gpu",
+ "viewer-native-gui",
+ "viewer-runtime",
+ "viewer-unit-reads",
  "wgpu",
  "winapi-util",
  "windows",
@@ -15561,16 +16190,8 @@ dependencies = [
  "smallvec",
  "test-unify",
  "timeline",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -16048,6 +16669,8 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]
@@ -16059,6 +16682,8 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]
@@ -16070,11 +16695,27 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
  "widget-meter",
+ "widget-models",
 ]
 
 [[package]]
 name = "widget-core"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "game-base",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "test-unify",
+ "unheld",
+ "widget-data",
+]
+
+[[package]]
+name = "widget-data"
 version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
@@ -16095,6 +16736,21 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
+]
+
+[[package]]
+name = "widget-frame"
+version = "0.1.0"
+dependencies = [
+ "game-base",
+ "scene-marks",
+ "scene-style",
+ "test-unify",
+ "unheld",
+ "widget-core",
+ "widget-data",
 ]
 
 [[package]]
@@ -16108,6 +16764,8 @@ dependencies = [
  "test-unify",
  "widget-breakdown",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]
@@ -16119,6 +16777,21 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
+]
+
+[[package]]
+name = "widget-models"
+version = "0.1.0"
+dependencies = [
+ "game-base",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "test-unify",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -16131,6 +16804,8 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]
@@ -16143,6 +16818,8 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]
@@ -16155,6 +16832,8 @@ dependencies = [
  "scene-style",
  "test-unify",
  "widget-core",
+ "widget-frame",
+ "widget-models",
 ]
 
 [[package]]

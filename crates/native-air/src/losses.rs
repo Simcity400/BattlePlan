@@ -13,8 +13,8 @@ use replay_data::rows::{AirLossTotalRow, TableId};
 use views::series::part_key;
 
 use crate::choices::cause_label;
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Value};
 
 pub const TAKEN_PART: u32 = 0;
 pub const DEALT_PART: u32 = 1;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::fold::{Dataset, Facts, Fold, Hour, Input, Seed, Stored};
 use dataset::{ART, Cadence, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, Column, RowKey};
 
 use crate::resource_defs::ResourceDefs;
 
