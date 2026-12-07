@@ -124,6 +124,14 @@ fn pages(event: PagesEvent) -> Act {
     Act::app(AppEvent::Pages(event))
 }
 
+pub fn inset(metrics: app_state::layout::GridMetrics) -> f32 {
+    metrics.gap
+}
+
+pub fn grid_width(view_width: f32, metrics: app_state::layout::GridMetrics) -> f32 {
+    (view_width - inset(metrics) - inset(metrics)).max(0.0).round()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub columns: u16,
@@ -149,6 +157,10 @@ impl Grid {
     fn half_cell(&self) -> Vec2 {
         let one = self.rect(Cell { x: 0, y: 0, w: 1, h: 1 });
         one.center() - one.min
+    }
+
+    fn content_origin(&self) -> egui::Pos2 {
+        self.origin - Vec2::splat(inset(self.metrics))
     }
 
     fn relative(&self, rect: egui::Rect) -> Rect {
@@ -622,7 +634,7 @@ fn revealing(ui: &Ui, kit: &Kit, grid: &Grid, drawn: &[(PlacementId, egui::Rect)
     };
     let now = ui.input(|input| input.time);
     if held.since.is_none() {
-        let within = rect.translate(-grid.origin.to_vec2()).expand2(Vec2::new(0.0, c.catalogue_inset));
+        let within = rect.translate(-grid.content_origin().to_vec2()).expand2(Vec2::new(0.0, c.catalogue_inset));
         ui.data_mut(|data| data.insert_temp(Id::new(GRID_REVEAL), within));
         held.since = Some(now);
     }

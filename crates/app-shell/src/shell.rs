@@ -1508,7 +1508,8 @@ impl Shell {
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let arrangement = self.shown_arrangement();
-        let grid_height = arrangement.height;
+        let inset = crate::arrange::inset(self.grid);
+        let grid_height = arrangement.height + inset + inset;
         self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height);
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
@@ -1547,9 +1548,9 @@ impl Shell {
             row_choices: row_choices.as_ref(),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
-                width: self.central.width().max(0.0).round(),
+                width: crate::arrange::grid_width(self.central.width(), self.grid),
                 metrics: self.grid,
-                origin: self.central.min - egui::vec2(0.0, self.dashboard.offset() / self.pixels_per_point),
+                origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
             map_still: self.map_still.as_ref().map(|held| &held.shown),
@@ -1715,7 +1716,7 @@ impl Shell {
             self.lift = lift;
             self.redraw = true;
         }
-        let width = (out.central.width().max(0.0)).round() as u32;
+        let width = crate::arrange::grid_width(out.central.width(), self.grid) as u32;
         queue.push_back(AppEvent::Width(width));
         self.drain(queue);
         self.sync_widget_focus();
@@ -1775,7 +1776,7 @@ impl Shell {
                     let started = platform::meter::thread_cpu_ns();
                     let result = crate::art::dispatch(&*loader, &handle, size);
                     Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
+                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
             }
         }
     }
@@ -2044,7 +2045,7 @@ impl Shell {
     }
 
     fn shown_arrangement(&self) -> app_state::layout::Arrangement {
-        let width = (self.central.width().max(0.0)).round() as u32;
+        let width = crate::arrange::grid_width(self.central.width(), self.grid) as u32;
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
         previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid))
     }
@@ -2483,11 +2484,13 @@ impl Shell {
         let area = pixels(self.central, self.pixels_per_point);
         let arrangement = self.shown_arrangement();
         let ppp = self.pixels_per_point;
-        let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round());
+        let inset = crate::arrange::inset(self.grid);
+        let (gx, gy) = (area.x0 + inset * ppp, area.y0 + inset * ppp);
+        let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round());
         let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
         if let Some(lift) = &self.lift {
             let r = lift.rect;
-            let (x0, y0) = ((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round());
+            let (x0, y0) = ((gx + r.x * ppp).round(), (gy + r.y * ppp).round());
             let held = self.app.arrangement().widgets.into_iter().find(|arranged| arranged.id == lift.placement && arranged.rect.w == r.w && arranged.rect.h == r.h).map(|arranged| placed(arranged.rect));
             let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
             rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
@@ -2531,7 +2534,7 @@ impl Shell {
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
         if self.dashboard.holds(&shown, followed) {
-            self.dashboard.show_held(&rects, area, arrangement.height * ppp, &mut self.renderer);
+            self.dashboard.show_held(&rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
         } else {
             let lookup = |tag: &str| {
                 let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
@@ -2569,7 +2572,7 @@ impl Shell {
                 revision: self.revision,
                 compared,
             };
-            if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
+            if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
             }

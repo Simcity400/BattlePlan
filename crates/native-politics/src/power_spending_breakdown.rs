@@ -23,8 +23,6 @@ const NONE: &str = "The recording holds no political power spending for";
 const TITLE: &str = "Political Power Spending Breakdown";
 const POLITICAL: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("PP");
 const COMMAND: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("CP");
-pub const SINCE_LOAD: &str = "The Last Load";
-pub const SINCE_WHY: &str = "Power spending is counted from the last load; the recording does not carry it across loads yet.";
 const LAST_PAID: &str = "Last Paid";
 
 fn last_paid(state: &State, key: &str) -> Option<String> {
@@ -40,7 +38,6 @@ pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Res
     let currency = if command { "Command Power" } else { "Political Power" };
     let mut parts = breakdown::read(look, options, state)?;
     parts.format = breakdown::decimals(options, &DECIMALS);
-    parts.since = Some((SINCE_LOAD.to_owned(), SINCE_WHY.to_owned()));
     let owner = parts.whole_row.and_then(|r| state.table.rows().get(r)).map(|r| r.key.as_str().to_owned()).unwrap_or_default();
     let mut path: Vec<String> = Vec::new();
     parts.walk_mut(|p, depth| {

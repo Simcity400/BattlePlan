@@ -356,7 +356,7 @@ impl<'u> Menu<'u> {
 
     pub fn rule(&mut self) {
         let c = &self.kit.c;
-        let (stroke, pad, inset) = (c.control_stroke, c.menu_separator_pad_y, c.menu_separator_inset_x);
+        let (stroke, pad, inset) = (self.kit.hairline(), c.menu_separator_pad_y, c.menu_separator_inset_x);
         self.add(
             Style { size: Size { width: auto(), height: length(stroke) }, margin: taffy::Rect { left: length(inset), right: length(inset), top: length(pad), bottom: length(pad) }, flex_shrink: 0.0, ..Default::default() },
             Kind::Rule,
