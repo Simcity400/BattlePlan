@@ -296,7 +296,7 @@ const MAP_STILL_SIZE: [u32; 2] = [960, 540];
 
 enum MapAt<'a> {
     Page,
-    Tile(app_state::layout::PlacementId, embed::Area),
+    Tile(embed::Area),
     Lend(&'a crate::details::battle::Lend),
     PopOut { area: embed::Area, pixels_per_point: f32, focused: bool },
 }
@@ -1430,7 +1430,7 @@ impl Shell {
             (Some(MapSurface::Page), None, _) => self.map_pass(sample, input.focused, MapAt::Page),
             (Some(MapSurface::Widget(_)), None, Some((id, area))) => {
                 let sample = sample.map(|sample| self.tile_sample(id, sample));
-                self.map_pass(sample, input.focused, MapAt::Tile(id, area));
+                self.map_pass(sample, input.focused, MapAt::Tile(area));
             }
             _ => {
                 self.lent = None;
@@ -1607,7 +1607,7 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page),
+            map_loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
@@ -2176,8 +2176,8 @@ impl Shell {
         );
     }
 
-    pub(crate) fn map_settings_of(&self, surface: MapSurface) -> dashboard_core::protocol::ResolvedMapSettings {
-        crate::map_settings::resolve(&self.game_settings.game, self.app.map_scopes(surface))
+    pub(crate) fn map_settings(&self) -> dashboard_core::protocol::ResolvedMapSettings {
+        crate::map_settings::resolve(&self.game_settings.game, &self.app.settings().value().map.choices)
     }
 
     pub fn vsync(&self) -> bool {
@@ -2305,7 +2305,7 @@ impl Shell {
             MapAt::Tile(..) => Surface::Map(2),
         };
         let place = self.app.map_place().unwrap_or(MapSurface::Page);
-        let settings = self.map_settings_of(place);
+        let settings = self.map_settings();
         if self.map.settings(&settings, self.map_host()).is_some() {
             self.drain([AppEvent::Map(place, MapEvent::Retry)].into());
         }
@@ -2334,18 +2334,18 @@ impl Shell {
                 self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
-                self.map.options(&self.app.map_options(MapSurface::Page));
+                self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
             }
-            MapAt::Tile(id, area) => {
+            MapAt::Tile(area) => {
                 self.lent = None;
-                self.map.options(&self.app.map_options(MapSurface::Widget(id)));
+                self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
                 self.lent = None;
                 map_ppp = pixels_per_point * zoom;
-                self.map.options(&app_state::map::ViewerOptions { picker_hidden: true, ..self.app.map_options(MapSurface::PopOut) });
+                self.map.options(&self.app.map_options());
                 (area, focused, sample)
             }
         };
@@ -2360,9 +2360,7 @@ impl Shell {
             self.redraw = true;
         }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
-        if let Some(scope) = self.app.map_scope(place) {
-            queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(|change| AppEvent::MapChoice(scope.clone(), change)));
-        }
+        queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(AppEvent::MapChoice));
         if let Some(token) = frame.token {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(place, MapEvent::Changed { token, generation: frame.generation, change })));
         }
@@ -4620,7 +4618,7 @@ impl Shell {
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
-            map: self.map_settings_of(MapSurface::Page),
+            map: self.map_settings(),
             backdrop: self.backdrop_pixels.as_ref(),
         };
         crate::export::Inputs::of(job, &chosen)
@@ -5057,7 +5055,7 @@ impl Shell {
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
                     Ok(source) => {
-                        let settings = self.map_settings_of(surface);
+                        let settings = self.map_settings();
                         let host = self.map_host();
                         self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host))
                     }

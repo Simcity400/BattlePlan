@@ -207,22 +207,20 @@ fn f10_opening_and_failing_are_one_state_so_a_spinner_and_an_error_never_show_to
 }
 
 #[test]
-fn colour_sets_shared_colours_and_counter_countries_are_kept_and_checked() {
+fn colour_sets_and_shared_colours_are_kept_and_checked() {
     use crate::session::{ColourSet, Rgb, SetEntry, NAME_A_SET};
     let id = RecordingId("a".into());
     let set = ColourSet { id: "cold-war".into(), name: "Cold war".into(), entries: vec![SetEntry { faction: "allies".into(), colour: Rgb(0, 0, 200), name: None }] };
     let notes = CampaignNotes::default()
         .edited(NoteEdit::Shared("allies".into(), Some(Rgb(9, 9, 9))))
-        .edited(NoteEdit::ColourSet(set.clone()))
-        .edited(NoteEdit::Counter(id.clone(), "war-losses".into(), vec!["SOV".into(), " ".into()]));
+        .edited(NoteEdit::ColourSet(set.clone()));
     assert_eq!(notes.colour(&id, "allies"), Some(Rgb(9, 9, 9)), "a shared colour applies where the campaign sets none");
     let notes = notes.edited(NoteEdit::Faction(id.clone(), "allies".into(), crate::session::Faction { colour: Some(Rgb(1, 1, 1)), name: None }));
     assert_eq!(notes.colour(&id, "allies"), Some(Rgb(1, 1, 1)), "the campaign's own colour wins");
-    assert_eq!(notes.of(&id).unwrap().counter_countries["war-losses"], vec!["SOV".to_owned()]);
     let unnamed = notes.edited(NoteEdit::ColourSet(ColourSet { name: " ".into(), ..set }));
     assert_eq!(crate::document::Document::check(&unnamed), Err(crate::Refusal::new(NAME_A_SET)));
-    let cleared = notes.edited(NoteEdit::DropColourSet("cold-war".into())).edited(NoteEdit::Counter(id, "war-losses".into(), Vec::new()));
-    assert!(cleared.sets.is_empty() && cleared.campaigns.values().all(|n| n.counter_countries.is_empty()));
+    let cleared = notes.edited(NoteEdit::DropColourSet("cold-war".into()));
+    assert!(cleared.sets.is_empty());
     super::document::unknown_version_is_refused_by_name(notes);
 }
 

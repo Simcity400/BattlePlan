@@ -114,7 +114,7 @@ fn run_chrome(
         app,
         map: map.as_ref(),
         map_refused: None,
-        map_loading: false,
+        map_loading: None,
         map_tile: None,
         grid_height: 0.0,
         semantics: &[],

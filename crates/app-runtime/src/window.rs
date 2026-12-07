@@ -437,6 +437,7 @@ impl ApplicationHandler<Back> for Main {
                         WindowAsk::Restore => window.set_maximized(false),
                         WindowAsk::Drag => drop(window.drag_window()),
                         WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
+                        WindowAsk::FullScreen(on) => window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor()))),
                     }
                     if let Some(sender) = &self.sender {
                         drop(sender.send(Message::Maximised(window.is_maximized())));

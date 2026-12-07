@@ -647,11 +647,8 @@ pub fn kind_label(kind: ThemeKind) -> &'static str {
     }
 }
 
-fn layers_count(scoped: &crate::map_gear::Scoped, switches: impl Iterator<Item = app_state::map_settings::Switch>) -> (usize, usize) {
-    switches.fold((0, 0), |(on, all), switch| {
-        let value = scoped.own.switches.get(&switch).copied().or_else(|| crate::map_settings::shown(&scoped.parent.graphics, switch));
-        (on + usize::from(value == Some(true)), all + 1)
-    })
+fn layers_count(global: &crate::settings_map::Global, switches: impl Iterator<Item = app_state::map_settings::Switch>) -> (usize, usize) {
+    switches.fold((0, 0), |(on, all), switch| (on + usize::from(global.shown(switch) == Some(true)), all + 1))
 }
 
 fn chooser(m: &mut Menu<'_>, id: egui::Id, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
@@ -676,10 +673,10 @@ fn chooser(m: &mut Menu<'_>, id: egui::Id, label: &str, add: impl FnOnce(&mut Me
 }
 
 fn map(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &crate::map_gear::Inputs<'_>, acts: &mut Vec<Act>) {
-    use crate::map_gear as gear;
-    use app_state::map_settings::{MapChange, MapScope};
+    use crate::settings_map as gear;
+    use app_state::map_settings::MapChange;
     let map = &settings.map;
-    let scoped = gear::Scoped::of(app, inputs, MapScope::Global);
+    let scoped = gear::Global::of(app, inputs);
     let mut out = Vec::new();
     section(m, gear::GAME_SETTINGS, |_| {}, |m| {
         settings_row(m, "map.game", true, |m| {
@@ -696,7 +693,7 @@ fn map(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &crate::map_gea
             });
             let asked = ctx.data(|data| data.get_temp::<bool>(match_game_key()).unwrap_or(false));
             if asked && !following {
-                gear::reset_scope(m, &scoped, &gear::changed_groups(&scoped.own), acts);
+                gear::revert(m, &scoped, acts);
             }
             if following {
                 ctx.data_mut(|data| data.remove::<bool>(match_game_key()));
@@ -760,9 +757,6 @@ fn map(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &crate::map_gea
                     for item in *items {
                         gear::switch_row(m, &scoped, item.switch, item.label, acts);
                     }
-                    if *group == "Units" {
-                        gear::counters_row(m, app, &scoped, acts);
-                    }
                 });
             });
         }
@@ -789,7 +783,7 @@ fn map(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &crate::map_gea
     section(m, "Map View", |_| {}, |m| {
         row(m, "map.fog", true, "Fog Of War", |m| {
             if let Some(fog) = switch(m, "fog", map.fog, "Fog Of War") {
-                acts.push(Act::app(AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(fog)))));
+                acts.push(gear::set(MapChange::Fog(fog)));
             }
         });
         for (target_id, label, value, set) in [

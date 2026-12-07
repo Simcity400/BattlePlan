@@ -763,11 +763,9 @@ pub struct Viewer {
     opened: Option<Instant>,
     postfx: bool,
     pub(crate) graphics: dashboard_core::protocol::MapGraphics,
-    pub(crate) counter_filter: dashboard_core::protocol::CounterFilter,
     pub(crate) player_counters: bool,
     pub(crate) volumes: dashboard_core::protocol::MapAudio,
     overlay_layers: viewer_layer_core::scene_content::OverlayLayers,
-    counter_owners: crate::map_views::CounterOwners,
     resolved_settings: crate::map_views::ResolvedSettings,
     pub(crate) ui_scale: Setting,
     fly_aircraft: fly_aircraft::FlyAircraft,
@@ -1345,11 +1343,9 @@ impl Viewer {
                 show_allied_plans: options.allied_plans.unwrap_or(option_defaults::ALLIED_PLANS),
                 ..Default::default()
             },
-            counter_filter: Default::default(),
             player_counters: option_defaults::PLAYER_COUNTERS,
             volumes: Default::default(),
             overlay_layers: Default::default(),
-            counter_owners: Default::default(),
             resolved_settings: Default::default(),
             ui_scale: Setting::MatchGame,
             fly_aircraft: Default::default(),
@@ -1680,9 +1676,6 @@ impl Viewer {
         }
         self.graphics = graphics;
         self.host_graphics = true;
-        if self.counter_filter != settings.counters {
-            self.counter_filter = settings.counters.clone();
-        }
         if self.volumes != settings.audio {
             self.volumes = settings.audio;
             self.apply_audio_mix();
@@ -2638,6 +2631,12 @@ impl Viewer {
 
     pub(crate) fn map_loading(&self) -> bool {
         self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+    }
+
+    pub(crate) fn loading_parts(&self) -> Vec<&'static str> {
+        let furthest = self.live_map().and_then(|side| side.on_screen()).filter(|on| on.loading()).and_then(|on| on.furthest);
+        let pending = self.scene.iter().flat_map(|scene| scene.pending_parts()).map(|part| part.name());
+        furthest.into_iter().chain(pending).collect()
     }
 
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
@@ -4216,7 +4215,6 @@ impl Viewer {
             sound: self.audio_focus,
             audio: self.volumes,
             overlay,
-            counters: self.counter_filter.clone(),
             player_counters: self.player_counters,
             selected: self.diplomatic_selected,
         }
@@ -5650,15 +5648,7 @@ impl Viewer {
             let overlay_draw_cpu = viewer_runtime::profiling::thread_span("overlay_draw");
             let owners_span = viewer_runtime::profiling::span("overlay_owners");
             let ours = Some(tables.ours());
-            let head = head_rows::head(live_of(&self.playhead_map));
-            let filtered = self.counter_owners.get(frame, head, &self.counter_filter);
-            let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(
-                &self.graphics,
-                match ours {
-                    Some(ours) => self.shown_counter_owners(filtered, ours),
-                    None => filtered,
-                },
-            );
+            let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(&self.graphics, ours.and_then(|ours| self.shown_counter_owners(ours)));
             let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| {
                 side.raids_drawable(&self.perspective, self.graphics.counter(self.graphics.raid_icons), self.audio_focus)
             });

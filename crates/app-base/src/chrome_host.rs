@@ -128,7 +128,7 @@ pub struct Shown<'a> {
     pub app: &'a App,
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
-    pub map_loading: bool,
+    pub map_loading: Option<String>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
