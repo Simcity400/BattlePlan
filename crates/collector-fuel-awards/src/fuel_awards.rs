@@ -875,7 +875,6 @@ struct ThreadState {
     pending: Option<Pending>,
     batch: PendingBatch,
     registry: native::Registry,
-    registry_stamp: Stamp,
     located_epoch: u64,
     located_generation: u64,
     located: std::collections::HashMap<usize, native::Located, std::hash::BuildHasherDefault<PtrHasher>>,
@@ -900,6 +899,7 @@ impl ThreadState {
     }
 
     fn begin_distribution(&mut self, next: Pending) -> Option<Pending> {
+        self.registry = native::Registry::default();
         self.pending.replace(next)
     }
 }
@@ -1835,10 +1835,6 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
         THREAD_STATE.with(|state| {
             let state = &mut *state.borrow_mut();
             let generation = stamp_now.0;
-            if state.registry_stamp != stamp_now {
-                state.registry = native::Registry::default();
-                state.registry_stamp = stamp_now;
-            }
             let cached_located =
                 if state.located_epoch != epoch_now || state.located_generation != generation {
                     state.located.clear();

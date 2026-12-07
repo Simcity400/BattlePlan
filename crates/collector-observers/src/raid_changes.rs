@@ -282,7 +282,7 @@ impl Changes for Observer {
 
 #[inline(always)]
 fn live_read_u32(addr: usize) -> Option<u32> {
-    if !engine_native_memory::memory::is_canonical_range(addr, 4) {
+    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, 4) {
         return None;
     }
     // SAFETY: called only on live game-thread hook receivers with canonical range verified.
@@ -291,7 +291,7 @@ fn live_read_u32(addr: usize) -> Option<u32> {
 
 #[inline(always)]
 fn live_read_u64(addr: usize) -> Option<u64> {
-    if !engine_native_memory::memory::is_canonical_range(addr, 8) {
+    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, 8) {
         return None;
     }
     // SAFETY: called only on live game-thread hook receivers with canonical range verified.
@@ -732,7 +732,11 @@ unsafe extern "system" fn refresh_origin_trade_route(
         unsafe { std::mem::transmute(ORIGINAL[ORIGIN_ROUTE_SITE].load(Ordering::Acquire)) };
     let kind_addr = first
         .checked_add(engine_mutations::raid_mutations::ORIGIN_ROUTE_KIND_OFFSET)
-        .filter(|&at| first != 0 && engine_native_memory::memory::is_canonical_range(at, 1));
+        .filter(|&at| {
+            first >= 0x10000
+                && at >= 0x10000
+                && engine_native_memory::memory::is_canonical_range(at, 1)
+        });
     WATCHES.refresh_origin(
         first,
         || {
@@ -768,8 +772,13 @@ unsafe extern "system" fn set_country_pool_capacity(
                 }
                 live_read_u32(links_data.checked_add((raw as usize).checked_mul(4)?)?)?
             };
+            if first < 0x10000 {
+                return None;
+            }
             let header_addr = first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
-            if !engine_native_memory::memory::is_canonical_range(header_addr, 16) {
+            if header_addr < 0x10000
+                || !engine_native_memory::memory::is_canonical_range(header_addr, 16)
+            {
                 return None;
             }
             // SAFETY: `first` is the live `CAirBase` receiver on the mutating game thread.
@@ -830,11 +839,13 @@ unsafe extern "system" fn set_country_pool_capacity(
 fn daily_links_live(base: usize) -> Option<(usize, u32)> {
     let singleton = engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)?;
     let state = live_read_u64(singleton)? as usize;
-    if state == 0 {
+    if state < 0x10000 {
         return None;
     }
     let header_addr = state.checked_add(engine_native::cgame_state::COUNTRY_LINKS)?;
-    if !engine_native_memory::memory::is_canonical_range(header_addr, 16) {
+    if header_addr < 0x10000
+        || !engine_native_memory::memory::is_canonical_range(header_addr, 16)
+    {
         return None;
     }
     // SAFETY: live game-state country link header on the mutating game thread.
