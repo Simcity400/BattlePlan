@@ -35,6 +35,7 @@ pub const LOOK: MatrixLook = MatrixLook {
     total: None,
     drill: None,
     status: None,
+    round: None,
 };
 
 const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];

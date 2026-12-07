@@ -75,6 +75,7 @@ pub struct MatrixLook {
     pub total: Option<Total>,
     pub drill: Option<Drill>,
     pub status: Option<Status>,
+    pub round: Option<fn(&Value) -> Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,11 +238,29 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         Some(d) => (0..state.table.columns().len()).filter(|&c| state.table.columns()[c].key.len() > d.prefix.len() && state.table.columns()[c].key.starts_with(d.prefix)).collect(),
         None => Vec::new(),
     };
+    let rounded = |v: Value| look.round.map_or_else(|| v.clone(), |r| r(&v));
+    let parts_of = |pair: usize| -> Vec<Part> {
+        parts
+            .iter()
+            .map(|&c| {
+                let spec = &state.table.columns()[c];
+                Part { key: Arc::from(&*spec.key), name: TextValue::from_option(Some(&spec.label), reason(look.unread)), value: rounded(pairs::value(state, pair, c, look.unread)) }
+            })
+            .filter(|p| !p.value.exact().is_some_and(widget_core::Fixed::is_zero))
+            .collect()
+    };
+    let figure_of = |pair: usize, found: &[Part]| -> Value {
+        let value = pairs::value(state, pair, at, look.unread);
+        match (look.round, found.is_empty()) {
+            (Some(_), false) if value.measured().is_some() => Value::sum(found.iter().map(|p| &p.value)).unwrap_or_else(|_| Value::NotRecorded(reason(look.unread))),
+            _ => rounded(value),
+        }
+    };
     let totals: HashMap<u64, Value> = match (&look.total, &read) {
         (Some(_), Some(read)) => {
             let mut sums: HashMap<u64, Vec<Value>> = HashMap::new();
             for (&(from, _), &row) in &read.pairs {
-                sums.entry(from).or_default().push(pairs::value(state, row, at, look.unread));
+                sums.entry(from).or_default().push(figure_of(row, &parts_of(row)));
             }
             sums.into_iter().map(|(k, v)| (k, Value::sum(v.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(look.unread))))).collect()
         }
@@ -284,13 +303,14 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
                 (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(look.unheld)))),
                 (Axis::Held(a), Axis::Held(z)) => {
                     if let Some(template) = look.reverse {
-                        let back = pair(*z, *a).map_or(Value::Zero, |p| pairs::value(state, p, at, look.unread));
+                        let back = pair(*z, *a).map_or(Value::Zero, |p| figure_of(p, &parts_of(p)));
                         let name = |e: &End| e.head.name.text().map_or_else(|| e.sort.clone(), |t| t.as_str().to_owned());
                         let label = template.replace("{row}", &name(from)).replace("{column}", &name(to));
                         row = row.fact_value(&to.key, &label, back, state.table.columns()[at].format.clone());
                     }
                     let Some(pair) = pair(*a, *z) else { continue };
-                    let value = pairs::value(state, pair, at, look.unread);
+                    let found = parts_of(pair);
+                    let value = figure_of(pair, &found);
                     row = match look.status.and_then(|st| (st.of)(state, pair).map(|k| (st, k))) {
                         Some((st, k)) => row.cell(&to.key, Entry::category(k)).fact_value(&to.key, st.value, value, state.table.columns()[at].format.clone()),
                         None => row.cell(&to.key, Entry::value(value)),
@@ -303,14 +323,6 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
                             _ => row.fact_value(&to.key, &spec.label, pairs::value(state, pair, c, look.unread), spec.format.clone()),
                         };
                     }
-                    let found: Vec<Part> = parts
-                        .iter()
-                        .map(|&c| {
-                            let spec = &state.table.columns()[c];
-                            Part { key: Arc::from(&*spec.key), name: TextValue::from_option(Some(&spec.label), reason(look.unread)), value: pairs::value(state, pair, c, look.unread) }
-                        })
-                        .filter(|p| !p.value.exact().is_some_and(widget_core::Fixed::is_zero))
-                        .collect();
                     for p in found.iter().filter(|p| p.value.measured().is_some()) {
                         row = row.fact_value(&to.key, &p.name.text().map_or_else(String::new, |t| t.as_str().to_owned()), p.value.clone(), state.table.columns()[at].format.clone());
                     }

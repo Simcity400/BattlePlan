@@ -408,8 +408,18 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
 
     let all = MATRIX_VIEW.options(Vec::new()).unwrap();
     let model = program(&all, h0, &h0.population, &beside, 0).unwrap();
-    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(850_000, 5).unwrap())));
-    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::integer(9))), "each resource is whole units on its own, as the game's trade screen rounds it: Amber 6 and Cobalt 2.5 make 6 + 3");
+    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::integer(3))));
+    let whole_parts = |m: &MatrixModel| {
+        let r = m.rows.position(&RowKey::from("KRR#0")).unwrap();
+        let list = m.rows.get(r, m.rows.column("parts").unwrap()).unwrap().parts();
+        list.iter().find(|(c, _)| &**c == "MNN#1").map(|(_, p)| p.iter().map(|p| (p.key.to_string(), p.value.clone())).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    assert_eq!(whole_parts(&model), [("part:zq_amber".to_owned(), Value::known(Fixed::integer(6))), ("part:zq_cobalt".to_owned(), Value::known(Fixed::integer(3)))], "the drill's parts are whole units");
+    let r = model.rows.position(&RowKey::from("KRR#0")).unwrap();
+    assert_eq!(model.rows.get(r, model.rows.column("margin").unwrap()).unwrap().base().value(), Some(&Value::known(Fixed::integer(9))), "and the Total adds the whole figures");
+    let tips = widget_heat::cell_tips(&model, r, "MNN#1");
+    assert!(tips.iter().any(|t| t.value == widget_core::tooltip::TipValue::Figure("3".into())), "the hover's resources are whole units: {tips:?}");
     assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
     assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
     assert_eq!(model.spec.0.scale.unit.as_deref(), Some("Units Per Day"));
