@@ -664,12 +664,24 @@ fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 pub(crate) fn setting_row<R>(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+    labelled_row(m, label, false, add)
+}
+
+fn labelled_row<R>(m: &mut Menu<'_>, label: &str, held: bool, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_row_gap) };
     m.boxed(style, |m| {
-        m.label(label, TypeRole::Body, c.overlay_ink, false);
+        m.label(label, TypeRole::Body, c.overlay_ink, held);
         add(m)
     })
+}
+
+fn held_toggle(m: &mut Menu<'_>, label: &str, why: &str) {
+    let c = m.kit.c;
+    let response = labelled_row(m, label, true, |m| m.switch_held(Id::new(("toggle option", label)), label));
+    m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+    let style = taffy::Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(0.0) };
+    m.boxed(style, |m| m.text(why, TypeRole::Label, c.overlay_quiet_ink));
 }
 
 fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
@@ -983,7 +995,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             };
             match held.or_else(|| greyed(view, &option.name, None, &lookup)) {
                 Some(why) => {
-                    m.item(&MenuItem::new(&option.label).hint(why).disabled(true));
+                    held_toggle(m, &option.label, why);
                     None
                 }
                 None => toggle_option(m, &option.label, *default, value),
