@@ -41,7 +41,6 @@ const MATRIX_READS: &[Read] = &[
     Read { dataset: &CASUALTY_PAIRS, params: &[] },
     LABELS,
     Read { dataset: &crate::casualty_breakdown::CASUALTY_BREAKDOWN, params: &[] },
-    Read { dataset: &crate::war_history::WAR_LABELS, params: &[] },
 ];
 const TOTAL: &str = "Total";
 const PAIR: &str = "{row} \u{2192} {column}";
