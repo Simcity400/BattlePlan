@@ -6,7 +6,7 @@ use widget_core::value::{Bound, Reason};
 use widget_core::{Clock, Ctx, Fixed, Format, FrameContent, Mods, Nav, Panel, TextValue, Value};
 
 use crate::layout::{BreakdownState, Size};
-use crate::level::{self, Colour, Memory, Piece, Room, Step, Tree};
+use crate::level::{self, Colour, Memory, Piece, Room, Rules, Step, Tree};
 use crate::{Breakdown, BreakdownBuilder, BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, Pair, Who, child_key};
 
 struct Kit {
@@ -55,9 +55,13 @@ fn spending(hour: i32, land: i64, heavy: i64, air: i64) -> Valid<BreakdownModel>
     b.build().unwrap()
 }
 
+fn rules() -> Rules {
+    Rules::of(&FamilyStyles::at(Scale::ONE).breakdown)
+}
+
 fn level_of(m: &BreakdownModel, path: &[Step], opened: &[RowKey]) -> level::Level {
     let tree = Tree::of(&m.rows);
-    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows: 12, small: true })
+    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows: 12, small: true, rules: rules() })
 }
 
 fn panel(kit: &Kit, model: Valid<BreakdownModel>, size: (f32, f32)) -> Panel<Breakdown> {
@@ -114,7 +118,7 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     let mut seen = own.clone();
     seen.dedup();
     assert_eq!(seen.len(), own.len(), "no colour repeats");
-    assert_eq!(own.len(), usize::from(level::PALETTE) - 2, "as many parts as free colours");
+    assert_eq!(own.len(), usize::from(rules().palette) - 2, "as many parts as free colours");
     assert!(matches!(l.parts[0].own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
 
     let crowded = |siblings: usize| {
@@ -155,7 +159,7 @@ fn a_part_appearing_mid_playback_takes_a_colour_no_open_part_is_showing() {
     };
     let before = model(false);
     let tree = Tree::of(&before.rows);
-    let room = Room { sub_rows: 12, small: true };
+    let room = Room { sub_rows: 12, small: true, rules: rules() };
     let first = level::level(&before, &tree, &[], &Memory { colours: &[], opened: &[] }, &room);
     let after = model(true);
     let tree = Tree::of(&after.rows);
