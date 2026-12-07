@@ -296,6 +296,7 @@ pub fn fixture_leaders_recording(path: &std::path::Path, campaign: &[u8], sessio
             skill_level: skill,
             components: [4, 3, 2, 1],
             experience,
+            visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)),
             ..Default::default()
         };
         let promoted = leader(1, 701, KIND_ARMY, if hour >= 40 { 0 } else { 1 }, 10, if hour >= 30 { 4 } else { 3 }, i64::from(hour) * 1_000_000);

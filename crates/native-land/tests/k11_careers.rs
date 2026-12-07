@@ -574,7 +574,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     );
     assert_eq!(
         run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from("999999"))))]).unwrap_err(),
-        "Leader 999999 is not in this recording at this hour, so this view draws nothing"
+        "Commander 999999 is not in this recording at this hour, so this view draws nothing"
     );
 
     let Program::Timeline(tl_prog) = TIMELINE.program else { panic!("timeline is a timeline") };
