@@ -1763,3 +1763,35 @@ fn a_rows_hover_card_carries_its_own_rows_in_the_games_colours() {
     assert!(other.rows.iter().all(|r| r.label != "Attack"), "and no other row's");
     assert_eq!(Valid::<CardModel>::read(&m.to_bytes()).unwrap().into_model(), m, "the hover rows survive the codec");
 }
+
+#[test]
+fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_hover() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let named = || TextValue::Partial { text: Text::new("Fall Gelb").unwrap(), reason: reason("Scripted name"), bound: Bound::Partial };
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let _ = b.item("lead", named()).look(crate::model::ItemLook::Lead);
+    b.item("row", named()).date(HOUR);
+    b.item("plain", text("Fall Gelb")).date(HOUR);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 420.0, 300.0);
+    let st = &cx.styles.card;
+    let dots = |key: &str| -> Vec<(Rect, f32)> {
+        let marks = &placed(&d.layout, key).marks;
+        let name = marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.width)) } else { None }).min_by(|a, b| a.0.total_cmp(&b.0));
+        let end = name.map_or(f32::NAN, |(x, w)| x + w);
+        marks.iter().filter_map(|mk| match mk {
+            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.partial_mark) => Some((*rect, end)),
+            _ => None,
+        }).collect()
+    };
+    for key in ["lead", "row"] {
+        let found = dots(key);
+        assert_eq!(found.len(), 1, "{key}: one amber dot");
+        let (dot, end) = found[0];
+        assert!((dot.x0 - end - st.partial_dot_gap).abs() <= 1.0 && dot.width() == st.partial_dot, "{key}: the dot follows the name by its gap: {dot:?} after {end}");
+        let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from(key))).unwrap();
+        assert!(tip.rows.iter().any(|r| r.label == "Name" && matches!(&r.value, TipValue::Partial { reason, .. } if reason == "Scripted name")), "{key}: {:?}", tip.rows);
+    }
+    assert!(dots("plain").is_empty(), "a whole name has no dot");
+}

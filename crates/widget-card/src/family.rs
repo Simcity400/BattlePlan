@@ -161,7 +161,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                 RowFacts::Meter(mut m) => {
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
-                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing()) {
+                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing() || f.reason.is_some()) {
                         rows.insert(0, TipRow::of("Name", &f));
                     }
                     let title = m.meter.name.map(|n| text_of(n, "Name").drawn).or_else(|| m.gutter.map(|g| text_of(g, "Label").drawn)).unwrap_or_default();

@@ -107,7 +107,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let named = |n: Option<&TextValue>| n.map(name_of);
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
-        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
+        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing() || f.reason.is_some()) {
             rows.insert(0, TipRow::of(label, f));
         }
     }

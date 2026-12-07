@@ -185,13 +185,21 @@ impl Pen<'_, '_> {
     }
 
     fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
+        let st = &self.cx.styles.meter;
         let f = text_of(t, label);
-        let ink = if f.look.is_missing() { self.cx.ink(self.cx.styles.meter.missing_ink) } else { ink };
-        let shaped = self.cx.fit_whole(&f.drawn, font, width.max(0.0));
+        let ink = if f.look.is_missing() { self.cx.ink(st.missing_ink) } else { ink };
+        let partial = f.reason.is_some() && !f.look.is_missing();
+        let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
+        let shaped = self.cx.fit_whole(&f.drawn, font, (width - dot).max(0.0));
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
+        if partial {
+            let d = st.partial_dot;
+            let rect = Rect::from_size((end + st.partial_dot_gap).round(), (f32::midpoint(self.height, -d) + dy).round(), d, d);
+            self.marks.push(Mark::Fill { rect: Tween::from(rect), radius: f32::midpoint(d, 0.0), ink: self.cx.ink(st.partial_mark) });
+        }
         self.shows(field, Shown::of(f.look));
-        end
+        end + dot
     }
 }
 

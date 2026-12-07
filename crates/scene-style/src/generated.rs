@@ -1038,6 +1038,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatLanes.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
+        Pairing { name: "meter.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.thresholdTick", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.fill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "meter.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -1071,6 +1072,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "flow.centreMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.totalMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.ribbonMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "card.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "card.chevronInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.battleWordInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.battleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -5743,6 +5745,9 @@ pub struct MeterStyle {
     pub chip_date_min_width: f32,
     pub chip_gap: f32,
     pub chevron_size: f32,
+    pub partial_dot: f32,
+    pub partial_dot_gap: f32,
+    pub partial_mark: ColourRole,
     pub fold_gap: f32,
     pub chevron_ink: ColourRole,
     pub fold_motion: MotionRole,
@@ -5811,6 +5816,9 @@ impl MeterStyle {
         chip_date_min_width: 380.0,
         chip_gap: 14.0,
         chevron_size: 14.0,
+        partial_dot: 6.0,
+        partial_dot_gap: 5.0,
+        partial_mark: ColourRole::Warning,
         fold_gap: 6.0,
         chevron_ink: ColourRole::TextTertiary,
         fold_motion: MotionRole::Fold,
@@ -5879,6 +5887,9 @@ impl MeterStyle {
             chip_date_min_width: scale.px(d.chip_date_min_width),
             chip_gap: scale.px(d.chip_gap),
             chevron_size: scale.px(d.chevron_size),
+            partial_dot: scale.px(d.partial_dot),
+            partial_dot_gap: scale.px(d.partial_dot_gap),
+            partial_mark: d.partial_mark,
             fold_gap: scale.px(d.fold_gap),
             chevron_ink: d.chevron_ink,
             fold_motion: d.fold_motion,
@@ -5906,7 +5917,7 @@ impl MeterStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
+        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "partialDot", "partialDotGap", "partialMark", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
@@ -5949,6 +5960,9 @@ impl MeterStyle {
             chip_date_min_width: t.real("chipDateMinWidth")?,
             chip_gap: t.real("chipGap")?,
             chevron_size: t.real("chevronSize")?,
+            partial_dot: t.real("partialDot")?,
+            partial_dot_gap: t.real("partialDotGap")?,
+            partial_mark: t.colour("partialMark")?,
             fold_gap: t.real("foldGap")?,
             chevron_ink: t.colour("chevronInk")?,
             fold_motion: t.role("foldMotion", &MotionRole::ALL, MotionRole::name)?,
@@ -6595,6 +6609,9 @@ pub struct CardStyle {
     pub state_min_width: f32,
     pub state_narrow: f32,
     pub state_dot: f32,
+    pub partial_dot: f32,
+    pub partial_dot_gap: f32,
+    pub partial_mark: ColourRole,
     pub state_gap: f32,
     pub state_ring: f32,
     pub compact_below: f32,
@@ -6779,6 +6796,9 @@ impl CardStyle {
         state_min_width: 64.0,
         state_narrow: 104.0,
         state_dot: 7.0,
+        partial_dot: 6.0,
+        partial_dot_gap: 5.0,
+        partial_mark: ColourRole::Warning,
         state_gap: 8.0,
         state_ring: 1.5,
         compact_below: 520.0,
@@ -6963,6 +6983,9 @@ impl CardStyle {
             state_min_width: scale.px(d.state_min_width),
             state_narrow: scale.px(d.state_narrow),
             state_dot: scale.px(d.state_dot),
+            partial_dot: scale.px(d.partial_dot),
+            partial_dot_gap: scale.px(d.partial_dot_gap),
+            partial_mark: d.partial_mark,
             state_gap: scale.px(d.state_gap),
             state_ring: scale.px(d.state_ring),
             compact_below: scale.px(d.compact_below),
@@ -7082,7 +7105,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "artPlate", "artPlatePad", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "artPlate", "artPlatePad", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "partialDot", "partialDotGap", "partialMark", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7149,6 +7172,9 @@ impl CardStyle {
             state_min_width: t.real("stateMinWidth")?,
             state_narrow: t.real("stateNarrow")?,
             state_dot: t.real("stateDot")?,
+            partial_dot: t.real("partialDot")?,
+            partial_dot_gap: t.real("partialDotGap")?,
+            partial_mark: t.colour("partialMark")?,
             state_gap: t.real("stateGap")?,
             state_ring: t.real("stateRing")?,
             compact_below: t.real("compactBelow")?,
