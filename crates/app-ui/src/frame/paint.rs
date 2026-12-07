@@ -501,7 +501,7 @@ impl Painter<'_> {
             from = g1 + c.line_gap_clear;
         }
         spans.push((from, right));
-        let played = faded(quiet, c.line_played_opacity);
+        let played = faded(self.colour(c.shell_accent_tint), c.line_played_opacity * dim);
         for (si, clip) in sides.iter().enumerate() {
             out.b.set_clip(*clip);
             for (k, &(a, z)) in spans.iter().enumerate() {

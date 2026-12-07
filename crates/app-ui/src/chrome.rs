@@ -2247,10 +2247,12 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
             let model = shell_model(ctx, kit, shown, screen, (frame, search.as_str()), 0.05);
             let laid = crate::frame::lay_out(&model, *size, &kit.tokens, &kit.c, &MONO, &frame.scroll, true);
-            frame.laid = Some(Arc::new(laid));
             let mut acts = Vec::new();
+            let main = crate::frame::input::egui_rect(laid.main);
+            frame.laid = Some(Arc::new(laid));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(*time), events, ..Default::default() }, |ui| {
                 crate::frame::input::interact(ui, frame, crate::frame::input::Wiring { kit, shown, model: &model, search, acts: &mut acts });
+                let _ = ui.interact(main, egui::Id::new("dashboard grid stand-in"), egui::Sense::click_and_drag());
             });
             out.textures_delta.clear();
             let nodes = out
