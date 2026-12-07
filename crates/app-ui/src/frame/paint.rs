@@ -295,7 +295,7 @@ impl Painter<'_> {
                 let r = self.r(placed.rect);
                 let colour = self.ink(Ink::Faint);
                 let w = r.width();
-                let (top, bottom) = (Rect::new(r.x0, r.y0 + w * 0.2, r.x1, r.y0 + w * 1.2), Rect::new(r.x0, r.y1 - w * 1.2, r.x1, r.y1 - w * 0.2));
+                let (top, bottom) = (Rect::new(r.x0, r.y0, r.x1, r.y0 + w), Rect::new(r.x0, r.y1 - w, r.x1, r.y1));
                 widget_core::icons::draw(out, key.child("up"), top, widget_core::icons::Icon::ChevronUp, colour);
                 widget_core::icons::draw(out, key.child("down"), bottom, widget_core::icons::Icon::ChevronDown, colour);
             }
