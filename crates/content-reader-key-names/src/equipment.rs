@@ -728,7 +728,17 @@ impl Database {
 
     pub fn reworkable(&self, name: impl AsRef<[u8]>) -> Option<bool> {
         let at = self.get(name)?;
-        Some(self.equipment.iter().enumerate().any(|(i, kind)| (i == at || kind.archetype == Some(at)) && (!kind.module_slots.is_empty() || !kind.can_convert_from.is_empty())))
+        let mut family = vec![at];
+        let mut up = at;
+        while let Some(archetype) = self.equipment[up].archetype.filter(|&a| !self.equipment[up].is_archetype && !family.contains(&a)) {
+            family.push(archetype);
+            up = archetype;
+        }
+        let variants: Vec<usize> = (0..self.equipment.len()).filter(|&i| self.equipment[i].archetype == Some(at) && !family.contains(&i)).collect();
+        family.extend(variants);
+        let reworks = |kind: &Equipment| !kind.module_slots.is_empty() || kind.is_convertable == Some(true) || !kind.can_convert_from.is_empty();
+        let converted = || self.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|source| self.get(source).is_some_and(|i| family.contains(&i)));
+        Some(family.iter().any(|&i| reworks(&self.equipment[i])) || converted())
     }
 
     pub fn technology_child(
