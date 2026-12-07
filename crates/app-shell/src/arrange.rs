@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn the_row_picker_offers_only_the_rows_within_the_scope_and_always_a_chosen_one() {
-        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), art: None, group: None };
+        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), missing: None, art: None, group: None };
         let rows = RowChoices {
             placement: PlacementId(4),
             options: BTreeMap::new(),

@@ -137,17 +137,22 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
     }
 }
 
+pub fn fitted(rect: Rect, art: &Art, cx: &Ctx<'_>) -> Option<Rect> {
+    let sprite = cx.art.sprite(&art.handle, pixels(rect)).filter(|&sprite| art.why_missing().is_none() && !cx.art.placeholder(sprite))?;
+    let rect = snapped(rect);
+    Some(cx.art.look(sprite).map_or(rect, |look| snapped(contained(rect, look.size))))
+}
+
 pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
     let size = pixels(rect);
-    let rect = snapped(rect);
     let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
     match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
         Some(sprite) => {
-            let fitted = cx.art.look(sprite).map_or(rect, |look| contained(rect, look.size));
+            let fitted = fitted(rect, art, cx).unwrap_or_else(|| snapped(rect));
             out.b.art(key, fitted, sprite, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
         }
         None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
-        None => not_recorded(out, key, rect, cx),
+        None => not_recorded(out, key, snapped(rect), cx),
     }
 }
 
