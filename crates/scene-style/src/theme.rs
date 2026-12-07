@@ -39,11 +39,14 @@ impl ThemeInputs {
     pub const DARK: Self = DARK_INPUTS;
     pub const LIGHT: Self = LIGHT_INPUTS;
 
-    pub const fn reference(mode: Mode) -> Self {
-        match mode {
-            Mode::Dark => Self::DARK,
-            Mode::Light => Self::LIGHT,
-        }
+    pub fn reference(mode: Mode) -> Self {
+        crate::live::get().map_or(
+            match mode {
+                Mode::Dark => Self::DARK,
+                Mode::Light => Self::LIGHT,
+            },
+            |live| live.inputs[mode.index()],
+        )
     }
 
     fn input(&self, input: Input) -> Srgb8 {
@@ -221,10 +224,14 @@ pub(crate) struct ModeDesign<'a> {
     pub neutral_chroma_min: f64,
     pub contrast_range: (f64, f64),
     pub gate: &'a GateDesign,
+    pub appearance: Appearance,
 }
 
 impl ModeDesign<'static> {
     pub(crate) fn live(mode: Mode) -> Self {
+        if let Some(live) = crate::live::get() {
+            return live.mode_design(mode);
+        }
         let i = mode.index();
         Self {
             sources: &COLOUR_SOURCES[i],
@@ -237,6 +244,7 @@ impl ModeDesign<'static> {
             neutral_chroma_min: NEUTRAL_CHROMA_MIN,
             contrast_range: CONTRAST_RANGE,
             gate: &GATE,
+            appearance: Appearance::REFERENCE,
         }
     }
 }
@@ -265,11 +273,11 @@ static LIGHT: LazyLock<Theme> =
 
 impl Theme {
     pub fn dark() -> &'static Theme {
-        &DARK
+        crate::live::get().map_or(&DARK, |live| &live.built[0])
     }
 
     pub fn light() -> &'static Theme {
-        &LIGHT
+        crate::live::get().map_or(&LIGHT, |live| &live.built[1])
     }
 
     pub fn built_in(mode: Mode) -> &'static Theme {
@@ -439,7 +447,7 @@ impl<'a> Derivation<'a> {
             report: GateReport::default(),
             panel: Panel::of(self.design.gate, |role| colours[role as usize]),
             mark_floor: self.design.gate.marks,
-            appearance: Appearance::REFERENCE,
+            appearance: self.design.appearance,
             tints: self.design.gate.glass.map(|(tint, flat)| [colours[tint as usize].alpha, colours[flat as usize].alpha]),
         })
     }

@@ -34,6 +34,10 @@ impl Appearance {
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
 
+    pub fn reference() -> Self {
+        crate::live::get().map_or(Self::REFERENCE, |live| live.appearance)
+    }
+
     pub const fn of(style: &ThemeStyle, chart_motion: ChartMotion) -> Self {
         Self {
             glass: style.glass,

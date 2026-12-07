@@ -281,6 +281,7 @@ pub struct Look {
     pub reduced: bool,
     pub families: scene_text::Families,
     pub typography: scene_style::Typography,
+    pub design: u64,
 }
 
 impl Look {
@@ -296,6 +297,7 @@ impl Look {
             scale: pixels_per_point.to_bits(),
             interface: settings.map.interface_scale,
             reduced: reduced(settings, system_reduced),
+            design: scene_style::live::generation(),
         }
     }
 }
