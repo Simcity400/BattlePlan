@@ -11,14 +11,15 @@ import unittest
 from unittest import mock
 
 import boat as bt
+import boat_xwin as xwin
 
 
-class LinuxCommands(unittest.TestCase):
+class WindowsCommands(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1]
 
-    def test_only_ci_linux_packages_and_named_tests_can_take_a_sandbox(self):
+    def test_workspace_packages_including_windows_hooks_and_named_tests_can_take_a_sandbox(self):
         for argv, reason in [
-            (["clippy", "-p", "collector"], "collector"),
+            (["clippy", "-p", "no-such-package"], "no-such-package"),
             (["test", "-p", "dataset", "--test", "bank"], "test name"),
             (["test", "-p", "dataset", "--", "--skip", "bank"], "test name"),
             (["build", "--release", "-p", "app-shell", "--workspace"], "--workspace"),
@@ -28,6 +29,55 @@ class LinuxCommands(unittest.TestCase):
         self.assertEqual(bt.arguments(["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], self.ROOT),
                          ("test", ["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], None))
         self.assertIsNone(bt.arguments(["build", "--release", "-p", "app-shell"], self.ROOT)[2])
+
+        for package in ("app-shell", "collector", "recorder"):
+            with self.subTest(package=package):
+                args = ["build", "--release", "-p", package, "--out", "artifacts"]
+                mode, cargo, out = bt.arguments(args, self.ROOT)
+                self.assertEqual((mode, out), ("build", Path("artifacts")))
+                self.assertEqual(cargo, args[:-2])
+
+    def test_windows_target_and_diagnostic_flags_precede_rustc_arguments(self):
+        command = xwin.cargo_command
+        target = ["--target", "x86_64-pc-windows-msvc"]
+        structured = ["--message-format=json-render-diagnostics"]
+        self.assertEqual(command("clippy", ["clippy", "-p", "collector", "--", "-Dwarnings"]),
+                         ["cargo", "xwin", "clippy", "-p", "collector", *target, "--", "-Dwarnings"])
+        self.assertEqual(command("artifacts", ["build", "--release", "--bin", "battleplan"]),
+                         ["cargo", "xwin", "build", "--release", "--bin", "battleplan", *target, *structured])
+        self.assertEqual(command("test", ["test", "-p", "dataset", "--", "bank"]),
+                         ["cargo", "xwin", "test", "-p", "dataset", "--no-run", *target, *structured])
+
+    def test_windows_artifacts_include_the_executable_dll_and_symbols(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / xwin.TARGET
+            release = target / "release"
+            release.mkdir(parents=True)
+            pdb = release / "battleplan.pdb"
+            pdb.touch()
+            exe, dll = release / "battleplan.exe", release / "collector.dll"
+            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "deps/foreign.dll",
+                                                                  release / "support.rlib", target.parent / "host.exe"]}
+            self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
+
+    def test_named_windows_test_runs_with_the_filter_and_local_package_directory(self):
+        source = {"id": {"name": "dataset", "version": "0.1.0", "manifest_path": str(self.ROOT / "crates/dataset/Cargo.toml")}}
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            exe = folder / "dataset-test.exe"
+            exe.touch()
+            event = {"reason": "compiler-artifact", "executable": str(exe), "package_id": "id",
+                     "profile": {"test": True}, "target": {"name": "dataset", "kind": ["lib"]}}
+            files, tests, bins = xwin.test_programs([event], source, self.ROOT)
+            self.assertEqual(files, [str(exe)])
+            filters = ["banked::day", "--exact"]
+            with mock.patch.object(bt, "run_program", side_effect=[(0, 1), (0, 0)]) as run:
+                delivered = {"tests": tests, "binaries": bins}
+                self.assertEqual(bt.run_tests(self.ROOT, folder, delivered, filters, True), 0)
+                self.assertEqual(bt.run_tests(self.ROOT, folder, delivered, filters, True), 1)
+                program, args, cwd, env = run.call_args.args
+                self.assertEqual((program, args, cwd, env["CARGO_MANIFEST_DIR"]),
+                                 (exe, filters, self.ROOT / "crates/dataset", str(cwd)))
 
 
 class Pool(unittest.TestCase):
@@ -147,35 +197,35 @@ class Transport(unittest.TestCase):
         self.assertEqual(len(self.runs), len(bt.RETRY_SECONDS) + 1)
 
     def test_reattaching_after_a_drop_neither_repeats_nor_loses_output(self):
-        first = Attach([{"type": "attached"}, {"type": "stdout", "data": "one\n", "nextOffset": 4}, {"type": "stderr", "data": "Ã©\n", "nextOffset": 3}], 1)
+        first = Attach([{"type": "attached"}, {"type": "stdout", "data": "one\n", "nextOffset": 4}, {"type": "stderr", "data": "\u00e9\n", "nextOffset": 3}], 1)
         second = Attach([
             {"type": "attached"},
             {"type": "stdout", "data": "one\ntwo\n", "nextOffset": 8},
-            {"type": "stderr", "data": "Ã©\nx\n", "nextOffset": 5},
+            {"type": "stderr", "data": "\u00e9\nx\n", "nextOffset": 5},
             {"type": "exit", "exitCode": 7, "signal": None, "status": "exited"},
         ], 7)
         self.fake([result(0, '{"pid":42,"processId":42}')], [first, second])
         shown, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
             self.assertEqual(bt.remote("a", "check", "t")[0], 7)
-        self.assertEqual((shown.getvalue(), errors.getvalue()), ("one\ntwo\n", "Ã©\nx\n"))
+        self.assertEqual((shown.getvalue(), errors.getvalue()), ("one\ntwo\n", "\u00e9\nx\n"))
         self.assertIn("--detach", self.runs[0])
         self.assertEqual([command[-1] for command in self.attaches], ["42", "42"])
 
     def test_undecodable_output_is_kept_whole_and_never_cut(self):
-        lossy = {"type": "stdout", "data": "ABï¿½CD\n", "nextOffset": 6}
+        lossy = {"type": "stdout", "data": "AB\ufffdCD\n", "nextOffset": 6}
         exit = {"type": "exit", "exitCode": 0, "signal": None, "status": "exited"}
         self.fake([result(0, '{"pid":1}')], [Attach([{"type": "attached"}, lossy, exit], 0)])
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
             self.assertEqual(bt.remote("a", "check", "t")[0], 0)
-        self.assertEqual(shown.getvalue(), "ABï¿½CD\n")
+        self.assertEqual(shown.getvalue(), "AB\ufffdCD\n")
         first = Attach([{"type": "attached"}, {"type": "stdout", "data": "AB", "nextOffset": 2}], 1)
         self.fake([result(0, '{"pid":2}')], [first, Attach([{"type": "attached"}, lossy, exit], 0)])
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
             self.assertEqual(bt.remote("a", "check", "t")[0], 0)
-        self.assertEqual(shown.getvalue(), "ABABï¿½CD\n")
+        self.assertEqual(shown.getvalue(), "ABAB\ufffdCD\n")
         self.assertTrue(any("repeat" in line for line in self.said))
 
     def test_interrupting_stops_the_remote_job(self):
