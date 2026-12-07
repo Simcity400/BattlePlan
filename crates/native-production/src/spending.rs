@@ -53,7 +53,7 @@ pub static SPENDING: Descriptor = Descriptor {
     missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
 };
 
-const DEFINITION_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
+const DEFINITION_FIELDS: [&str; 5] = ["classifier_flags", "archetype_token", "equipment_token", "origin_link", "design"];
 const TOTAL_FIELDS: [&str; 4] = ["spent", "spent_reason", "unproven", "archetype"];
 const COUNTRY_FIELDS: [&str; 2] = ["spent", "spent_without_refits"];
 const COVERAGE_FIELDS: [&str; 2] = ["spending_unknown_from", "spending_reason"];
@@ -455,6 +455,7 @@ pub struct Spending {
     definitions: Arc<Definitions>,
     designs: Designs,
     kinds: Kinds,
+    targets: crate::rework::Targets,
     fields: Fields,
     shown: Shown<Id>,
     keyed: Keyed,
@@ -481,6 +482,7 @@ impl Spending {
             definitions,
             names,
             kinds: Kinds::new(),
+            targets: crate::rework::Targets::default(),
             fields: Fields::new(),
             shown: Shown::new(tree::columns(&COLUMNS)),
             keyed: Keyed::default(),
@@ -650,7 +652,13 @@ impl Spending {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
                     let design = design_part(&mut self.designs, at, holders, variant);
-                    let kind = self.kinds.part(&self.names, &self.definitions, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
+                    let token = self.kinds.archetype(&definitions, *archetype, variant);
+                    let mut kind = self.kinds.part(&self.names, &self.definitions, &lexical, token);
+                    if let Some(NameKey::List(keys)) = &mut kind.named
+                        && let [_, spelling @ NameKey::Spelling(_)] = keys.as_slice()
+                    {
+                        keys.push(self.targets.key(spelling));
+                    }
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
                         (None, None) => [unresolved(), kind, design],
@@ -782,6 +790,7 @@ impl Fold for Spending {
             }
         }
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
+        let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
         let (kinds_all, kinds_variants) = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
         let next_unknown = self.read_lines_unknown(at);
         let unknown_changed = next_unknown != self.lines_unknown;
@@ -792,6 +801,7 @@ impl Fold for Spending {
             || holders.renamed()
             || changed.all
             || kinds_all
+            || targets_changed
             || unknown_changed
             || totals.whole
             || totals.moved
