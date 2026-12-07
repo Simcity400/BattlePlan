@@ -136,9 +136,20 @@ fn value_row(t: &widget_core::model::Table, r: usize, scope: Option<usize>) -> O
         (Some(scope), Some(name)) => known_text(&format!("{scope}: {}", name.as_str())),
         _ => name,
     };
-    let value = at(&dataset::modifier_values::TEXT).and_then(Cell::text).cloned().filter(|text| !matches!(text, TextValue::NotApplicable(_))).unwrap_or_else(|| known_text(""));
-    Some(ValueRow { label, value, tone: at(&dataset::modifier_values::TONE).map_or(Tone::Default, tone_of) })
+    let tone = at(&dataset::modifier_values::TONE).map_or(Tone::Default, tone_of);
+    match at(&dataset::modifier_values::TEXT).and_then(Cell::text).cloned() {
+        Some(TextValue::NotApplicable(_)) | None => {
+            let line = label.text().map(|t| t.as_str().to_owned());
+            match line.as_deref().and_then(|line| line.rsplit_once(": ")) {
+                Some((name, value)) => Some(ValueRow { label: known_text(name), value: known_text(value), tone }),
+                None => Some(ValueRow { label, value: TextValue::NotApplicable(reason(WRITTEN_IN_LINE)), tone }),
+            }
+        }
+        Some(value) => Some(ValueRow { label, value, tone }),
+    }
 }
+
+const WRITTEN_IN_LINE: &str = "The game writes this value into the line";
 
 const SHOWN_GROUPS: [&str; 6] = [leader_values::GROUP_SKILL, leader_values::GROUP_MODIFIER, leader_values::GROUP_NON_SHARED, leader_values::GROUP_TERRAIN, leader_values::GROUP_SUB_UNIT, leader_values::GROUP_PROXIMITY];
 

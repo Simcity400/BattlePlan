@@ -592,9 +592,9 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
 pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], cx: &Ctx<'_>) -> Option<(f32, f32)> {
     let st = &cx.styles.card;
     let skills: Vec<&Rect> = model.spec.0.heroes.iter().zip(parts_heroes).filter(|(h, _)| h.look == HeroLook::Skill).map(|(_, r)| r).collect();
-    let first = skills.first()?;
+    let right = skills.iter().map(|r| r.x1).fold(f32::MIN, f32::max);
     let bottom = skills.iter().map(|r| r.y1).fold(f32::MIN, f32::max);
-    Some((first.x0, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
+    (!skills.is_empty()).then(|| (right, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
 }
 
 fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
