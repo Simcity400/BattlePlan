@@ -95,7 +95,6 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNPLACED: &str = "Some training orders are not listed: their country has no recorded link, or no slot holds it, at this hour";
-pub const SCRIPTED: &str = crate::division_name::SCRIPTED;
 const NO_MAXIMUM: &str = "Maximum training not recorded";
 const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
 const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";
@@ -116,15 +115,9 @@ pub fn division_name(
     ordinal: i64,
     definitions: &Definitions,
 ) -> TextValue {
-    let resolved = if !custom.is_empty() {
-        division_name::resolve_training_name(custom, programmatic, None, name_order, historical, definitions)
-    } else {
-        match group {
-            Ok(group) => division_name::resolve_training_name(custom, programmatic, group, name_order, historical, definitions),
-            Err(why) => Err(why.to_owned()),
-        }
-    };
-    division_name::text_or_partial(resolved, || Some(format!("Division {} in training", ordinal.saturating_add(1))))
+    let resolved = division_name::resolve_training_name(custom, programmatic, group, name_order, historical, definitions);
+    let kept = std::str::from_utf8(custom).ok().filter(|text| !text.trim().is_empty()).map(str::to_owned);
+    division_name::text_or_partial(resolved, || kept.or_else(|| Some(format!("Division {} in training", ordinal.saturating_add(1)))))
 }
 
 pub struct Training {

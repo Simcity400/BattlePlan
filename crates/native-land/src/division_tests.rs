@@ -556,7 +556,7 @@ fn training_campaign() -> Campaign {
                 custom_flag_b: scripted,
                 ..Default::default()
             };
-            let mut lines = vec![line(2, 9001, 1, 100_000, 100_000, b"Iron Wolves", 0), line(3, 9002, 0, 30_000, 0, b"zq_scripted_name", 1)];
+            let mut lines = vec![line(2, 9001, 1, 100_000, 100_000, b"Iron Wolves", 0), line(3, 9002, 0, 30_000, 0, b"2nd Menn Line", 1)];
             if h < GRADUATED {
                 let mut generated = line(1, 9001, 0, 50_000, 100_000, b"", 0);
                 generated.name_order = 1;
@@ -611,7 +611,10 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
     assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
     assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
-    assert!(matches!(cell(h1, "o9002/l3", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str() == crate::training::SCRIPTED));
+    assert_eq!(text(cell(h1, "o9002/l3", "name")).as_deref(), Some("2nd Menn Line"), "a generated name the game keeps as its override shows while its template has no name group");
+    assert!(matches!(cell(h1, "o9002/l3", "name"), Cell::Text(TextValue::Known(_))), "the kept generated name is the game's own text");
+    let regenerated = crate::training::division_name(b"9th Zorr Foot", true, Ok(Some(b"ZZ_INF")), 1, true, 0, &Definitions::with_source(Arc::new(LandDefs)));
+    assert_eq!(regenerated, TextValue::Known(widget_core::Text::new("1st Zorr Foot").unwrap()), "a kept generated name is generated again while its template's name group resolves");
     let fallback = crate::training::division_name(b"", false, Ok(None), 1, true, 0, &Definitions::with_source(Arc::new(LandDefs)));
     assert!(matches!(fallback, TextValue::Partial { text, reason, .. } if text.as_str() == "Division 1 in training" && reason.as_str().contains("name group")));
     assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
