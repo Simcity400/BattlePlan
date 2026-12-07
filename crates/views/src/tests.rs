@@ -1639,7 +1639,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     let sides = [crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 1), ("#12", Some("Saltmere"), 2)]))];
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
-    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), match &r.cells[0] {
         Cell::Text(t) => t.text().map(|t| t.as_str().to_owned()),
         _ => None,
@@ -1657,20 +1657,20 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     assert!(matches!(&twelve[1], (16, Some(31), Tile::Level(Value::Partial { value, reason, .. })) if *value == Fixed::from(50) && reason.as_str().contains("not recorded at its start") && reason.as_str().contains("Control of this region was not recorded")), "a bucket holding missing hours and then a value is drawn as mixed, never as the value alone: {twelve:?}");
     assert_eq!(twelve[2..], [(32, Some(47), level(50)), (64, None, level(50))]);
     assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
-    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     let gains = played.extend(&mut source, 90);
     step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90, None).unwrap();
-    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     assert_eq!(*stepped, *projected, "stepping the lanes forward equals projecting them");
     let mut dark = Played::open(&mut source, 0, 55, 4);
-    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     let gains = dark.extend(&mut source, 60);
     step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60, None).unwrap();
-    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, None, widget_core::legend_at::LegendAt::Top).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
+    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
     let gains = dark.extend(&mut source, 70);
     assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70, None).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
     assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
-    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     let weather = runs_of(&weather);
     assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
     assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
@@ -1694,12 +1694,12 @@ fn a_lanes_bucket_holding_a_value_and_hours_not_recorded_is_drawn_as_mixed_and_i
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
     let hourly = Played::open(&mut source, 0, 40, 0);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40, None, widget_core::legend_at::LegendAt::Top).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap());
     assert_eq!(runs[0], ("11".to_owned(), 0, Some(5), level(75)), "{runs:?}");
     assert!(matches!(&runs[1], (_, 6, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == UNREAD), "at hourly zoom the unread hours are their own missing run: {runs:?}");
     assert_eq!(runs[2], ("11".to_owned(), 16, None, level(40)));
     let coarse = Played::open(&mut source, 0, 40, 4);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40, None, widget_core::legend_at::LegendAt::Top).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap());
     let first = &runs[0];
     assert_eq!((first.1, first.2), (0, Some(15)), "{runs:?}");
     match &first.3 {
@@ -1745,7 +1745,7 @@ fn heat_lanes_over_countries_give_each_country_its_own_hours_of_a_slot() {
     let sides = [crate::Side::Read(holders)];
     let beside = crate::Beside::new(&reads, &sides);
     let played = Played::open(&mut source, 0, 40, 0);
-    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40, None, widget_core::legend_at::LegendAt::Top).unwrap();
+    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[0].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
     assert_eq!(heads, [("KQB".to_owned(), Some("Bexmark".to_owned())), ("KQA".to_owned(), Some("Zedland".to_owned())), ("KQC".to_owned(), Some("Corvane".to_owned()))], "one lane per country, named as itself");
     let runs = runs_of(&model);

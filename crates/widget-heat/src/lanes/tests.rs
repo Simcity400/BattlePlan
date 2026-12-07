@@ -1111,3 +1111,35 @@ fn the_axis_starts_at_the_quarter_of_the_first_activity_and_the_legend_moves_asi
     let tiny = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(180.0, 260.0));
     assert!(tiny.layout.placed(&RowKey::from("2")).unwrap().readout.is_none(), "tiny: the value moves to the hover card");
 }
+
+#[test]
+fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let model = |hidden: &[&str]| {
+        let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+        b.category(Category::new("snow", "Snow", Some(Paint::Series(0)))).category(Category::new("rain", "Rain", Some(Paint::Series(1))));
+        b.hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+        b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Category("snow".into()));
+        b.build().unwrap()
+    };
+    let click = |m: &LanesModel, id: &str| {
+        let d = draw::<HeatLanes>(&kit, m, None, &LanesState::default(), body(640.0, 200.0));
+        let (rect, ..) = d.layout.legend_marks.hits.iter().find(|(_, h, _)| &**h == id).cloned().expect("a legend entry is a target");
+        assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed.is_some() && n.bounds == rect), "and a toggle button");
+        let hit = Some(Hit { target: LaneTarget::Legend(Arc::from(id)), rect, local: Point::new(0.0, 0.0) });
+        let (st, _) = HeatLanes::reduce(m, &d.layout, &LanesState::default(), &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+        HeatLanes::reduce(m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx).1
+    };
+    assert_eq!(click(&model(&[]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("snow")] }], "hiding saves the entry's id");
+    let hidden = model(&["snow"]);
+    let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
+    let lane = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(lane.live.iter().all(|t| t.look == TileLook::Track), "its data leaves the chart");
+    assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
+    assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
+    assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
+    assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
+}
