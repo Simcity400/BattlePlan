@@ -92,7 +92,7 @@ pub static MIX: View = View {
 
 fn mix(o: &Options) -> Bind {
     let m = crate::navy::measured(o);
-    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { summed: true, detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";

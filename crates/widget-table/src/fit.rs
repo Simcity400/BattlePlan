@@ -266,7 +266,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         }
     };
     let floor = match look.width {
-        Width::Auto => 0.0,
+        Width::Auto | Width::Cut => 0.0,
         Width::Slim => st.slim_width,
         Width::Text => st.text_width,
         Width::Wide => st.wide_width,
@@ -343,6 +343,18 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             let (c, w) = &mut shown[i];
             *w = w.min(compact_width(model, *c, sorted, drawn, cx));
             compacted.push(*c);
+        }
+    }
+    if model.spec().narrow == NarrowMode::Hide {
+        for i in 0..shown.len() {
+            let over = total(&shown) - width;
+            let (c, w) = &mut shown[i];
+            if over <= 0.0 {
+                break;
+            }
+            if model.look(*c).width == Width::Cut && set(*c).is_none() {
+                *w = (*w - over).max(st.text_width.min(*w));
+            }
         }
     }
     let mut hidden = Vec::new();

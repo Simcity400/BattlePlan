@@ -589,7 +589,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     };
     let project_at = |options: &views::Options| project(options, &state, &Population::default(), &beside, BASE_HOUR);
     let labels = |m: &Valid<widget_bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
-    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
 
     let top = project_at(&race.options([]).unwrap()).unwrap();
     assert_eq!(
@@ -731,7 +731,7 @@ fn an_equipment_widget_saved_on_a_dockyard_type_draws_ships_produced_and_asks_to
     let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
     let empty = State::new(Table::new(Vec::new()));
     let rooted = race.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("token:7")], root: 1, label: Some(Arc::from("Big Hull")) }));
-    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
     let named = [Side::Read(Arc::new(state.clone())), Side::Read(countries_table()), Side::Read(Arc::new(types))];
     let m = project(&rooted, &empty, &Population::default(), &Beside::new(race.beside(), &named), BASE_HOUR).unwrap();
     assert_eq!(total(&m), "Total 300 IC", "the hull is drawn from dockyard output");

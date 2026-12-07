@@ -114,7 +114,7 @@ pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one fig
 
 fn mix(o: &views::Options) -> Bind {
     let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| Arc::from(NO_PARTS));
-    Bind { nothing, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
+    Bind { nothing, summed: true, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

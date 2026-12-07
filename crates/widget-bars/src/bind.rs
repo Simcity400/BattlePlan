@@ -49,6 +49,7 @@ pub struct Bind {
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
+    pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
     pub hatched: Vec<Arc<str>>,
     pub counts: bool,
@@ -60,6 +61,8 @@ pub struct Bind {
     pub hidden: Vec<Arc<str>>,
     pub own_parts: Option<Vec<(Arc<str>, widget_core::Art)>>,
     pub kept: Option<widget_core::drill::Kept>,
+    pub summed: bool,
+    pub part_art: Vec<(Arc<str>, widget_core::Art)>,
 }
 
 impl Bind {
@@ -84,6 +87,7 @@ impl Bind {
             facts: Vec::new(),
             info: None,
             readout: None,
+            readout_note: None,
             readout_header: None,
             hatched: Vec::new(),
             counts: false,
@@ -95,6 +99,8 @@ impl Bind {
             hidden: Vec::new(),
             own_parts: None,
             kept: None,
+            summed: false,
+            part_art: Vec::new(),
         }
     }
 
@@ -466,6 +472,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 _ => None,
             };
             let readout = bind.readout.as_ref().map(column).transpose()?;
+            let readout_note = bind.readout_note.as_ref().map(column).transpose()?;
             let missing = unread(table, v, &chosen.picks);
             if unranked.is_none() && missing > 0 {
                 unranked = Some(crate::model::incomplete(missing, "not recorded"));
@@ -489,7 +496,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                             r = r.target(value_of(&row.cells[need]));
                         }
                         if let Some(Cell::Text(said)) = readout.map(|at| &row.cells[at]) {
-                            r = r.readout(Readout { primary: said.clone(), note: None, shortfall: None });
+                            let note = readout_note.and_then(|at| match &row.cells[at] {
+                                Cell::Text(note) => Some(note.clone()),
+                                _ => None,
+                            });
+                            r = r.readout(Readout { primary: said.clone(), note, shortfall: None });
                         }
                         if !columns.is_empty() {
                             r.parts(breakdown(table, i, &columns, &declared));
@@ -641,9 +652,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     if let Some(kept) = &bind.kept {
         builder.kept(kept.clone());
     }
-    if let Some(art) = &bind.own_parts {
-        builder.own_parts(art.iter().map(|(key, art)| (Arc::from(format!("{}{key}", crate::model::col::PART)), art.clone())).collect());
-    }
+    let prefixed = |art: &[(Arc<str>, widget_core::Art)]| art.iter().map(|(key, art)| (Arc::from(format!("{}{key}", crate::model::col::PART)), art.clone())).collect();
+    match &bind.own_parts {
+        Some(art) => builder.own_parts(prefixed(art)),
+        None => builder.part_art(prefixed(&bind.part_art)),
+    };
     if let Measure::Race { .. } | Measure::RaceParts { .. } | Measure::Need { .. } = bind.measure {
         builder.sorted(bind.direction);
         if bind.ranks {
@@ -715,5 +728,22 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             model.rows.set(i, column, Cell::Int(rank));
         }
     }
+    if bind.summed {
+        model.spec.0.total = summed(bind, table);
+    }
     Valid::new(model).map_err(|r| BindError::Build(BuildError::Refused(r)))
 }
+
+fn summed(bind: &Bind, table: &Table) -> Option<widget_core::frame::Total> {
+    let whole = match &bind.measure {
+        Measure::Race { value } | Measure::RaceParts { value, .. } => value,
+        Measure::Shares { whole, .. } => whole,
+        _ => return None,
+    };
+    let column = table.column(whole)?;
+    let values: Vec<Value> = table.rows().iter().map(|row| value_of(&row.cells[column])).collect();
+    let value = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(Reason::new(UNSUMMED).expect("fixed reason")));
+    Some(widget_core::frame::Total { value, format: bind.format.clone().unwrap_or(Format::Integer), unit: bind.unit.clone() })
+}
+
+const UNSUMMED: &str = "The countries' figures are too large to add together.";

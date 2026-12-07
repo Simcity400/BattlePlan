@@ -289,7 +289,7 @@ impl fmt::Display for ViewError {
             ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
-            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
+            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead or a window of a log or history: {dataset} is a series, or the view's program takes nothing beside its first read"),
             ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
             ViewError::Shown { view, option, why } => write!(f, "{view} shows the option {option} only while another option holds a value, and {why}"),
         }
@@ -369,11 +369,7 @@ impl View {
         if let Some(read) = self.beside().get(max_beside) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
-        let allowed_beside = |shape: dataset::Shape| match self.program {
-            Program::TimeChart(_) => matches!(shape, dataset::Shape::Table | dataset::Shape::Log | dataset::Shape::History),
-            _ => shape == dataset::Shape::Table,
-        };
-        if let Some(read) = self.beside().iter().find(|read| !allowed_beside(read.dataset.shape)) {
+        if let Some(read) = self.beside().iter().find(|read| read.dataset.shape == dataset::Shape::Series) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
         for option in self.options {

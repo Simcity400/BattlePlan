@@ -3197,3 +3197,13 @@ fn a_drilled_part_widens_to_its_bar_then_splits_into_its_parts_colours_and_close
     }
     assert!(!tinted(&p), "and end in their own colours");
 }
+
+#[test]
+fn an_exported_copy_held_at_a_drill_reads_that_drill() {
+    let kit = Kit::new();
+    let mut p = panel(&kit, (600.0, 300.0));
+    p.hold_drill(&["c:interface_category_armor".to_owned(), "y:heavy_tank".to_owned(), format!("{}Heavy Tank", widget_core::drill::LABEL)]);
+    let held = p.drilling();
+    assert_eq!(held.path(), [std::sync::Arc::from("c:interface_category_armor"), std::sync::Arc::from("y:heavy_tank")], "the exported widget reads the editor's drilled part, not its top level");
+    assert!(!held.is_rooted(), "the drill stays a drill, so the export's breadcrumb and title are the drilled ones");
+}

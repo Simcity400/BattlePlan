@@ -793,6 +793,45 @@ fn war_goals_saved_before_version_12_drop_show_names_once() {
 }
 
 #[test]
+fn line_views_saved_before_version_14_trade_the_old_follow_mode_for_the_nearest_live_window_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let (recent, grow) = (choice("Recent window"), choice("Grow to now"));
+    let days = |n: u32| OptionValue::Count(Some(n));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("naval-losses", "lines", 1, &[("playback", recent.clone()), ("days", days(14)), ("log", OptionValue::Toggle(true))]),
+        at("political-power", "default", 2, &[("playback", recent.clone()), ("days", days(120))]),
+        at("stability", "default", 3, &[("playback", recent), ("days", days(400))]),
+        at("raid-tally", "lines", 4, &[("playback", grow), ("days", days(30))]),
+        at("stability", "default", 5, &[]),
+        at("command-power", "default", 6, &[]),
+        at("army-size", "race", 7, &[("days", days(30))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":12", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
+    let window = |w: &str| ("window".to_owned(), choice(w));
+    assert_eq!(got, [
+        vec![("log".to_owned(), OptionValue::Toggle(true)), window("month")],
+        vec![window("quarter")],
+        vec![window("year")],
+        vec![window("start")],
+        vec![window("month")],
+        vec![window("start")],
+        vec![("days".to_owned(), days(30))],
+    ], "a recent window becomes the nearest Live window, growing to now becomes From Campaign Start, an unset mode keeps the view's old default, and other views keep what they hold");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 14 is read as it is");
+}
+
+#[test]
 fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();

@@ -928,3 +928,18 @@ fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icon
     let focus = rows_of_owner(&unread[&3], "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
     assert!(matches!(named(&unread[&3], focus), TextValue::NotRecorded(reason) if reason.as_str().contains("not opened")), "and a name its definition would give says why it is not given");
 }
+
+#[test]
+fn a_built_in_spending_name_kept_by_an_older_recorder_reads_in_title_case_and_a_game_name_reads_as_written() {
+    use dataset::keyed::{NameKey, Named};
+    let facts = Facts::default();
+    let said = |key: NameKey| match native_politics::power_spending::named(&facts, "", Some(&key), 0) {
+        Some(Named::Cells(cells)) => cells[0].clone(),
+        _ => panic!("a kept name reads as cells"),
+    };
+    let known = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+    let kept = |text: &str| NameKey::List(vec![NameKey::Code(0), NameKey::Recorded(std::sync::Arc::from(text))]);
+    assert_eq!(said(kept("Daily costs")), known("Daily Costs"), "Political Power Spending's own words are Title Case even where a recording kept them in sentence case");
+    assert_eq!(said(kept("Organisation upkeep")), known("Organisation Upkeep"));
+    assert_eq!(said(kept("the Volksgemeinschaft")), known("the Volksgemeinschaft"), "a name the game gives stays as the game writes it");
+}

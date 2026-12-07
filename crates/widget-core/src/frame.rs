@@ -117,12 +117,9 @@ impl crate::model::Codec for Total {
 }
 
 impl Total {
-    pub fn words(&self, compact: bool, tiny: bool) -> Vec<(String, bool)> {
+    pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
         let v = &self.value;
-        let mut out = Vec::new();
-        if !tiny {
-            out.push((TOTAL.to_owned(), false));
-        }
+        let mut out = vec![(TOTAL.to_owned(), false)];
         if v.measured().is_none() {
             out.push((TOTAL_NOT_RECORDED.to_owned(), false));
             return out;
@@ -149,7 +146,7 @@ impl Total {
 pub fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.breakdown;
     let width = rect.width();
-    let words = total.words(width < st.wide_min, width < st.compressed_min);
+    let words = total.words(width < st.wide_min);
     let gap = st.dot_gap;
     let dot = total.lower().map_or(0.0, |_| st.dot_size + st.dot_gap);
     let shaped: Vec<(ShapedText, bool)> = words.iter().map(|(t, strong)| (cx.shape(t, if *strong { st.foot_figure_font } else { st.foot_font }, None), *strong)).collect();
@@ -1072,5 +1069,18 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             out.node(node);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Total;
+
+    #[test]
+    fn a_foot_total_always_says_total_with_its_figure_and_unit() {
+        let total = Total { value: crate::Value::known(crate::Fixed::integer(1_941_537)), format: crate::Format::Integer, unit: Some("IC".into()) };
+        let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
+        assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
     }
 }

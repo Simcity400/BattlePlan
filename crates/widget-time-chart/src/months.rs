@@ -253,6 +253,33 @@ pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
     }
 }
 
+pub const PART_UNREAD: &str = "Some months shown were not wholly read, so the total is at least this";
+pub const TOO_LARGE: &str = "The months' figures are too large to add together";
+
+pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> Option<widget_core::frame::Total> {
+    model.spec().months?;
+    let (a, z) = shown_for(Columns::of(model, drill), months_shown(model, window));
+    let keys: Vec<RowKey> = model.keys().filter(|key| !model.hidden(key)).cloned().collect();
+    let colours = vec![(Color::TRANSPARENT, 1.0); keys.len()];
+    let mut sum = Fixed::ZERO;
+    let mut short = false;
+    for month in a..=z {
+        let col = column(model, &keys, &colours, month);
+        if col.outside {
+            continue;
+        }
+        short |= col.dark.is_some() || !col.missing.is_empty() || !col.unread.is_empty();
+        for part in &col.parts {
+            match sum.checked_add(part.value) {
+                Ok(next) => sum = next,
+                Err(_) => return Some(widget_core::frame::Total { value: widget_core::Value::NotRecorded(widget_core::Reason::new(TOO_LARGE).ok()?), format: model.spec().format.clone(), unit: model.spec().unit.clone() }),
+            }
+        }
+    }
+    let value = if short { widget_core::Value::Partial { value: sum, reason: widget_core::Reason::new(PART_UNREAD).ok()?, bound: widget_core::Bound::AtLeast } } else { widget_core::Value::known(sum) };
+    Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone() })
+}
+
 pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f32)], kept: Option<(Vec<MonthCol>, i32)>) -> Vec<MonthCol> {
     let keys: Vec<RowKey> = model.keys().cloned().collect();
     let (mut kept, through) = kept.unwrap_or_default();
