@@ -1864,9 +1864,8 @@ fn place(
             let spoken_name = match who_name {
                 Some(f) => {
                     if g.name_w > 0.0 {
-                        if let Some(shaped) = cx.fit_words(&f.drawn, st.name_font, g.name_w) {
-                            r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
-                        }
+                        let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
+                        r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     }
                     f.spoken
