@@ -39,7 +39,7 @@ pub static WEATHER: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region missing any condition flag marks its condition not recorded; a region absent from recorded strategic region definitions or localisation shows Region <id> as partial naming why",
+    missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region missing any condition flag marks its condition not recorded; region 0, the game's empty region, is no row while the recorded strategic region definitions define no region 0; a region absent from recorded strategic region definitions or localisation shows Region <id> as partial naming why",
 };
 
 const WEATHER_FIELDS: [&str; 6] = ["light_rain", "heavy_rain", "snow", "blizzard", "sandstorm", "arctic_water"];
@@ -67,6 +67,10 @@ fn partial_region_name(region: u32, why: &str) -> TextValue {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
     }
+}
+
+pub(crate) fn no_region(region: u32, definitions: &Definitions) -> bool {
+    region == 0 && matches!(definitions.strategic_region(0), Ok(None))
 }
 
 pub(crate) fn region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
@@ -160,6 +164,11 @@ impl RegionalWeather {
 
     fn update_region(&mut self, regions: &In<'_>, row: u32, key: u128) {
         let id = key as u32;
+        if no_region(id, &self.definitions) {
+            self.shown.remove(id);
+            self.series.gone(u64::from(id));
+            return;
+        }
         let code = condition_code(
             regions.number(self.fields.light_rain, row),
             regions.number(self.fields.heavy_rain, row),
@@ -401,6 +410,7 @@ mod tests {
             if h < 12 {
                 rows.push(region_row(30, 0, 0, 1, 0, 0, 0));
             }
+            rows.push(region_row(0, 0, 0, 0, 0, 0, 0));
             snapshot(synthetic, TableId::WeatherRegions, &rows);
         });
         let stretches = vec![(0, 0, 13), (0, 16, 20)];
@@ -432,6 +442,8 @@ mod tests {
         assert_eq!(at0.table.cell(r10, cond_col).value().and_then(Value::measured), Some(Fixed::from(CLEAR)));
         assert_eq!(at0.table.cell(r20, cond_col).value().and_then(Value::measured), Some(Fixed::from(ARCTIC_WATER)));
         assert_eq!(at0.table.cell(r30, cond_col).value().and_then(Value::measured), Some(Fixed::from(SNOW)));
+        assert!(at0.table.position(&RowKey::from("#0")).is_none(), "region 0, which no recorded strategic region defines, is the game's empty region and no row");
+        assert_eq!(series.at(0, 0), Held::Absent);
 
         assert_eq!(series.at(0, 10), Held::Value(CLEAR));
         assert_eq!(series.at(5, 10), Held::Value(HEAVY_RAIN), "heavy rain takes priority over light rain");
