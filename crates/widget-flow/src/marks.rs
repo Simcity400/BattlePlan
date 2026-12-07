@@ -113,6 +113,7 @@ fn slide<T: Hash + Clone>(out: &mut Out<T>, p: &Placed, offset: f32, cx: &Ctx<'_
     let rect = p.sem.rect;
     let grown = Slide { offset: Point::new(0.0, offset), ..Slide::growing(key, p.enter.map_or(rect, |e| e.from), rect) };
     let enter = p.enter.and(grown.enter);
-    out.slide(Slide { enter, leave: Some(Leave::into_rect(p.group, collapsed(rect, cx), rect)), ..grown });
+    let opacity = if p.receded { cx.styles.breakdown.dim_opacity } else { 1.0 };
+    out.slide(Slide { enter, leave: Some(Leave::into_rect(p.group, collapsed(rect, cx), rect)), opacity, ..grown });
     key
 }
