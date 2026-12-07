@@ -802,6 +802,15 @@ class RestoredTarget(unittest.TestCase):
 
 
 class Local(unittest.TestCase):
+    def test_local_builds_take_a_slot_including_cargo_after_a_wrapper(self):
+        for prefix in ([], ["python", "tools/check-clippy.py", "--"]):
+            command = [*prefix, "cargo", "clippy", "-p", "test-support"]
+            with patch.dict(ci.os.environ, {}, clear=True):
+                self.assertEqual(ci.scheduled_command(command),
+                                 [*prefix, sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[len(prefix) + 1:]])
+            with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true"}):
+                self.assertEqual(ci.scheduled_command(command), command)
+
     def test_every_job_that_compiles_or_tests_is_left_to_ci(self):
         ctx = context([])
         ctx.pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

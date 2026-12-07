@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -210,8 +211,9 @@ class Loading(unittest.TestCase):
                 perf.check_scenario(changed, changed["scenario"])
 
     def test_the_cargo_command_selects_the_library_or_the_integration_target(self):
-        self.assertEqual(perf.cargo_command(FLIGHT, "ci")[2:], ["-p", "viewer", "--profile", "ci", "--lib", "--no-run", "--message-format=json"])
-        self.assertEqual(perf.cargo_command(SCENARIO, "ci")[2:], ["-p", "app-harness", "--profile", "ci", "--test", "performance", "--no-run", "--message-format=json"])
+        prefix = [sys.executable, str(perf.ROOT / "tools/cargo.py"), "--local", "test"]
+        self.assertEqual(perf.cargo_command(FLIGHT, "ci"), [*prefix, "-p", "viewer", "--profile", "ci", "--lib", "--no-run", "--message-format=json"])
+        self.assertEqual(perf.cargo_command(SCENARIO, "ci"), [*prefix, "-p", "app-harness", "--profile", "ci", "--test", "performance", "--no-run", "--message-format=json"])
 
     def test_the_test_executable_is_the_one_artifact_of_the_selected_target(self):
         def built(name, kind, test, executable):

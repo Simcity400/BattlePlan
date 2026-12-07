@@ -34,6 +34,6 @@ HQ portraits use a complete current orders census without camera or selection in
 
 ## Withhold a commander only for a visible trigger
 
-`CUnitLeader::IsVisible` evaluates the leader's own role choice at +0x18 or, when the byte at +0xF50 links its character, the character template's role at template +0x230; with neither, it shows the leader. The +0xF50 byte marks that link, not a condition, and nearly every commander has it. So the commander folds withhold a commander as scripted only when its recorded `visible_state` names a role whose `visible` block holds a trigger, and show one with no role or an empty `visible`. A commander whose visibility was not recorded is withheld with that reason.
+The game's leader visibility test evaluates the leader's own role choice or, when the leader is linked to its character, the character template's role; with neither, it shows the leader. The character link marks only that link, not a condition, and nearly every commander has it. So the commander folds withhold a commander as scripted only when its recorded `visible_state` names a role whose `visible` block holds a trigger, and show one with no role or an empty `visible`. A commander whose visibility was not recorded is withheld with that reason.
 
 [Leader visibility read](../../crates/engine-characters/src/unit_leader_visibility.rs) · [Commander folds](../../crates/native-land/src/leaders.rs)
