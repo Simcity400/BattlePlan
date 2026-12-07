@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Instance, Names, Registration, State};
-use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
+use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, RowKey};
@@ -24,7 +24,7 @@ fn handle(id: u32) -> u64 {
 }
 
 fn leader(id: u32, owner: u32, kind: u8, category: i32, character: u32) -> UnitLeaderRow {
-    UnitLeaderRow { id, reference_type: REFERENCE, owner, kind, category, character_id: character, skill_valid: 1, skill_level: 3, components: [4, 3, 2, 1], ..Default::default() }
+    UnitLeaderRow { id, reference_type: REFERENCE, owner, kind, category, character_id: character, skill_valid: 1, skill_level: 3, components: [4, 3, 2, 1], template_visibility: 1, visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)), ..Default::default() }
 }
 
 fn names() -> Names {
@@ -57,6 +57,7 @@ fn write_leaders(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, b
     captured.captured = 1;
     let mut scripted = leader(5, COUNTRY + 2, ARMY, 1, 10);
     scripted.visibility_choice = 1;
+    scripted.visible_state = Recorded::Value(Some(UnitLeaderRow::VISIBLE));
     let rows = [one, two, leader(3, COUNTRY + 1, NAVY, 2, 13), captured, scripted, leader(6, 9999, ARMY, 1, 11), leader(8, 0, ARMY, 1, 11)];
     snapshot(synthetic, TableId::UnitLeaders, &rows);
     let characters = [(10, "KZ_char_one"), (11, ""), (13, "KZ_char_three")].map(|(id, token)| CharacterRow { id, token: token.as_bytes().to_vec(), ..Default::default() });
@@ -90,6 +91,9 @@ fn battle_counts_carry_across_a_load() {
     let one = handle(1).to_string();
     let carried = loaded_leaders(false);
     let choices = dataset_fixtures::states(&carried, Registration::Chain(&crate::leader_choices::DATASET), &crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults()));
+    assert_eq!(number(cell(&choices[&19], &one, "serving")), whole(1), "a commander linked to its character whose role has no visible trigger serves, as the game shows it");
+    assert_eq!(number(cell(&choices[&19], &handle(5).to_string(), "serving")), whole(2), "a commander whose role's visible trigger decides whether the game shows it is withheld");
+    assert_eq!(crate::leader_choices::top_commander_of("K00", &choices[&19]), Ok(views::Followed::Row(one.clone())), "the country's serving army commander is followed");
     assert_eq!([&choices[&9], &choices[&19]].map(|at| (number(cell(at, &one, "fought")), number(cell(at, &one, "won")))), [(whole(10), whole(5)), (whole(20), whole(10))], "the recorder counts again from zero after a load, and the branch's counts so far are carried on");
     let career = dataset_fixtures::states(&carried, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     assert_eq!(["fought", "won", "lost"].map(|c| number(cell(&career[&19], &one, c))), [20, 10, 4].map(whole), "the career carries the same counts");
