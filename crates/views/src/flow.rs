@@ -20,6 +20,7 @@ pub struct FlowLook {
     pub label: &'static str,
     pub headers: (&'static str, &'static str),
     pub unread: &'static str,
+    pub unit: Option<&'static str>,
 }
 
 pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
@@ -97,6 +98,9 @@ pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Bes
     read.pairs.retain(|&(from, to), _| chosen.keeps(&labels, from, to));
     let mut b = FlowBuilder::bipartite(hour, look.label, format);
     b.headers(look.headers.0, look.headers.1);
+    if let Some(unit) = look.unit {
+        b.unit(unit);
+    }
     if let Some(top) = chosen.top {
         b.top(top);
     }
