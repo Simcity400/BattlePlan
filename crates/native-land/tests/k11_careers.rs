@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
+use dataset::definitions::{
+    Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderSkillValues, LeaderTrait, LeaderTraitValues, ModifierAmount, ModifierBlock, Operation, StatAdjuster,
+    TokenOf,
+};
 use dataset::fold::{Dataset, Facts, Fold, Hour};
 use dataset::stream::Decoder;
 use dataset::stream_out::HistoryOut;
@@ -18,11 +21,12 @@ use native_land::leader_career::{
 };
 use native_land::leader_choices::{self, LEADER_CHOICES, top_commander_of};
 use native_land::leader_commands::{self, LEADER_COMMAND_NAMES, LEADER_COMMANDS};
+use native_land::leader_values::{self, SKILL_VALUES, TRAIT_VALUES};
 use native_land::leaders;
 use replay_data::rows::{
     CharacterPortrait, CharacterPortraitRow, CharacterRow, LeaderBattleTotalRow, LeaderCommandRow, LeaderCommandSpanRow, LeaderTraitDateRow,
-    LeaderTraitGainRow, LexicalTokenRow, PORTRAIT_LARGE, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitExperienceRow,
-    UnitLeaderTraitRow,
+    LeaderTraitGainRow, LexicalTokenRow, ModifierDefinitionRow, PORTRAIT_LARGE, Recorded, SimulationFeatureRow, TableId, TagNameRow, UnitLeaderRow,
+    UnitLeaderTraitExperienceRow, UnitLeaderTraitRow,
 };
 use timeline::Span;
 use views::{Base, Beside, Followed, Gain, OptionValue, Program, Side, Slice, Window};
@@ -115,6 +119,20 @@ impl DefinitionSource for CareerDefs {
         Ok(None)
     }
 
+    fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+        let amount = |name: &str, value| ModifierAmount { name: name.to_owned(), value };
+        let mut alpha = LeaderTraitValues { token: "ztrait_alpha".to_owned(), trait_type: Some("personality_trait".to_owned()), ..LeaderTraitValues::default() };
+        alpha.blocks[0] = ModifierBlock { values: vec![amount("zunknown_factor", 100), amount("zgated_factor", 2_000), amount("zattack_factor", 5_000)], tooltips: vec!["ztip".to_owned()] };
+        alpha.adjusters = vec![StatAdjuster { key: "forest".to_owned(), attack: 10_000, ..StatAdjuster::default() }];
+        alpha.skills = [("attack", 1), ("defense", 0), ("planning", 0), ("logistics", 0), ("maneuvering", 0), ("coordination", 0)];
+        let beta = LeaderTraitValues { token: "ztrait_beta".to_owned(), refused: Some("ztrait_beta reads past its file".to_owned()), ..LeaderTraitValues::default() };
+        Ok(vec![alpha, beta])
+    }
+
+    fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+        Ok(vec![LeaderSkillValues { category: 0, skill: "attack", level: 1, block: ModifierBlock { values: vec![ModifierAmount { name: "zattack_factor".to_owned(), value: 2_500 }], tooltips: Vec::new() } }])
+    }
+
     fn digest(&self, hash: &mut Hasher) {
         hash.update(b"k11-career-defs/v1");
     }
@@ -134,6 +152,9 @@ fn names() -> Names {
         ("K00_ztrait_alpha", "Korr Alpha Knack"),
         ("ztrait_beta", "Beta Grasp"),
         ("ztrait_gamma", "Gamma Craft"),
+        ("MODIFIER_ZATTACK", "Division Attack"),
+        ("forest", "Forest"),
+        ("ztip", "Fights best at dawn"),
     ] {
         names.insert(key, text);
     }
@@ -242,7 +263,20 @@ fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
         if moving && h >= 40 {
             lex.push(LexicalTokenRow { token: 104, literal: b"ztrait_unread".to_vec() });
         }
+        lex.push(LexicalTokenRow { token: 201, literal: b"zattack_factor".to_vec() });
+        lex.push(LexicalTokenRow { token: 202, literal: b"zgated_factor".to_vec() });
         snapshot(s, TableId::LexicalTokens, &lex);
+        let modifier = |index, token, name_key: &[u8], feature_selector| ModifierDefinitionRow {
+            index,
+            token,
+            name_key: name_key.to_vec(),
+            flags: dataset::modifier_values::flags::PERCENT_TIMES_HUNDRED | dataset::modifier_values::flags::POSITIVE_IS_GOOD,
+            precision: 1,
+            feature_selector,
+            ..Default::default()
+        };
+        snapshot(s, TableId::ModifierDefinitions, &[modifier(3, 201, b"MODIFIER_ZATTACK", 0), modifier(4, 202, b"MODIFIER_ZGATED", 8)]);
+        snapshot(s, TableId::SimulationFeatures, &[SimulationFeatureRow { dlc_mask: 1, ..Default::default() }]);
 
         let training = [
             UnitLeaderTraitExperienceRow { leader_reference: handle(1), list: TRAIT_LIST_TRAINING, ordinal: 0, token_id: 102, definition_ordinal: 0, experience: 15_000_000 },
@@ -419,6 +453,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     assert_eq!(cell_of(&states[&20], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(1)));
     assert_eq!(cell_of(&states[&40], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed with serving=0 for timeline");
     assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed after a gap");
+    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id, not by name");
 
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
@@ -451,6 +486,14 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), "name").text().and_then(TextValue::text).map(|t| t.as_str()), Some("Beta Grasp"));
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
     assert!(states[&20].table.position(&RowKey::from(format!("{one}/x/1").as_str())).is_none(), "factor rows (list=1) are not emitted as training rows");
+    let art = |key: &str| match cell_of(&states[&20], key, "art") {
+        Cell::Art(art) => art.clone(),
+        other => panic!("{key} holds no art: {other:?}"),
+    };
+    assert_eq!(art(&format!("{one}/x/0")), dataset::art::leader_trait("ztrait_beta"), "a trait in training shows its sprite as a held trait does");
+    assert_eq!(art(&format!("{one}/t/0")), dataset::art::leader_trait("ztrait_alpha"));
+    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id");
+    assert_eq!(cell_of(&states[&20], &two, "category").value().and_then(Value::measured), Some(widget_core::Fixed::integer(1)), "the category picks the commander's skill table");
 
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
@@ -835,4 +878,32 @@ fn leader_career_taken_up_at_any_hour_dates_a_trait_two_recorded_tokens_spell_al
             assert!(kept == continued, "taken up after {stop} recorded hours: the leader career differs at hour {}", kept.0);
         }
     }
+}
+
+#[test]
+fn trait_and_skill_values_list_each_line_as_the_game_tooltip_does_and_name_what_they_cannot() {
+    let camp = career_campaign(30);
+    let traits = dataset_fixtures::states(&camp, Registration::Chain(&leader_values::TRAIT_DATASET), &TRAIT_VALUES.instance(TRAIT_VALUES.defaults()));
+    let at = &traits[&20];
+    let text = |key: &str, col: &str| cell_of(at, key, col).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let value = |key: &str| cell_of(at, key, "value").value().and_then(Value::measured);
+    assert_eq!(text("ztrait_alpha", "trait-type").as_deref(), Some("personality_trait"));
+    assert_eq!(text("ztrait_alpha/0", "name").as_deref(), Some("Division Attack"), "the modifier is named by its recorded definition");
+    assert_eq!(text("ztrait_alpha/0", "text").as_deref(), Some("+5.0%"), "the value reads as the definition's flags and precision write it");
+    assert_eq!(text("ztrait_alpha/0", "tone").as_deref(), Some("good"));
+    assert_eq!(value("ztrait_alpha/0"), widget_core::Fixed::from_i64(5_000, 5).ok());
+    assert!(matches!(cell_of(at, "ztrait_alpha/1", "name"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("zunknown_factor")), "a modifier without a recorded definition is not recorded, by name");
+    assert_eq!(text("ztrait_alpha/2", "name").as_deref(), Some("Fights best at dawn"), "the block's tooltip follows its modifiers; the modifier of a feature the game did not enable is not listed");
+    assert_eq!(text("ztrait_alpha/3", "group").as_deref(), Some(leader_values::GROUP_TERRAIN));
+    assert_eq!(text("ztrait_alpha/3", "scope").as_deref(), Some("Forest"));
+    assert_eq!(value("ztrait_alpha/3"), widget_core::Fixed::from_i64(10_000, 5).ok());
+    assert_eq!(text("ztrait_alpha/4", "group").as_deref(), Some(leader_values::GROUP_SKILL));
+    assert_eq!(value("ztrait_alpha/4"), Some(widget_core::Fixed::integer(1)));
+    assert!(at.table.position(&RowKey::from("ztrait_alpha/5")).is_none(), "a skill the trait does not change is not listed");
+    assert!(matches!(cell_of(at, "ztrait_beta", "status"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("reads past")));
+    assert!(at.table.position(&RowKey::from("ztrait_beta/0")).is_none(), "a trait whose definition cannot be followed lists no values");
+
+    let skills = dataset_fixtures::states(&camp, Registration::Chain(&leader_values::SKILL_DATASET), &SKILL_VALUES.instance(SKILL_VALUES.defaults()));
+    let level = cell_of(&skills[&20], "0/attack/1/0", "text").text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!(level.as_deref(), Some("+2.5%"), "a field marshal's attack level gives its modifiers, keyed by category, skill and level");
 }

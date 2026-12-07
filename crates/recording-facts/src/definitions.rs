@@ -37,8 +37,8 @@ use content_reader_regions::regions::StrategicRegions;
 use content_reader_states::states::States;
 use content_reader_wargoals::wargoals::Names as WarNames;
 use dataset::definitions::{
-    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FactionGoalDetails, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderTrait, Medal, NamingLook, Operation, PowerBalance,
-    PowerBalanceRange, ResearchFolder, Role, SpecialProjectInfo, Sprite, State, StrategicRegion, SubUnit, TechnologyDetails, Terrain, TokenOf,
+    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FactionGoalDetails, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderSkillValues, LeaderTrait, LeaderTraitValues, Medal, ModifierAmount, ModifierBlock, NamingLook, Operation, PowerBalance,
+    PowerBalanceRange, ResearchFolder, Role, SpecialProjectInfo, Sprite, StatAdjuster, State, StrategicRegion, SubUnit, SubUnitValues, TechnologyDetails, Terrain, TokenOf,
 };
 use engine_executable::executable_tables::{self, Tables};
 
@@ -382,7 +382,9 @@ impl Decoded {
     pub fn leaders(&self, from: &dyn Holder) -> Result<&Leaders<String>, String> {
         loaded(&self.leaders, || {
             let layers = from.layers()?;
-            scripted(from, || Leaders::<String>::load(layers, &|_| None))?.map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
+            let terrain = self.terrains(from).ok();
+            let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
+            scripted(from, || Leaders::<String>::load(layers, &terrain))?.map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
 
@@ -634,7 +636,7 @@ impl Decoded {
                 } else if let Some(name) = found {
                     Ok(Some(name))
                 } else {
-                    match def.icon(None, |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
+                    match def.icon(Some(false), |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
                         Ok(chosen) => {
                             let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
                             match sprites.find(candidate) {
@@ -984,6 +986,47 @@ impl Decoded {
         Ok(Some(LeaderTrait { token: token.to_owned(), sprite }))
     }
 
+    pub fn leader_trait_values(&self, from: &dyn Holder) -> Result<Vec<LeaderTraitValues>, String> {
+        self.terrains(from).map_err(|why| format!("Commander trait terrain blocks cannot be told from modifiers: {why}"))?;
+        let traits = &self.leaders(from)?.traits;
+        Ok(traits
+            .spellings()
+            .filter_map(|token| traits.get(token).map(|effects| (token, effects)))
+            .map(|(token, effects)| {
+                let refused = effects
+                    .unsupported
+                    .first()
+                    .cloned()
+                    .or_else(|| effects.conditions.first().map(|condition| format!("The trait's values depend on the game's modifier registry: {condition}")));
+                LeaderTraitValues {
+                    token: token.to_owned(),
+                    trait_type: effects.trait_type.clone(),
+                    sprite: traits.assignment_sprite(token).ok().flatten(),
+                    override_tooltips: effects.override_tooltips.clone(),
+                    custom_tooltips: effects.custom_tooltips.clone(),
+                    blocks: effects.blocks.each_ref().map(modifier_block),
+                    adjusters: effects.adjusters.iter().map(stat_adjuster).collect(),
+                    sub_units: effects.sub_units.iter().map(|entry| SubUnitValues { adjuster: stat_adjuster(&entry.adjuster), block: modifier_block(&entry.block) }).collect(),
+                    skills: TRAIT_SKILLS.map(|(name, slot)| (name, effects.skills[slot])),
+                    proximity_offset: effects.proximity_offset,
+                    experience_factors: effects.experience_factors.iter().map(|(name, value)| ModifierAmount { name: name.clone(), value: *value }).collect(),
+                    refused,
+                }
+            })
+            .collect())
+    }
+
+    pub fn leader_skill_values(&self, from: &dyn Holder) -> Result<Vec<LeaderSkillValues>, String> {
+        let skills = &self.leaders(from)?.skills;
+        if let Some(condition) = skills.component_conditions().first() {
+            return Err(format!("Commander skill levels depend on the game's modifier registry: {condition}"));
+        }
+        let components = skills.components().map_err(|why| format!("Commander skill levels are unsupported: {why}: {}", skills.warnings().join("; ")))?;
+        Ok(components
+            .map(|(component, category, level, modifiers)| LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) })
+            .collect())
+    }
+
     pub fn leader_trait_name_key(&self, from: &dyn Holder, token: &str, tag: &str) -> Result<Option<String>, String> {
         let traits = &self.leaders(from)?.traits;
         let localisation = from.localisation()?;
@@ -1106,6 +1149,10 @@ impl Decoded {
             return Ok(true);
         }
         Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+    }
+
+    pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
+        Ok(self.equipment(from)?.reworkable(archetype))
     }
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
@@ -1413,11 +1460,8 @@ impl Decoded {
     }
 
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let upgrade = self.faction_upgrades(from)?.upgrade(token.as_bytes())?;
-        match upgrade.name.as_deref() {
-            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
-            None => Ok(Some(token.to_owned())),
-        }
+        let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
+        text_of(name, "The faction upgrade's name key").map(Some)
     }
 }
 
@@ -1425,6 +1469,31 @@ impl Recorded {
     pub(crate) fn new(content: Arc<crate::content::Content>) -> Self {
         Self { content, decoded: Decoded::default() }
     }
+}
+
+const TRAIT_SKILLS: [(&str, usize); 6] = [("attack", 0), ("defense", 1), ("planning", 3), ("logistics", 2), ("maneuvering", 4), ("coordination", 5)];
+
+fn skill_name(component: content_reader_key_names::unit_leader::Component) -> &'static str {
+    use content_reader_key_names::unit_leader::Component;
+    match component {
+        Component::Attack => "attack",
+        Component::Defense => "defense",
+        Component::Planning => "planning",
+        Component::Logistics => "logistics",
+        Component::Maneuvering => "maneuvering",
+        Component::Coordination => "coordination",
+    }
+}
+
+fn modifier_block(modifiers: &content_reader_script::modifiers::Modifiers) -> ModifierBlock {
+    ModifierBlock {
+        values: modifiers.listed().map(|modifier| ModifierAmount { name: modifier.name.clone(), value: modifier.value }).collect(),
+        tooltips: modifiers.tooltips(),
+    }
+}
+
+fn stat_adjuster(adjuster: &content_reader_key_names::unit_leader::Adjuster) -> StatAdjuster {
+    StatAdjuster { key: adjuster.key.clone(), attack: adjuster.attack, defence: adjuster.defence, movement: adjuster.movement }
 }
 
 fn refused<T>() -> Result<T, String> {
@@ -1493,6 +1562,14 @@ mod source {
             self.decoded.factory_buildings(&*self.content)
         }
 
+        fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+            self.decoded.leader_trait_values(&*self.content)
+        }
+
+        fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+            self.decoded.leader_skill_values(&*self.content)
+        }
+
         fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
             self.decoded.define_fixed5(&*self.content, section, name)
         }
@@ -1539,6 +1616,10 @@ mod source {
 
         fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
             self.decoded.equipment_can_convert(&*self.content, token)
+        }
+
+        fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, archetype)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

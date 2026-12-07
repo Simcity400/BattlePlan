@@ -536,6 +536,12 @@ pub trait Hosted: Send {
 
     fn folded(&self) -> Option<Vec<String>>;
 
+    fn held(&self) -> Vec<Arc<str>>;
+
+    fn drilling(&self) -> widget_core::Drilling;
+
+    fn set_drilling(&mut self, drilling: widget_core::Drilling);
+
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent>;
 
     fn beside(&mut self, at: usize, side: Sided);
@@ -726,6 +732,7 @@ pub(crate) struct Widget<P: Projection> {
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
+    options: Options,
 }
 
 pub(crate) fn subject(view: &View) -> Subject {
@@ -785,6 +792,7 @@ fn project_with<M>(
 #[expect(clippy::too_many_arguments, reason = "projecting a hosted widget passes both table sides and companion window sides into Beside")]
 fn project_into<P: Projection>(
     placement: &Placement,
+    options: &Options,
     reads: &[views::Read],
     projection: &mut P,
     work: &mut Work,
@@ -795,7 +803,7 @@ fn project_into<P: Projection>(
     windows: &[WindowSide],
 ) -> Result<Model<P>, String> {
     let steps = projection.steps();
-    let (model, done) = project_with(placement.view, &placement.options, (reads, sides), (window_reads, windows), steps, content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
+    let (model, done) = project_with(placement.view, options, (reads, sides), (window_reads, windows), steps, content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
     *work = work.plus(done);
     model
 }
@@ -827,7 +835,9 @@ where
         let wcount = window_reads.len();
         let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
         let window_beside = vec![WindowSide::Without(Arc::from(UNSIDED)); wcount];
+        let options = placement.options.clone();
         Box::new(Widget {
+            options,
             placement,
             source,
             sides: Vec::new(),
@@ -891,7 +901,7 @@ where
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
             let began = crate::page::now();
-            let model = project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides, &self.window_reads, &self.window_beside);
+            let model = project_into(&self.placement, &self.options, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides, &self.window_reads, &self.window_beside);
             self.projected(crate::page::now().saturating_sub(began), content, hour);
             return model;
         };
@@ -914,7 +924,7 @@ where
         }
         let landed: Landed<Model<P>> = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
-        let (view, options, reads, steps) = (self.placement.view, self.placement.options.clone(), self.reads.clone(), self.projection.steps());
+        let (view, options, reads, steps) = (self.placement.view, self.options.clone(), self.reads.clone(), self.projection.steps());
         let (window_reads, windows) = (self.window_reads.clone(), self.window_beside.clone());
         let (job_content, job_sides, job_landed, job_cancel) = (content.clone(), sides.clone(), Arc::clone(&landed), Arc::clone(&cancel));
         let measure = self.measure.clone().map(|m| (m, self.panel.measuring()));
@@ -949,6 +959,35 @@ where
 
     fn landed(&self) -> bool {
         self.jobs.iter().any(Job::landed)
+    }
+
+    fn sync_drill(&mut self) {
+        let drilling = self.panel.drilling();
+        let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
+        let options = self.placement.options.drilled(Some(drilled));
+        if options == self.options {
+            return;
+        }
+        self.options = options;
+        self.drop_jobs();
+        self.offered = true;
+        self.drawn = None;
+        self.spare = None;
+        self.spare_at = None;
+        self.next_ready = None;
+        if let Some(kept) = self.kept.as_mut() {
+            kept.model = None;
+        }
+    }
+
+    fn framed(&self, chip: Option<TimeChip>) -> FrameContent {
+        let mut content = frame(self.placement.view, chip, &self.presentation);
+        if self.presentation.title.is_none()
+            && let Some(title) = self.panel.root_title()
+        {
+            content.title = title;
+        }
+        content
     }
 
     fn drop_jobs(&mut self) {
@@ -990,7 +1029,7 @@ where
         let sides: Vec<Side> = self.beside.iter().zip(&self.beside_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
         let wreads: Vec<views::Read> = self.window_reads.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(read, _)| *read).collect();
         let wsides: Vec<WindowSide> = self.window_beside.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
-        self.projection.ready(&self.placement.options, content, &Beside::with_windows(&reads, &sides, &wreads, &wsides))
+        self.projection.ready(&self.options, content, &Beside::with_windows(&reads, &sides, &wreads, &wsides))
     }
 
     fn next_sides(&self, hour: i32) -> Option<Vec<Side>> {
@@ -1099,7 +1138,7 @@ where
         let began = crate::page::now();
         let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside);
         let projection = &mut self.projection;
-        let options = &self.placement.options;
+        let options = &self.options;
         let work = &mut self.work;
         let stepped = target.gains(from, |gains| {
             let rows = projection.step(options, target, &beside, &mut model, from, gains, hour)?;
@@ -1331,7 +1370,8 @@ where
                 self.panel.hold_drill(&presentation.drill);
             }
             self.presentation = presentation;
-            self.panel.set_frame(frame(self.placement.view, self.panel.frame().time, &self.presentation));
+            self.panel.set_frame(self.framed(self.panel.frame().time));
+            self.sync_drill();
         }
     }
 
@@ -1341,6 +1381,19 @@ where
 
     fn drilled(&self) -> Option<(Vec<String>, String)> {
         self.panel.drilled_root()
+    }
+
+    fn drilling(&self) -> widget_core::Drilling {
+        self.panel.drilling().clone()
+    }
+
+    fn held(&self) -> Vec<Arc<str>> {
+        self.panel.held_options()
+    }
+
+    fn set_drilling(&mut self, drilling: widget_core::Drilling) {
+        self.panel.set_drilling(drilling);
+        self.sync_drill();
     }
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
@@ -1507,7 +1560,7 @@ where
                 self.presented = Some(generation);
             }
         }
-        let frame = frame(self.placement.view, Some(chip), &self.presentation);
+        let frame = self.framed(Some(chip));
         let retimed = std::mem::take(&mut self.retimed);
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;
@@ -1581,7 +1634,9 @@ where
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
         };
-        let used = captured || !intents.is_empty() || *self.panel.state() != before;
+        let drilled = self.options.clone();
+        self.sync_drill();
+        let used = captured || !intents.is_empty() || *self.panel.state() != before || self.options != drilled;
         Handled { intents, used }
     }
 

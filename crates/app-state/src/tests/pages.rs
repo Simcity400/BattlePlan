@@ -645,6 +645,78 @@ fn breakdown_widgets_saved_before_version_8_read_as_the_three_view_breakdowns_on
 }
 
 #[test]
+fn heat_lanes_saved_before_version_9_drop_their_old_options_and_weather_modifiers_reads_as_heat_lanes_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let rows = |keys: &[&str]| OptionValue::Rows(keys.iter().map(|k| (*k).to_owned()).collect());
+    let top = || ("top", OptionValue::Count(Some(7)));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("weather-by-region", "modifiers", 1, &[("modifier", OptionValue::Row(Some("0".into()))), ("regions", rows(&["#10"])), ("playback", OptionValue::Choice("recent".into())), ("days", OptionValue::Count(Some(7)))]),
+        at("weather-by-region", "default", 2, &[("playback", OptionValue::Choice("grow".into())), ("days", OptionValue::Count(Some(14)))]),
+        at("air-superiority", "timeline", 3, &[top(), ("regions", rows(&["30", "8"])), ("theatres", rows(&["1"]))]),
+        at("air-superiority", "timeline-sides", 4, &[top(), ("sides", rows(&["c:GER"]))]),
+        at("naval-supremacy", "timeline", 5, &[top()]),
+        at("convoy-health", "default", 6, &[top()]),
+        at("naval-supremacy", "shares", 7, &[top()]),
+        at("air-superiority", "region", 8, &[top()]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":8", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, String, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |kind: &str, view: &str, options: &[(&str, OptionValue)]| (kind.to_owned(), view.to_owned(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("weather-by-region", "default", &[("regions", rows(&["#10"]))]),
+        want("weather-by-region", "default", &[]),
+        want("air-superiority", "timeline", &[("regions", rows(&["30", "8"])), ("theatres", rows(&["1"]))]),
+        want("air-superiority", "timeline-sides", &[("sides", rows(&["c:GER"]))]),
+        want("naval-supremacy", "timeline", &[]),
+        want("convoy-health", "default", &[]),
+        want("naval-supremacy", "shares", &[top()]),
+        want("air-superiority", "region", &[top()]),
+    ], "Modifiers becomes Heat Lanes without its modifier, the count of regions shown and weather's window give way to the default set and Last Month, picks are kept, and other views keep their count");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 9 is read as it is");
+}
+
+#[test]
+fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_count_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: "equipment-produced".into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let rows = |keys: &[&str]| OptionValue::Rows(keys.iter().map(|k| (*k).to_owned()).collect());
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("race", 1, &[("count", choice("units")), ("measure", choice("week")), ("equipment", rows(&["1326"])), ("refits", OptionValue::Toggle(false)), ("top", OptionValue::Count(Some(15)))]),
+        at("lines", 2, &[("count", choice("units")), ("measure", choice("total")), ("equipment", rows(&["1326", "1327"]))]),
+        at("race", 3, &[("count", choice("ic")), ("measure", choice("day")), ("equipment", rows(&[])), ("countries", OptionValue::Countries(vec!["GER".into()]))]),
+        at("race", 4, &[("equipment", rows(&["7"]))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":9", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, Vec<String>, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.view.clone(), p.root.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |view: &str, root: &[&str], options: &[(&str, OptionValue)]| (view.to_owned(), root.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("race", &["token:1326"], &[("conversions", OptionValue::Toggle(true)), ("count", choice("units")), ("period", choice("week")), ("top", OptionValue::Count(Some(15)))]),
+        want("lines", &[], &[("count", choice("ic")), ("period", choice("total"))]),
+        want("race", &[], &[("count", choice("ic")), ("countries", OptionValue::Countries(vec!["GER".into()])), ("period", choice("day"))]),
+        want("race", &["token:7"], &[("count", choice("units"))]),
+    ], "one saved type roots the widget at it, several open the whole widget, Measure becomes Period, Units stays only when rooted at a type (the old default counted units), and the old refits switch becomes Count Conversions, on");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 10 is read as it is");
+}
+
+#[test]
 fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();

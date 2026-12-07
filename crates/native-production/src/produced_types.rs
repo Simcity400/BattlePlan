@@ -25,9 +25,9 @@ pub const UNITS: ColumnSpec = ColumnSpec::new(
 .label("Units Delivered")
 .decimals(5);
 
-const COLUMNS: [ColumnSpec; 8] = [TOKEN, NAME, ART, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, UNITS];
+const COLUMNS: [ColumnSpec; 9] = [TOKEN, NAME, ART, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, crate::detail::produced::TYPE_KEY, UNITS];
 
-const LOOKED: usize = 6;
+const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
@@ -107,6 +107,12 @@ fn name_key(lexical: &In<'_>, literal: usize, token: u32) -> NameKey {
 }
 
 fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &NameKey) -> Option<[Cell; LOOKED]> {
+    let spelled = |why: &str| Cell::Text(TextValue::NotRecorded(reason(why)));
+    let type_key = match key.spelled() {
+        Some(Spelled::Spelling(archetype)) => Cell::Text(known_text(archetype)),
+        Some(Spelled::Unread(why)) => spelled(why),
+        _ => spelled(TYPE_NOT_RECORDED),
+    };
     let (name, art, category) = if *key == NameKey::Code(NO_TYPE) {
         (Cell::Text(known_text(TYPE_NOT_RECORDED)), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), TYPE_NOT_RECORDED)), Err(TYPE_NOT_RECORDED.to_owned()))
     } else {
@@ -126,7 +132,7 @@ fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &Na
         }
     };
     let [factory, kind, kind_art, token] = categories::cells(names, &category);
-    Some([name, art, factory, kind, kind_art, token])
+    Some([name, art, factory, kind, kind_art, token, type_key])
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
