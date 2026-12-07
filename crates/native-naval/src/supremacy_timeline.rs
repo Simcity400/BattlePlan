@@ -11,15 +11,15 @@ use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
 use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, PER_MILLE, Ramp, Run, Scale, Tile};
+use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
 use crate::supremacy_shares::CHOOSE_PROMPT;
 
 pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
-pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
+pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::lanes::hidden(&SEA_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
 const FRIENDLY_CONTROL: &str = "Friendly Control";
 const CONTESTED_CONTROL: &str = "Contested Control";
 const ENEMY_CONTROL: &str = "Enemy Control";
@@ -342,10 +342,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.legend(views::chart::legend_at(options));
-    b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, PER_MILLE).shortened(FRIENDLY))
-        .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, PER_MILLE / 2).shortened(CONTESTED))
-        .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, 0).shortened(ENEMY));
+    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
+    b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, Fixed::integer(1)).shortened(FRIENDLY))
+        .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, Fixed::from_i64(5, 1).unwrap_or(Fixed::ZERO)).shortened(CONTESTED))
+        .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, Fixed::ZERO).shortened(ENEMY));
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }

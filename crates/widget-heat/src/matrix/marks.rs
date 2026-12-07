@@ -118,6 +118,12 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
         out.b.text(Key::of(("heat-matrix", "margin-head")), Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, cx.ink(st.muted_ink));
     }
     legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
+    for (rect, id, hidden) in &l.legend_marks.hits {
+        let key = Key::of(("heat-matrix", "legend-entry", &**id));
+        out.area(MatrixTarget::Legend(id.clone()), *rect);
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
+    }
 }
 
 fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
@@ -224,7 +230,7 @@ fn lit(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> (Option<
         MatrixTarget::Column(c) => (None, col_x(model, l, c)),
         MatrixTarget::Cell(r, c) => (row_y(model, l, r), col_x(model, l, c)),
         MatrixTarget::Row(r) | MatrixTarget::Margin(r) | MatrixTarget::Remove(r) => (row_y(model, l, r), None),
-        MatrixTarget::Add | MatrixTarget::Part(_) => (None, None),
+        MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => (None, None),
     }
 }
 
@@ -316,7 +322,7 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
                     focus_ring(out, Key::of(("heat-matrix", "focus")), Rect::new(g.body.x0, y, g.grid.x0, y + g.ch), cx);
                 }
             }
-            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) => {}
+            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => {}
         }
     }
     leave(out);

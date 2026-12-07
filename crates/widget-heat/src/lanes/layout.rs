@@ -26,13 +26,14 @@ pub enum LaneTarget {
     Hole(RowKey, i32),
     Remove(RowKey),
     Add,
+    Legend(Arc<str>),
 }
 
 impl LaneTarget {
     pub fn lane(&self) -> Option<&RowKey> {
         match self {
             LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Run(k, _) | LaneTarget::Hole(k, _) | LaneTarget::Remove(k) => Some(k),
-            LaneTarget::Add => None,
+            LaneTarget::Add | LaneTarget::Legend(_) => None,
         }
     }
 }
@@ -65,7 +66,7 @@ pub enum Size {
 impl Size {
     pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.heat_lanes;
-        let width = body.width() + cx.styles.frame.body_pad_x * 2.0;
+        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
         if width >= st.wide_min {
             Size::Wide
         } else if width >= st.medium_min {
@@ -246,7 +247,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
     }
 
     fn position(&self, target: &LaneTarget) -> Option<usize> {
-        if *target == LaneTarget::Add {
+        if matches!(target, LaneTarget::Add | LaneTarget::Legend(_)) {
             return Some(self.layout.order.last().copied().unwrap_or_default());
         }
         let i = self.model.lanes.position(target.lane()?)?;
@@ -259,7 +260,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
             LaneTarget::Readout(_) => self.layout.geo.value.is_some(),
             LaneTarget::Run(lane, s) => ix.starting(self.model, lane, *s).is_some(),
             LaneTarget::Hole(lane, s) => facts::hole_starts(self.model, ix, lane, *s),
-            LaneTarget::Add => true,
+            LaneTarget::Add | LaneTarget::Legend(_) => true,
         };
         valid.then_some(i)
     }
@@ -302,7 +303,11 @@ fn category_sample(c: &crate::scale::Category, cx: &Ctx<'_>) -> Sample {
 
 fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let spec = &model.spec.0;
-    let entries: Vec<Entry> = spec.categories.iter().map(|c| Entry { label: c.label.to_string(), look: category_sample(c, cx) }).collect();
+    let entries: Vec<Entry> = spec
+        .categories
+        .iter()
+        .map(|c| Entry { label: c.label.to_string(), look: category_sample(c, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
+        .collect();
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
     let unit = spec.scale.unit.as_deref().filter(|_| ends.is_none()).map(str::to_owned);
@@ -321,6 +326,9 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
     match facts::at_hour(m, runs, m.hour) {
         Some(run) => {
             let t = facts::tile(m, &run.tile);
+            if t.hidden(&m.spec.0.hidden) {
+                return Said2 { text: facts::IDLE_MARK.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
+            }
             match &t.said {
                 Said::Figure(f) if facts::idle(f.value()) => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
                 Said::Figure(f) if Shown::of(f.text().look) == Shown::Missing => Said2 { text: NOT_RECORDED.to_owned(), spoken: f.text().spoken.clone(), shown: Shown::Missing, quiet: true },
@@ -464,46 +472,43 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
     Some(DateChip { date, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) })
 }
 
-const QUARTER: i32 = 3;
-const WEEK_DAYS: i32 = 7;
-const YEARS_FOR_YEARLY: i32 = 3;
-const DAYS_FOR_QUARTERS: i32 = 92;
-
-fn tick_hours(geo: &Geo) -> Vec<(i32, String)> {
+fn tick_hours(geo: &Geo, cx: &Ctx<'_>) -> Vec<(i32, String)> {
+    let st = &cx.styles.heat_lanes;
+    let count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).max(1);
+    let (quarter, week_days) = (count(st.quarter_months_count), count(st.week_days_count));
     let (Some(a), Some(b)) = (game_date(geo.start), game_date(geo.end)) else { return Vec::new() };
     let span = geo.end - geo.start;
     let year_hours = HOURS_PER_DAY * game_base::calendar::DAYS_PER_YEAR;
+    let per_year = i32::try_from(game_base::calendar::MONTH_NAMES.len()).unwrap_or(i32::MAX);
     let year_label = |y: i32| if geo.short_years { short_year(y) } else { year_tick(y) };
     let mut out = Vec::new();
-    if span > YEARS_FOR_YEARLY * year_hours {
+    if span > count(st.yearly_above_years_count) * year_hours {
         for y in (a.year + 1)..=b.year {
             if let Some(h) = first_hour_of_month(y, 1) {
                 out.push((h, year_label(y)));
             }
         }
-    } else if span > DAYS_FOR_QUARTERS * HOURS_PER_DAY {
-        let months = |y: i32, m: u8| y * 12 + i32::from(m) - 1;
+    } else if span > count(st.quarterly_above_days_count) * HOURS_PER_DAY {
+        let months = |y: i32, m: u8| y * per_year + i32::from(m) - 1;
         for k in months(a.year, a.month)..=months(b.year, b.month) {
-            if k.rem_euclid(QUARTER) != 0 {
+            if k.rem_euclid(quarter) != 0 {
                 continue;
             }
-            let (y, m) = (k.div_euclid(12), u8::try_from(k.rem_euclid(12) + 1).unwrap_or(1));
+            let (y, m) = (k.div_euclid(per_year), u8::try_from(k.rem_euclid(per_year) + 1).unwrap_or(1));
             if let Some(h) = first_hour_of_month(y, m).filter(|h| *h > geo.start) {
                 out.push((h, if m == 1 { year_label(y) } else { short_month(m).to_owned() }));
             }
         }
     } else {
-        let mut h = geo.start - geo.start.rem_euclid(HOURS_PER_DAY);
-        while h <= geo.end {
-            if let Some(d) = game_date(h)
-                && (i32::from(d.day) - 1) % WEEK_DAYS == 0
-                && i32::from(d.day) + WEEK_DAYS <= 31 + 1
-                && h > geo.start
-            {
+        let week = week_days * HOURS_PER_DAY;
+        let mut h = geo.end - geo.end.rem_euclid(HOURS_PER_DAY);
+        while h > geo.start {
+            if let Some(d) = game_date(h) {
                 out.push((h, day_tick(d, false)));
             }
-            h += HOURS_PER_DAY;
+            h -= week;
         }
+        out.reverse();
     }
     out
 }
@@ -512,7 +517,7 @@ fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) {
     let st = &cx.styles.heat_lanes;
     let mut out: Vec<Tick> = Vec::new();
     let mut grid = Vec::new();
-    for (h, label) in tick_hours(geo) {
+    for (h, label) in tick_hours(geo, cx) {
         let gx = geo.x(h).round();
         if gx <= geo.plot.x0 || gx >= geo.plot.x1 {
             continue;
@@ -540,7 +545,10 @@ fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     }
 }
 
-fn look_of(t: &TileFacts<'_>, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+    if t.hidden(hidden) {
+        return (TileLook::Track, Shown::Exact);
+    }
     match &t.said {
         Said::Figure(f) => ramp_look(f, census),
         Said::Category(c, _) => {
@@ -554,7 +562,7 @@ fn look_of(t: &TileFacts<'_>, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown
             };
             (look, Shown::Exact)
         }
-        Said::Parts(..) => match t.lead() {
+        Said::Parts(..) => match t.lead(hidden) {
             Some((Some(c), lead)) if t.whole() => {
                 let colour = c.paint.map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
                 let st = &cx.styles.heat_lanes;
@@ -649,7 +657,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             continue;
         }
         let t = facts::tile(m, &r.tile);
-        let (look, shown) = look_of(&t, f.census, cx);
+        let (look, shown) = look_of(&t, &m.spec.0.hidden, f.census, cx);
         let target = LaneTarget::Run(key.clone(), r.start);
         let parts = facts::pieces(m, r);
         if r.end.is_some() {

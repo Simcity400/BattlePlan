@@ -34,13 +34,14 @@ pub enum MatrixTarget {
     Remove(RowKey),
     Add,
     Part(Piece),
+    Legend(Arc<str>),
 }
 
 impl MatrixTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) | MatrixTarget::Remove(k) => Some(k),
-            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) => None,
+            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => None,
         }
     }
 }
@@ -248,7 +249,7 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
                 let i = self.model.rows.position(k)?;
                 self.layout.geo.margin.is_some().then_some(i)
             }
-            MatrixTarget::Add => self.layout.add.as_ref().map(|_| self.model.rows.len().saturating_sub(1)),
+            MatrixTarget::Add | MatrixTarget::Legend(_) => self.layout.add.as_ref().map(|_| self.model.rows.len().saturating_sub(1)),
             MatrixTarget::Part(_) => None,
         }
     }
@@ -478,20 +479,23 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
                 (None, Some(p)) => Sample::Fill(p.resolve(cx.tokens)),
                 (None, None) => Sample::Fill(cx.ink(st.track_ground)),
             };
-            Entry { label: c.label.to_string(), look }
+            Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
-    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry { label: w.to_string(), look: Sample::Fill(cx.ink(st.track_ground)) }));
+    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry::key(w, Sample::Fill(cx.ink(st.track_ground)))));
     if self_shown(model) {
-        entries.push(Entry { label: facts::OWN.to_owned(), look: Sample::Own });
+        entries.push(Entry::key(facts::OWN, Sample::Own));
     }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false }
 }
 
-fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
+fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
     if cell.own {
         return (CellLook::Own, Shown::Exact);
+    }
+    if matches!(&cell.said, Said::Category(c) if widget_core::legend_toggle::is_hidden(hidden, &c.key)) {
+        return (CellLook::Empty, Shown::Exact);
     }
     if cell.empty {
         let shown = match &cell.said {
@@ -591,7 +595,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
-        let (look, shown) = look_of(&cf, f.census, nf.as_ref().zip(f.next_census), cx);
+        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
         let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let label = cell_label(&cf, &look, rect, m, f.census, cx);

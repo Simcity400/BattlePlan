@@ -15,6 +15,8 @@ use crate::Beside;
 
 pub use widget_heat::{HeatLanes, ORDER, PICKS};
 
+const PER_MILLE_DECIMALS: u8 = 3;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Swatch {
     Plain,
@@ -34,7 +36,7 @@ fn category(code: &Code) -> Category {
     match code.swatch {
         Swatch::Plain => Category::new(code.key, code.label, None),
         Swatch::Series(slot) => Category::new(code.key, code.label, Some(widget_core::model::Paint::Series(slot))),
-        Swatch::Ramp(ramp, at) => Category::on_ramp(code.key, code.label, ramp, at),
+        Swatch::Ramp(ramp, per_mille) => Category::on_ramp(code.key, code.label, ramp, Fixed::from_i64(i64::from(per_mille), PER_MILLE_DECIMALS).unwrap_or(Fixed::ZERO)),
     }
 }
 
@@ -92,7 +94,7 @@ fn tile(look: &LanesLook, held: &Held) -> Option<Tile> {
 
 pub fn mixed(bucket: &Bucket) -> Option<String> {
     let sum = &bucket.sum;
-    if !sum.has_value() || sum.flags & (flag::MISSING | flag::ABSENT) == 0 {
+    if !sum.has_value() || sum.flags & flag::MISSING == 0 {
         return None;
     }
     let at = match (sum.flags & flag::BREAK_BEFORE != 0, sum.flags & flag::BREAK_AFTER != 0) {
@@ -181,7 +183,7 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_core::legend_at::LegendAt) -> Result<Valid<LanesModel>, String> {
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_core::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = series::origin(read);
@@ -224,7 +226,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
         }
     }
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale(look));
-    b.legend(legend);
+    b.legend(legend).hidden(hidden);
     if let Tiles::Category(codes) = look.tiles {
         for code in codes {
             b.category(category(code));
@@ -439,6 +441,14 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
 
 pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
     crate::OptionSpec { name: widget_heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
+}
+
+pub const fn hidden(choices: &'static crate::Choices) -> crate::OptionSpec {
+    crate::OptionSpec { name: widget_core::legend_toggle::OPTION, label: "Hidden", kind: crate::OptionKind::Rows(choices) }
+}
+
+pub fn hidden_ids(options: &crate::Options) -> Vec<Arc<str>> {
+    options.rows(widget_core::legend_toggle::OPTION).iter().map(|key| Arc::from(key.as_ref())).collect()
 }
 
 pub fn manual(options: &crate::Options) -> Vec<String> {

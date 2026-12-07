@@ -15,7 +15,7 @@ pub enum LegendAt {
     Side,
 }
 
-const ALL: [LegendAt; 3] = [LegendAt::Top, LegendAt::Bottom, LegendAt::Side];
+const ALL: &[LegendAt] = &[LegendAt::Top, LegendAt::Bottom, LegendAt::Side];
 
 impl LegendAt {
     pub fn of(choice: &str) -> Self {

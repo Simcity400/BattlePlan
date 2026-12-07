@@ -1081,3 +1081,35 @@ fn a_cell_with_parts_drills_into_its_parts_and_escape_comes_back() {
     rooted.rebuild(&cx, Fades::NONE);
     assert!(rooted.layout().unwrap().drilled.is_some(), "a widget added from a drill stays on its pair");
 }
+
+#[test]
+fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let build = |hidden: &[&str]| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.category(Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1))).category(Category::new("paused", "Paused", None));
+        b.hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<_>>());
+        for k in ["A", "B", "C"] {
+            b.column(k, Head::named(k));
+        }
+        b.row("A", Head::named("A")).cell("B", Entry::category("broken")).cell("C", Entry::category("paused"));
+        b.build().unwrap()
+    };
+    let p = panel_of(build(&[]), (900.0, 420.0), &cx);
+    let l = p.layout().unwrap();
+    let look = |l: &MatrixLayout, c: &str| l.placed(&RowKey::from("A")).unwrap().cells.iter().find(|x| &*x.column == c).unwrap().look;
+    assert!(matches!(look(l, "B"), CellLook::Ramp { .. }), "Broken is the top of the ramp");
+    let (rect, id, _) = l.legend_marks.hits.iter().find(|h| &*h.1 == "broken").cloned().expect("the Broken key is a toggle");
+    let at = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
+    let mut p = p;
+    let _ = p.pointer_move(&cx, at);
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let intents = p.release(&cx, at, widget_core::Button::Primary);
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::Rows { option, keys } if *option == widget_core::legend_toggle::OPTION && keys.iter().map(|k| &**k).eq([&*id]))), "{intents:?}");
+    let hidden = panel_of(build(&["broken"]), (900.0, 420.0), &cx);
+    let l = hidden.layout().unwrap();
+    assert_eq!(look(l, "B"), CellLook::Empty, "a hidden band's cells draw empty");
+    assert!(matches!(look(l, "C"), CellLook::Track), "other bands stay");
+    assert!(l.legend.entries.iter().any(|e| e.label == "Broken" && e.hidden), "the key stays, marked hidden");
+}

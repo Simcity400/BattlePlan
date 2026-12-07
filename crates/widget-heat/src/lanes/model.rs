@@ -60,6 +60,7 @@ pub struct LanesSpec {
     pub legend: LegendAt,
     pub ends: Option<(Arc<str>, Arc<str>)>,
     pub drill: bool,
+    pub hidden: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -313,7 +314,7 @@ impl LanesBuilder {
     pub fn new(hour: i32, window: (i32, i32), scale: Scale) -> Self {
         Self {
             hour,
-            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None, legend: LegendAt::Top, ends: None, drill: false },
+            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None, legend: LegendAt::Top, ends: None, drill: false, hidden: Vec::new() },
             lanes: Table::new(LANE_COLUMNS.iter().map(|k| Column::new(*k, *k)).collect()),
             runs: Log::new(vec![Column::new(col::RUN, col::RUN)]),
             error: None,
@@ -346,6 +347,11 @@ impl LanesBuilder {
 
     pub fn ends(&mut self, low: &str, high: &str) -> &mut Self {
         self.spec.ends = Some((low.into(), high.into()));
+        self
+    }
+
+    pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
+        self.spec.hidden = ids.to_vec();
         self
     }
 
@@ -452,6 +458,7 @@ impl Codec for LanesSpec {
             w.str(high);
         });
         w.bool(self.drill);
+        w.list(&self.hidden, |w, id| w.str(id));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -465,6 +472,7 @@ impl Codec for LanesSpec {
             legend: LegendAt::decode(r)?,
             ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             drill: r.bool()?,
+            hidden: r.list(Reader::str)?,
         })
     }
 }

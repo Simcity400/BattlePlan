@@ -25,6 +25,7 @@ pub static ORDER_CHOICES: Choices = Choices {
 };
 
 pub const ORDER: OptionSpec = OptionSpec { name: widget_heat::MATRIX_ORDER, label: "Country Order", kind: OptionKind::Rows(&ORDER_CHOICES) };
+pub const HIDDEN: OptionSpec = crate::lanes::hidden(&ORDER_CHOICES);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rank {
@@ -247,7 +248,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         _ => HashMap::new(),
     };
     let mut b = MatrixBuilder::new(hour, (look.scale)());
-    b.legend(crate::chart::legend_at(options));
+    b.legend(crate::chart::legend_at(options)).hidden(&crate::lanes::hidden_ids(options));
     if let Some(f) = look.figure {
         b.figure(f);
     }
