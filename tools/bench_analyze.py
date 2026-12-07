@@ -80,11 +80,15 @@ def read_save_mods(save_path: Path):
 
 def load_run_metrics(run_dir: Path):
     bench_path = run_dir / "bench_result.json"
-    bench = (
-        json.loads(bench_path.read_text(encoding="utf-8"))
-        if bench_path.is_file()
-        else {"tag": run_dir.name}
-    )
+    if not bench_path.is_file():
+        raise FileNotFoundError(f"Missing benchmark result: {bench_path}")
+    bench = json.loads(bench_path.read_text(encoding="utf-8"))
+    hours_advanced = bench.get("hours_advanced") or 0
+    wall_sec = bench.get("wall_sec") or 0.0
+    if hours_advanced <= 0 or wall_sec <= 0.0:
+        raise ValueError(
+            f"Incomplete benchmark result in {bench_path}: hours_advanced={hours_advanced}, wall_sec={wall_sec}"
+        )
     start_path = run_dir / "status_start.json"
     end_path = run_dir / "status_end.json"
     stdout_info = parse_recorder_stdout(run_dir / "recorder_stdout.log")
@@ -93,32 +97,45 @@ def load_run_metrics(run_dir: Path):
         "mode": bench.get("mode"),
         "scenario": bench.get("scenario"),
         "save": bench.get("save"),
-        "hours_advanced": bench.get("hours_advanced") or 0,
-        "wall_sec": bench.get("wall_sec") or 0.0,
-        "hours_per_sec": bench.get("hours_per_sec") or 0.0,
-        "ms_per_hour_wall": bench.get("ms_per_hour_wall") or 0.0,
+        "hours_advanced": hours_advanced,
+        "wall_sec": wall_sec,
+        "hours_per_sec": bench.get("hours_per_sec") or (hours_advanced / wall_sec),
+        "ms_per_hour_wall": bench.get("ms_per_hour_wall") or (wall_sec * 1000.0 / hours_advanced),
         "game_cpu_sec": bench.get("game_cpu_sec") or 0.0,
         "game_cores": bench.get("game_cores") or 0.0,
-        "game_ms_per_hour": bench.get("game_ms_per_hour") or 0.0,
+        "game_ms_per_hour": bench.get("game_ms_per_hour")
+        or ((bench.get("game_cpu_sec") or 0.0) * 1000.0 / hours_advanced),
         "rec_cpu_sec": bench.get("rec_cpu_sec") or 0.0,
         "rec_cores": bench.get("rec_cores") or 0.0,
-        "rec_ms_per_hour": bench.get("rec_ms_per_hour") or 0.0,
+        "rec_ms_per_hour": bench.get("rec_ms_per_hour")
+        or ((bench.get("rec_cpu_sec") or 0.0) * 1000.0 / hours_advanced),
         "sys_busy_cores": bench.get("sys_busy_cores") or 0.0,
         "other_sys_cores": bench.get("other_sys_cores") or 0.0,
         "finalize_sec": bench.get("finalize_sec"),
         "battleplan_mb": bench.get("battleplan_mb"),
-        "has_status": end_path.is_file(),
+        "has_status": start_path.is_file() and end_path.is_file(),
         "stdout": stdout_info,
     }
-    if not end_path.is_file():
+    if metrics["mode"] == "record":
+        if not start_path.is_file():
+            raise FileNotFoundError(f"Missing start status snapshot for recording run: {start_path}")
+        if not end_path.is_file():
+            raise FileNotFoundError(f"Missing end status snapshot for recording run: {end_path}")
+    elif not end_path.is_file():
         metrics["game_non_collector_ms_per_hour"] = metrics["game_ms_per_hour"]
         return metrics
+    elif not start_path.is_file():
+        raise FileNotFoundError(f"Missing start status snapshot beside {end_path}: {start_path}")
 
     end = json.loads(end_path.read_text(encoding="utf-8"))
-    start = json.loads(start_path.read_text(encoding="utf-8")) if start_path.is_file() else {}
+    start = json.loads(start_path.read_text(encoding="utf-8"))
     hours_total = end.get("hours", 0)
-    hours_delta = max(1, hours_total - start.get("hours", 0))
-    wall_s = metrics["wall_sec"] or 40.0
+    hours_delta = hours_total - start.get("hours", 0)
+    if hours_delta <= 0:
+        raise ValueError(
+            f"Status hours did not advance between {start_path} ({start.get('hours', 0)}) and {end_path} ({hours_total})"
+        )
+    wall_s = metrics["wall_sec"]
 
     def map_threads(status):
         out = {}
@@ -173,7 +190,7 @@ def load_run_metrics(run_dir: Path):
             "collector_ms_cyc_per_hour": ms(col_cycle_ns) / hours_delta,
             "collector_cores": sec(col_uk_ns) / wall_s,
             "game_non_collector_cpu_sec": game_only_cpu_s,
-            "game_non_collector_ms_per_hour": game_only_cpu_s * 1000.0 / hours_delta,
+            "game_non_collector_ms_per_hour": game_only_cpu_s * 1000.0 / hours_advanced,
             "by_role": by_role,
             "end": end,
             "start": start,
@@ -233,11 +250,11 @@ def summarize_dir(run_dir: Path):
         )
 
     print(
-        f"CPU summary (window): hoi4_total={m['game_cpu_sec']:.2f}s ({m['game_cpu_sec']/wall_s:.2f}c, {m['game_cpu_sec']*1000/hours_delta:.1f}ms/h) | "
+        f"CPU summary (window): hoi4_total={m['game_cpu_sec']:.2f}s ({m['game_cpu_sec']/wall_s:.2f}c, {m['game_ms_per_hour']:.1f}ms/h) | "
         f"collector_threads={m['collector_uk_sec']:.2f}s uk / {m['collector_cycle_sec']:.2f}s cyc "
         f"({m['collector_ms_cyc_per_hour']:.2f} ms_cyc/h, {m['collector_cores']:.2f}c) | "
         f"game_non_collector={m['game_non_collector_cpu_sec']:.2f}s ({m['game_non_collector_ms_per_hour']:.1f}ms/h) | "
-        f"recorder.exe={m['rec_cpu_sec']:.2f}s ({m['rec_cpu_sec']/wall_s:.2f}c, {m['rec_cpu_sec']*1000/hours_delta:.1f}ms/h) | "
+        f"recorder.exe={m['rec_cpu_sec']:.2f}s ({m['rec_cpu_sec']/wall_s:.2f}c, {m['rec_ms_per_hour']:.1f}ms/h) | "
         f"other_sys={m['other_sys_cores']:.2f}c"
     )
 
@@ -355,36 +372,40 @@ def main(argv=None):
     parser.add_argument("--read-save-mods", metavar="SAVE", help="Read mod names from a plain-text HOI4 save header")
     args = parser.parse_args(argv)
 
-    if args.read_save_mods:
-        info = read_save_mods(Path(args.read_save_mods))
-        print(json.dumps(info))
-        return 0
+    try:
+        if args.read_save_mods:
+            info = read_save_mods(Path(args.read_save_mods))
+            print(json.dumps(info))
+            return 0
 
-    if args.compare:
-        b_path = Path(args.compare[0])
-        r_path = Path(args.compare[1])
-        report = compare_runs(
-            b_path.parent if b_path.is_file() else b_path,
-            r_path.parent if r_path.is_file() else r_path,
-        )
-        print(json.dumps(report, indent=2))
-        if report["host_load_skew_warning"]:
-            print(
-                f"WARNING: host background load differed by {abs(report['record_other_sys_cores'] - report['baseline_other_sys_cores']):.2f} cores "
-                f"(baseline={report['baseline_other_sys_cores']:.2f}c, record={report['record_other_sys_cores']:.2f}c); "
-                "use game_cpu_delta_pct and writer_wait_pct_of_baseline_wall alongside wall_slowdown_pct.",
-                file=sys.stderr,
+        if args.compare:
+            b_path = Path(args.compare[0])
+            r_path = Path(args.compare[1])
+            report = compare_runs(
+                b_path.parent if b_path.is_file() else b_path,
+                r_path.parent if r_path.is_file() else r_path,
             )
+            print(json.dumps(report, indent=2))
+            if report["host_load_skew_warning"]:
+                print(
+                    f"WARNING: host background load differed by {abs(report['record_other_sys_cores'] - report['baseline_other_sys_cores']):.2f} cores "
+                    f"(baseline={report['baseline_other_sys_cores']:.2f}c, record={report['record_other_sys_cores']:.2f}c); "
+                    "use game_cpu_delta_pct and writer_wait_pct_of_baseline_wall alongside wall_slowdown_pct.",
+                    file=sys.stderr,
+                )
+            return 0
+
+        if not args.runs:
+            parser.print_help()
+            return 1
+
+        for raw in args.runs:
+            path = Path(raw)
+            summarize_dir(path.parent if path.is_file() else path)
         return 0
-
-    if not args.runs:
-        parser.print_help()
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
-
-    for raw in args.runs:
-        path = Path(raw)
-        summarize_dir(path.parent if path.is_file() else path)
-    return 0
 
 
 if __name__ == "__main__":

@@ -128,13 +128,26 @@ class BenchAnalyzeTest(unittest.TestCase):
 
             report = bench_analyze.compare_runs(base_dir, rec_dir)
             self.assertAlmostEqual(report["wall_slowdown_pct"], 5.0, places=2)
-            self.assertAlmostEqual(report["record_game_non_collector_ms_per_hour"], 102.0, places=2)
-            self.assertAlmostEqual(report["game_cpu_delta_pct"], 2.0, places=2)
+            self.assertAlmostEqual(report["record_game_non_collector_ms_per_hour"], 107.37, places=2)
+            self.assertAlmostEqual(report["game_cpu_delta_pct"], 7.37, places=2)
             self.assertAlmostEqual(report["writer_wait_ms_per_hour"], 1.0, places=3)
             self.assertAlmostEqual(report["writer_wait_pct_of_baseline_wall"], 2.0, places=2)
             self.assertAlmostEqual(report["collector_cores"], 0.96, places=2)
             self.assertAlmostEqual(report["finalize_internal_s"], 1.234, places=3)
             self.assertTrue(report["host_load_skew_warning"])
+
+            # Missing status_start.json must fail instead of falling back to cumulative totals.
+            (rec_dir / "status_start.json").unlink()
+            with self.assertRaises(FileNotFoundError):
+                bench_analyze.compare_runs(base_dir, rec_dir)
+
+    def test_missing_run_directory_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                bench_analyze.main(["--compare", str(root / "no_base"), str(root / "no_rec")]),
+                1,
+            )
 
 
 if __name__ == "__main__":

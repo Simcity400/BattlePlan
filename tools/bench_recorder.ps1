@@ -18,6 +18,7 @@ param(
     [switch]$Vanilla,
     [switch]$NoObserve,
     [switch]$StageOnly,
+    [switch]$Force,
     [string]$RegisterScenario = '',
     [string]$WorkerSampler = '',
     [int]$ExistingPid = 0
@@ -31,12 +32,15 @@ if (-not [Environment]::Is64BitProcess) {
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $WorkRoot) {
     if ($env:BATTLEPLAN_CAPTURES) {
-        $WorkRoot = Join-Path $env:BATTLEPLAN_CAPTURES 'recorder-bench'
+        $WorkRoot = Join-Path $env:BATTLEPLAN_CAPTURES 'recorder_bench'
     } else {
-        $WorkRoot = Join-Path $env:LOCALAPPDATA 'BattlePlan\captures\recorder-bench'
+        $WorkRoot = Join-Path ([IO.Path]::GetTempPath()) 'battleplan_bench'
     }
 }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
+if ($WorkRoot.Contains('-')) {
+    throw "WorkRoot '$WorkRoot' contains a hyphen. HOI4 splits command-line values at hyphens; pass a hyphen-free -WorkRoot or set BATTLEPLAN_CAPTURES to a hyphen-free directory."
+}
 New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
 
 if (-not $Manifest) {
@@ -257,7 +261,10 @@ if ($sourceModDir -and (Test-Path -LiteralPath $sourceModDir -PathType Container
 }
 
 $resolvedModDescriptors = New-Object System.Collections.Generic.List[object]
-foreach ($spec in ($requestedMods | Select-Object -Unique)) {
+$seenModSpecs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$seenModIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+foreach ($spec in $requestedMods) {
+    if (-not $seenModSpecs.Add($spec)) { continue }
     $descriptorPath = ''
     if (Test-Path -LiteralPath $spec -PathType Leaf) {
         $descriptorPath = (Resolve-Path -LiteralPath $spec).ProviderPath
@@ -274,19 +281,48 @@ foreach ($spec in ($requestedMods | Select-Object -Unique)) {
         throw "Required mod descriptor '$spec' could not be resolved. Pass the .mod file path or set -SourceUserDir."
     }
     $leaf = [IO.Path]::GetFileName($descriptorPath)
-    $resolvedModDescriptors.Add([pscustomobject]@{
-        SourcePath = $descriptorPath
-        RelativeId = "mod/$leaf"
-        Leaf = $leaf
-    })
+    $relativeId = "mod/$leaf"
+    if ($seenModIds.Add($relativeId)) {
+        $resolvedModDescriptors.Add([pscustomobject]@{
+            SourcePath = $descriptorPath
+            RelativeId = $relativeId
+            Leaf = $leaf
+        })
+    }
 }
 
-$enabledModIds = @($resolvedModDescriptors | ForEach-Object { $_.RelativeId } | Sort-Object -Unique)
+$enabledModIds = @($resolvedModDescriptors | ForEach-Object { $_.RelativeId })
 $disabledDlcIds = @($requestedDisabledDlcs | Sort-Object -Unique)
 $profileFingerprint = Get-ShortHash ("$saveSha|" + ($enabledModIds -join ',') + '|' + ($disabledDlcIds -join ','))
-$profileDir = Join-Path (Join-Path $WorkRoot 'profiles') "${saveStem}_${profileFingerprint}"
+$profileStem = $saveStem -replace '-', '_'
+$profileDir = Join-Path (Join-Path $WorkRoot 'profiles') "${profileStem}_${profileFingerprint}"
+if ($profileDir.Contains('-')) {
+    throw "Isolated profile path '$profileDir' contains a hyphen. HOI4 splits command-line values at hyphens."
+}
 $profileSavesDir = Join-Path $profileDir 'save games'
 $profileModDir = Join-Path $profileDir 'mod'
+
+$lockParent = Split-Path -Parent $lockPath
+New-Item -ItemType Directory -Path $lockParent -Force | Out-Null
+if (Test-Path -LiteralPath $lockPath) {
+    throw "Shared game lock is held: $lockPath"
+}
+$null = New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop
+$lockOwnerToken = 'bench-recorder-' + [Guid]::NewGuid().ToString()
+$lockHeld = $false
+try {
+    [IO.File]::WriteAllText((Join-Path $lockPath 'owner'), $lockOwnerToken, $utf8NoBom)
+    $lockHeld = $true
+} catch {
+    Remove-Item -LiteralPath $lockPath -Recurse -Force -ErrorAction SilentlyContinue
+    throw
+}
+
+$gamePid = 0
+$recProc = $null
+$clockReader = $null
+
+try {
 New-Item -ItemType Directory -Path $profileSavesDir -Force | Out-Null
 New-Item -ItemType Directory -Path $profileModDir -Force | Out-Null
 
@@ -370,7 +406,7 @@ if ($StageOnly) {
         disabled_dlcs = @($disabledDlcIds)
         manifest = if ($RegisterScenario) { $Manifest } else { $null }
     } | ConvertTo-Json -Depth 4
-    exit 0
+    return
 }
 
 $resolvedGameExe = Resolve-GameExe $GameExe
@@ -385,6 +421,12 @@ if (-not $Tag) {
 $runsRoot = Join-Path $WorkRoot 'runs'
 $runDir = Join-Path $runsRoot $Tag
 $cacheDir = Join-Path $WorkRoot 'cache'
+if (Test-Path -LiteralPath $runDir) {
+    if (-not $Force) {
+        throw "Run directory already exists: $runDir. Pass a unique -Tag or -Force."
+    }
+    Remove-Item -LiteralPath $runDir -Recurse -Force
+}
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
 
@@ -474,22 +516,6 @@ public static class BenchHoi4Win {
 
 . (Join-Path $repoRoot 'tools\game-clock.ps1')
 
-$lockParent = Split-Path -Parent $lockPath
-New-Item -ItemType Directory -Path $lockParent -Force | Out-Null
-if (Test-Path -LiteralPath $lockPath) {
-    $age = ([DateTime]::UtcNow - (Get-Item -LiteralPath $lockPath).LastWriteTimeUtc).TotalMinutes
-    if ($age -lt 90) {
-        throw "Game lock $lockPath is held (age $([math]::Round($age,1)) min)."
-    }
-    Remove-Item -LiteralPath $lockPath -Recurse -Force
-}
-New-Item -ItemType Directory -Path $lockPath -Force | Out-Null
-[IO.File]::WriteAllText((Join-Path $lockPath 'owner'), "bench-$PID-$Tag")
-
-$gamePid = 0
-$recProc = $null
-$clockReader = $null
-
 function Get-ProcCpuSeconds([int]$ProcessId) {
     try {
         $p = Get-Process -Id $ProcessId -ErrorAction Stop
@@ -527,10 +553,18 @@ function Read-JsonSafe([string]$Path) {
     return $null
 }
 
-try {
     if ($ExistingPid -gt 0) {
+        $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$ExistingPid" -ErrorAction SilentlyContinue
+        if (-not $procInfo) {
+            throw "ExistingPid $ExistingPid is not running."
+        }
+        $cmdLine = [string]$procInfo.CommandLine
+        $expectedArg = "-userdir=$profileDir"
+        if ($procInfo.Name -ine 'hoi4.exe' -or $cmdLine.IndexOf($expectedArg, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            throw "Refusing -ExistingPid ${ExistingPid}: process must be hoi4.exe launched with '$expectedArg' (saw name='$($procInfo.Name)', cmd='$cmdLine')."
+        }
         $gamePid = $ExistingPid
-        Write-Host "[$Tag] Reusing existing HOI4 PID=$gamePid..."
+        Write-Host "[$Tag] Reusing verified isolated HOI4 PID=$gamePid..."
     } else {
         Write-Host "[$Tag] Launching $scenarioLabel ($saveFileName) in isolated profile $profileDir..."
         $launchOut = & powershell -NoProfile -File $smokeScript `
@@ -653,14 +687,18 @@ try {
     $recCpuStart = if ($recProc) { Get-ProcCpuSeconds $recProc.Id } else { $null }
     $clkStart = $clockReader.Sample()
     $qpcStart = [Diagnostics.Stopwatch]::GetTimestamp()
+    $statusStartDest = Join-Path $runDir 'status_start.json'
     if ($Mode -eq 'record' -and $statusPath) {
         for ($i = 0; $i -lt 20; $i++) {
             try {
-                Copy-Item -LiteralPath $statusPath -Destination (Join-Path $runDir 'status_start.json') -Force
+                Copy-Item -LiteralPath $statusPath -Destination $statusStartDest -Force
                 break
             } catch {
                 Start-Sleep -Milliseconds 50
             }
+        }
+        if (-not (Test-Path -LiteralPath $statusStartDest -PathType Leaf)) {
+            throw "Failed to snapshot status_start.json from $statusPath"
         }
     }
 
@@ -694,15 +732,19 @@ try {
         [BenchHoi4Win]::PostKey($gameHwnd, 0x20)
         Start-Sleep -Milliseconds 500
     }
+    $statusEndDest = Join-Path $runDir 'status_end.json'
     if ($Mode -eq 'record' -and $statusPath) {
         Start-Sleep -Milliseconds 600
         for ($i = 0; $i -lt 20; $i++) {
             try {
-                Copy-Item -LiteralPath $statusPath -Destination (Join-Path $runDir 'status_end.json') -Force
+                Copy-Item -LiteralPath $statusPath -Destination $statusEndDest -Force
                 break
             } catch {
                 Start-Sleep -Milliseconds 50
             }
+        }
+        if (-not (Test-Path -LiteralPath $statusEndDest -PathType Leaf)) {
+            throw "Failed to snapshot status_end.json from $statusPath"
         }
     }
 
@@ -732,17 +774,31 @@ try {
     if ($Mode -eq 'record' -and $recProc) {
         Write-Host "[$Tag] Detaching recorder..."
         $detWatch = [Diagnostics.Stopwatch]::StartNew()
-        & $recorderExe detach --out $recOutDir | Out-Null
-        if (-not $recProc.WaitForExit(120000)) {
+        $detachOut = & $recorderExe detach --out $recOutDir 2>&1
+        $detachExit = $LASTEXITCODE
+        $recTimedOut = -not $recProc.WaitForExit(120000)
+        if ($recTimedOut) {
             Write-Warning "recorder.exe did not exit within 120s after detach; killing PID $($recProc.Id)"
-            try { $recProc.Kill() } catch {}
+            try { $recProc.Kill(); $recProc.WaitForExit(5000) | Out-Null } catch {}
         }
         $detWatch.Stop()
         $finalizeSec = [math]::Round($detWatch.Elapsed.TotalSeconds, 3)
         [IO.File]::WriteAllText((Join-Path $runDir 'recorder_stdout.log'), $recOutTask.GetAwaiter().GetResult(), $utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $runDir 'recorder_stderr.log'), $recErrTask.GetAwaiter().GetResult(), $utf8NoBom)
-        $bp = Get-ChildItem -LiteralPath $recOutDir -Filter '*.battleplan' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $bp = Get-ChildItem -LiteralPath $recOutDir -Filter '*.battleplan' -File -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($bp) { $bpSizeMb = [math]::Round($bp.Length / 1MB, 2) }
+        $failures = New-Object System.Collections.Generic.List[string]
+        if ($detachExit -ne 0) { $failures.Add("detach exited $detachExit ($($detachOut | Out-String))") }
+        if ($recTimedOut) { $failures.Add('recorder.exe timed out waiting to exit after detach') }
+        elseif ($recProc.ExitCode -ne 0) { $failures.Add("recorder.exe exited $($recProc.ExitCode)") }
+        if (-not $bp -or $bp.Length -le 0) { $failures.Add("no published .battleplan replay found in $recOutDir") }
+        if ($failures.Count -gt 0) {
+            throw ("Recording failed finalization: " + ($failures -join '; '))
+        }
+    }
+
+    if ($hoursAdvanced -le 0) {
+        throw "Game clock did not advance during measurement (start=$($clkStart.hour), end=$($clkEnd.hour))."
     }
 
     $result = [ordered]@{
@@ -782,6 +838,9 @@ try {
 
     if (Test-Path -LiteralPath $analyzeScript -PathType Leaf) {
         & python $analyzeScript (Join-Path $runDir 'bench_result.json')
+        if ($LASTEXITCODE -ne 0) {
+            throw "bench_analyze.py exited $LASTEXITCODE"
+        }
     }
 } finally {
     if ($clockReader) { try { $clockReader.Dispose() } catch {} }
@@ -798,7 +857,10 @@ try {
             }
         } catch {}
     }
-    if (Test-Path -LiteralPath $lockPath) {
-        Remove-Item -LiteralPath $lockPath -Recurse -Force -ErrorAction SilentlyContinue
+    if ($lockHeld -and (Test-Path -LiteralPath $lockPath)) {
+        $ownerFile = Join-Path $lockPath 'owner'
+        if ((Test-Path -LiteralPath $ownerFile -PathType Leaf) -and ([IO.File]::ReadAllText($ownerFile).Trim() -ceq $lockOwnerToken)) {
+            Remove-Item -LiteralPath $lockPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }

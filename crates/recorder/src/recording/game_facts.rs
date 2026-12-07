@@ -150,7 +150,9 @@ fn facts_cache_path(
     executable: &Result<Vec<u8>, String>,
 ) -> PathBuf {
     use std::hash::{Hash, Hasher};
+    const FACTS_CACHE_VERSION: u32 = 2;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    FACTS_CACHE_VERSION.hash(&mut hasher);
     replay::campaign::live::SESSION_FACTS_FORMAT.hash(&mut hasher);
     identity.vanilla_hash.hash(&mut hasher);
     identity.language.hash(&mut hasher);

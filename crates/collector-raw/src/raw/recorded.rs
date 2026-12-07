@@ -23,6 +23,7 @@ pub struct RecordedCache {
 
 #[derive(Debug, Default)]
 pub(super) struct RecordedIndex {
+    prepared: bool,
     has_bulk: bool,
     bulk_disjoint: bool,
     pub(super) exact_lengths: [u64; 4],
@@ -154,7 +155,8 @@ impl RecordedIndex {
         if spans.len() >= EMPTY as usize {
             return Err(std::io::ErrorKind::OutOfMemory.into());
         }
-        if self.has_bulk == has_bulk
+        if self.prepared
+            && self.has_bulk == has_bulk
             && self.shape.len() == spans.len()
             && self
                 .shape
@@ -167,6 +169,7 @@ impl RecordedIndex {
             }
             return Ok(true);
         }
+        self.prepared = false;
         crate::allocation::reserve_raw(&mut self.next, spans.len(), "raw index next")?;
         crate::allocation::reserve_raw(&mut self.shape, spans.len(), "raw index shape")?;
         let bulk_count = if has_bulk {
@@ -278,6 +281,7 @@ impl RecordedIndex {
         for span in spans {
             self.shape.push((span.addr, span.len, span.ok, span.bulk));
         }
+        self.prepared = true;
         self.update_capacity_charge();
         Ok(false)
     }

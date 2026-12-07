@@ -210,7 +210,7 @@ unsafe fn free(table: *mut Table) {
 #[derive(Clone, Copy)]
 enum Admission {
     None,
-    Slot(u8, u8),
+    Slot(u8, u8, core::marker::PhantomData<*mut ()>),
     Slow,
 }
 
@@ -381,7 +381,7 @@ impl WatchRegistry {
             if writer && !self.dirty.0.load(Relaxed) {
                 self.dirty.0.store(true, Relaxed);
             }
-            return Admission::Slot(slot_idx, entry_idx);
+            return Admission::Slot(slot_idx, entry_idx, core::marker::PhantomData);
         }
         if self.admit_word(writer) {
             Admission::Slow
@@ -458,7 +458,7 @@ impl WatchRegistry {
     #[inline(always)]
     fn leave(&self, admit: Admission) {
         match admit {
-            Admission::Slot(slot_idx, entry_idx) => asymmetric::leave_slot(slot_idx, entry_idx),
+            Admission::Slot(slot_idx, entry_idx, _) => asymmetric::leave_slot(slot_idx, entry_idx),
             Admission::Slow => {
                 self.state.0.fetch_sub(RUNNING, SeqCst);
             }
@@ -818,6 +818,11 @@ impl WatchRegistry {
     #[inline]
     pub fn has_refused(&self) -> bool {
         self.refused.load(Relaxed) != 0
+    }
+
+    #[inline]
+    pub fn has_pending_offer(&self) -> bool {
+        !self.offered.load(SeqCst).is_null()
     }
 
     pub fn takes(&self) -> (u64, u64) {
