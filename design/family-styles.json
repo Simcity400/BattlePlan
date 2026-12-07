@@ -1457,6 +1457,8 @@
   "artPortraitW": 30,
   "artPortraitH": 38,
   "artRadius": 3,
+  "artPlate": "art-plate",
+  "artPlatePad": 3,
   "gap": 10,
   "titleMin": 120,
   "titleRatio": 0.4,

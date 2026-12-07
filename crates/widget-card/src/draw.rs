@@ -160,6 +160,17 @@ impl Pen<'_, '_> {
         self.words((slot.x0, slot.width(), slot.centre().y), f, style, field, right)
     }
 
+    fn picture(&mut self, rect: Rect, a: &Art, plate: bool, names: &mut Vec<(&'static str, Arc<str>)>) {
+        let st = &self.cx.styles.card;
+        if !plate {
+            self.art(rect, a, st.art_radius, "Picture", Field::Art, names);
+            return;
+        }
+        self.marks.push(Mark::Fill { rect, radius: st.art_radius, ink: self.cx.ink(st.art_plate) });
+        let pad = st.art_plate_pad;
+        self.art(Rect::new(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad), a, 0.0, "Picture", Field::Art, names);
+    }
+
     fn art(&mut self, rect: Rect, a: &Art, radius: f32, label: &'static str, field: Field, names: &mut Vec<(&'static str, Arc<str>)>) {
         self.marks.push(Mark::Art { rect, art: a.clone(), radius });
         match unshown(a, self.cx) {
@@ -502,7 +513,7 @@ pub fn lead_title_lines(title: &Formatted, geo: &Geo, cx: &Ctx<'_>) -> Vec<Shape
     cx.wrap_clamped(&title.drawn, st.lead_font, width, st.title_max_lines_count as usize)
 }
 
-fn lead(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, meter_spec: &widget_meter::MeterSpec, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
+fn lead(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
@@ -512,7 +523,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, meter_sp
     let mid = st.lead_pad_top + f32::midpoint(block_h, 0.0);
     let mut x = slot.x0;
     if let Some(a) = i.art {
-        pen.art(Rect::from_size(x, (mid - f32::midpoint(art, 0.0)).round(), art, art), a, st.art_radius, "Picture", Field::Art, &mut names);
+        pen.picture(Rect::from_size(x, (mid - f32::midpoint(art, 0.0)).round(), art, art), a, spec.plate, &mut names);
         x += art + st.lead_gap;
     }
     let mut right = slot.x1;
@@ -588,7 +599,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
 
 fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     match i.look {
-        ItemLook::Lead => return lead(i, later, meter_spec, geo, slot, cx),
+        ItemLook::Lead => return lead(i, later, (spec, meter_spec), geo, slot, cx),
         ItemLook::Tile | ItemLook::Mark => return tile(i, geo, slot, cx),
         ItemLook::Row => {}
     }
@@ -609,7 +620,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
     }
     if let Some(size) = geo.art {
         if let Some(a) = i.art {
-            pen.art(Rect::from_size(x, centred(size.1), size.0, size.1), a, st.art_radius, "Picture", Field::Art, &mut names);
+            pen.picture(Rect::from_size(x, centred(size.1), size.0, size.1), a, spec.plate, &mut names);
         }
         x += size.0 + st.gap;
     }
