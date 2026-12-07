@@ -359,7 +359,7 @@ impl Pose {
             let Some(at) = scene.transform(s.key) else { return false };
             let alive = scene.set_transform(s.key, Transform { translate: Point::new(at.translate.x, (s.offset + s.follower.position).round()), ..at });
             moved |= alive;
-            alive && (s.follower.position - s.to).abs() >= 0.5
+            alive && (s.follower.position - s.to).abs() >= 1.0
         });
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
