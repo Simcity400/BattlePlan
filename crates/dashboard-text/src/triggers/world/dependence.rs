@@ -288,7 +288,7 @@ impl Query {
             Query::Flag(kind, id, name) => vec![
                 spelled(name),
                 prefixed(
-                    TableRead::fields(T::ScriptFlags, &["value", "set_hour"]),
+                    TableRead::fields(T::ScriptFlags, &["value", "set_hour", "remaining_days"]),
                     u128::from(*kind) << 32 | u128::from(*id),
                     32,
                 ),
