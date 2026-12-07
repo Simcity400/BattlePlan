@@ -1115,6 +1115,11 @@ pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By"
 const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }];
 
 pub const TITLE: &str = "Casualties Breakdown";
+pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
+
+pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    (kind == BASE.kind && option == SPLIT_BY.name && choice == Some("war") && chosen(MEASURE.name).as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY)
+}
 pub const CASUALTIES: &str = "Casualties";
 pub const TAKEN_FROM: &str = "Taken From";
 pub const DEALT_TO: &str = "Dealt To";
@@ -1325,6 +1330,64 @@ pub fn war_year(key: &str) -> Option<String> {
     let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
     let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
     widget_core::date::date_parts(hour).map(|d| d.year)
+}
+
+pub(crate) struct PairWar {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) value: Value,
+}
+
+fn war_start(key: &str) -> Option<String> {
+    let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
+    let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
+    Some(format!("From {}", format_day(hour)))
+}
+
+pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<PairWar>> {
+    let Some(Side::Read(state)) = beside.of(&CASUALTY_BREAKDOWN) else { return HashMap::new() };
+    if state.missing.is_some() {
+        return HashMap::new();
+    }
+    let t = &state.table;
+    let (Some(owner_col), Some(part_col), Some(parent_col), Some(name_col), Some(value_col)) = (t.column(OWNER.key), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(VALUE)) else {
+        return HashMap::new();
+    };
+    let mut wars: HashMap<(String, String), usize> = HashMap::new();
+    let mut children: HashMap<(String, String), Vec<ChildEntry>> = HashMap::new();
+    for row in 0..t.len() {
+        let (Some(owner), Some(part)) = (cell_text(t, row, owner_col), cell_text(t, row, part_col)) else { continue };
+        let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
+        match cell_text(t, row, parent_col) {
+            None => {
+                wars.insert((owner.to_owned(), part.to_owned()), row);
+            }
+            Some(war) => {
+                let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+                children.entry((owner.to_owned(), war.to_owned())).or_default().push(ChildEntry { key: part.to_owned(), name, paint: None, art: None, value, note: None, last_hour: None });
+            }
+        }
+    }
+    let mut out: HashMap<(String, String), Vec<(String, String, Value)>> = HashMap::new();
+    for ((owner, war), mut kids) in children {
+        let Some(&row) = wars.get(&(owner.clone(), war.clone())) else { continue };
+        kids.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
+        let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
+        let name = named_text(&name, &war);
+        for kid in kids {
+            out.entry((kid.key, owner.clone())).or_default().push((war.clone(), name.clone(), kid.value));
+        }
+    }
+    out.into_iter()
+        .map(|(pair, mut list)| {
+            list.sort_by(|a, b| sort_key(&a.2).cmp(&sort_key(&b.2)).then_with(|| a.0.cmp(&b.0)));
+            let starts: Vec<String> = list.iter().map(|(k, _, _)| war_start(k).unwrap_or_else(|| k.clone())).collect();
+            let entries: Vec<LabelEntry<'_>> = list.iter().zip(&starts).map(|((_, name, _), from)| LabelEntry { label: name.as_str(), departed_date: None, fallback_suffix: from.as_str() }).collect();
+            let named = disambiguate_labels(&entries);
+            let wars = list.iter().zip(named).map(|((key, _, value), name)| PairWar { key: key.clone(), name, value: value.clone() }).collect();
+            (pair, wars)
+        })
+        .collect()
 }
 
 fn named_text(t: &TextValue, fallback: &str) -> String {

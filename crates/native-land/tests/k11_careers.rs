@@ -198,7 +198,8 @@ fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
         let three = make_leader(3, COUNTRY, KIND_NAVY, 2, 12, 7, 25_000_000);
         let four = make_leader(4, COUNTRY + 1, KIND_ARMY, 1, 13, 6, 12_000_000);
 
-        let mut rows = vec![one, three];
+        let unowned = make_leader(5, 0, KIND_ARMY, 1, 13, 4, 1_000_000);
+        let mut rows = vec![one, three, unowned];
         if (10..35).contains(&h) {
             rows.push(two);
         }
@@ -456,6 +457,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed after a gap");
     assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id, not by name");
 
+    assert!(states[&20].table.position(&RowKey::from(handle(5).to_string().as_str())).is_none(), "a commander the game's zero country owns is no country's commander and is not listed");
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
 
@@ -487,6 +489,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), "name").text().and_then(TextValue::text).map(|t| t.as_str()), Some("Beta Grasp"));
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
     assert!(states[&20].table.position(&RowKey::from(format!("{one}/x/1").as_str())).is_none(), "factor rows (list=1) are not emitted as training rows");
+    assert!(states[&20].table.rows().iter().all(|row| !row.key.as_str().starts_with(&handle(5).to_string())), "a commander the game's zero country owns is no country's commander and is not listed");
     let art = |key: &str| match cell_of(&states[&20], key, "art") {
         Cell::Art(art) => art.clone(),
         other => panic!("{key} holds no art: {other:?}"),

@@ -886,6 +886,24 @@ fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_
     }
 }
 
+#[test]
+fn a_series_formed_before_its_dataset_changed_is_refused_by_name() {
+    let (case, plan) = cases(plans()).next().expect("a case");
+    let recorded = record(&plan, &covering(case), None, None);
+    let reader = opened(&recorded);
+    for (name, least) in crate::decl::REFORMED_FROM {
+        let registration = registration(name).expect("a registered dataset");
+        let current = registration.descriptor().version;
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        assert!(crate::windows::series_form(&reader, registration, &instance).is_ok(), "{name}: this recorder marks the version it formed, so its series reads");
+        let older = crate::decl::formed_since(name, *least, current, |marker| marker == crate::decl::version_form(name, least - 1));
+        assert!(older.as_ref().is_err_and(|why| why.contains(name) && why.contains(crate::decl::OLDER_FORM)), "{name}: a form marked older than {least} is refused by name: {older:?}");
+        let unmarked = crate::decl::formed_since(name, *least, current, |_| false);
+        assert!(unmarked.is_err(), "{name}: a form with no version mark predates the mark, so it is refused");
+        assert_eq!(crate::decl::formed_since(name, *least, current, |marker| marker == crate::decl::version_form(name, current)), Ok(()));
+    }
+}
+
 fn opened(recorded: &Recorded) -> recording::Reader {
     recording::Reader::open_with(Arc::new(recorded.bytes.clone()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording")
 }

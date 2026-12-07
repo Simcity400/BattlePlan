@@ -757,6 +757,37 @@ impl PagesDocument {
     }
 }
 
+const MATRICES: &[(&str, &str)] = &[
+    ("casualties-between", "matrix"),
+    ("diplomatic-relations", "default"),
+    ("trade-flows", "matrix"),
+    ("intel-network-coverage", "default"),
+    ("who-spies-on-whom", "matrix"),
+    ("decryption", "matrix"),
+];
+const MATRIX_TOPS: [u32; 4] = [5, 10, 15, 20];
+
+fn nearest_top(n: u32) -> u32 {
+    MATRIX_TOPS.into_iter().min_by_key(|t| (t.abs_diff(n), *t)).unwrap_or(n)
+}
+
+impl PagesDocument {
+    fn matrices(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if !MATRICES.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
+                continue;
+            }
+            if let Some(OptionValue::Count(Some(n))) = placement.options.get_mut("top") {
+                *n = nearest_top(*n);
+            }
+            if placement.view.kind == "decryption" {
+                placement.options.remove("role");
+            }
+        }
+    }
+}
+
 impl PagesDocument {
     fn cards(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
@@ -789,7 +820,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 11;
+    const VERSION: u32 = 12;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -803,6 +834,9 @@ impl Document for PagesDocument {
             self.produced();
         }
         if from < 11 {
+            self.matrices();
+        }
+        if from < 12 {
             self.cards();
         }
         self

@@ -1153,7 +1153,7 @@ impl<'a> RecordedScopes<'a> {
                 self.resolve(then, &context)
             }
             Scope::Variable(name) => Err(Missing(
-                format!("var:{name}: runtime script variables are not recorded").into(),
+                format!("var:{name}: script variables resolve in the trigger evaluator").into(),
             )),
             Scope::EventTarget { name, .. } => Err(Missing(
                 format!("event_target:{name}: saved targets resolve in the trigger evaluator")
@@ -1795,7 +1795,7 @@ pub mod tests {
         assert_eq!(resolve("overlord.PREV", &sov), Ok(Target::Country(2)));
         for (text, reason) in [
             ("FROM", "from is not set in this context"),
-            ("var:x", "var:x: runtime script variables are not recorded"),
+            ("var:x", "var:x: script variables resolve in the trigger evaluator"),
             (
                 "event_target:hq",
                 "event_target:hq: saved targets resolve in the trigger evaluator",

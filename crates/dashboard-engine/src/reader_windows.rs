@@ -89,9 +89,10 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
 }
 
 pub(crate) fn series_form(on: &OnReader, registration: Registration, instance: &Instance) -> Result<(FormId, String), Refusal> {
-    forms::series_form(on.reader(), registration, instance).map_err(|why| match registration.chain() {
-        true => refused(NOT_OVER_TIME, format!("{instance} is not read live as a window: the recording stores no chart series for this table")),
-        false => refusal(why),
+    forms::series_form(on.reader(), registration, instance).map_err(|why| match (registration.chain(), &why) {
+        (true, recording::Refusal::Refused { name, .. }) if *name == recorder_forms::decl::OLDER_FORM => refusal(why),
+        (true, _) => refused(NOT_OVER_TIME, format!("{instance} is not read live as a window: the recording stores no chart series for this table")),
+        (false, _) => refusal(why),
     })
 }
 

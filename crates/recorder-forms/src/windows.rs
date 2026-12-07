@@ -160,6 +160,14 @@ impl LogForm {
         Ok(out)
     }
 
+    fn hidden(&self, cells: &[Cell<'static>]) -> Result<bool, Refusal> {
+        let Some((naming, ..)) = &self.named else { return Ok(false) };
+        if naming.hides.is_none() || self.facts.show_hidden {
+            return Ok(false);
+        }
+        Ok(naming.hidden(&self.facts, self.name_key(cells, FIRST_CELL)?.as_ref()))
+    }
+
     fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32) -> Result<Occurrence, Refusal> {
         let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
         let id = number(cell(ID)?).ok_or_else(|| damaged(self.name, "an occurrence with no id"))? as u64;
@@ -250,7 +258,7 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 if !filter.matches_pairs(&index) {
                     continue;
                 }
-                if wanted.contains(&rank) {
+                if wanted.contains(&rank) && !form.hidden(cells)? {
                     ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour)?));
                 }
                 rank += 1;
@@ -418,7 +426,9 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                                         continue;
                                     }
                                 }
-                                found.push((total, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                                if !form.hidden(cells)? {
+                                    found.push((total, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                                }
                                 total += 1;
                             }
                         }
@@ -510,7 +520,9 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
             }
             for (at, row) in held.rows.iter().enumerate() {
                 let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                if !form.hidden(cells)? {
+                    found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                }
             }
         }
         children(reader, line, generation, form, hour, &mut found)?;
@@ -803,6 +815,10 @@ pub fn series_form(reader: &Reader, registration: Registration, instance: &Insta
         false => form_name(instance),
     };
     let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    if let Some(least) = crate::decl::reformed_from(registration.name()) {
+        let main = form_name(instance);
+        crate::decl::formed_since(&main, least, registration.descriptor().version, |marker| reader.form(marker).is_some()).map_err(|why| crate::back::refused(crate::decl::OLDER_FORM, why))?;
+    }
     Ok((form, name))
 }
 

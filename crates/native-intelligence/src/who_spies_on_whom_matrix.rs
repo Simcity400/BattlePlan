@@ -4,9 +4,10 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{LABELS, Labels, OPTIONS};
+use views::matrix::{ORDER, arranged};
+use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Cell, Paint, Valid};
+use widget_core::model::{Cell, Valid};
 use widget_core::{Bound, Format, Text, TextValue, Value};
 use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 
@@ -19,12 +20,12 @@ const UNKNOWN_LABEL: &str = "Target not known";
 const TARGET_MISSING: &str = "An operative's target country was not recorded or could not be resolved at this hour";
 const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
 const NAMES: &str = "Names";
-const VACANT: &str = "No operatives";
-const NONE_UNKNOWN: &str = "No operatives with target not recorded";
 
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
-const CAPACITY: &str = "Active / maximum";
-const NO_AGENCY: &str = "No agency";
+const CAPACITY: &str = "Operatives";
+const NO_AGENCY: &str = "No Agency";
+const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+const SPIES_FLOOR: i128 = 3;
 const NO_AGENCIES: &str = "The intelligence agencies are not known at this hour";
 
 enum Capacity {
@@ -75,13 +76,6 @@ fn slot_of(part: &str) -> Option<u64> {
     part.rsplit_once('#').and_then(|(_, s)| s.parse().ok())
 }
 
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
 fn meta(beside: &Beside<'_>) -> HashMap<u64, (String, Option<String>)> {
     let Some(Side::Read(state)) = beside.of(&dataset::countries::COUNTRIES) else { return HashMap::new() };
     if state.missing.is_some() {
@@ -101,15 +95,12 @@ fn meta(beside: &Beside<'_>) -> HashMap<u64, (String, Option<String>)> {
 }
 
 fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
-    let (name, paint, art) = labels.who(slot);
+    let (name, _, art) = labels.who(slot);
     let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
     let sort = name.text().map(|t| t.as_str().to_owned()).or_else(|| short.clone()).unwrap_or_else(|| key.clone());
     let mut head = Head::new(name);
     if let Some(art) = art {
         head = head.art(art);
-    }
-    if let Some(paint) = data_paint(paint) {
-        head = head.paint(paint);
     }
     if let Some(short) = short.as_deref() {
         head = head.short(short);
@@ -197,13 +188,25 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     }
 
     let meta = meta(beside);
-    let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, &labels, &meta)).chain(tags.iter().map(|tag| unheld(tag))).collect();
-    ends.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.key.cmp(&b.key)));
+    let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, &labels, &meta)).collect();
+    let busy = |e: &End| match e.axis {
+        Axis::Held(slot) => activity.get(&slot).copied().unwrap_or(0),
+        Axis::Unheld(_) => -1,
+    };
+    ends.sort_by(|a, b| busy(b).cmp(&busy(a)).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
+    ends.extend(tags.iter().map(|tag| unheld(tag)));
+    let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
+    let manual = !options.rows(ORDER.name).is_empty();
+    let tied = views::matrix::ties(&ends, |e| match e.axis {
+        Axis::Held(slot) if !manual => Some(activity.get(&slot).copied().unwrap_or(0) as f64),
+        _ => None,
+    });
+    let most = pairs.values().filter_map(Value::measured).map(|v| v.trunc()).max().unwrap_or(0).max(SPIES_FLOOR);
 
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
-    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer));
-    b.corner("Spy ↓ · target →").own("Own country").wide().empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer);
+    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_core::Fixed::ZERO, widget_core::Fixed::integer(most)));
+    b.empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options));
     let agencies = capacities(beside);
     for end in &ends {
         b.column(&end.key, end.head.clone());
@@ -212,8 +215,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         b.column(UNKNOWN_COL, Head::new(TextValue::Partial { text: Text::new(UNKNOWN_LABEL).expect("fixed unknown label"), reason: reason(TARGET_MISSING), bound: Bound::Partial }).short("?"));
     }
 
-    for from in &ends {
+    for (from, tie) in ends.iter().zip(&tied) {
         let mut row = b.row(&from.key, from.head.clone());
+        if let Some(t) = tie {
+            row = row.tie(*t);
+        }
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {
                 Some((_, why)) => Value::NotRecorded(reason(why)),
@@ -221,9 +227,6 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             },
             Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
         };
-        if matches!(absent, Value::NotApplicable(_)) {
-            row = row.vacant(TextValue::Known(Text::new(VACANT).expect("fixed word")));
-        }
         row = row.absent(Entry::value(absent));
         row = match (&from.axis, capacity(&agencies, &from.key)) {
             (Axis::Unheld(_), _) => row.margin(Value::NotRecorded(reason(UNHELD))),
@@ -255,7 +258,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                         }
                     }
                     None => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES)))).said(UNKNOWN_COL, NONE_UNKNOWN);
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
                     }
                 },
                 Axis::Unheld(_) => {

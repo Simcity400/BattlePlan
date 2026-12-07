@@ -93,12 +93,19 @@ pub fn fonts() -> egui::FontDefinitions {
     fonts_for(&Default::default(), None)
 }
 
+pub const SYMBOL_FALLBACK: &str = "Manrope";
+
 pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text::Catalogue>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut names = Vec::new();
     for face in scene_text::bundled_fonts() {
         fonts.font_data.insert(face.name.to_owned(), Arc::new(egui::FontData::from_static(face.bytes)));
         names.push(face.name.to_owned());
+    }
+    if let Some(face) = scene_text::theme_faces().iter().find(|face| face.family == SYMBOL_FALLBACK) {
+        let name = format!("{SYMBOL_FALLBACK} symbols");
+        fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_static(face.bytes)));
+        names.push(name);
     }
     let mut chosen = [None, None, None, None, None];
     for (slot, family) in chosen.iter_mut().zip(families) {
@@ -334,6 +341,18 @@ impl Styled {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chrome_fonts_draw_the_arrow_a_pair_is_named_with() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let id = egui::FontId::new(12.0, family.clone());
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&id, "German Reich \u{2192} Greater Italy \u{203a} \u{2265}")), "{family:?} draws the pair arrow in hover cards");
+        }
+    }
 
     #[test]
     fn an_image_backdrop_is_veiled_more_as_contrast_and_glass_rise() {
