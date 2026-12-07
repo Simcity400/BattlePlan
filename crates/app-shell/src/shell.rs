@@ -2532,13 +2532,28 @@ impl Shell {
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
             for placement in &placements {
-                let Some(choices) = crate::catalogue::header_rows(&placement.view).and_then(|(spec, _)| spec.kind.choices()) else { continue };
-                let listed = match self.dashboard.side(placement.id, choices.dataset) {
-                    Some(views::Side::Read(state)) if state.missing.is_none() => views::choices::listed(choices, &state),
-                    _ => Vec::new(),
+                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
+                let Some(choices) = spec.kind.choices() else { continue };
+                let read = match self.dashboard.side(placement.id, choices.dataset) {
+                    Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
+                    _ => None,
+                };
+                let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
+                let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
+                let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
+                let country = effective_options.get(&placement.id).and_then(|options| options.values().find_map(|value| match value {
+                    app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
+                    _ => None,
+                }));
+                let followed = match (unset, choices.unset, country, read.as_ref()) {
+                    (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
+                        Ok(views::Followed::Row(key)) => name_of(&key),
+                        _ => None,
+                    },
+                    _ => None,
                 };
                 let shown = self.dashboard.lanes_shown(placement.id);
-                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()), shown);
+                let label = followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown));
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }

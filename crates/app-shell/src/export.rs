@@ -227,6 +227,7 @@ pub fn presented<'f, 'g>(
                 None => crate::shell::multi_country_chip(catalogue, placement, lookup),
             },
         };
+        let country = if crate::catalogue::header_replaces_country(&placement.view) { None } else { country };
         let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
         presentations.insert(
             placement.id,
