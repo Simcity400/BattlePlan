@@ -292,7 +292,7 @@ fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
     let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_data::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_models::bars::col::PART))).map(|(at, _)| at).collect();
     let left = gone.iter().flat_map(|&at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
     let value = left.unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
-    Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
+    Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
 }
 
 const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
