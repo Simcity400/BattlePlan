@@ -391,7 +391,7 @@ fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     } else {
         let sprite = drawn.and_then(|a| widget_core::art::fitted(rect, a, cx));
         let on = sprite.unwrap_or(rect);
-        let centre = Point::new(on.x0 + on.width() * st.badge_centre_x_ratio, on.y0 + on.height() * if sprite.is_some() { st.badge_centre_y_ratio } else { 0.5 });
+        let centre = if sprite.is_some() { Point::new(on.x0 + on.width() * st.badge_centre_x_ratio, on.y0 + on.height() * st.badge_centre_y_ratio) } else { on.centre() };
         let shaped = cx.shape(&v.drawn, st.badge_font, None);
         let x = (centre.x - f32::midpoint(shaped.width, 0.0)).round();
         let edge = cx.hairline();
