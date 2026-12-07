@@ -188,9 +188,11 @@ fn a_rank_or_name_the_table_cannot_give_says_why() {
     let names = names();
     assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "Rank category 7 is not one this table names"));
     assert!(matches!(leaders::rank(&names, NAVY, 0), TextValue::NotRecorded(_)), "a navy commander is never a field marshal");
-    assert!(matches!(leaders::person(&names, Some(b"")), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));
-    assert_eq!(leaders::person(&names, Some(b"KZ_unknown")), TextValue::Known(widget_core::Text::new("KZ_unknown").unwrap()), "a name key the recording does not localise shows the key");
-    assert!(matches!(leaders::person(&names, Some(&[0xff, 0xfe])), TextValue::NotRecorded(_)));
+    let person = |name: &'static [u8], token: &'static [u8]| leaders::person(&names, Some(leaders::Person { name, token }));
+    assert!(matches!(person(b"", b""), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));
+    assert_eq!(person(b"", b"KZ_unknown"), TextValue::Known(widget_core::Text::new("KZ_unknown").unwrap()), "a name key the recording does not localise shows the key");
+    assert!(matches!(person(b"", &[0xff, 0xfe]), TextValue::NotRecorded(_)));
+    assert_eq!(person(b"Kazuo Tarnei", b""), TextValue::Known(widget_core::Text::new("Kazuo Tarnei").unwrap()), "a generated commander is named by the name the game stored for it");
 }
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
