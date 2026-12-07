@@ -17,7 +17,7 @@ use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_l
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
-pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game without a condition (its role has no visible trigger, or an empty one), 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
+pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game: its role has no visible trigger, or an empty one, or it commands a formation; 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Won");
 pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
@@ -209,7 +209,7 @@ pub struct LeaderChoices {
     active: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
     remembered: Kept<u64, Remembered>,
-    fields: [usize; 12],
+    fields: [usize; 13],
     character: [usize; 2],
     portraits: usize,
     battles: [usize; 3],
