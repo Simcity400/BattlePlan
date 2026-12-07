@@ -164,45 +164,45 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         held && banked && flags
     }
 
-    fn holds_unread(&self) -> bool {
+    pub fn holds_unread(&self) -> bool {
         self.flags.contains_key(&STALE) || self.flags.contains_key(&UNREAD)
     }
 
     pub fn export_kept(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let held = !self.holds_unread() || self.held.export_listed(first, out, put);
-        held && self.banked.export_listed(first + 1, out, put) && self.flags.export_listed(first + 2, out, |_, _| {})
+        let held = !self.holds_unread() || self.held.export_by_key(first, out, put);
+        held && self.banked.export_by_key(first + 1, out, put) && self.flags.export_by_key(first + 2, out, |_, _| {})
     }
 
     pub fn import_kept(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        self.held.import_listed(first, records, take)?;
-        self.banked.import_listed(first + 1, records, take)?;
-        self.flags.import_listed(first + 2, records, |_| Ok(()))?;
+        self.held.import_by_key(first, records, take)?;
+        self.banked.import_by_key(first + 1, records, take)?;
+        self.flags.import_by_key(first + 2, records, |_| Ok(()))?;
         self.kept_held = self.holds_unread();
         Ok(())
     }
 
     pub fn changed_kept(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let banked = self.banked.changed_listed(first + 1, out, put);
-        let flags = self.flags.changed_listed(first + 2, out, |_, _| {});
+        let banked = self.banked.changed_by_key(first + 1, out, put);
+        let flags = self.flags.changed_by_key(first + 2, out, |_, _| {});
         let held = self.holds_unread();
         let was = std::mem::replace(&mut self.kept_held, held);
         banked && flags && !held && !was
     }
 
     pub fn export_tally(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.held.export_listed(first, out, put) && self.banked.export_listed(first + 1, out, put) && self.flags.export_listed(first + 2, out, |_, _| {})
+        self.held.export_by_key(first, out, put) && self.banked.export_by_key(first + 1, out, put) && self.flags.export_by_key(first + 2, out, |_, _| {})
     }
 
     pub fn import_tally(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        self.held.import_listed(first, records, take)?;
-        self.banked.import_listed(first + 1, records, take)?;
-        self.flags.import_listed(first + 2, records, |_| Ok(()))
+        self.held.import_by_key(first, records, take)?;
+        self.banked.import_by_key(first + 1, records, take)?;
+        self.flags.import_by_key(first + 2, records, |_| Ok(()))
     }
 
     pub fn changed_tally(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let held = self.held.changed_listed(first, out, put);
-        let banked = self.banked.changed_listed(first + 1, out, put);
-        let flags = self.flags.changed_listed(first + 2, out, |_, _| {});
+        let held = self.held.changed_by_key(first, out, put);
+        let banked = self.banked.changed_by_key(first + 1, out, put);
+        let flags = self.flags.changed_by_key(first + 2, out, |_, _| {});
         held && banked && flags
     }
 

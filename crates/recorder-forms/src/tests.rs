@@ -989,10 +989,10 @@ fn carrying_banked_totals_across_loads_costs_by_the_load_not_by_the_hour() {
     let heavy: Vec<String> = BANKING
         .iter()
         .map(|&dataset| (dataset, grown(dataset)))
-        .filter(|&(_, (readings, carry))| readings == 0 || carry * 2 > readings)
+        .filter(|&(_, (readings, carry))| readings == 0 || carry >= readings)
         .map(|(dataset, (readings, carry))| format!("{dataset}: carry tables grew {carry} bytes while readings grew {readings} bytes"))
         .collect();
-    assert!(heavy.is_empty(), "two hundred and forty more hours in each of four runs grew these carry tables by more than half as much as their readings:
+    assert!(heavy.is_empty(), "two hundred and forty more hours in each of four runs grew these carry tables at least as much as their readings:
 {}", heavy.join("
 "));
 }

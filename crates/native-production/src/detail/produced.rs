@@ -713,10 +713,10 @@ impl Fold for ProducedModels {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.keyed.export_listed(out)
-            && self.reasons.export_listed(REASONS, out, put_reason)
-            && self.held_reasons.export_listed(HELD_REASONS, out, put_reason)
-            && self.looks.export_listed(LOOKS, out, put_look)
+        self.keyed.export_by_key(out)
+            && self.reasons.export_by_key(REASONS, out, put_reason)
+            && (!self.designs_bank.holds_unread() || self.held_reasons.export_by_key(HELD_REASONS, out, put_reason))
+            && self.looks.export_by_key(LOOKS, out, put_look)
             && self.designs_bank.export_kept(DESIGNS_BANK, out)
             && self.rockets_bank.export_kept(ROCKETS_BANK, out)
     }
@@ -724,19 +724,19 @@ impl Fold for ProducedModels {
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let parts: Vec<u8> = [handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
         handover::claimed(records, &parts)?;
-        self.keyed.import_listed(records)?;
-        self.reasons.import_listed(REASONS, records, reason_of)?;
-        self.held_reasons.import_listed(HELD_REASONS, records, reason_of)?;
-        self.looks.import_listed(LOOKS, records, look_of)?;
+        self.keyed.import_by_key(records)?;
+        self.reasons.import_by_key(REASONS, records, reason_of)?;
+        self.held_reasons.import_by_key(HELD_REASONS, records, reason_of)?;
+        self.looks.import_by_key(LOOKS, records, look_of)?;
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
         self.rockets_bank.import_kept(ROCKETS_BANK, records)
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let keyed = self.keyed.changed_listed(out);
-        let reasons = self.reasons.changed_listed(REASONS, out, put_reason);
-        let held_reasons = self.held_reasons.changed_listed(HELD_REASONS, out, put_reason);
-        let looks = self.looks.changed_listed(LOOKS, out, put_look);
+        let keyed = self.keyed.changed_by_key(out);
+        let reasons = self.reasons.changed_by_key(REASONS, out, put_reason);
+        let held_reasons = self.held_reasons.changed_by_key(HELD_REASONS, &mut |_, _| {}, put_reason);
+        let looks = self.looks.changed_by_key(LOOKS, out, put_look);
         let designs = self.designs_bank.changed_kept(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed_kept(ROCKETS_BANK, out);
         keyed && reasons && held_reasons && looks && designs && rockets
