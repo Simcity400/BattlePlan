@@ -58,7 +58,7 @@ pub fn crumbs_with<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title
     let font = f.crumb_font;
     let sep = " \u{203a} ";
     let sep_w = cx.text.width(sep, &cx.ty(font));
-    let tiny = rect.width() < FOOT_TINY_BELOW;
+    let tiny = rect.width() < cx.styles.breakdown.compressed_min;
     let last_name = drill.path.last().map(|n| match share {
         Some(s) => format!("{n} \u{b7} {s}"),
         None => n.clone(),
@@ -146,14 +146,11 @@ impl Total {
     }
 }
 
-pub const FOOT_COMPACT_BELOW: f32 = 460.0;
-pub const FOOT_TINY_BELOW: f32 = 230.0;
-
 pub fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.breakdown;
     let width = rect.width();
-    let words = total.words(width < FOOT_COMPACT_BELOW, width < FOOT_TINY_BELOW);
-    let gap = st.dot_gap.max(3.0);
+    let words = total.words(width < st.wide_min, width < st.compressed_min);
+    let gap = st.dot_gap;
     let dot = total.lower().map_or(0.0, |_| st.dot_size + st.dot_gap);
     let shaped: Vec<(ShapedText, bool)> = words.iter().map(|(t, strong)| (cx.shape(t, if *strong { st.foot_figure_font } else { st.foot_font }, None), *strong)).collect();
     let w: f32 = shaped.iter().map(|(t, _)| t.width).sum::<f32>() + gap * shaped.len().saturating_sub(1) as f32;
@@ -168,7 +165,7 @@ pub fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
     if total.lower().is_some() {
         let d = st.dot_size;
-        let r = Rect::new((rect.x1 - d).round(), (rect.y0 + (rect.height() - d) / 2.0).round(), rect.x1.round(), (rect.y0 + (rect.height() + d) / 2.0).round());
+        let r = Rect::from_size((rect.x1 - d).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
         out.b.rect(Key::of(("frame", "total", "dot")), r, &RectStyle::fill(cx.ink(st.warn_mark)).radius(d));
         out.hit_frame(FrameControl::Total, area);
     }
