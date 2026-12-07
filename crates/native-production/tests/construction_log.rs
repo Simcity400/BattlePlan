@@ -13,8 +13,8 @@ use native_production::construction_log_view::{CONSTRUCTION_LOG, construction_ta
 use replay_data::rows::{ConstructionProjectRow as P, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -231,7 +231,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     let options = CONSTRUCTION_LOG.options(Vec::new()).unwrap();
     let model = construction_table(&options, &page, &beside, 9).unwrap();
     let works = model.rows().position(&RowKey::from("1-1")).expect("the plant's row, keyed by its birth hour and id");
-    let text = widget_table::exact_text(&model, works, model.column("country").unwrap());
+    let text = widget_models::table::exact_text(&model, works, model.column("country").unwrap());
     assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Construction Projects"), "{:?}", model.spec().end_note);

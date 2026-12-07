@@ -8,7 +8,7 @@ use dataset::{Changed, Descriptor, State};
 use recording_format::forms::{total_number, total_status};
 use recording_format::{Cell as FileCell, Key, Standing, StateTable};
 use recording_writer::FormTables;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, Column, RowKey};
 
 use crate::cells;
 use crate::decl::{Decl, kept};
@@ -169,9 +169,9 @@ impl Hour<'_> {
 }
 
 pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &RowKey, name_key_bytes: Option<&[u8]>, columns: &[Option<u32>], cells: &[Cell]) {
-    use widget_core::Codec as _;
+    use widget_data::Codec as _;
     out.clear();
-    let mut w = widget_core::model::Writer { bytes: std::mem::take(out) };
+    let mut w = widget_data::model::Writer { bytes: std::mem::take(out) };
     w.str(key.as_str());
     w.opt(&name_key_bytes, |w, raw| {
         w.usize(raw.len());
@@ -185,9 +185,9 @@ pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &RowKey, name_key_bytes: Opt
     *out = w.bytes;
 }
 
-pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_core::model::CodecError> {
-    use widget_core::Codec as _;
-    let mut r = widget_core::model::Reader::new(bytes);
+pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_data::model::CodecError> {
+    use widget_data::Codec as _;
+    let mut r = widget_data::model::Reader::new(bytes);
     let key = RowKey::from(&*r.str()?);
     let name_key = r.opt(|r| {
         let len = r.usize()?;
@@ -199,7 +199,7 @@ pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> 
         cells[col] = Cell::decode(&mut r)?;
     }
     if !r.is_done() {
-        return Err(widget_core::model::CodecError::BadNumber);
+        return Err(widget_data::model::CodecError::BadNumber);
     }
     Ok((key, cells, name_key))
 }
@@ -355,7 +355,7 @@ impl ChainWriter {
         }
     }
 
-    fn update_rows(&mut self, shown: &[widget_core::model::Row], delta: &Changed, ids: &[Key], mut on_remove: impl FnMut(Row)) -> io::Result<Option<bool>> {
+    fn update_rows(&mut self, shown: &[widget_data::model::Row], delta: &Changed, ids: &[Key], mut on_remove: impl FnMut(Row)) -> io::Result<Option<bool>> {
         if delta.removed.len() + delta.inserted.len() > 16 && is_strictly_sorted(&delta.removed) && is_strictly_sorted(&delta.inserted) {
             if let Some(&at) = delta.removed.last()
                 && at >= self.rows.len()
@@ -619,11 +619,11 @@ impl ChainWriter {
         Ok(())
     }
 
-    pub(crate) fn save(&self, w: &mut widget_core::model::Writer) {
+    pub(crate) fn save(&self, w: &mut widget_data::model::Writer) {
         crate::save::chain(w, &self.columns, &self.rows);
     }
 
-    pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
+    pub(crate) fn load(&mut self, r: &mut widget_data::model::Reader<'_>) -> Result<(), widget_data::model::CodecError> {
         let (columns, rows) = crate::save::chain_of(r)?;
         self.columns = columns;
         self.ids = rows.iter().map(|row| row.id).collect();

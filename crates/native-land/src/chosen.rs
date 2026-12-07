@@ -1,8 +1,8 @@
 use views::Population;
 use views::common::COUNTRY;
 use views::Options;
-use widget_core::model::{Cell, Table};
-use widget_core::{Reason, TextValue, Value};
+use widget_data::model::{Cell, Table};
+use widget_data::{Reason, TextValue, Value};
 
 pub const ABSENT: &str = "The dataset holds no value here at this hour.";
 

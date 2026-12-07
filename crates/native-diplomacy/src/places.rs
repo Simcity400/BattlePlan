@@ -6,7 +6,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::In;
 use dataset::rows::reason;
 use replay_data::rows::TableId;
-use widget_core::{Bound, Text, TextValue};
+use widget_data::{Bound, Text, TextValue};
 
 pub const STATE_COLUMNS: [&str; 2] = ["custom_name", "owner_name"];
 

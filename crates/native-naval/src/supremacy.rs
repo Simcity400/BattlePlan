@@ -11,8 +11,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::naval_supremacy::{check_roster_ordinals, control, is_idle, mission_ships_for_ledger, share};
 use replay_data::rows::{AirCountryRelationRow, NavalRegionControlRow, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
@@ -888,7 +888,7 @@ mod tests {
         AirCountryRelationRow, CountryLinkRow, CountryRow, NavalMissionLedgerRow, NavalRegionControlRow, Recorded, ShipRow, TableId,
     };
     use timeline::Span;
-    use widget_core::{Fixed, Value};
+    use widget_data::{Fixed, Value};
 
     struct SeaStub;
 

@@ -9,9 +9,9 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use views::{Family, Program, Read, View};
-use widget_bars::{Bind, Parts};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::air_force::{OWNERSHIP_PARAM, PARAMS, TOTAL_COLUMNS, counted, counted_by};
 

@@ -7,8 +7,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, I
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
 
 const UNSELECTED_POLICY: u32 = 0x4c17;
 const FIXED5: i64 = 100_000;

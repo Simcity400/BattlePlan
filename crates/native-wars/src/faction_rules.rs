@@ -8,8 +8,8 @@ use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::faction_pools::reject_scripted;

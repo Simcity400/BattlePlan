@@ -6,8 +6,8 @@ use dataset::rows::{Population, reason};
 use dataset::Arg;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::fuel::FUEL_SCALE_BITS;
 use crate::fuel_consumers::DECIMALS as GAIN_DECIMALS;

@@ -1,7 +1,7 @@
 use dataset::Names;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::rows::reason;
-use widget_core::{Bound, Text, TextValue};
+use widget_data::{Bound, Text, TextValue};
 
 pub const IDEA: u8 = 1;
 pub const COUNTRY_LEADER: u8 = 2;

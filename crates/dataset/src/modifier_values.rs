@@ -3,8 +3,8 @@ use std::collections::HashMap;
 pub use game_base::modifiers::{self as flags, Tone};
 use game_base::modifiers::{Shown, listed, shown};
 use replay_data::rows::TableId;
-use widget_core::model::Cell;
-use widget_core::{Fixed, TextValue, Value};
+use widget_data::model::Cell;
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::definitions::{Lexicon, ModifierAmount, ModifierBlock};
 use crate::fold::{self, In, Input};
@@ -58,7 +58,7 @@ impl Line {
 pub fn trimmed(text: TextValue) -> TextValue {
     match text {
         TextValue::Known(known) => TextValue::from_option(Some(known.as_str().trim()), reason("The recording's localisation gives only blank text")),
-        TextValue::Partial { text, reason: why, bound } => match widget_core::Text::new(text.as_str().trim()) {
+        TextValue::Partial { text, reason: why, bound } => match widget_data::Text::new(text.as_str().trim()) {
             Ok(text) => TextValue::Partial { text, reason: why, bound },
             Err(_) => TextValue::NotRecorded(why),
         },

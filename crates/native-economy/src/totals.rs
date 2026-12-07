@@ -7,8 +7,8 @@ use dataset::keyed::Keyed;
 use dataset::rows::{Population, reason};
 use dataset::{Shown, State};
 use views::pairs::{FROM, TO};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Value};
 
 pub const SINCE: &str = "since";
 pub const BANKED: &str = "banked:";
@@ -87,13 +87,13 @@ pub fn total_ic(raw24: i128) -> Value {
 fn put_cell_list(w: &mut Writer, cells: &[Cell]) {
     w.usize(cells.len());
     for cell in cells {
-        widget_core::model::Codec::encode(cell, w);
+        widget_data::model::Codec::encode(cell, w);
     }
 }
 
 fn take_cell_list(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
     let n = r.usize()?;
-    (0..n).map(|_| <Cell as widget_core::model::Codec>::decode(r)).collect()
+    (0..n).map(|_| <Cell as widget_data::model::Codec>::decode(r)).collect()
 }
 
 fn put_held(held: &Held, w: &mut Writer) {
@@ -152,13 +152,13 @@ fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
 fn put_columns(columns: &[Column], w: &mut Writer) {
     w.usize(columns.len());
     for c in columns {
-        widget_core::model::Codec::encode(c, w);
+        widget_data::model::Codec::encode(c, w);
     }
 }
 
 fn columns_of(r: &mut Reader<'_>) -> Result<Vec<Column>, CodecError> {
     let n = r.usize()?;
-    (0..n).map(|_| <Column as widget_core::model::Codec>::decode(r)).collect()
+    (0..n).map(|_| <Column as widget_data::model::Codec>::decode(r)).collect()
 }
 
 const HELD: u8 = handover::OWN;
@@ -293,7 +293,7 @@ impl Totals {
         let kept: BTreeSet<String> = self.held.iter().flat_map(|(_, held)| held.rates.keys().chain(held.banked.keys()).cloned()).collect();
         for key in kept {
             if !self.measured.iter().any(|m| *m.key == *key) {
-                self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_core::NumberFormat::new(DECIMALS))));
+                self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_data::NumberFormat::new(DECIMALS))));
             }
         }
         let columns = self.columns();
@@ -588,7 +588,7 @@ impl Period<'_> {
         Ok(Period { end, start, hour })
     }
 
-    pub fn value(&self, key: &widget_core::model::RowKey, column: &str) -> Value {
+    pub fn value(&self, key: &widget_data::model::RowKey, column: &str) -> Value {
         let Some(row) = self.end.table.position(key) else { return Value::Zero };
         let end = ic_at(self.end, row, column, self.hour);
         let start = self.start.map(|(state, from)| state.table.position(key).map_or(Value::Zero, |row| ic_at(state, row, column, from)));

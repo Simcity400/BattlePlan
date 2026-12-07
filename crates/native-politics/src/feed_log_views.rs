@@ -5,11 +5,11 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::date::{format_date_time, format_day};
-use widget_core::format::format_shown;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
-use widget_table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::date::{format_date_time, format_day};
+use widget_data::format::format_shown;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 
@@ -134,7 +134,7 @@ pub fn days_left(row: &[Cell], hour: i32) -> Value {
     match (active, timer, &row[decision::TIMER_FROM]) {
         (true, Some(days), Cell::Int(from)) => {
             let left = (from.saturating_add(days.saturating_mul(24)).saturating_sub(i64::from(hour)) + 23).div_euclid(24);
-            if left > 0 { Value::known(widget_core::Fixed::from(left)) } else { Value::NotApplicable(reason("The timer has run out")) }
+            if left > 0 { Value::known(widget_data::Fixed::from(left)) } else { Value::NotApplicable(reason("The timer has run out")) }
         }
         (true, None, _) => Value::NotApplicable(reason("The decision has no timer")),
         _ => Value::NotApplicable(reason("The decision is not active")),
@@ -171,7 +171,7 @@ fn lettered(letter: &Cell, option: TextValue) -> TextValue {
     match option {
         TextValue::Known(text) => TextValue::Known(joined(&text)),
         TextValue::Partial { text, reason: why, bound } => TextValue::Partial { text: joined(&text), reason: why, bound },
-        TextValue::NotRecorded(why) => TextValue::Partial { text: letter.clone(), reason: why, bound: widget_core::Bound::Partial },
+        TextValue::NotRecorded(why) => TextValue::Partial { text: letter.clone(), reason: why, bound: widget_data::Bound::Partial },
         other => other,
     }
 }
@@ -198,7 +198,7 @@ fn cost(pp: &Cell, cp: &Cell) -> TextValue {
     let lacking = (!lacking.is_empty()).then(|| reason(&lacking.join("; ")));
     match (Text::new(shown.join(", ")).ok(), lacking) {
         (Some(text), None) => TextValue::Known(text),
-        (Some(text), Some(why)) => TextValue::Partial { text, reason: why, bound: widget_core::Bound::Partial },
+        (Some(text), Some(why)) => TextValue::Partial { text, reason: why, bound: widget_data::Bound::Partial },
         (None, Some(why)) => TextValue::NotRecorded(why),
         (None, None) => TextValue::NotApplicable(none.unwrap_or_else(|| reason(feed_logs::NOT_AN_OCCURRENCE))),
     }

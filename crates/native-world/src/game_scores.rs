@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, 
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{CountryGameScoreRow, TableId};
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Fixed, Format, Value};
 
 const fn part(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("Points").decimals(5)

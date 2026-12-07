@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use dataset::{Descriptor, State};
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
-use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
-use widget_core::model::series::{Exact, Summary, flag};
-use widget_core::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
-use widget_core::{Art, Bound, Direction, Fixed, Format, Scale, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
+use widget_data::model::series::{Exact, Summary, flag};
+use widget_data::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
+use widget_data::{Art, Bound, Direction, Fixed, Format, Scale, Text, TextValue, Value};
 use dataset::stream::Dark;
-use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
+use widget_models::time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use crate::window::{Base, Gain, Opened, Slice};
@@ -500,7 +500,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         let mut raw_values: Vec<(Arc<str>, Value)> = Vec::with_capacity(parts.len());
         let mut sum = Fixed::ZERO;
         let mut missing_whole: Option<Value> = None;
-        let mut bounded: Option<(widget_core::Reason, Bound)> = None;
+        let mut bounded: Option<(widget_data::Reason, Bound)> = None;
         let mut negative: Option<(Arc<str>, Fixed)> = None;
         for (&part, spec) in parts.iter().zip(&specs) {
             let val = entry.get(&part).cloned().unwrap_or_else(|| Value::NotApplicable(reason(look.absent)));
@@ -647,7 +647,7 @@ fn each_of(id: &str) -> Option<(&str, u32)> {
 
 fn joined(name: TextValue, part: Option<&str>) -> TextValue {
     let Some(part) = part.filter(|part| !part.is_empty()) else { return name };
-    let text = |t: &widget_core::Text| widget_core::Text::new(format!("{} · {part}", t.as_str()));
+    let text = |t: &widget_data::Text| widget_data::Text::new(format!("{} · {part}", t.as_str()));
     match name {
         TextValue::Known(t) => text(&t).map_or(TextValue::Known(t), TextValue::Known),
         TextValue::Partial { text: t, reason, bound } => match text(&t) {
@@ -1347,7 +1347,7 @@ pub fn line_key(key: u64) -> String {
     key.to_string()
 }
 
-fn reason(text: &str) -> widget_core::Reason {
+fn reason(text: &str) -> widget_data::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
@@ -2205,7 +2205,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
     }
     if let Some(name) = lines.other.filter(|_| !plan.other.is_empty()) {
-        window.summed(&mut b, OTHER_KEY, Who::new(TextValue::from_option(Some(name), reason(NO_NAME)), Paint::Role(widget_core::ColourRole::TextTertiary)), &plan.other);
+        window.summed(&mut b, OTHER_KEY, Who::new(TextValue::from_option(Some(name), reason(NO_NAME)), Paint::Role(widget_data::ColourRole::TextTertiary)), &plan.other);
     }
     if let Some(markers) = markers {
         let top_hour = hour.max(first);
@@ -2291,7 +2291,7 @@ fn step_log_markers<F>(
     base: i32,
     hour: i32,
     model: &TimeChartModel,
-    s: &mut widget_time_chart::ChartStep<'_>,
+    s: &mut widget_models::time_chart::ChartStep<'_>,
     extract: &F,
 ) -> Result<(), String>
 where
@@ -2387,7 +2387,7 @@ fn step_scaled_with(
     model: &mut Valid<TimeChartModel>,
     gains: &[(i32, Gain)],
     hour: i32,
-    extra: impl FnOnce(&TimeChartModel, i32, &mut widget_time_chart::ChartStep<'_>) -> Result<(), String>,
+    extra: impl FnOnce(&TimeChartModel, i32, &mut widget_models::time_chart::ChartStep<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     lines.check()?;
     let base = model.hour();
@@ -2528,8 +2528,8 @@ fn step_scaled_with(
                     i += 1;
                 }
             }
-            let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let stroke_column = u32::try_from(widget_time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
+            let paint_column = u32::try_from(widget_models::time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
+            let stroke_column = u32::try_from(widget_models::time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
             let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
             for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
                 let row = RowKey::new(&**id);

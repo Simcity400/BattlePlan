@@ -12,10 +12,10 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Codec, CodecError, Reader, Valid, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_table::{Figure, TableBuilder, TableModel, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Codec, CodecError, Reader, Valid, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_models::table::{Figure, TableBuilder, TableModel, Who};
 
 pub const CREATED: usize = 0;
 pub const SLOT: usize = 1;
@@ -550,8 +550,8 @@ mod tests {
     use replay_data::rows::{TableId, TagNameRow, ThreatSourceRow};
     use timeline::Span;
     use views::{Beside, Family, OptionValue, Side};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, TextValue, Value};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
 
@@ -685,12 +685,12 @@ mod tests {
         let until = model.column("until").unwrap();
         let early = model.rows().position(&RowKey::from("0-0")).unwrap();
         let late = model.rows().position(&RowKey::from("13-4")).unwrap();
-        assert_eq!(widget_table::exact_text(&model, early, country), "Kandor", "hour-0 event on slot 0 keeps Kandor even after K02 took slot 0 at hour 12");
-        assert_eq!(widget_table::exact_text(&model, late, country), "Covet", "hour-13 event on slot 0 is named Covet");
-        assert_eq!(widget_table::exact_text(&model, early, added), "+7.5%");
+        assert_eq!(widget_models::table::exact_text(&model, early, country), "Kandor", "hour-0 event on slot 0 keeps Kandor even after K02 took slot 0 at hour 12");
+        assert_eq!(widget_models::table::exact_text(&model, late, country), "Covet", "hour-13 event on slot 0 is named Covet");
+        assert_eq!(widget_models::table::exact_text(&model, early, added), "+7.5%");
         let second = model.rows().position(&RowKey::from("2-1")).unwrap();
-        assert_eq!(widget_table::exact_text(&model, second, added), "\u{2212}2.5%");
-        assert_eq!(widget_table::exact_text(&model, late, until), STILL_LISTED);
+        assert_eq!(widget_models::table::exact_text(&model, second, added), "\u{2212}2.5%");
+        assert_eq!(widget_models::table::exact_text(&model, late, until), STILL_LISTED);
         assert_eq!(model.spec().gaps.len(), 1);
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 Threat Events"));
 

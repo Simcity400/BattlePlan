@@ -2,8 +2,8 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::flow::{Chosen, FlowLook, Heads, between};
 use views::series::LABELS;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::Valid;
-use widget_flow::FlowModel;
+use widget_data::model::Valid;
+use widget_models::flow::FlowModel;
 
 use crate::volunteers::{COL_DIVISIONS, NOT_RECORDED, VOLUNTEERS};
 
@@ -11,7 +11,7 @@ pub const LOOK: FlowLook = FlowLook {
     names: &dataset::countries::COUNTRIES,
     heads: Heads { left: "Senders", right: "Hosts", out: "Sent", into: "Hosted" },
     unread: NOT_RECORDED,
-    tint: widget_flow::Tint::Own,
+    tint: widget_models::flow::Tint::Own,
     drill: None,
     legend: true,
 };
@@ -49,8 +49,8 @@ mod tests {
     use dataset::testing::{holder, snapshot};
     use replay_data::rows::{MilitaryAidRow, Recorded, TableId, TagNameRow};
     use views::{Beside, OptionValue, Side};
-    use widget_core::{Fixed, TextValue, Value};
-    use widget_flow::{col, edge_key};
+    use widget_data::{Fixed, TextValue, Value};
+    use widget_models::flow::{col, edge_key};
 
     use super::*;
     use crate::make_campaign;
@@ -91,7 +91,7 @@ mod tests {
         let model = project(&options, state, &dataset::rows::population(state), &beside, 0).unwrap();
 
         let node_name = |key: &str| {
-            let row = model.nodes.position(&widget_core::model::RowKey::from(key)).unwrap_or_else(|| panic!("missing node {key}"));
+            let row = model.nodes.position(&widget_data::model::RowKey::from(key)).unwrap_or_else(|| panic!("missing node {key}"));
             model.nodes.cell(row, model.nodes.column(col::NAME).unwrap()).text().cloned().unwrap()
         };
         assert_eq!(node_name("l:1").text().map(|t| t.as_str()), Some("KQA"));
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 3, "Countries shown folds the rest into others but reads every force");
         assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "follow", "countries", "between", "legend", "hidden"]);
 
-        let refused = State::with_missing(widget_core::model::Table::default(), "Military aid not recorded");
+        let refused = State::with_missing(widget_data::model::Table::default(), "Military aid not recorded");
         assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.contains("Military aid not recorded")));
     }
 }

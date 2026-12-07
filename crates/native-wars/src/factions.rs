@@ -9,8 +9,8 @@ use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{Descriptor, NAME, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE};
 

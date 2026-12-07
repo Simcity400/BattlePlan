@@ -9,9 +9,9 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, State};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsModel, Bind, Parts};
-use widget_core::Value;
-use widget_core::model::{Cell, Table, Valid};
+use widget_models::bars::{BarsModel, Bind, Parts};
+use widget_data::Value;
+use widget_data::model::{Cell, Table, Valid};
 
 use crate::nuclear_types::NUCLEAR_TYPES;
 
@@ -76,7 +76,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();
     }
     let Population { refused, unplaced, breakdown } = population.clone();
-    widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {

@@ -312,7 +312,7 @@ pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static s
 pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_core::drill::Kept>>);
+pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Drilled {
@@ -437,11 +437,11 @@ impl Options {
         Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone())
     }
 
-    pub fn remembering(&self, kept: &widget_core::drill::Kept) -> Options {
+    pub fn remembering(&self, kept: &widget_data::drill::Kept) -> Options {
         Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())))
     }
 
-    pub fn kept(&self) -> Option<&widget_core::drill::Kept> {
+    pub fn kept(&self) -> Option<&widget_data::drill::Kept> {
         self.3.as_deref()
     }
 

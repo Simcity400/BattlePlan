@@ -14,8 +14,11 @@ game-base.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 widget-core.workspace = true
+widget-models.workspace = true
 
 [dev-dependencies]
+widget-frame.workspace = true
+widget-models = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 
 [lints]

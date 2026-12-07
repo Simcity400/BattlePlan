@@ -2,8 +2,8 @@ use dataset::level::Held;
 use dataset::stream::Dark;
 use dataset::Registration;
 use views::{Program, View};
-use widget_core::model::RowKey;
-use widget_core::{Fixed, TextValue};
+use widget_data::model::RowKey;
+use widget_data::{Fixed, TextValue};
 
 use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, faction_states, figure, goal_progress, keys, members_side, pool_row, states, stored, tag, text, why};
 
@@ -16,10 +16,10 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     let ember: Vec<&str> = keys(at(10)).into_iter().filter(|key| key.starts_with(&format!("{ember_key}/"))).collect();
     assert_eq!(ember, [pool_row(EMBER, "cancelled#0"), pool_row(EMBER, "completed#0"), held(0), held(1), held(2), pool_row(EMBER, "manifest")], "the held goals, the completed and cancelled lists and the manifest; no row for a list this app does not show");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "manifest"), "name")), Some(("Unity of the Pact".to_owned(), true)), "the manifest is the goal its recorded token names, read through the recorded content");
-    assert!(matches!(cell(at(10), &pool_row(EMBER, "manifest"), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "with the goal's sprite");
-    assert!(matches!(cell(at(10), &pool_row(GREY, "manifest"), "name"), Some(widget_core::model::Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == crate::faction_goals::NO_MANIFEST), "a faction whose status holds no manifest has none, never a dash");
+    assert!(matches!(cell(at(10), &pool_row(EMBER, "manifest"), "art"), Some(widget_data::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "with the goal's sprite");
+    assert!(matches!(cell(at(10), &pool_row(GREY, "manifest"), "name"), Some(widget_data::model::Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == crate::faction_goals::NO_MANIFEST), "a faction whose status holds no manifest has none, never a dash");
     assert_eq!(text(cell(at(10), &held(0), "name")), Some(("Unity of the Pact".to_owned(), true)), "a goal is named by its recorded definition");
-    assert!(matches!(cell(at(10), &held(0), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "goal sprite comes from faction_goal_icon");
+    assert!(matches!(cell(at(10), &held(0), "art"), Some(widget_data::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "goal sprite comes from faction_goal_icon");
     assert_eq!(text(cell(at(10), &held(0), "term")), Some(("Long Term".to_owned(), true)), "goal term name is carried");
     assert_eq!(text(cell(at(10), &held(0), "description")), Some(("Unite every member under one banner.".to_owned(), true)), "goal description is carried");
     assert_eq!(text(cell(at(10), &held(1), "name")), None, "a goal the recorded content does not define is not recorded, never shown by its token");
@@ -55,7 +55,7 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert!(columns.ends_with(&["item", "progress", "state"]), "the goal, its progress and its state: {columns:?}");
     let progress = model.column("progress").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)), "the furthest goal first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_data::Direction::Descending)), "the furthest goal first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap();
     assert_eq!((alone.len(), alone.spec().empty.as_ref().map(|e| &*e.message)), (0, Some(crate::faction_goals_table::NO_FACTION)), "no faction is a known absence");

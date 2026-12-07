@@ -7,8 +7,8 @@ use dataset::handover::Kept;
 use dataset::rows::reason;
 use game_model::production_detail::PURPOSE_NEW;
 use replay_data::rows::{EquipmentLossTotalRow, ProductionCoverageRow, TableId};
-use widget_core::model::{CodecError, Reader, Writer};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{CodecError, Reader, Writer};
+use widget_data::{Bound, Fixed, Value};
 
 const TOTAL_FIELDS: [&str; 3] = ["units", "inexact_rows", "spent"];
 const COVERAGE_FIELDS: [&str; 2] = ["units_unknown_from", "spending_unknown_from"];

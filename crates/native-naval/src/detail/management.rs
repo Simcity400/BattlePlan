@@ -9,8 +9,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Sho
 use game_model::naval_management as rules;
 use game_model::naval_yards::ship_maximum;
 use replay_data::rows::{ShipCounterInputs, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::ports::{self, Places};
 use crate::ships;

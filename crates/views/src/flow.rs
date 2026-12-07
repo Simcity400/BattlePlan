@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
-use widget_core::drill::{Drillable, Into as DrillInto};
-use widget_core::model::{Paint, Valid};
-use widget_core::{Art, Format, TextValue, Value};
-use widget_flow::{FlowBuilder, FlowModel, Side, Tint, Who};
+use widget_data::drill::{Drillable, Into as DrillInto};
+use widget_data::model::{Paint, Valid};
+use widget_data::{Art, Format, TextValue, Value};
+use widget_models::flow::{FlowBuilder, FlowModel, Side, Tint, Who};
 
 use crate::common::{COUNTRIES, FOLLOW};
 use crate::pairs;
@@ -61,7 +61,7 @@ pub struct Chosen {
     pub follow: Option<Arc<str>>,
     pub hidden: Vec<Arc<str>>,
     pub drilled: Option<Arc<str>>,
-    pub legend: widget_core::legend_at::LegendAt,
+    pub legend: widget_data::legend_at::LegendAt,
 }
 
 impl Chosen {
@@ -187,7 +187,7 @@ pub fn hide(flows: &mut Flows, hidden: &[Arc<str>]) {
     if hidden.is_empty() || flows.parts.is_empty() {
         return;
     }
-    let shown: Vec<bool> = flows.parts.iter().map(|p| !widget_core::legend_toggle::is_hidden(hidden, &p.key)).collect();
+    let shown: Vec<bool> = flows.parts.iter().map(|p| !widget_data::legend_toggle::is_hidden(hidden, &p.key)).collect();
     for pair in &mut flows.pairs {
         for (v, keep) in pair.parts.iter_mut().zip(&shown) {
             if !keep {
@@ -267,7 +267,7 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
         if chosen.follows(&labels, end) {
             node = node.held();
         }
-        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+        if let Some(tag) = labels.tag(end).and_then(|t| widget_data::Text::new(t).ok()) {
             node = node.country(TextValue::Known(tag));
         }
         if let Some(u) = flows.unlinked.get(&end).filter(|_| side == Side::Right) {

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::Names;
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};

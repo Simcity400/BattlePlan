@@ -9,8 +9,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Direction, Fixed, Text, TextValue, Value};
 use widget_table::{Kind, TableCell};
 
 use crate::territory_transfers::{self, PARTIAL, TERRITORY_TRANSFERS, VP_NOT_RECORDED};

@@ -30,11 +30,11 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Base, Beside, Followed, Gain, OptionValue, Program, Side, Slice, Window};
-use widget_card::col as card_col;
-use widget_core::model::{Cell, RowKey};
-use widget_core::{TextValue, Value};
-use widget_table::{Kind as TableKind, TableCell};
-use widget_timeline::{L, R};
+use widget_models::card::col as card_col;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{TextValue, Value};
+use widget_models::table::{Kind as TableKind, TableCell};
+use widget_models::timeline::{L, R};
 
 const REFERENCE: u32 = 7;
 const COUNTRY: u32 = 3000;
@@ -452,10 +452,10 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     assert_eq!(top_commander_of("K01", &states[&55]), Ok(Followed::Row(handle(4).to_string())), "Mirel Kest serves K01 after hour 50");
 
     let two = handle(2).to_string();
-    assert_eq!(cell_of(&states[&20], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(1)));
-    assert_eq!(cell_of(&states[&40], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed with serving=0 for timeline");
-    assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed after a gap");
-    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id, not by name");
+    assert_eq!(cell_of(&states[&20], &two, "serving").value().and_then(Value::measured), Some(widget_data::Fixed::integer(1)));
+    assert_eq!(cell_of(&states[&40], &two, "serving").value().and_then(Value::measured), Some(widget_data::Fixed::integer(0)), "retired commander stays listed with serving=0 for timeline");
+    assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_data::Fixed::integer(0)), "retired commander stays listed after a gap");
+    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_data::Fixed::integer(11)), "a commander links to its character by id, not by name");
 
     assert!(states[&20].table.position(&RowKey::from(handle(5).to_string().as_str())).is_none(), "a commander the game's zero country owns is no country's commander and is not listed");
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
@@ -474,20 +474,20 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     let four = handle(4).to_string();
 
     assert_eq!(cell_of(&states[&20], &one, DATE_KIND.key).text().and_then(TextValue::text).map(|t| t.as_str()), Some(SERVICE_BEFORE));
-    assert_eq!(cell_of(&states[&20], &one, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)));
+    assert_eq!(cell_of(&states[&20], &one, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(0)));
     assert_eq!(cell_of(&states[&20], &two, DATE_KIND.key).text().and_then(TextValue::text).map(|t| t.as_str()), Some(SERVICE_SINCE));
-    assert_eq!(cell_of(&states[&20], &two, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(10)));
+    assert_eq!(cell_of(&states[&20], &two, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(10)));
     assert_eq!(cell_of(&states[&55], &one, DATE_KIND.key).text().and_then(TextValue::text).map(|t| t.as_str()), Some(SERVICE_UNKNOWN));
     assert!(matches!(cell_of(&states[&55], &one, DATE_HOUR.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == LEADERS_NOT_RECORDED_BEFORE));
     assert_eq!(cell_of(&states[&55], &four, DATE_KIND.key).text().and_then(TextValue::text).map(|t| t.as_str()), Some(SERVICE_UNKNOWN));
 
-    assert_eq!(cell_of(&states[&20], &one, MAX_SKILL.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(9)));
-    assert_eq!(cell_of(&states[&20], &one, REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
+    assert_eq!(cell_of(&states[&20], &one, MAX_SKILL.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(9)));
+    assert_eq!(cell_of(&states[&20], &one, REQUIRED.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(50_000_000)));
     assert!(matches!(cell_of(&states[&20], &three, REQUIRED.key), Cell::Value(Value::NotApplicable(_))), "admiral at max skill 7 marks next required as NotApplicable");
 
     assert_eq!(cell_of(&states[&20], &format!("{one}/t/0"), "name").text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Alpha Knack"), "country-specific trait name key resolves through definitions");
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), "name").text().and_then(TextValue::text).map(|t| t.as_str()), Some("Beta Grasp"));
-    assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
+    assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(50_000_000)));
     assert!(states[&20].table.position(&RowKey::from(format!("{one}/x/1").as_str())).is_none(), "factor rows (list=1) are not emitted as training rows");
     assert!(states[&20].table.rows().iter().all(|row| !row.key.as_str().starts_with(&handle(5).to_string())), "a commander the game's zero country owns is no country's commander and is not listed");
     let art = |key: &str| match cell_of(&states[&20], key, "art") {
@@ -496,8 +496,8 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     };
     assert_eq!(art(&format!("{one}/x/0")), dataset::art::leader_trait("ztrait_beta"), "a trait in training shows its sprite as a held trait does");
     assert_eq!(art(&format!("{one}/t/0")), dataset::art::leader_trait("ztrait_alpha"));
-    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id");
-    assert_eq!(cell_of(&states[&20], &two, "category").value().and_then(Value::measured), Some(widget_core::Fixed::integer(1)), "the category picks the commander's skill table");
+    assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_data::Fixed::integer(11)), "a commander links to its character by id");
+    assert_eq!(cell_of(&states[&20], &two, "category").value().and_then(Value::measured), Some(widget_data::Fixed::integer(1)), "the category picks the commander's skill table");
 
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
@@ -550,20 +550,20 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let d25 = run_dossier(25, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let head = |key: &str| d25.head.get(key).clone();
-    assert_eq!(head(widget_card::profile::NAME).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"), "the profile head names the commander");
-    assert_eq!(head(widget_card::profile::ART), Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")), "beside the portrait");
-    assert_eq!(head(widget_card::profile::LINE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("10 Battles \u{b7} 7 Won \u{b7} 2 Lost"), "under the skills, the battles fought, won and lost");
-    let looks: Vec<(&str, widget_card::HeroLook)> = d25.spec.0.heroes.iter().map(|h| (&*h.label, h.look)).collect();
-    assert_eq!(looks, [("Skill", widget_card::HeroLook::Badge), ("Attack", widget_card::HeroLook::Skill), ("Defense", widget_card::HeroLook::Skill), ("Planning", widget_card::HeroLook::Skill), ("Logistics", widget_card::HeroLook::Skill)], "the skill badge, then the four skills");
-    assert_eq!(d25.head.get(widget_card::profile::METER), &Cell::Key(RowKey::from(widget_card::profile::METER_KEY)), "experience is the profile head's meter, beside the stats");
-    assert!(d25.meters.rows.position(&RowKey::from(widget_card::profile::METER_KEY)).is_some());
+    assert_eq!(head(widget_models::card::profile::NAME).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"), "the profile head names the commander");
+    assert_eq!(head(widget_models::card::profile::ART), Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")), "beside the portrait");
+    assert_eq!(head(widget_models::card::profile::LINE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("10 Battles \u{b7} 7 Won \u{b7} 2 Lost"), "under the skills, the battles fought, won and lost");
+    let looks: Vec<(&str, widget_models::card::HeroLook)> = d25.spec.0.heroes.iter().map(|h| (&*h.label, h.look)).collect();
+    assert_eq!(looks, [("Skill", widget_models::card::HeroLook::Badge), ("Attack", widget_models::card::HeroLook::Skill), ("Defense", widget_models::card::HeroLook::Skill), ("Planning", widget_models::card::HeroLook::Skill), ("Logistics", widget_models::card::HeroLook::Skill)], "the skill badge, then the four skills");
+    assert_eq!(d25.head.get(widget_models::card::profile::METER), &Cell::Key(RowKey::from(widget_models::card::profile::METER_KEY)), "experience is the profile head's meter, beside the stats");
+    assert!(d25.meters.rows.position(&RowKey::from(widget_models::card::profile::METER_KEY)).is_some());
     let keys: Vec<&str> = d25.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let traits = keys.iter().position(|k| *k == career_views::TRAITS_SECTION).expect("a Traits section");
     let training = keys.iter().position(|k| *k == career_views::TRAINING_SECTION).expect("a Trait Experience section");
     assert!(traits < training, "Traits before Trait Experience: {keys:?}");
-    let words = |t: &widget_core::model::Table, row: &str, col: &str| t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let words = |t: &widget_data::model::Table, row: &str, col: &str| t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     let held = keys[traits + 1];
-    assert_eq!(d25.rows.cell(traits + 1, d25.rows.column(card_col::LOOK).unwrap()), &Cell::Int(widget_card::ItemLook::Tile.code()), "a held trait is a tile");
+    assert_eq!(d25.rows.cell(traits + 1, d25.rows.column(card_col::LOOK).unwrap()), &Cell::Int(widget_models::card::ItemLook::Tile.code()), "a held trait is a tile");
     assert!(words(&d25.rows, held, card_col::SUB).is_some_and(|said| said.starts_with("Held By ") || said.starts_with("Gained ")), "a trait's hover card says when it was gained, or held by");
     assert!(d25.rows.position(&RowKey::from(format!("{one}/x/0").as_str())).is_some(), "each trait in training is its own meter row");
 
@@ -767,7 +767,7 @@ fn leader_career_dates_a_trait_two_recorded_tokens_spell_alike_from_its_latest_g
     };
     let (early_first, late_first) = (shown(&early), shown(&late));
     let trait_row = format!("{}/t/0", handle(1));
-    assert_eq!(cell_of(&early_first[&2], &trait_row, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(6)), "the trait is dated by its latest recorded gain");
+    assert_eq!(cell_of(&early_first[&2], &trait_row, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_data::Fixed::integer(6)), "the trait is dated by its latest recorded gain");
     for (hour, state) in &early_first {
         assert!(state == &late_first[hour], "hour {hour}: the trait date differs with the order storage holds its two recorded tokens");
     }
@@ -896,14 +896,14 @@ fn trait_and_skill_values_list_each_line_as_the_game_tooltip_does_and_name_what_
     assert_eq!(text("ztrait_alpha/0", "name").as_deref(), Some("Division Attack"), "the modifier is named by its recorded definition");
     assert_eq!(text("ztrait_alpha/0", "text").as_deref(), Some("+5.0%"), "the value reads as the definition's flags and precision write it");
     assert_eq!(text("ztrait_alpha/0", "tone").as_deref(), Some("good"));
-    assert_eq!(value("ztrait_alpha/0"), widget_core::Fixed::from_i64(5_000, 5).ok());
+    assert_eq!(value("ztrait_alpha/0"), widget_data::Fixed::from_i64(5_000, 5).ok());
     assert!(matches!(cell_of(at, "ztrait_alpha/1", "name"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("zunknown_factor")), "a modifier without a recorded definition is not recorded, by name");
     assert_eq!(text("ztrait_alpha/2", "name").as_deref(), Some("Fights best at dawn"), "the block's tooltip follows its modifiers; the modifier of a feature the game did not enable is not listed");
     assert_eq!(text("ztrait_alpha/3", "group").as_deref(), Some(leader_values::GROUP_TERRAIN));
     assert_eq!(text("ztrait_alpha/3", "scope").as_deref(), Some("Forest"));
-    assert_eq!(value("ztrait_alpha/3"), widget_core::Fixed::from_i64(10_000, 5).ok());
+    assert_eq!(value("ztrait_alpha/3"), widget_data::Fixed::from_i64(10_000, 5).ok());
     assert_eq!(text("ztrait_alpha/4", "group").as_deref(), Some(leader_values::GROUP_SKILL));
-    assert_eq!(value("ztrait_alpha/4"), Some(widget_core::Fixed::integer(1)));
+    assert_eq!(value("ztrait_alpha/4"), Some(widget_data::Fixed::integer(1)));
     assert!(at.table.position(&RowKey::from("ztrait_alpha/5")).is_none(), "a skill the trait does not change is not listed");
     assert!(matches!(cell_of(at, "ztrait_beta", "status"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("reads past")));
     assert!(at.table.position(&RowKey::from("ztrait_beta/0")).is_none(), "a trait whose definition cannot be followed lists no values");

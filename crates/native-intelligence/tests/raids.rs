@@ -11,9 +11,9 @@ use native_intelligence::raids::{self, ABSENT, RAIDS, SINCE_BREAK};
 use replay_data::rows::{RaidRow, TableId};
 use timeline::Span;
 use views::{Beside, Program, Side, Slice, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
-use widget_time_chart::Answer;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::time_chart::Answer;
 
 const PREPARING: i32 = 2;
 const PREPARED: i32 = 3;
@@ -189,7 +189,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
         match model.answer(&korr, 20) {
             Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
                 assert_eq!(value.measured(), Some(Fixed::from(3)));
-                assert_eq!(widget_core::fact::printed(&value, &Format::Integer).spoken, "3", "shift {shift}: said as its plain number, never at least or its reason");
+                assert_eq!(widget_data::fact::printed(&value, &Format::Integer).spoken, "3", "shift {shift}: said as its plain number, never at least or its reason");
                 assert_eq!(value.reason().map(|r| r.as_str()), Some(&*why), "shift {shift}: the reading keeps the gap as its reason by type");
             }
             other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),
@@ -199,10 +199,10 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
     let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains).into_iter().map(|g| (20, views::Gain::Series(g))).collect();
     let slice = Slice { window: Window::new(views::Base::Series(Box::new(read)), 0, 20, gains), through: 20 };
     let both = (stepping.project)(&view.options(Vec::new()).unwrap(), &slice, &beside, 20).unwrap();
-    let looks: Vec<(String, Option<String>, widget_time_chart::Role)> = both.keys().map(|k| (k.as_str().to_owned(), both.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), both.role(k))).collect();
+    let looks: Vec<(String, Option<String>, widget_models::time_chart::Role)> = both.keys().map(|k| (k.as_str().to_owned(), both.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), both.role(k))).collect();
     assert_eq!(
         looks,
-        [("KRR~part0".to_owned(), Some("Korrland".to_owned()), widget_time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_time_chart::Role::Comparison)],
+        [("KRR~part0".to_owned(), Some("Korrland".to_owned()), widget_models::time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_models::time_chart::Role::Comparison)],
         "Both draws launches solid and successes as the country's comparison line"
     );
     for (line, count) in [("KRR~part0", 3), ("KRR~part1", 1)] {

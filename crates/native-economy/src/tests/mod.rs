@@ -13,8 +13,8 @@ use std::sync::Arc;
 use dataset::testing::holder;
 use dataset::{Dataset, Facts, Identities, Identity, Names, Registration, State};
 use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, MarketEquipment, MarketPool, SharedMarketPool, TagHolderRow, TagNameRow, VariantDefinitionRow};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Text, TextValue, Value};
 
 pub fn states(campaign: &dataset::testing::Campaign, dataset: &'static Dataset) -> BTreeMap<i32, State> {
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
@@ -103,7 +103,7 @@ pub fn known(text: &str) -> Cell {
 }
 
 pub fn value(raw: i64, scale: u8) -> Cell {
-    Cell::Value(Value::known(widget_core::Fixed::from_i64(raw, scale).unwrap()))
+    Cell::Value(Value::known(widget_data::Fixed::from_i64(raw, scale).unwrap()))
 }
 
 pub fn says(cell: &Cell, part: &str) -> bool {

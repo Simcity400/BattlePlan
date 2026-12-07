@@ -1,0 +1,303 @@
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drill {
+    pub title: Option<String>,
+    pub suffix: String,
+    pub parent: Option<String>,
+    pub path: Vec<String>,
+}
+
+pub const BACK_TO: &str = "Back To";
+
+impl Drill {
+    pub fn title(&self, frame: &str) -> String {
+        format!("{}{}", self.title.as_deref().unwrap_or(frame), self.suffix)
+    }
+
+    pub fn back(&self, frame: &str) -> String {
+        format!("{BACK_TO} {}", self.parent.as_deref().unwrap_or(frame))
+    }
+
+    pub fn path(&self, frame: &str) -> String {
+        std::iter::once(frame).chain(self.path.iter().map(String::as_str)).collect::<Vec<_>>().join(" \u{203a} ")
+    }
+}
+
+pub const TOTAL: &str = "Total";
+const TOTAL_NOT_RECORDED: &str = "Not Recorded";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Total {
+    pub value: crate::Value,
+    pub format: crate::Format,
+    pub unit: Option<std::sync::Arc<str>>,
+    pub out: Option<crate::Value>,
+}
+
+pub const IN: &str = "In";
+pub const OUT: &str = "Out";
+
+impl crate::model::Codec for Total {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        self.value.encode(w);
+        self.format.encode(w);
+        w.opt(&self.unit, |w, u| w.str(u));
+        w.opt(&self.out, |w, v| v.encode(w));
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)?, out: r.opt(crate::Value::decode)? })
+    }
+}
+
+fn lower_of(v: &crate::Value) -> Option<&str> {
+    match v {
+        crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) => Some(reason.as_str()),
+        _ => None,
+    }
+}
+
+impl Total {
+    pub fn words(&self, compact: bool, tiny: bool) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        if !tiny {
+            out.push((TOTAL.to_owned(), false));
+        }
+        match &self.out {
+            None => {
+                if !self.figure(&self.value, compact, &mut out) {
+                    return out;
+                }
+            }
+            Some(sent) => {
+                out.push((IN.to_owned(), false));
+                self.figure(&self.value, compact, &mut out);
+                out.push(("\u{b7}".to_owned(), false));
+                out.push((OUT.to_owned(), false));
+                self.figure(sent, compact, &mut out);
+            }
+        }
+        out.extend(self.unit.as_deref().map(|u| (u.to_owned(), false)));
+        out
+    }
+
+    fn figure(&self, v: &crate::Value, compact: bool, out: &mut Vec<(String, bool)>) -> bool {
+        if v.measured().is_none() {
+            out.push((TOTAL_NOT_RECORDED.to_owned(), false));
+            return false;
+        }
+        let format = if self.out.is_some() { crate::fact::to_magnitude(v, &self.format) } else { self.format.clone() };
+        let full = crate::fact::printed(v, &format);
+        let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &format).ok()) {
+            Some(c) if compact && c.compacted && !full.look.is_missing() => c.text,
+            _ => full.drawn,
+        };
+        let at_least = matches!(v, crate::Value::Partial { bound: crate::Bound::AtLeast, .. });
+        out.push((if at_least { format!("\u{2265} {drawn}") } else { drawn }, true));
+        true
+    }
+
+    pub fn lower(&self) -> Option<&str> {
+        lower_of(&self.value).or_else(|| self.out.as_ref().and_then(lower_of))
+    }
+}
+
+use crate::art::Art;
+use crate::date::{Chip, date_parts, format_chip, format_date_range, format_day, format_hour_of_day};
+use crate::icons::Icon;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FrameControl {
+    Grip,
+    Icon,
+    Title,
+    Measure,
+    Country,
+    ViewMenu,
+    Time,
+    Back,
+    Menu,
+    Crumb(u8),
+    Total,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CountryChip {
+    pub label: String,
+    pub art: Option<Art>,
+    pub count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewSwitch {
+    pub label: String,
+    pub choices: Vec<String>,
+    pub current: u16,
+    pub icon: Icon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StaticTime {
+    Live { playing: bool },
+    Campaign,
+    Pinned { hour: Option<i32> },
+    Range { span: Option<(i32, i32)> },
+    Held { hour: i32 },
+    Reading { hour: i32, spinner: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TimeChip {
+    Live { playing: bool },
+    Campaign,
+    Pinned { hour: Option<i32> },
+    Range { span: Option<(i32, i32)> },
+    Held { hour: i32 },
+    Reading { hour: i32, spinner: bool },
+    Static(StaticTime),
+}
+
+pub const LIVE: &str = "Live";
+pub const WHOLE_CAMPAIGN: &str = "Whole campaign";
+pub const PINNED: &str = "Pinned";
+pub const DATE_RANGE: &str = "Date range";
+pub const HELD: &str = "Held";
+pub const READING: &str = "Reading";
+
+impl TimeChip {
+    pub fn as_static(self) -> Self {
+        match self {
+            TimeChip::Live { playing } => TimeChip::Static(StaticTime::Live { playing }),
+            TimeChip::Campaign => TimeChip::Static(StaticTime::Campaign),
+            TimeChip::Pinned { hour } => TimeChip::Static(StaticTime::Pinned { hour }),
+            TimeChip::Range { span } => TimeChip::Static(StaticTime::Range { span }),
+            TimeChip::Held { hour } => TimeChip::Static(StaticTime::Held { hour }),
+            TimeChip::Reading { hour, spinner } => TimeChip::Static(StaticTime::Reading { hour, spinner }),
+            TimeChip::Static(inner) => TimeChip::Static(inner),
+        }
+    }
+
+    pub fn is_static(self) -> bool {
+        matches!(self, TimeChip::Static(_))
+    }
+
+    pub fn unwrapped(self) -> Self {
+        match self {
+            TimeChip::Static(StaticTime::Live { playing }) => TimeChip::Live { playing },
+            TimeChip::Static(StaticTime::Campaign) => TimeChip::Campaign,
+            TimeChip::Static(StaticTime::Pinned { hour }) => TimeChip::Pinned { hour },
+            TimeChip::Static(StaticTime::Range { span }) => TimeChip::Range { span },
+            TimeChip::Static(StaticTime::Held { hour }) => TimeChip::Held { hour },
+            TimeChip::Static(StaticTime::Reading { hour, spinner }) => TimeChip::Reading { hour, spinner },
+            other => other,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self.unwrapped() {
+            TimeChip::Live { .. } => LIVE.to_owned(),
+            TimeChip::Campaign => WHOLE_CAMPAIGN.to_owned(),
+            TimeChip::Pinned { hour: Some(h) } => format!("{PINNED} · {}", format_day(h)),
+            TimeChip::Pinned { hour: None } => PINNED.to_owned(),
+            TimeChip::Range { span: Some((a, b)) } => format_date_range(a, b),
+            TimeChip::Range { span: None } => DATE_RANGE.to_owned(),
+            TimeChip::Held { hour } => format_chip(Chip::Held, hour),
+            TimeChip::Reading { hour, .. } => format_chip(Chip::Reading, hour),
+            TimeChip::Static(_) => unreachable!(),
+        }
+    }
+
+    pub fn short(&self) -> String {
+        match self.unwrapped() {
+            TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. } => String::new(),
+            TimeChip::Reading { spinner: false, .. } => READING.to_owned(),
+            TimeChip::Campaign => WHOLE_CAMPAIGN.to_owned(),
+            TimeChip::Pinned { .. } => PINNED.to_owned(),
+            TimeChip::Range { .. } => DATE_RANGE.to_owned(),
+            TimeChip::Held { hour } => match (date_parts(hour), format_hour_of_day(hour)) {
+                (Some(date), Some(time)) => format!("{HELD} {} {time}", date.day_month),
+                _ => self.shortest(),
+            },
+            TimeChip::Static(_) => unreachable!(),
+        }
+    }
+
+    pub fn shortest(&self) -> String {
+        match self.unwrapped() {
+            TimeChip::Held { hour } => format_hour_of_day(hour).map_or_else(|| HELD.to_owned(), |time| format!("{HELD} {time}")),
+            other => other.short(),
+        }
+    }
+
+    pub fn compact_label(&self) -> String {
+        match self.unwrapped() {
+            TimeChip::Live { .. } | TimeChip::Campaign | TimeChip::Pinned { .. } | TimeChip::Range { .. } | TimeChip::Reading { spinner: true, .. } => String::new(),
+            TimeChip::Reading { spinner: false, .. } => READING.to_owned(),
+            TimeChip::Held { .. } => self.short(),
+            TimeChip::Static(_) => unreachable!(),
+        }
+    }
+
+    pub fn shown_mark(&self, busy: bool) -> TimeMark {
+        if busy { TimeMark::Spinner } else { self.mark() }
+    }
+
+    pub fn mark_in(&self, busy: bool, form: Form) -> TimeMark {
+        match self.shown_mark(busy) {
+            TimeMark::None if form == Form::Icon => TimeMark::Clock,
+            mark => mark,
+        }
+    }
+
+    pub fn mark(&self) -> TimeMark {
+        match self.unwrapped() {
+            TimeChip::Live { .. } => TimeMark::Dot,
+            TimeChip::Pinned { .. } => TimeMark::Ring,
+            TimeChip::Campaign | TimeChip::Range { .. } | TimeChip::Held { .. } => TimeMark::Clock,
+            TimeChip::Reading { spinner: true, .. } => TimeMark::Spinner,
+            TimeChip::Reading { spinner: false, .. } => TimeMark::None,
+            TimeChip::Static(_) => unreachable!(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Full,
+    Compact,
+    Icon,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TimeMark {
+    None,
+    Dot,
+    Ring,
+    Clock,
+    Spinner,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FrameContent {
+    pub title: String,
+    pub icon: Option<Art>,
+    pub summary: Option<String>,
+    pub country: Option<CountryChip>,
+    pub views: Option<ViewSwitch>,
+    pub time: Option<TimeChip>,
+    pub editing: bool,
+    pub measure: Option<String>,
+    pub busy: bool,
+    pub window: Option<String>,
+    pub back: Option<Drill>,
+    pub exported: Option<Exported>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Exported {
+    pub title: bool,
+    pub country: bool,
+}
+
+pub const FOOT_PATH: &str = "foot path";
+pub const FOOT_TOTAL: &str = "foot total";
+

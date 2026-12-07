@@ -7,9 +7,9 @@ use game_model::naval_supremacy::NEGATIVE_SCORE;
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_REGIONS, picked, pin_first, sea_region_label};
 use crate::supremacy::{
@@ -317,9 +317,9 @@ mod tests {
     use dataset::State;
     use dataset::rows::{count, reason};
     use views::OptionValue;
-    use widget_bars::col;
-    use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_models::bars::col;
+    use widget_data::model::{Cell, Column, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
 
     fn missing_role_paint() -> Paint {
         use std::collections::BTreeMap;

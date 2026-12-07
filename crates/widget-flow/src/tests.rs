@@ -720,6 +720,7 @@ fn an_unchanged_step_patches_nothing_and_one_changed_value_patches_little() {
 }
 
 fn panel(size: (f32, f32)) -> Panel<Flow> {
+    widget_frame::install();
     let mut p = Panel::new(frame(), subject(), size);
     p.set_body(Body::Picture);
     p

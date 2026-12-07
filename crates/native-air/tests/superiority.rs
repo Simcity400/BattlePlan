@@ -19,10 +19,10 @@ use native_air::superiority_timeline::{self, TIMELINE};
 use replay_data::rows::{AirRegionWingRow, CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
 use timeline::Span;
 use views::{Base, Beside, Drilled, Gain, OptionValue, Population, Side, Slice, Window};
-use widget_bars::col;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
-use widget_heat::Tile;
+use widget_models::bars::col;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::heat::Tile;
 
 struct RegionDefs;
 
@@ -652,7 +652,7 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     assert_eq!(model_68.spec.0.gaps.len(), 1);
     assert_eq!((model_68.spec.0.gaps[0].first, model_68.spec.0.gaps[0].last), (48, 63));
 
-    let tile_at = |model: &widget_heat::LanesModel, hour: i32| {
+    let tile_at = |model: &widget_models::heat::LanesModel, hour: i32| {
         model
             .runs
             .rows()
@@ -671,7 +671,7 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
         "after moving to slot 3 at hour 32, KQA reads slot 3's 62.50%, not KQC's slot 7 10.00%"
     );
 
-    let score_at = |model: &widget_heat::LanesModel, hour: i32| {
+    let score_at = |model: &widget_models::heat::LanesModel, hour: i32| {
         model.scores.rows().filter_map(|r| r.cells.first()).find(|s| s.lane == RowKey::from("7") && s.start <= hour && s.end.is_none_or(|e| e >= hour)).map(|s| (s.friendly.clone(), s.enemy.clone()))
     };
     let score = |raw: i64| Value::known(Fixed::from_i64(raw, 5).unwrap());
@@ -819,7 +819,7 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     assert_eq!(model.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7", "8"], "no viewpoint asked: every active region");
     let categories: Vec<(&str, &str)> = model.spec.0.categories.iter().map(|c| (&*c.key, &*c.label)).collect();
     assert!(categories.contains(&(&*pact_side.to_string(), "North Pact")) && categories.contains(&(&*lone_side.to_string(), "Crestvale")), "each side is named from the recording: {categories:?}");
-    let tile_at = |model: &widget_heat::LanesModel, lane: &str, hour: i32| {
+    let tile_at = |model: &widget_models::heat::LanesModel, lane: &str, hour: i32| {
         model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.lane == RowKey::from(lane) && run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone())
     };
     let share = |units: i64| Value::known(Fixed::from_i64(units, 4).unwrap());

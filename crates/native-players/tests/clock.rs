@@ -9,10 +9,10 @@ use native_players::clock::{
     OVERLAP_REASON, PAUSED, PAUSE_UNKNOWN_REASON, PLAYING, RECORDED,
 };
 use views::{Beside, Population, Program};
-use widget_core::format::format_shown;
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::format::format_shown;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, Format, TextValue, Value};
+use widget_models::table::TableCell;
 
 fn instance() -> dataset::Instance {
     CLOCK.instance(CLOCK.defaults())

@@ -4,9 +4,9 @@ use dataset::rows::reason;
 use dataset::{ART, Descriptor, NAME, PAINT, State, TAG};
 use views::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Cell, Column, RowKey, Table, Valid};
-use widget_core::{Direction, Format, TextValue, Value};
-use widget_table::{Col, TableBuilder, TableModel, Who, kind};
+use widget_data::model::{Cell, Column, RowKey, Table, Valid};
+use widget_data::{Direction, Format, TextValue, Value};
+use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
 use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, POLITICAL_POWER, PRODUCED, SCOREBOARD, SHIPS, STABILITY, STATES, WAR_SUPPORT};
@@ -379,9 +379,9 @@ mod tests {
 
     use dataset::{ART, NAME, PAINT, State, TAG};
     use views::{Beside, OptionValue, Population, Program, Side};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Direction, Fixed, Format, TextValue, Value};
-    use widget_table::TableCell;
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Direction, Fixed, Format, TextValue, Value};
+    use widget_models::table::TableCell;
 
     use super::{FACTORIES_BUILT, FACTORIES_TOPBAR, TABLE};
 
@@ -417,7 +417,7 @@ mod tests {
         (State::new(board_t), State::new(fac_t), State::new(cas_t))
     }
 
-    fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {
+    fn figure(model: &widget_models::table::TableModel, row: &str, column: &str) -> Option<Value> {
         let at = model.rows().position(&RowKey::from(row))?;
         match model.rows().cell(at, model.column(column)?) {
             TableCell::Figure(figure) => Some(figure.value.clone()),

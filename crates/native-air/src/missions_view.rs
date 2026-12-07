@@ -2,9 +2,9 @@ use dataset::State;
 use game_model::air_missions::MISSIONS as MISSION_COUNT;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Format, Reason, TextValue, Value};
-use widget_table::{Col, TableBuilder, TableModel, Who, kind};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Format, Reason, TextValue, Value};
+use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 
 use crate::missions::{MISSIONS, WINGS};
 
