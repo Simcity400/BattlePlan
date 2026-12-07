@@ -523,6 +523,13 @@ fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_r
     assert!(matches!(&name, Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::territory_share::NO_TAG), "an unnamed slot says why it has no name: {name:?}");
     assert!(states[&47].missing.is_some(), "hours 45..=49 are a gap");
     assert!(part_of(&states[&65], Some("K12#5")).is_some(), "slot 5 is named by the tag it holds after hour 60");
+    let mut placeholder = campaign(12, 120, ORDINARY);
+    let mut identities = dataset::Identities::default();
+    identities.known(0, 119);
+    identities.vacant("K11", 0);
+    placeholder.facts.identities = std::sync::Arc::new(identities);
+    let vacant = &dataset_fixtures::states(&placeholder, registration, &instance)[&10];
+    assert!(vacant.table.rows().iter().all(|row| !row.key.as_str().ends_with("#11")), "a dynamic slot the game has not given a country is no part of the world, named or not");
     let worldless = dataset_fixtures::states(&campaign(12, 120, Variant { world: false, ..ORDINARY }), registration, &instance);
     let (_, _, whole) = part_of(&worldless[&10], None).expect("the whole stays without a world row");
     assert!(not_recorded(&whole).is_some_and(|why| why.contains("whole-world row")), "no world row leaves the whole not recorded, never a sum: {whole:?}");

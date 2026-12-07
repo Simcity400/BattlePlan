@@ -661,9 +661,13 @@ impl Holders {
         self.countries.contains_key(&slot).then_some(slot)
     }
 
+    pub fn vacant(&self, slot: u32) -> bool {
+        self.holding.held(slot) && !self.countries.contains_key(&slot)
+    }
+
     pub fn placeholder(&self, id: u32) -> bool {
         let mut slots = self.holding.slots_of_id(id).peekable();
-        slots.peek().is_some() && slots.all(|slot| !self.countries.contains_key(&slot) && self.holding.held(slot))
+        slots.peek().is_some() && slots.all(|slot| self.vacant(slot))
     }
 
     pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
