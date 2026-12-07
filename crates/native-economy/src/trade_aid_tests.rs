@@ -257,7 +257,7 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     TIME_VIEW.hosted().unwrap();
     let Program::TimeChart(stepping) = TIME_VIEW.program else { panic!("resource-balance/time is a line chart") };
     let mut source = series_source(crate::resource_series::ABSENT, 8, |hour| {
-        let mut values = vec![(part_key(0, 1), Reading::Value(if hour >= 4 { 500_000 } else { 300_000 })), (part_key(0, 2), Reading::Value(-400_000)), (part_key(1, 1), Reading::Value(400_000))];
+        let mut values = vec![(part_key(0, 1), Reading::Value(if hour >= 4 { 5 } else { 3 })), (part_key(0, 2), Reading::Value(-4)), (part_key(1, 1), Reading::Value(4))];
         if hour >= 6 {
             values.push((part_key(0, 3), Reading::Missing(Arc::from(crate::resource_series::NOT_RECORDED))));
         }
@@ -272,8 +272,8 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     assert_eq!(keys, ["part1", "part2", "part3"], "one line per resource of KRR's slot, none of MNN's");
     assert_eq!(line_name(&model, "part1").as_deref(), Some("Zeqq Amber"));
     assert_eq!(line_name(&model, "part2").as_deref(), Some("Zeqq Cobalt"));
-    assert_eq!(line_value(&model, "part1", 8), Value::known(Fixed::new(500_000, 5).unwrap()));
-    assert_eq!(line_value(&model, "part2", 8), Value::known(Fixed::new(-400_000, 5).unwrap()));
+    assert_eq!(line_value(&model, "part1", 8), Value::known(Fixed::new(5, 0).unwrap()));
+    assert_eq!(line_value(&model, "part2", 8), Value::known(Fixed::new(-4, 0).unwrap()));
     assert!(matches!(line_value(&model, "part3", 8), Value::NotRecorded(_)), "a net not recorded stays missing");
     assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource Balance", "Over Time"));
 }
