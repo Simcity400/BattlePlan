@@ -791,6 +791,12 @@ fn a_tag_coming_to_be_held_by_no_slot_names_the_unplaced_losses_as_today_s_fold_
 }
 
 #[test]
+fn kept_entries_read_again_whole_after_a_stop_continue_to_the_same_bytes_in_the_case_of_coverage_seed_0() {
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(11) }] };
+    stopped_and_loaded(&plan, 0, 1).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
