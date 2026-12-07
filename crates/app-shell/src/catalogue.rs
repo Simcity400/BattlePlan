@@ -160,6 +160,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
         &[
             "factories",
             "equipment-produced",
+            "ships-produced",
             "production-lines",
             "equipment-stockpile",
             "equipment-designs",
@@ -225,7 +226,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
     ("eapm", &["graph", "table"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
-    ("equipment-produced", &["race", "lines"]),
+    ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
     ("faction-strength", &["race", "lines"]),
@@ -238,6 +239,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("naval-losses", &["race", "lines", "mix"]),
     ("naval-supremacy", &["shares", "timeline"]),
     ("navy-size", &["race", "lines", "mix"]),
+    ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
     ("occupation-trend", &["race", "lines", "mix"]),
@@ -307,7 +309,8 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("diplomatic-pacts", Icon::Link),
     ("faction-strength", Icon::Shield),
     ("factories", Icon::Factory),
-    ("equipment-produced", Icon::Layers),
+    ("equipment-produced", Icon::Factory),
+    ("ships-produced", Icon::Ship),
     ("production-lines", Icon::Grid),
     ("equipment-stockpile", Icon::Grid),
     ("equipment-designs", Icon::Layers),
@@ -525,7 +528,7 @@ const RANGED: &[&str] = &[
     "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
     "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
     "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "raid-log", "raid-tally", "resource-balance",
-    "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
+    "ruling-party", "ships-produced", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
     "weather-by-region", "world-tension",
 ];
 

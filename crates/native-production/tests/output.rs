@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
-use dataset::level::RECORDED;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
@@ -13,7 +12,7 @@ use replay_data::rows::{
     ProductionLineRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
-use views::series::{self, part_key};
+use views::series::part_key;
 use views::{Beside, OptionValue, Population, Program, Side};
 use widget_breakdown::{BreakdownModel, Form, child_key};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
@@ -472,71 +471,99 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let units_col = listed.table.column(produced_types::UNITS.key).unwrap();
     assert_eq!(listed.table.cell(0, units_col).value().and_then(Value::measured), Some(Fixed::new(i128::from(44 * produced::UNIT_SCALE), 5).unwrap()), "carbines of every country together");
 
-    let lines = &produced_view::LINES;
+    let _ = listed;
+}
+
+type Line = (u8, i64, Option<i64>);
+type Design<'a> = (&'a str, u64, &'a str, &'a str, &'a str, &'a str, &'a [Line]);
+
+fn models_table(countries: &[(&str, i64)], designs: &[Design<'_>]) -> State {
+    let keys = ["name", "type-name", "factory", "category", "category-art", "category-key", "type-key", "flags", "payload"];
+    let mut table = Table::new(keys.iter().map(|k| Column::new(*k, *k)).collect());
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    for (holder, flags) in countries {
+        let flags = Cell::Value(Value::known(Fixed::integer(i128::from(*flags))));
+        table.push(RowKey::new(format!("C/{holder}")), vec![text(holder), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, flags, Cell::Empty]).unwrap();
+    }
+    for (holder, variant, name, kind, category, key, lines) in designs {
+        let rows: Vec<game_model::production_detail::DesignRow> =
+            lines.iter().map(|&(purpose, units, spent)| game_model::production_detail::DesignRow { purpose, units, inexact_rows: 0, spent: spent.map(|ic| ic * 100_000), spent_reason: 1 }).collect();
+        let payload = game_model::production_detail::encode_design_rows(&rows);
+        let factory = if key.contains("ships") { "Dockyards" } else { "Military Factories" };
+        let type_key = kind.to_lowercase().replace(' ', "_");
+        let one = Cell::Value(Value::known(Fixed::integer(1)));
+        table.push(RowKey::new(format!("M/{holder}/d:{variant}")), vec![text(name), text(kind), text(factory), text(category), Cell::Empty, text(key), text(&type_key), one, text(&payload)]).unwrap();
+    }
+    State { table, missing: None, population: dataset::rows::Population::default() }
+}
+
+#[test]
+fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_has_no_meaning() {
+    use views::{Drilled, OptionValue as O};
+    const ARMOR: &str = "interface_category_armor";
+    let armor = format!("c:{ARMOR}");
+    let state = models_table(
+        &[("KQA#0", 1), ("KQB#1", 1 | 4)],
+        &[
+            ("KQA#0", 1, "Tiger", "Heavy Tank", "Armored Vehicles", ARMOR, &[(1, 10, Some(100)), (2, 0, Some(20))]),
+            ("KQA#0", 2, "Panzer II", "Light Tank", "Armored Vehicles", ARMOR, &[(1, 25, Some(50))]),
+            ("KQA#0", 3, "Kar98k", "Infantry Equipment", "Infantry & Artillery Equipment", "interface_category_land", &[(1, 300, Some(30))]),
+            ("KQA#0", 4, "Bismarck", "Heavy Ship Hull", "Capital Ships", "interface_category_capital_ships", &[(1, 1, Some(300))]),
+            ("KQB#1", 5, "KV-2", "Heavy Tank", "Armored Vehicles", ARMOR, &[(1, 4, Some(40))]),
+        ],
+    );
     let race = &produced_view::RACE;
-    assert_eq!((lines.kind, lines.view, lines.title, lines.group, lines.label), ("equipment-produced", "lines", "Equipment Produced", "Economy", "Lines"));
-    assert_eq!((race.kind, race.view, race.title, race.group, race.label), ("equipment-produced", "race", "Equipment Produced", "Economy", "Race"));
-    assert_eq!(lines.hosted(), Ok(()));
-    assert_eq!(race.hosted(), Ok(()));
-    assert_eq!(lines.reads[1].dataset.name, "world.holders", "lines reads world.holders across time");
-    assert_eq!(race.reads[1].dataset.name, "world.countries", "race reads world.countries at the playhead");
-    let defaults = race.options([]).unwrap();
-    assert_eq!(race.sources(&defaults).unwrap()[0].to_string(), "production.produced?count=units&measure=day&refits=without", "units a day without refits by default, as the old view counted");
-    let ic_week = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("week"))), ("refits".to_owned(), OptionValue::Toggle(true))]).unwrap();
-    assert_eq!(race.sources(&ic_week).unwrap()[0].to_string(), "production.produced?count=ic&measure=week&refits=with");
+    let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
+    let sides = [Side::Read(countries_table()), Side::Without(Arc::from("no types")), Side::Without(Arc::from("no series"))];
+    let beside = Beside::new(race.beside(), &sides);
+    let at = |path: &[&str], root: usize, options: &[(&str, O)]| {
+        let given = options.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
+        race.options(given).unwrap().drilled(Some(Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root, label: Some(Arc::from("Panther")) }))
+    };
+    let project_at = |options: &views::Options| project(options, &state, &Population::default(), &beside, BASE_HOUR);
+    let labels = |m: &Valid<widget_bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
+    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
 
-    let types_side = Side::Read(Arc::new(listed.clone()));
-    let mut src = series_source(0, 5, |h, out| {
-        let (a, b) = if h < 3 { (0, 1) } else { (1, 0) };
-        out.set(produced::key_of(a, produced::WHOLE), Reading::Value(1_000_000 + i64::from(h) * 100_000));
-        out.set(produced::key_of(a, 41), Reading::Value(400_000));
-        out.set(produced::key_of(a, 42), Reading::Value(200_000));
-        out.set(produced::key_of(b, produced::WHOLE), Reading::Value(500_000));
-        out.set(produced::key_of(b, 41), Reading::Value(500_000));
-    });
-    let sl = slice(&mut src, 0, 5);
-    let holders = Arc::new(holders_table(&[("KQA", 0, 0, Some(2)), ("KQA", 1, 3, None), ("KQB", 1, 0, Some(2)), ("KQB", 0, 3, None)]));
-    let sides = [Side::Read(holders), types_side.clone()];
-    let beside = Beside::new(lines.beside(), &sides);
-    let Program::TimeChart(stepping) = lines.program else { panic!("expected time chart") };
-    let ic = lines.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
-    let model = (stepping.project)(&ic, &sl, &beside, 5).unwrap();
-    assert!(model.keys().any(|k| k.as_str() == "KQA"), "KQA is one continuous country line across the slot swap");
-    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"), "factory IC of every type together by default");
-    let unit_model = (stepping.project)(&lines.options([]).unwrap(), &sl, &beside, 5).unwrap();
-    assert_eq!(unit_model.spec.0.unit.as_deref(), Some("Zeqq Carbines"), "units count the most delivered type until one is chosen, and the chart names it");
-    let both = lines.options([("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
-    assert_eq!((stepping.project)(&both, &sl, &beside, 5).err().as_deref(), Some(produced_view::ONE_TYPE));
+    let top = project_at(&race.options([]).unwrap()).unwrap();
+    assert_eq!(
+        labels(&top),
+        ["Infantry & Artillery Equipment", "Armored Vehicles: Heavy Tank", "Armored Vehicles: Light Tank"],
+        "Armored Vehicles is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
+    );
+    assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
+    let drill = top.spec.0.drill.as_ref().unwrap();
+    let into = drill.part("part:1").map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
+    assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tank".to_owned()], "Heavy Tank Produced".to_owned())), "a part inside an open part drills through it");
 
-    let Program::BarsAt(project_race) = race.program else { panic!("expected bars per hour") };
-    let held: BTreeMap<u64, Held> = [
-        (RECORDED, Held::Value(1)),
-        (produced::key_of(0, produced::WHOLE), Held::Value(1_000_000)),
-        (produced::key_of(0, 41), Held::Value(400_000)),
-        (produced::key_of(0, 42), Held::Value(250_000)),
-        (produced::key_of(1, produced::WHOLE), Held::Value(600_000)),
-        (produced::key_of(1, 41), Held::Value(600_000)),
-    ]
-    .into();
-    let race_sides = [Side::Read(countries_table()), types_side];
-    let race_beside = Beside::new(race.beside(), &race_sides);
-    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &race_beside);
-    let value = |bars: &Valid<widget_bars::BarsModel>, row: usize| bars.rows.cell(row, bars.rows.column(widget_bars::col::VALUE).unwrap()).value().and_then(Value::measured);
-    let keys = |bars: &Valid<widget_bars::BarsModel>| bars.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
-    let top_ic = race.options([("top".to_owned(), OptionValue::Count(Some(2))), ("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
-    let bars = project_race(&top_ic, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
-    assert_eq!(value(&bars, 0), Some(Fixed::new(1_000_000, 5).unwrap()), "every type together is the country's whole");
-    let action_col = bars.rows.column(widget_bars::col::ACTION).unwrap();
-    assert_eq!(bars.rows.cell(0, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
-    assert_eq!(bars.rows.cell(1, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
-    let chosen = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
-    let bars = project_race(&chosen, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
-    assert_eq!(value(&bars, 0), Some(Fixed::new(650_000, 5).unwrap()), "the chosen types are added together");
-    let units_default = project_race(&race.options([]).unwrap(), &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&units_default), ["KQB#1", "KQA#0"], "units rank by the most delivered type alone");
-    assert_eq!(value(&units_default, 0), Some(Fixed::new(600_000, 5).unwrap()));
+    let heavy = at(&[&armor, "t:heavy_tank"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    let m = project_at(&heavy).unwrap();
+    assert_eq!(m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KQA#0", "KQB#1"]);
+    assert_eq!(m.rows.cell(0, m.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(10)), "units count new production only");
+    assert_eq!(total(&m), "Total \u{2265} 14 Units");
+    let trail: Vec<String> = m.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
+    assert_eq!(trail, ["Armored Vehicles Produced", "Heavy Tank Produced"]);
+    assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
+
+    let converted = at(&[&armor, "t:heavy_tank", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
+    let lean = at(&[&armor, "t:heavy_tank"], 0, &[("conversions", O::Toggle(false))]);
+    assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC", "Count Conversions off leaves conversions out");
+    let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
+    assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
+
+    assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err().as_deref(), Some("This recording has no Panther."), "a rooted widget whose part is gone says so by its last-known name");
+    assert!(project_at(&at(&[&armor, "t:panther"], 1, &[])).is_ok(), "below the root a part that is gone steps back to the deepest level that exists");
+
+    let ships = &produced_view::SHIPS_RACE;
+    let Program::BarsAt(project_ships) = ships.program else { panic!("expected bars per hour") };
+    let m = project_ships(&ships.options([]).unwrap(), &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!((labels(&m), total(&m)), (vec!["Capital Ships".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
+
+    let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
+    assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));
+    assert_eq!(held(&format!("{armor}/t:heavy_tank"), "count", Some("units")), None);
+    assert_eq!(held(&format!("{armor}/t:heavy_tank/p:conversions"), "count", Some("units")), Some(produced_view::NEW_ONLY));
+    assert_eq!(held(&format!("{armor}/t:heavy_tank/p:new"), "split", None), Some(produced_view::ALWAYS_BY_DESIGN));
 }
 
 #[test]

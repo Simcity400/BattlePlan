@@ -28,6 +28,7 @@ impl Codec for Into {
 pub struct Drillable {
     pub trail: Vec<Into>,
     pub parts: Vec<(Arc<str>, Into)>,
+    pub share: Option<Arc<str>>,
 }
 
 impl Drillable {
@@ -47,12 +48,13 @@ impl Codec for Drillable {
             w.str(key);
             into.encode(w);
         });
+        w.opt(&self.share, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let trail = r.list(Into::decode)?;
         let parts = r.list(|r| Ok((r.str()?, Into::decode(r)?)))?;
-        Ok(Drillable { trail, parts })
+        Ok(Drillable { trail, parts, share: r.opt(Reader::str)? })
     }
 }
 

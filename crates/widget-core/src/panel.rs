@@ -418,12 +418,19 @@ impl<F: Family> Panel<F> {
         self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
         let mut body = fl.body;
         let crumbs = presented.back.clone().filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_PATH)));
-        if let Some(drill) = &crumbs {
+        let total = self.model.as_deref().and_then(F::total).filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_TOTAL))).cloned();
+        if crumbs.is_some() || total.is_some() {
             let h = cx.styles.frame.crumb_height.min(body.height());
             let rect = Rect::new(body.x0, body.y1 - h, body.x1, body.y1);
             body = Rect::new(body.x0, body.y0, body.x1, rect.y0);
             let title = presented.title.clone();
-            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| frame::crumbs(out, drill, &title, rect, hover, cx));
+            let share = self.drillable().and_then(|d| d.share.clone());
+            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| {
+                let left = total.as_ref().map_or(rect.x1, |t| frame::total(out, t, rect, cx) - cx.styles.breakdown.foot_gap);
+                if let Some(drill) = &crumbs {
+                    frame::crumbs_with(out, drill, &title, share.as_deref(), Rect::new(rect.x0, rect.y0, left.max(rect.x0), rect.y1), hover, cx);
+                }
+            });
         }
         drop(presented);
         self.out.begin_body(states::opacity(state_body, held, &body_cx));
@@ -651,6 +658,13 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
+        if self.hover == Some(FrameControl::Total)
+            && let Some(total) = self.model.as_deref().and_then(F::total)
+            && let Some(why) = total.lower()
+        {
+            let anchor = self.frame_layout.as_ref().map(|l| Rect::new(l.body.x0, l.body.y1 - 1.0, l.body.x1, l.body.y1))?;
+            return Some(Tooltip::new(frame::TOTAL, None, Vec::new(), anchor).note(Some(why.to_owned())));
+        }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()
         {

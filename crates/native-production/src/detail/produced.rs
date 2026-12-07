@@ -21,6 +21,7 @@ use crate::organisations::spell_token;
 use crate::spending::{DEFINITIONS_INPUT, stirred};
 
 pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "Recorded equipment type name for a produced model row").label("Type");
+pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling").label("Type Key");
 pub const FLAGS: ColumnSpec = ColumnSpec::new(
     "flags",
     CellKind::Value,
@@ -29,10 +30,10 @@ pub const FLAGS: ColumnSpec = ColumnSpec::new(
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
 
-const COLUMNS: [ColumnSpec; 8] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, FLAGS, PAYLOAD];
+const COLUMNS: [ColumnSpec; 9] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, FLAGS, PAYLOAD];
 
-const NAMED: usize = 6;
-const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
+const NAMED: usize = 7;
+const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
@@ -153,18 +154,21 @@ fn type_key(token: u32, lexical: &In<'_>, literal: usize) -> NameKey {
     Spelled::of(&found, token).key()
 }
 
-fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextValue, bool) {
+fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextValue, TextValue) {
     match key.spelled() {
         Some(Spelled::Spelling(spelling)) => {
             let archetype = match definitions.equipment_archetype(spelling) {
                 Ok(Some(archetype)) => archetype,
                 _ => spelling.to_owned(),
             };
-            (names.text(&archetype), true)
+            (names.text(&archetype), Text::new(archetype.as_str()).map_or_else(|_| TextValue::NotRecorded(reason(TYPE_UNRECORDED)), TextValue::Known))
         }
-        Some(Spelled::Unspelled(token)) => (TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))), false),
-        Some(Spelled::Unread(why)) => (TextValue::NotRecorded(reason(why)), false),
-        None => (TextValue::NotRecorded(reason(TYPE_UNRECORDED)), false),
+        Some(Spelled::Unspelled(token)) => {
+            let why = TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}")));
+            (why.clone(), why)
+        }
+        Some(Spelled::Unread(why)) => (TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))),
+        None => (TextValue::NotRecorded(reason(TYPE_UNRECORDED)), TextValue::NotRecorded(reason(TYPE_UNRECORDED))),
     }
 }
 
@@ -173,7 +177,8 @@ fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
         [design, kind] => {
             let design = design_of_key(names, definitions, design)?;
             let [factory, category, art, token] = design.category_cells(names);
-            Some([design.name_cell(), Cell::Text(type_look(names, definitions, kind).0), factory, category, art, token])
+            let (type_name, type_key) = type_look(names, definitions, kind);
+            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key)])
         }
         _ => None,
     }
