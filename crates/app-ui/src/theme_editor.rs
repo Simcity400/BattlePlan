@@ -924,7 +924,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     let now = ctx.input(|input| input.time);
     let opened = *state.opened.get_or_insert(now);
     let screen = ctx.content_rect();
-    let top = screen.top() + c.bar_pad_top + c.bar_row_height + c.bar_pad_bottom;
+    let top = screen.top() + c.bar_row_height + c.popover_gap;
     let width = if state.minimised { c.builder_minimised_width } else { state.size.map_or(c.builder_width, |size| size.x).max(c.builder_min_width) };
     let most = (screen.bottom() - top - c.builder_margin).max(c.builder_min_height);
     let rise = (1.0 - eased(ctx, kit, kit.tokens.motion.overlay_in, opened)) * c.popover_in_offset;
