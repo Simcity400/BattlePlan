@@ -17,7 +17,7 @@ pub const UNIT: &str = "Divisions";
 
 const CHART: [OptionSpec; 6] = views::chart::area_counts(views::chart::SHARE);
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5]];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5], views::chart::LINES_LEGEND, views::chart::HIDDEN];
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::parts(options, beside, &PARTS).unit(UNIT)

@@ -380,7 +380,8 @@ impl Facts<'_> {
             let label = if matches!(self.shape, Shape::Race { .. }) { PARTS } else { SHARES };
             rows.push((About::Row, TipRow::new(label, TipValue::NotRecorded(r.clone()))));
         }
-        if let Some(v) = self.readout.tip() {
+        let figures_listed = matches!(self.shape, Shape::Race { .. }) && self.readout.note.is_some();
+        if let Some(v) = self.readout.tip().filter(|_| !figures_listed) {
             rows.push((About::Row, TipRow::new(readout_label, v)));
         }
         match &self.rank {
