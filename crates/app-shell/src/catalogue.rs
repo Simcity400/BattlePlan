@@ -518,7 +518,12 @@ pub fn build() -> Catalogue {
         };
         let page = &mut pages[at];
         let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
-        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
+        let row_top = page.views.iter().skip(usize::from(n - n % columns)).map(|(_, c)| c.y).next();
+        let y = match row_top {
+            Some(y) => y,
+            None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
+        };
+        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
     }
     Catalogue { views, presets: crate::presets::static_presets(), pages }
 }
