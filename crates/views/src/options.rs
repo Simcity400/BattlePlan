@@ -298,7 +298,14 @@ pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static s
 pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>);
+pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Drilled {
+    pub path: Vec<Arc<str>>,
+    pub root: usize,
+    pub label: Option<Arc<str>>,
+}
 
 impl Options {
     pub fn of(schema: &'static [OptionSpec], given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, OptionError> {
@@ -315,11 +322,11 @@ impl Options {
                 }
             }
         }
-        Ok(Options(values, None))
+        Ok(Options(values, None, None))
     }
 
     pub fn defaults(schema: &'static [OptionSpec]) -> Options {
-        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None)
+        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None, None)
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -405,7 +412,15 @@ impl Options {
     }
 
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
-        Options(self.0.clone(), Some(held))
+        Options(self.0.clone(), Some(held), self.2.clone())
+    }
+
+    pub fn drilled(&self, drilled: Option<Drilled>) -> Options {
+        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new))
+    }
+
+    pub fn drill(&self) -> Option<&Drilled> {
+        self.2.as_deref()
     }
 
     pub(crate) fn held(&self, tag: &str) -> &[u64] {

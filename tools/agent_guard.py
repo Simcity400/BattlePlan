@@ -36,10 +36,18 @@ def program(word):
 
 def cargo_subcommand(words):
     for index, word in enumerate(words):
-        if program(word) == "cargo":
-            rest = [w for w in words[index + 1:] if not w.startswith("+")]
-            return (rest[0], rest[1:]) if rest else (None, [])
-    return None, []
+        executable = program(word)
+        if executable in {"cargo", "cargo.py"}:
+            rest = words[index + 1:]
+            if executable == "cargo.py" and rest[:1] in (["--portable"], ["--local"]):
+                rest = rest[1:]
+            while rest and (rest[0].startswith(("+", "-")) and rest[0] != "--"):
+                rest = rest[2:] if rest[0] in {"--config", "--color", "-C", "-Z"} else rest[1:]
+            return (executable, rest[0], rest[1:]) if rest else (executable, None, [])
+    if (len(words) >= 3 and program(words[0]) in {"python", "python3", "py"}
+            and program(words[1]) == "boat.py" and words[2] == "test"):
+        return "boat.py", "test", words[3:]
+    return None, None, []
 
 
 def filters(arguments):
@@ -74,17 +82,19 @@ def check_segment(words, text):
         safe = verb in (["list"], ["show"], ["apply"], ["drop"]) or (verb == ["push"] and ("-m" in lowered or "--message" in lowered))
         if not safe:
             refusals.append(("git-stash", "The stash is shared with every worktree: commit a WIP instead, or `git stash push -u -m <tag>` and apply by SHA."))
-    subcommand, arguments = cargo_subcommand(words)
+    executable, subcommand, arguments = cargo_subcommand(words)
+    if subcommand in {"build", "b", "test", "t", "clippy", "rustc", "run", "r", "nextest"} and executable == "cargo":
+        refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. Use --local for work needing local data or environment, and --portable for a source-only named test or Windows binary build."))
     if subcommand:
         if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
-            refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): build with plain cargo."))
+            refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): use python tools/cargo.py."))
         if any(word in ("-j", "--jobs") or re.fullmatch(r"-j\d+|--jobs=\d+", word) for word in arguments):
             refusals.append(("cargo-jobs", "Leave Cargo's job count alone: the cache warmer and other agents share this machine."))
         if subcommand == "check":
-            refusals.append(("cargo-check", "Use `cargo clippy -p <crate> --all-targets --no-deps`; it type-checks and lints."))
+            refusals.append(("cargo-check", "Use `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`; it type-checks and lints."))
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
-        if subcommand in ("test", "nextest") and not (named and filters(arguments)):
-            refusals.append(("test-suite", "Run only the test you added or changed: cargo test -p <crate> -- <name>. CI runs suites."))
+        if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
+            refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
     if name in ("recorder", "battleplan-recorder") and any(word in ("record", "attach") for word in lowered[1:2]) and "--out" not in lowered:
         refusals.append(("recorder-out", "Pass your own --out: the default writes into the user's replay library."))
     if name in WRITERS and USER_DATA.search(text):

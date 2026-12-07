@@ -6,10 +6,14 @@ use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
+use native_politics::advisor_modifiers::{self, ADVISOR_MODIFIERS};
 use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
 use native_politics::ideas::{self, ACTIVE, ACTIVE_DATASET, CATEGORIES, CATEGORIES_DATASET, DATASET, IDEAS, NAMES, NAMES_DATASET, idea_of, run_key};
 use native_politics::national_spirits;
-use replay_data::rows::{ActiveIdeaRow, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{
+    ActiveIdeaRow, AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, ModifierDefinitionRow, Recorded,
+    SimulationFeatureRow, TableId, TagHolderRow, TagNameRow,
+};
 use timeline::Span;
 use views::{Beside, Gain, OptionValue, Population, Program, Side, Slice, Window};
 use widget_card::col;
@@ -70,6 +74,8 @@ fn names() -> Names {
         ("synth_slot_design", "Design Seat"),
         ("synth_cat_council", "Council"),
         ("synth_seat_civic", "Civic Seat"),
+        ("MODIFIER_ZPLANNING", "Planning Speed"),
+        ("synth_hc_tip", "Commands from the rear"),
     ]))))
 }
 
@@ -144,6 +150,7 @@ impl DefinitionSource for Content {
             "synth_spirit_mill" => idea(None, false, "synth_country"),
             "synth_hidden_flag" => idea(Some("synth_hidden_flag_name"), false, "synth_hidden_cat"),
             "synth_idea_design" => idea(Some("synth_design_name"), false, "synth_slot_design"),
+            "synth_hidden_unnamed" => idea(None, false, "synth_hidden_cat"),
             _ => Ok(None),
         }
     }
@@ -160,6 +167,9 @@ impl DefinitionSource for Content {
     fn idea_name(&self, query: definitions::IdeaNameQuery<'_>) -> Result<Option<definitions::IdeaName>, String> {
         if query.token == "synth_spirit_mill" && query.cosmetic_tag == "KRR_REFORM" {
             return Ok(Some(definitions::IdeaName::Key("KRR_REFORM_synth_spirit_mill".to_owned())));
+        }
+        if query.token == "synth_hidden_unnamed" {
+            return Ok(Some(definitions::IdeaName::Generated(String::new())));
         }
         Ok(None)
     }
@@ -240,6 +250,7 @@ fn ideas_at(hour: u32) -> Vec<ActiveIdeaRow> {
         held(KRR, 0, "synth_law_open"),
         held(KRR, 3, "synth_mystery"),
         held(KRR, 5, "synth_hidden_flag"),
+        held(KRR, 6, "synth_hidden_unnamed"),
         held(MNN, 0, "synth_idea_design"),
     ];
     if hour < 5 {
@@ -412,6 +423,8 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let held = |hour: i32, token: &str| format!("{}#0/{}", if hour >= 12 { "QRR" } else { "KRR" }, idea_of(token));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
+    let unnamed = cell(&active[&4], &held(4, "synth_hidden_unnamed"), ideas::NAME_AT);
+    assert_eq!((words(unnamed).as_deref(), why(unnamed)), (Some("synth_hidden_unnamed"), None), "an idea the game names blank is shown by its key, as the game shows an unlocalised key");
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
@@ -427,6 +440,39 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let listed = views::choices::listed(&CATEGORY_CHOICES, &categories[&0]);
     let listed_keys: Vec<&str> = listed.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws"], "only political-screen categories with slots are listed as choices");
+}
+
+#[test]
+fn active_ideas_carry_each_holding_s_since_hour_across_a_load() {
+    let rec = dataset::testing::recording_runs(&[(0, 8), (8, 6)], |s, run, at| {
+        let ord = run * 8 + at;
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        let mut rows = vec![held(KRR, 0, "synth_law_open")];
+        if ord >= 3 {
+            rows.push(held(KRR, 2, "synth_spirit_mill"));
+        }
+        if ord >= 10 {
+            rows.push(held(KRR, 4, "synth_spirit_dawn"));
+        }
+        snapshot(s, TableId::ActiveIdeas, &rows);
+        snapshot(s, TableId::HiredAdvisors, &Vec::<HiredAdvisorRow>::new());
+    });
+    let stretches = vec![(0, 0, 7), (1, 8, 13)];
+    let tenures = dataset::tenures::Tenures::read(&rec, &stretches);
+    let loaded = Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 13).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let active = states(&loaded, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    let key = |token: &str| format!("KRR#0/{}", idea_of(token));
+    let holding = |hour: i32, token: &str| (number(cell(&active[&hour], &key(token), ideas::SINCE_AT)), number(cell(&active[&hour], &key(token), ideas::HELD_BEFORE_AT)));
+    assert_eq!(holding(9, "synth_spirit_mill"), (Some(3), Some(0)), "an idea adopted before a load that missed no hours keeps its since hour after it");
+    assert_eq!(holding(9, "synth_law_open"), (Some(0), Some(1)), "one held when the branch began stays held before its first hour");
+    assert_eq!(holding(11, "synth_spirit_dawn"), (Some(10), Some(0)), "one adopted after the load is dated by its hour");
 }
 
 fn countries(campaign: &Campaign, hour: i32) -> State {
@@ -836,4 +882,103 @@ fn politics_idea_names_gives_an_advisor_idea_the_seat_of_its_first_recorded_advi
             }
         }
     }
+}
+
+fn loaded(last_before_load: i32) -> Campaign {
+    let rec = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |s, run, ordinal| {
+        let hour = run * 5 + ordinal;
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..CountryAppearanceRow::default() }]);
+        snapshot(s, TableId::Characters, &[CharacterRow { id: 7, country: KRR, name_token_id: 42, ..CharacterRow::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        snapshot(s, TableId::ActiveIdeas, &[held(KRR, 0, "synth_law_open")]);
+        let seated = if hour >= 2 { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
+        snapshot(s, TableId::HiredAdvisors, &seated);
+    });
+    let stretches = vec![(0, 0, last_before_load), (1, 5, 9)];
+    let tenures = dataset::tenures::Tenures::read(&rec, &stretches);
+    Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 9).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn politics_active_ideas_keep_a_seat_and_its_since_across_a_load_the_recording_carried() {
+    let seat = format!("KRR#0/{}", idea_of("synth_adv_kestrel"));
+    let since = |states: &BTreeMap<i32, State>, hour: i32| (number(cell(&states[&hour], &seat, ideas::SINCE_AT)), number(cell(&states[&hour], &seat, ideas::HELD_BEFORE_AT)));
+    let carried = states(&loaded(4), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert_eq!(since(&carried, 4), (Some(2), Some(0)), "the seat is filled at hour 2");
+    assert_eq!(since(&carried, 9), (Some(2), Some(0)), "a load the recording carried without missing hours does not start the seat again");
+    let missed = states(&loaded(3), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert_eq!(since(&missed, 9), (Some(5), Some(1)), "a load that missed hours may have ended the seat unseen, so it is held before the load's first hour");
+
+    let campaign = loaded(4);
+    let instance = ACTIVE.instance(ACTIVE.defaults());
+    let mut fold = (ACTIVE_DATASET.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, ACTIVE_DATASET.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))));
+    let mut next = (ACTIVE_DATASET.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(false);
+    let mut cursor = campaign.recording.cursor(1, ACTIVE_DATASET.inputs);
+    for hour in 5..=9 {
+        next.hour(&cursor.at(hour, hour == 5));
+        next.take(&mut Vec::new());
+    }
+    assert_eq!((number(cell(next.shown(), &seat, ideas::SINCE_AT)), number(cell(next.shown(), &seat, ideas::HELD_BEFORE_AT))), (Some(2), Some(0)), "the recorder's fold, handed the run before and told of the join, keeps the seat's since");
+}
+
+#[test]
+fn politics_advisor_modifiers_list_each_role_cache_entry_by_its_recorded_definition_and_name_what_was_not_recorded() {
+    let rec = recording(1, |s, _| {
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        let definition = ModifierDefinitionRow {
+            index: 9,
+            token: 300,
+            name_key: b"MODIFIER_ZPLANNING".to_vec(),
+            flags: dataset::modifier_values::flags::PERCENT_TIMES_HUNDRED | dataset::modifier_values::flags::POSITIVE_IS_GOOD,
+            precision: 1,
+            ..ModifierDefinitionRow::default()
+        };
+        snapshot(s, TableId::ModifierDefinitions, &[definition]);
+        snapshot(s, TableId::SimulationFeatures, &[SimulationFeatureRow::default()]);
+        let role = |character, cache: Recorded<Option<AdvisorModifierCache>>| AdvisorRoleRow {
+            character,
+            country: KRR,
+            ordinal: 0,
+            key: b"high_command".to_vec(),
+            idea: b"synth_adv_kestrel".to_vec(),
+            slot: b"high_command".to_vec(),
+            modifier_cache: cache,
+            tooltip_keys: Recorded::Value(Some(vec![b"synth_hc_tip".to_vec()])),
+        };
+        let cache = AdvisorModifierCache { entries: vec![CachedModifier { definition: 9, value: 10_000 }, CachedModifier { definition: 77, value: 5_000 }] };
+        snapshot(s, TableId::AdvisorRoles, &[role(7, Recorded::Value(Some(cache))), role(8, Recorded::NotRecorded)]);
+    });
+    let campaign = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 3)],
+        span: Span::new(0, 3).unwrap(),
+        facts: Facts { names: Arc::new(names()), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let read = states(&campaign, Registration::Chain(&advisor_modifiers::DATASET), &ADVISOR_MODIFIERS);
+    let at = &read[&2];
+    let column = |key: &str| at.table.column(key).unwrap_or_else(|| panic!("no column {key}"));
+    assert_eq!(words(cell(at, "7/0/0", column("name"))).as_deref(), Some("Planning Speed"), "a cached modifier is named by its recorded definition");
+    assert_eq!(words(cell(at, "7/0/0", column("text"))).as_deref(), Some("+10.0%"));
+    assert_eq!(words(cell(at, "7/0/0", column("slot"))).as_deref(), Some("high_command"));
+    assert!(why(cell(at, "7/0/1", column("name"))).is_some_and(|why| why.contains("77")), "a cached modifier whose definition was not recorded says so");
+    assert_eq!(words(cell(at, "7/0/2", column("name"))).as_deref(), Some("Commands from the rear"), "the role's tooltip lines follow its modifiers");
+    assert!(why(cell(at, "8/0/0", column("name"))).is_some_and(|why| why.contains("not recorded")), "a role whose modifier cache was not recorded is one row naming why");
 }

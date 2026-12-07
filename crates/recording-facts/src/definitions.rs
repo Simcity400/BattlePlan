@@ -37,8 +37,8 @@ use content_reader_regions::regions::StrategicRegions;
 use content_reader_states::states::States;
 use content_reader_wargoals::wargoals::Names as WarNames;
 use dataset::definitions::{
-    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FactionGoalDetails, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderTrait, Medal, NamingLook, Operation, PowerBalance,
-    PowerBalanceRange, ResearchFolder, Role, SpecialProjectInfo, Sprite, State, StrategicRegion, SubUnit, TechnologyDetails, Terrain, TokenOf,
+    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FactionGoalDetails, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderSkillValues, LeaderTrait, LeaderTraitValues, Medal, ModifierAmount, ModifierBlock, NamingLook, Operation, PowerBalance,
+    PowerBalanceRange, ResearchFolder, Role, SpecialProjectInfo, Sprite, StatAdjuster, State, StrategicRegion, SubUnit, SubUnitValues, TechnologyDetails, Terrain, TokenOf,
 };
 use engine_executable::executable_tables::{self, Tables};
 
@@ -145,7 +145,7 @@ pub struct Technologies {
     stopped: Option<String>,
     unplaced: Option<String>,
     pub folders: Vec<FolderDefinition>,
-    untriggered: Vec<ResearchFolder>,
+    shown: Vec<ResearchFolder>,
 }
 
 impl Technologies {
@@ -176,8 +176,12 @@ impl Technologies {
                 }
             }
         }
-        let untriggered = folders.iter().map(|folder| ResearchFolder { key: folder.key.clone(), available: folder.available.is_none().then_some(true) }).collect();
-        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, untriggered })
+        let dlcs = layers.dlc_names().ok();
+        let shown = folders
+            .iter()
+            .map(|folder| ResearchFolder { key: folder.key.clone(), available: dlcs.as_ref().map_or_else(|| folder.available.is_none().then_some(true), |dlcs| folder.shown(dlcs)) })
+            .collect();
+        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, shown })
     }
 
     fn unread(&self, token: &str) -> Option<&str> {
@@ -252,6 +256,7 @@ pub struct Decoded {
     states: Loaded<States>,
     buildings: Loaded<Buildings>,
     ideologies: Loaded<Ideologies>,
+    occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
@@ -285,7 +290,7 @@ impl Decoded {
     }
 
     pub fn research_folders(&self, from: &dyn Holder) -> Result<Vec<ResearchFolder>, String> {
-        Ok(self.technologies(from)?.untriggered.clone())
+        Ok(self.technologies(from)?.shown.clone())
     }
 
     pub fn idea_categories(&self, from: &dyn Holder) -> Result<IdeaCategories, String> {
@@ -359,7 +364,7 @@ impl Decoded {
         let Some(entry) = index.lookup(token, database_index)? else {
             return Ok(None);
         };
-        let folder = resolve_folder(&entry.folders, &index.untriggered, |_| FOLDER_BY_TRIGGER.to_owned());
+        let folder = resolve_folder(&entry.folders, &index.shown, |_| FOLDER_BY_TRIGGER.to_owned());
         let name_key = entry.presentation.as_ref().map_err(Clone::clone).and_then(|presentation| {
             presentation.name(
                 |_| Err(NAME_BY_TRIGGER.to_owned()),
@@ -382,7 +387,9 @@ impl Decoded {
     pub fn leaders(&self, from: &dyn Holder) -> Result<&Leaders<String>, String> {
         loaded(&self.leaders, || {
             let layers = from.layers()?;
-            scripted(from, || Leaders::<String>::load(layers, &|_| None))?.map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
+            let terrain = self.terrains(from).ok();
+            let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
+            scripted(from, || Leaders::<String>::load(layers, &terrain))?.map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
 
@@ -637,7 +644,7 @@ impl Decoded {
                 } else if let Some(name) = found {
                     Ok(Some(name))
                 } else {
-                    match def.icon(None, |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
+                    match def.icon(Some(false), |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
                         Ok(chosen) => {
                             let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
                             match sprites.find(candidate) {
@@ -836,7 +843,7 @@ impl Decoded {
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
 pub const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
 pub const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
-pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder with an availability trigger before any folder without one, and the recorder does not read triggers, so the folder is not recorded";
+pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
 
 pub(crate) struct Recorded {
     content: Arc<crate::content::Content>,
@@ -993,6 +1000,47 @@ impl Decoded {
         Ok(Some(LeaderTrait { token: token.to_owned(), sprite }))
     }
 
+    pub fn leader_trait_values(&self, from: &dyn Holder) -> Result<Vec<LeaderTraitValues>, String> {
+        self.terrains(from).map_err(|why| format!("Commander trait terrain blocks cannot be told from modifiers: {why}"))?;
+        let traits = &self.leaders(from)?.traits;
+        Ok(traits
+            .spellings()
+            .filter_map(|token| traits.get(token).map(|effects| (token, effects)))
+            .map(|(token, effects)| {
+                let refused = effects
+                    .unsupported
+                    .first()
+                    .cloned()
+                    .or_else(|| effects.conditions.first().map(|condition| format!("The trait's values depend on the game's modifier registry: {condition}")));
+                LeaderTraitValues {
+                    token: token.to_owned(),
+                    trait_type: effects.trait_type.clone(),
+                    sprite: traits.assignment_sprite(token).ok().flatten(),
+                    override_tooltips: effects.override_tooltips.clone(),
+                    custom_tooltips: effects.custom_tooltips.clone(),
+                    blocks: effects.blocks.each_ref().map(modifier_block),
+                    adjusters: effects.adjusters.iter().map(stat_adjuster).collect(),
+                    sub_units: effects.sub_units.iter().map(|entry| SubUnitValues { adjuster: stat_adjuster(&entry.adjuster), block: modifier_block(&entry.block) }).collect(),
+                    skills: TRAIT_SKILLS.map(|(name, slot)| (name, effects.skills[slot])),
+                    proximity_offset: effects.proximity_offset,
+                    experience_factors: effects.experience_factors.iter().map(|(name, value)| ModifierAmount { name: name.clone(), value: *value }).collect(),
+                    refused,
+                }
+            })
+            .collect())
+    }
+
+    pub fn leader_skill_values(&self, from: &dyn Holder) -> Result<Vec<LeaderSkillValues>, String> {
+        let skills = &self.leaders(from)?.skills;
+        if let Some(condition) = skills.component_conditions().first() {
+            return Err(format!("Commander skill levels depend on the game's modifier registry: {condition}"));
+        }
+        let components = skills.components().map_err(|why| format!("Commander skill levels are unsupported: {why}: {}", skills.warnings().join("; ")))?;
+        Ok(components
+            .map(|(component, category, level, modifiers)| LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) })
+            .collect())
+    }
+
     pub fn leader_trait_name_key(&self, from: &dyn Holder, token: &str, tag: &str) -> Result<Option<String>, String> {
         let traits = &self.leaders(from)?.traits;
         let localisation = from.localisation()?;
@@ -1026,6 +1074,44 @@ impl Decoded {
 
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
+    }
+
+    pub fn occupation_law(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
+        use content_reader_script::triggers::{decided_by, dlc};
+        use dataset::definitions::Admission;
+        let laws = self.read(from, &self.occupation_laws, "occupation laws", content_reader_politics::occupation_laws::read)?;
+        let Some(law) = laws.definitions.get(token) else { return Ok(None) };
+        if law.visible.is_empty() && law.available.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Always(true) }));
+        }
+        let (Ok(dlcs), Ok(ideologies)) = (from.layers()?.dlc_names(), self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))) else {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        };
+        let admitted = |government: &str| {
+            let leaf = |item: &content_reader_parser::parser::Item| match dlc(item, &dlcs) {
+                Some(owned) => Some(owned),
+                None if item.keyword_is("has_government") => item.value.c_str().ok().map(|group| group.eq_ignore_ascii_case(government)),
+                None => None,
+            };
+            let decide = |items: &[content_reader_parser::parser::Item]| if items.is_empty() { Some(true) } else { decided_by(items, &leaf) };
+            match (decide(&law.visible), decide(&law.available)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        };
+        let (groups, _) = ideologies.groups();
+        if groups.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        }
+        let decided: Option<Vec<(String, bool)>> = groups.iter().map(|group| admitted(&group.token).map(|yes| (group.token.clone(), yes))).collect();
+        let admission = match decided {
+            None => Admission::Undecided,
+            Some(decided) if decided.iter().all(|(_, yes)| *yes) => Admission::Always(true),
+            Some(decided) if decided.iter().all(|(_, yes)| !*yes) => Admission::Always(false),
+            Some(decided) => Admission::Governments(decided.into_iter().filter(|(_, yes)| *yes).map(|(group, _)| group).collect()),
+        };
+        Ok(Some(dataset::definitions::OccupationLaw { admission }))
     }
 
     pub fn ideology(&self, from: &dyn Holder, token: &str) -> Result<Option<Ideology>, String> {
@@ -1083,6 +1169,42 @@ impl Decoded {
             }
         }
         Err(format!("Equipment type {token}'s archetypes form a loop"))
+    }
+
+    fn lineage<'e>(equipment: &'e Equipment, token: &str) -> Result<Vec<usize>, String> {
+        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+        let mut chain = vec![at];
+        while let Some(archetype) = equipment.equipment[at].archetype.filter(|&a| !equipment.equipment[at].is_archetype && a != at) {
+            if chain.contains(&archetype) {
+                return Err(format!("Equipment type {token}'s archetypes form a loop"));
+            }
+            chain.push(archetype);
+            at = archetype;
+        }
+        Ok(chain)
+    }
+
+    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        Ok(Self::lineage(equipment, token)?.into_iter().any(|at| !equipment.equipment[at].module_slots.is_empty()))
+    }
+
+    pub fn equipment_can_convert(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        let chain = Self::lineage(equipment, token)?;
+        if let Some(said) = chain.iter().find_map(|&at| equipment.equipment[at].is_convertable) {
+            if said {
+                return Ok(true);
+            }
+        }
+        if chain.iter().any(|&at| !equipment.equipment[at].can_convert_from.is_empty()) {
+            return Ok(true);
+        }
+        Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+    }
+
+    pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
+        Ok(self.equipment(from)?.reworkable(archetype))
     }
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
@@ -1390,11 +1512,8 @@ impl Decoded {
     }
 
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let upgrade = self.faction_upgrades(from)?.upgrade(token.as_bytes())?;
-        match upgrade.name.as_deref() {
-            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
-            None => Ok(Some(token.to_owned())),
-        }
+        let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
+        text_of(name, "The faction upgrade's name key").map(Some)
     }
 }
 
@@ -1402,6 +1521,31 @@ impl Recorded {
     pub(crate) fn new(content: Arc<crate::content::Content>) -> Self {
         Self { content, decoded: Decoded::default() }
     }
+}
+
+const TRAIT_SKILLS: [(&str, usize); 6] = [("attack", 0), ("defense", 1), ("planning", 3), ("logistics", 2), ("maneuvering", 4), ("coordination", 5)];
+
+fn skill_name(component: content_reader_key_names::unit_leader::Component) -> &'static str {
+    use content_reader_key_names::unit_leader::Component;
+    match component {
+        Component::Attack => "attack",
+        Component::Defense => "defense",
+        Component::Planning => "planning",
+        Component::Logistics => "logistics",
+        Component::Maneuvering => "maneuvering",
+        Component::Coordination => "coordination",
+    }
+}
+
+fn modifier_block(modifiers: &content_reader_script::modifiers::Modifiers) -> ModifierBlock {
+    ModifierBlock {
+        values: modifiers.listed().map(|modifier| ModifierAmount { name: modifier.name.clone(), value: modifier.value }).collect(),
+        tooltips: modifiers.tooltips(),
+    }
+}
+
+fn stat_adjuster(adjuster: &content_reader_key_names::unit_leader::Adjuster) -> StatAdjuster {
+    StatAdjuster { key: adjuster.key.clone(), attack: adjuster.attack, defence: adjuster.defence, movement: adjuster.movement }
 }
 
 fn refused<T>() -> Result<T, String> {
@@ -1470,6 +1614,14 @@ mod source {
             self.decoded.factory_buildings(&*self.content)
         }
 
+        fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+            self.decoded.leader_trait_values(&*self.content)
+        }
+
+        fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+            self.decoded.leader_skill_values(&*self.content)
+        }
+
         fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
             self.decoded.define_fixed5(&*self.content, section, name)
         }
@@ -1490,6 +1642,10 @@ mod source {
             self.decoded.ideology(&*self.content, token)
         }
 
+        fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
+            self.decoded.occupation_law(&*self.content, token)
+        }
+
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
             self.decoded.power_balance(&*self.content, token)
         }
@@ -1508,6 +1664,18 @@ mod source {
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_category(&*self.content, token)
+        }
+
+        fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_refit(&*self.content, token)
+        }
+
+        fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_convert(&*self.content, token)
+        }
+
+        fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, archetype)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

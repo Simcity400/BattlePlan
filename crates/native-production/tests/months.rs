@@ -369,3 +369,38 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
     assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err().as_deref(), Some("production.spending-month-totals is not in this recording"), "a recording made before the month totals refuses the chart by name");
 }
+
+fn loaded_campaign() -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |s, run, ordinal| {
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)]);
+        let spent = i64::from(ordinal + 1) * 1_000;
+        let mut totals = vec![line(KRR, SKIFF, OutputPurpose::New, spent)];
+        if run == 0 {
+            totals.push(line(KRR, SKIFF, OutputPurpose::Refit, spent / 2));
+        }
+        snapshot(s, TableId::ProductionTotals, &totals);
+        snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
+        let since = if run == 0 { 0 } else { 10 };
+        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
+        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
+    });
+    Campaign { recording, stretches: vec![(0, 0, 9), (1, 10, 19)], span: Span::new(0, 19).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn a_months_spending_carries_across_an_adjacent_load() {
+    let campaign = loaded_campaign();
+    let jan = month_index(0);
+    let key = |part| part_key(0, part);
+    let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+    assert_eq!(running.at(19, key(NEW)), Held::Value(20_000), "the recorder counts again from zero after the load, and the month so far is carried on");
+    assert_eq!(running.at(19, key(REFIT)), Held::Value(5_000), "a part only the earlier run spent on keeps its spending");
+    assert_eq!(running.at(19, key(REPAIR)), Held::Value(200_000), "repairs sum every hour of the month on both sides of the load");
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/")), Some(0), "the whole month is recorded across an adjacent load: {:?}", amount(&states[&19], &format!("s0/m{jan}/")));
+    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/new")), Some(20_000));
+    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/refit")), Some(5_000));
+}

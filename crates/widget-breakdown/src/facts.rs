@@ -10,25 +10,22 @@ pub const SHARE_OF_TOTAL: &str = "Share Of Total";
 pub const SHARE_OF: &str = "Share Of";
 
 pub fn name_of(t: &TextValue) -> Formatted {
-    format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
+    let f = format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() });
+    match t {
+        TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => Formatted { drawn: NOT_RECORDED.to_owned(), ..f },
+        _ => f,
+    }
+}
+
+pub fn unnamed(t: &TextValue) -> Option<&str> {
+    match t {
+        TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => Some(reason.as_str()),
+        _ => None,
+    }
 }
 
 pub fn share_text(share: f64) -> String {
-    let pct = share * 100.0;
-    if pct <= 0.0 {
-        "0%".to_owned()
-    } else if pct >= 99.995 {
-        "100%".to_owned()
-    } else if pct >= 99.5 {
-        ">99%".to_owned()
-    } else if pct >= 10.0 {
-        format!("{}%", pct.round().min(99.0))
-    } else if pct >= 1.0 {
-        let tenths = (pct * 10.0).round() / 10.0;
-        if tenths >= 10.0 { "10%".to_owned() } else { format!("{tenths:.1}%") }
-    } else {
-        "<1%".to_owned()
-    }
+    widget_core::format::format_part_share(share)
 }
 
 pub fn figure(v: &Value, format: &Format, compact: bool) -> Formatted {

@@ -1,146 +1,543 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::State;
+use dataset::categories::{Category, Factory};
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, HOLDERS, LABELS, Lines, Look};
-use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, Unset, View, choices};
-use widget_bars::{BarsModel, Bind};
-use widget_core::model::{Cell, Row, RowKey, Table, Valid};
-use widget_core::{Format, TextValue, Value};
+use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look};
+use views::table::{Shown as Col, TableLook};
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, View};
+use widget_bars::{BarsModel, Bind, Measure, Parts};
+use widget_core::drill::Into;
+use widget_core::frame::Total;
+use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
+use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_table::TableModel;
 use widget_time_chart::TimeChartModel;
 
-use crate::produced::{ABSENT, AMOUNT, COUNT as COUNT_PARAM, MEASURE as MEASURE_PARAM, PRODUCED, REFITS as REFITS_PARAM, WHOLE};
-use crate::produced_types::{self, TYPES};
+use crate::detail::produced::{PRODUCED_MODELS, TYPE_KEY};
+use crate::produced::{ABSENT, AMOUNT, COUNT as COUNT_PARAM, MEASURE as MEASURE_PARAM, PRODUCED, REFITS as REFITS_PARAM};
+use crate::produced_tree::{self, Counting, Level, Node, Produced, Purpose, Scope, shown};
+use crate::produced_types::TYPES;
 
 pub const DETAIL: &str = "production:produced";
-pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[("units", "Units"), ("ic", "Factory IC")], default: "units" } };
-pub const MEASURE: OptionSpec = OptionSpec {
-    name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice { choices: &[("day", "Per Day"), ("week", "Per Week"), ("month", "Per Month"), ("total", "Since Recording Start")], default: "day" },
+
+pub const IC: &str = "ic";
+pub const UNITS: &str = "units";
+pub const TOTAL: &str = "total";
+
+pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[(IC, "IC"), (UNITS, "Units")], default: IC } };
+pub const SHIPS_COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[(IC, "IC"), (UNITS, "Ships")], default: IC } };
+pub const CONVERSIONS: OptionSpec = OptionSpec { name: "conversions", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
+pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
+pub const PERIOD: OptionSpec = OptionSpec {
+    name: "period",
+    label: "Period",
+    kind: OptionKind::Choice { choices: &[("day", "Per Day"), ("week", "Per Week"), ("month", "Per Month"), (TOTAL, "Since Recording Start")], default: TOTAL },
 };
-pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refitted Ships", kind: OptionKind::Toggle { default: false } };
+pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars", kind: OptionKind::Toggle { default: true } };
 
-pub static TYPE_CHOICES: Choices = Choices {
-    dataset: &TYPES,
-    key: produced_types::TOKEN.key,
-    label: dataset::NAME.key,
-    art: Some(dataset::ART.key),
-    group: None,
-    choose: "Choose Equipment",
-    find: "Find An Equipment Type",
-    every: None,
-    unset: Unset::Every,
-};
+pub const ONE_TYPE: &str = "One Equipment Type At A Time";
+pub const ONE_SHIP_TYPE: &str = "One Ship Type At A Time";
+pub const NEW_ONLY: &str = "New Production Only";
+pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
+pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
+pub const DRILL_PATH: &str = "@path";
+pub const HELD_REWORKS: &str = "@reworks";
+pub const NOTHING_CONVERTS: &str = "Nothing Here Is Converted";
+pub const NOTHING_REFITS: &str = "Nothing Here Is Refit";
+pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
+pub const IC_WITH_REFITS: &str = "IC With Refits Only";
+pub const SPLIT_CATEGORY: &str = "Not By Category For This Type";
 
-pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: "Equipment", kind: OptionKind::Rows(&TYPE_CHOICES) };
+const IC_UNIT: &str = "IC";
 
-const OPTIONS: &[OptionSpec] = &[COUNT, MEASURE, EQUIPMENT, REFITS, TOP, FOLLOW, COUNTRIES];
-
-const REFITS_TOGGLE: Param = Param::Toggle { option: REFITS.name, on: "with", off: "without" };
-const PARAMS: &[(&str, Param)] = &[(COUNT_PARAM.name, Param::Option(COUNT.name)), (REFITS_PARAM.name, REFITS_TOGGLE), (MEASURE_PARAM.name, Param::Option(MEASURE.name))];
-const TYPES_READ: Read = Read { dataset: &TYPES, params: &[(REFITS_PARAM.name, REFITS_TOGGLE)] };
-
-pub const ONE_TYPE: &str = "Lines show one equipment type at a time: choose one, or none.";
-const NOTHING_DELIVERED: &str = "No units at this date.";
-const REDEFAULTED: &str = "The most delivered equipment type changes at this hour, so the chart is projected again";
-const UNITS: &str = "units";
-const IC: &str = "IC";
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Drawn {
-    pub tokens: Vec<u32>,
-    pub unit: Arc<str>,
-    pub followed: bool,
+pub struct Widget {
+    pub kind: &'static str,
+    pub title: &'static str,
+    pub factory: Factory,
+    pub unit: &'static str,
+    pub count: OptionSpec,
+    pub purpose: OptionSpec,
+    pub one_type: &'static str,
+    pub new_only: &'static str,
+    pub series_only: &'static str,
 }
 
-fn units(options: &Options) -> bool {
-    options.choice(COUNT.name) != "ic"
+pub static EQUIPMENT: Widget = Widget { kind: "equipment-produced", title: "Equipment Produced", factory: Factory::Military, unit: "Units", count: COUNT, purpose: CONVERSIONS, one_type: ONE_TYPE, new_only: NEW_ONLY, series_only: IC_WITH_CONVERSIONS };
+pub static SHIPS: Widget = Widget { kind: "ships-produced", title: "Ships Produced", factory: Factory::Dockyards, unit: "Ships", count: SHIPS_COUNT, purpose: REFITS, one_type: ONE_SHIP_TYPE, new_only: NEW_SHIPS_ONLY, series_only: IC_WITH_REFITS };
+
+pub fn widget(kind: &str) -> Option<&'static Widget> {
+    [&EQUIPMENT, &SHIPS].into_iter().find(|w| w.kind == kind)
 }
 
-fn label_text(name: &TextValue) -> Option<Arc<str>> {
-    name.text().map(|text| Arc::from(text.as_str()))
+pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let w = widget(kind)?;
+    let path = chosen(DRILL_PATH).unwrap_or_default();
+    let ids: Vec<&str> = path.split('/').filter(|id| !id.is_empty()).collect();
+    let typed = ids.iter().any(|id| id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN));
+    let converted = ids.iter().any(|id| id.strip_prefix(produced_tree::PURPOSE).is_some_and(|p| p != produced_tree::NEW));
+    let designs = ids.iter().any(|id| id.starts_with(produced_tree::PURPOSE));
+    match (option, choice) {
+        ("count", Some(UNITS)) if !typed => Some(w.one_type),
+        ("count", Some(UNITS)) if converted => Some(w.new_only),
+        ("period", Some(p)) if p != TOTAL && !typed => Some(w.one_type),
+        ("period", Some(p)) if p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
+        ("period", Some(p)) if p != TOTAL && (chosen("count").as_deref() == Some(UNITS) || chosen(w.purpose.name).as_deref() == Some("off")) => Some(w.series_only),
+        ("split", None) if designs => Some(ALWAYS_BY_DESIGN),
+        (name, None) if name == w.purpose.name && chosen(HELD_REWORKS).is_some() => Some(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }),
+        _ => None,
+    }
 }
 
-fn types_state<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+const PURPOSE_TOGGLE_EQ: Param = Param::Toggle { option: CONVERSIONS.name, on: "with", off: "without" };
+const PURPOSE_TOGGLE_SHIPS: Param = Param::Toggle { option: REFITS.name, on: "with", off: "without" };
+const SERIES_EQ: &[(&str, Param)] = &[(COUNT_PARAM.name, Param::Option("count")), (REFITS_PARAM.name, PURPOSE_TOGGLE_EQ), (MEASURE_PARAM.name, Param::Option("period"))];
+const SERIES_SHIPS: &[(&str, Param)] = &[(COUNT_PARAM.name, Param::Option("count")), (REFITS_PARAM.name, PURPOSE_TOGGLE_SHIPS), (MEASURE_PARAM.name, Param::Option("period"))];
+const MODELS: Read = Read { dataset: &PRODUCED_MODELS, params: &[] };
+const TYPES_EQ: Read = Read { dataset: &TYPES, params: &[(REFITS_PARAM.name, PURPOSE_TOGGLE_EQ)] };
+const TYPES_SHIPS: Read = Read { dataset: &TYPES, params: &[(REFITS_PARAM.name, PURPOSE_TOGGLE_SHIPS)] };
+const READS_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, MODELS, LABELS, TYPES_EQ];
+const READS_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, MODELS, LABELS, TYPES_SHIPS];
+const LINES_EQ: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_EQ }, HOLDERS, TYPES_EQ];
+const LINES_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }, HOLDERS, TYPES_SHIPS];
+
+const RACE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
+const RACE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES];
+const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
+const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
+
+fn not_found(name: &str) -> String {
+    format!("This recording has no {name}.")
+}
+
+fn types_state<'s>(beside: &Beside<'s>) -> Option<&'s State> {
     match beside.of(&TYPES) {
-        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.to_string())),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(format!("This view takes its equipment from {}, and it was not read", TYPES.name)),
+        Some(Side::Read(state)) if state.missing.is_none() => Some(state.as_ref()),
+        _ => None,
     }
 }
 
-fn most_delivered(state: &State) -> Option<(u32, Arc<str>)> {
-    let t = &state.table;
-    let (token, name, delivered) = (t.column(produced_types::TOKEN.key)?, t.column(dataset::NAME.key)?, t.column(produced_types::UNITS.key)?);
-    let mut best: Option<(widget_core::Fixed, u32, Arc<str>)> = None;
-    for row in t.rows() {
-        let Some(units) = row.cells[delivered].value().and_then(Value::measured).filter(|units| *units > widget_core::Fixed::ZERO) else { continue };
-        let Some(key) = row.cells[token].text().and_then(TextValue::text).and_then(|text| text.as_str().parse::<u32>().ok()) else { continue };
-        let label = match &row.cells[name] {
-            Cell::Text(text) => label_text(text),
-            _ => None,
-        }
-        .unwrap_or_else(|| Arc::from(key.to_string()));
-        if best.as_ref().is_none_or(|(most, _, _)| units > *most) {
-            best = Some((units, key, label));
-        }
+fn token_lookup<'s>(types: Option<&'s State>) -> impl Fn(&str) -> Option<(Arc<str>, Option<Category>)> + 's {
+    move |token: &str| {
+        let t = &types?.table;
+        let row = t.position(&RowKey::new(format!("t#{token}")))?;
+        let key = t.column(TYPE_KEY.key).and_then(|c| t.cell(row, c).text()).and_then(TextValue::text)?;
+        let category = t.column(dataset::categories::CATEGORY_KEY.key).and_then(|c| t.cell(row, c).text()).and_then(TextValue::text).and_then(|k| Category::of_token(k.as_str()).ok());
+        Some((Arc::from(key.as_str()), category))
     }
-    best.map(|(_, key, label)| (key, label))
 }
 
-pub fn drawn(options: &Options, beside: &Beside<'_>) -> Result<Drawn, String> {
-    let counting_units = units(options);
-    if options.rows(EQUIPMENT.name).is_empty() {
-        if !counting_units {
-            return Ok(Drawn { tokens: vec![WHOLE], unit: Arc::from(IC), followed: false });
-        }
-        let (token, name) = most_delivered(types_state(beside)?).ok_or_else(|| NOTHING_DELIVERED.to_owned())?;
-        return Ok(Drawn { tokens: vec![token], unit: name, followed: true });
+fn type_token(types: Option<&State>, key: &str, category: Category) -> Option<u32> {
+    let t = &types?.table;
+    let (tk, ck) = (t.column(TYPE_KEY.key)?, t.column(dataset::categories::CATEGORY_KEY.key));
+    t.rows().iter().enumerate().find_map(|(row, r)| {
+        let same = t.cell(row, tk).text().and_then(TextValue::text).is_some_and(|k| k.as_str() == key);
+        let fits = ck.and_then(|c| t.cell(row, c).text()).and_then(TextValue::text).and_then(|k| Category::of_token(k.as_str()).ok()).is_none_or(|c| c == category || c.factory() == category.factory());
+        (same && fits).then(|| r.key.as_str().strip_prefix("t#")?.parse().ok()).flatten()
+    })
+}
+
+pub struct Read2<'p> {
+    pub reworks: bool,
+    pub nodes: Vec<Node>,
+    pub trail: Vec<Into>,
+    pub root: usize,
+    pub counting: Counting,
+    pub level: Level,
+    pub unit: Arc<str>,
+    pub world: Value,
+    pub share: Option<Arc<str>>,
+    pub produced: &'p Produced,
+}
+
+fn chosen_countries(options: &Options, produced: &Produced) -> Option<Vec<usize>> {
+    let chosen = options.countries(COUNTRIES.name);
+    if chosen.is_empty() {
+        return None;
     }
-    let picks = choices::any(options, beside, &EQUIPMENT)?;
-    let tokens: Vec<u32> = picks.keys.iter().filter_map(|key| key.parse().ok()).collect();
-    let unit = match (counting_units, picks.rows.as_slice()) {
-        (false, _) => Arc::from(IC),
-        (true, [row]) => label_text(&choices::Picked { key: String::new(), state: picks.state, row: *row, followed: false }.label(&TYPE_CHOICES)).unwrap_or_else(|| Arc::from(UNITS)),
-        (true, _) => Arc::from(UNITS),
+    Some(produced.countries.iter().enumerate().filter(|(_, c)| chosen.iter().any(|t| c.key.split('#').next() == Some(&**t))).map(|(at, _)| at).collect())
+}
+
+fn percent(share: f64) -> String {
+    let p = share * 100.0;
+    if p >= 10.0 {
+        format!("{p:.0}%")
+    } else if p >= 1.0 {
+        format!("{p:.1}%")
+    } else if p > 0.0 {
+        "<1%".to_owned()
+    } else {
+        "0%".to_owned()
+    }
+}
+
+fn units_allowed(node: &Node) -> bool {
+    matches!(node, Node::Kind(_) | Node::Purpose(_, Purpose::New))
+}
+
+pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &Beside<'_>) -> Result<Read2<'p>, String> {
+    let drill = options.drill();
+    let path: Vec<Arc<str>> = drill.map(|d| d.path.clone()).unwrap_or_default();
+    let root = drill.map_or(0, |d| d.root);
+    let lookup = token_lookup(types_state(beside));
+    let resolved = produced.resolve(w.factory, &path, &lookup);
+    let steps = match resolved {
+        Ok(steps) => steps,
+        Err((at, steps)) if at >= root => steps,
+        Err(_) => {
+            let name = drill.and_then(|d| d.label.clone()).map_or_else(|| path.last().map_or_else(String::new, |id| id.to_string()), |l| l.to_string());
+            return Err(not_found(&name));
+        }
     };
-    Ok(Drawn { tokens, unit, followed: false })
+    let nodes: Vec<Node> = steps.iter().map(|(n, _)| n.clone()).collect();
+    let node = nodes.last().cloned().unwrap_or(Node::Top);
+    let units = options.choice("count") == UNITS && units_allowed(&node);
+    let counting = Counting { factory: w.factory, conversions: options.toggle_or(w.purpose.name, true), units };
+    let scope = Scope { produced, counting, countries: chosen_countries(options, produced) };
+    let level = scope.level(&nodes);
+    let mut trail = Vec::new();
+    for at in 1..steps.len() {
+        trail.push(Into { ids: steps[at].1.clone(), name: Arc::from(shown(&produced.name_of(&steps[at].0, w.factory))), title: Arc::from(produced_tree::title_of(produced, &nodes[..=at], w.title)) });
+    }
+    let root_nodes = {
+        let mut ids = 0;
+        steps.iter().take_while(|(_, i)| {
+            ids += i.len();
+            ids <= root
+        }).count()
+    };
+    let every = Scope { produced, counting, countries: None };
+    let world = every.whole(&node);
+    let share = (!units && nodes.len() > root_nodes).then(|| {
+        let base = every.whole(&nodes[root_nodes.saturating_sub(1)]);
+        let (a, b) = (world.measured().map_or(0.0, Fixed::approx_f64), base.measured().map_or(0.0, Fixed::approx_f64));
+        (b > 0.0).then(|| Arc::from(percent(a / b)))
+    }).flatten();
+    let unit = Arc::from(if units { w.unit } else { IC_UNIT });
+    let reworks = scope.reworks(&node);
+    Ok(Read2 { reworks, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
-fn look(options: &Options) -> Look {
-    match units(options) {
-        true => Look { measure: "Units", format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
-        false => Look { measure: "Factory IC", format: Format::Decimal1, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
+fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+    match beside.of(&PRODUCED_MODELS) {
+        Some(Side::Read(state)) => Ok(state.as_ref()),
+        Some(Side::Without(why)) => Err(why.to_string()),
+        None => Err(PRODUCED_MODELS.name.to_owned()),
     }
 }
 
-fn lines_of(options: &Options, beside: &Beside<'_>) -> Result<(Lines, Drawn), String> {
-    let drawn = drawn(options, beside)?;
-    let [token] = drawn.tokens.as_slice() else { return Err(ONE_TYPE.to_owned()) };
-    Ok((Lines::part(options, beside, *token), drawn))
+fn series_exact(types: Option<&State>, key: &str, category: Category) -> Option<u32> {
+    let token = type_token(types, key, category)?;
+    let own = token_lookup(types)(&token.to_string()).and_then(|(_, c)| c);
+    own.is_none_or(|c| c == category).then_some(token)
 }
 
-fn with_unit(model: Valid<TimeChartModel>, unit: &Arc<str>) -> Result<Valid<TimeChartModel>, String> {
+fn periodic(r: &mut Read2<'_>, options: &Options, series: &State, beside: &Beside<'_>) {
+    if options.choice(PERIOD.name) == TOTAL || r.counting.units || !r.counting.conversions {
+        return;
+    }
+    let Node::Kind(k) = r.level.node else { return };
+    let kind = &r.produced.kinds[k];
+    let Some(token) = series_exact(types_state(beside), &kind.key, kind.category) else { return };
+    let t = &series.table;
+    let (Some(part), Some(amount)) = (t.column(series::PART), t.column(AMOUNT.key)) else { return };
+    let mut rows = Vec::new();
+    for row in t.rows().iter().filter(|row| row.cells[part].int().and_then(|p| u32::try_from(p).ok()) == Some(token)) {
+        let holder = row.key.as_str().rsplit_once(':').map_or(row.key.as_str(), |(country, _)| country);
+        let Some(country) = r.produced.countries.iter().position(|c| *c.key == *holder) else { continue };
+        let value = row.cells[amount].value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+        let figures = produced_tree::Figures { total: value.clone(), units: value.clone(), new: value, conversions: Value::Zero, parts: Vec::new(), main_design: None };
+        rows.push((country, figures));
+    }
+    let values: Vec<Value> = rows.iter().map(|(_, f)| f.total.clone()).collect();
+    r.world = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+    r.level.rows = rows;
+    r.level.parts.clear();
+    r.share = None;
+}
+
+fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
+    let parts = r
+        .level
+        .parts
+        .iter()
+        .zip(keys)
+        .filter_map(|(p, key)| {
+            let title = p.title.clone()?;
+            Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title) }))
+        })
+        .collect();
+    let held = if r.reworks { Vec::new() } else { vec![Arc::from(HELD_REWORKS)] };
+    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held }
+}
+
+fn total(r: &Read2<'_>) -> Total {
+    Total { value: r.world.clone(), format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
+}
+
+const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
+const SHADES: [f32; 5] = [0.0, 0.5, 0.25, 0.7, 0.38];
+
+fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>) -> Vec<Option<Paint>> {
+    let mut slot = 0u8;
+    let mut owned: Vec<(usize, usize)> = Vec::new();
+    r.level
+        .parts
+        .iter()
+        .map(|p| {
+            if let Some(owner) = p.owner {
+                let n = owned.iter().find(|(o, _)| *o == owner).map_or(0, |(_, n)| *n);
+                match owned.iter_mut().find(|(o, _)| *o == owner) {
+                    Some((_, k)) => *k += 1,
+                    None => owned.push((owner, 1)),
+                }
+                return country_paint(owner).map(|paint| match paint {
+                    Paint::Recorded(c) => Paint::Recorded(c.with_alpha(1.0 - SHADES[n % SHADES.len()])),
+                    other => other,
+                });
+            }
+            if p.members > 0 {
+                return Some(OTHER_PAINT);
+            }
+            let paint = Paint::Series(slot);
+            slot = slot.saturating_add(1);
+            Some(paint)
+        })
+        .collect()
+}
+
+fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
+    let labels = Labels::of(beside);
+    let c = &produced.countries[country];
+    let (name, paint, art) = labels.who(c.slot);
+    let name = if name.text().is_some() { name } else { c.name.clone() };
+    (name, paint, art)
+}
+
+fn country_table(r: &Read2<'_>, beside: &Beside<'_>, paints: &[Option<Paint>], keys: &[Arc<str>], value_of: impl Fn(&produced_tree::Figures) -> Value) -> Table {
+    let mut columns = vec![
+        Column::new(dataset::NAME.key, "Country"),
+        Column::new(dataset::PAINT.key, "Paint"),
+        Column::new(dataset::ART.key, "Flag"),
+        Column::new(dataset::TAG.key, "Tag"),
+        Column::new("value", &*r.unit).format(Format::Integer),
+    ];
+    for (n, (part, key)) in r.level.parts.iter().zip(keys).enumerate() {
+        let paint = paints.get(n).copied().flatten();
+        let label = match &part.group {
+            Some(group) => format!("{group}: {}", shown(&part.name)),
+            None => shown(&part.name),
+        };
+        let mut column = Column::new(&**key, label).format(Format::Integer);
+        if let Some(p) = paint {
+            column = column.paint(p);
+        }
+        columns.push(column);
+    }
+    let mut table = Table::new(columns);
+    for (country, figures) in &r.level.rows {
+        let c = &r.produced.countries[*country];
+        let (name, paint, art) = labelled(beside, r.produced, *country);
+        let tag = c.key.split('#').next().unwrap_or("");
+        let mut cells = vec![
+            Cell::Text(name),
+            paint.map_or(Cell::Empty, Cell::Paint),
+            art.map_or(Cell::Empty, Cell::Art),
+            Text::new(tag).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
+            Cell::Value(value_of(figures)),
+        ];
+        cells.extend(figures.parts.iter().map(|v| Cell::Value(v.clone())));
+        let _ = table.push(RowKey::new(c.key.to_string()), cells);
+    }
+    table
+}
+
+fn part_keys(r: &Read2<'_>) -> Vec<Arc<str>> {
+    r.level.parts.iter().map(|p| Arc::from(format!("part:{}", p.id))).collect()
+}
+
+fn counted<'a>(r: &'a Read2<'_>) -> impl Fn(&produced_tree::Figures) -> Value + 'a {
+    move |f| if r.counting.units { f.units.clone() } else { f.total.clone() }
+}
+
+fn designs(r: &Read2<'_>) -> bool {
+    matches!(r.level.node, Node::Purpose(..))
+}
+
+fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, String> {
     let mut model = model.into_model();
-    model.spec.0.unit = Some(Arc::clone(unit));
-    Valid::new(model).map_err(|why| why.to_string())
+    model.spec.0.drill = Some(drillable(r, keys));
+    model.spec.0.total = Some(total(r));
+    Valid::new(model).map_err(|e| e.to_string())
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let (lines, drawn) = lines_of(options, beside)?;
-    with_unit(series::chart(&look(options), &lines, slice, hour)?, &drawn.unit)
+fn bars(w: &Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    let produced = Produced::read(models(beside)?, hour)?;
+    let mut r = read(w, options, &produced, beside)?;
+    periodic(&mut r, options, state, beside);
+    let paint_of = |country: usize| labelled(beside, &produced, country).1;
+    let paints = part_paints(&r, &paint_of);
+    let keys = part_keys(&r);
+    let table = country_table(&r, beside, &paints, &keys, counted(&r));
+    let parts = Parts::Columns(keys.clone());
+    let split = options.toggle_or(SPLIT.name, true) && !r.level.parts.is_empty() && !designs(&r) && !(r.counting.units && matches!(r.level.node, Node::Kind(_)));
+    let bind = match (mix, split) {
+        (true, _) => views::common::mixed(Bind::shares("value", parts), options),
+        (false, true) => Bind { ranks: true, ..views::common::countries(Bind::new(Measure::RaceParts { value: Arc::from("value"), parts }), options) },
+        (false, false) => Bind { ranks: true, ..views::common::countries(Bind::race("value"), options) },
+    };
+    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), ..bind };
+    let Population { refused, unplaced, breakdown } = population.clone();
+    let model = widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
+    with_drill(model, &r, &keys)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let (lines, drawn) = lines_of(options, beside)?;
-    if model.spec.0.unit.as_ref() != Some(&drawn.unit) {
-        return Err(REDEFAULTED.to_owned());
+const ABOVE_TYPE: &[Col] = &[Col::Figure("value"), Col::Family("part:")];
+const AT_TYPE: &[Col] = &[Col::Figure("value"), Col::Figure("other"), Col::Figure("per-unit"), Col::Figure("new"), Col::Figure("conversions"), Col::Text("main")];
+const AT_DESIGNS: &[Col] = &[Col::Figure("value"), Col::Text("main")];
+const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "The produced models lack a column", empty: "No production at this date." };
+const LOOK_TYPE: TableLook = TableLook { shown: AT_TYPE, ..LOOK_ABOVE };
+const LOOK_DESIGNS: TableLook = TableLook { shown: AT_DESIGNS, ..LOOK_ABOVE };
+const LOOK_PERIOD: TableLook = TableLook { shown: &[Col::Figure("value")], ..LOOK_ABOVE };
+const PER_UNIT: &str = "IC Per Unit";
+const PER_UNIT_DECIMALS: i128 = 100;
+const MAIN_DESIGN: &str = "Main Design";
+
+fn per_unit(f: &produced_tree::Figures) -> Value {
+    let (Some(ic), Some(units)) = (f.new.measured(), f.units.measured()) else { return Value::NotRecorded(dataset::rows::reason(ABSENT)) };
+    if units.is_zero() {
+        return Value::Zero;
     }
-    series::step(&look(options), &lines, slice, model, gains, hour)
+    let scale = |s: u8| 10_i128.checked_pow(u32::from(s));
+    let hundredths = scale(units.scale())
+        .zip(scale(ic.scale()))
+        .and_then(|(su, si)| ic.units().checked_mul(PER_UNIT_DECIMALS)?.checked_mul(su)?.checked_div(units.units().checked_mul(si)?));
+    hundredths.and_then(|h| Fixed::new(h, 2).ok()).map_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)), Value::known)
 }
 
+fn table(w: &Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let produced = Produced::read(models(beside)?, hour)?;
+    let mut r = read(w, options, &produced, beside)?;
+    periodic(&mut r, options, state, beside);
+    let at_type = matches!(r.level.node, Node::Kind(_));
+    let keys = part_keys(&r);
+    let mut t = country_table(&r, beside, &[], &keys, counted(&r));
+    if at_type || designs(&r) {
+        let factory = produced.factory_of(&r.level.node).unwrap_or(w.factory);
+        let conv = Purpose::Conversions.name(factory);
+        let new = Purpose::New.name(factory);
+        let other_label = if r.counting.units { IC_UNIT } else { w.unit };
+        let mut columns: Vec<Column> = t.columns().iter().filter(|c| !c.key.starts_with("part:")).cloned().collect();
+        columns.extend([
+            Column::new("other", other_label).format(Format::Integer),
+            Column::new("per-unit", PER_UNIT).format(Format::Number(NumberFormat::new(2))),
+            Column::new("new", new).format(Format::Integer),
+            Column::new("conversions", conv).format(Format::Integer),
+            Column::new("main", MAIN_DESIGN),
+        ]);
+        let mut out = Table::new(columns);
+        for (row, (_, f)) in t.rows().iter().zip(&r.level.rows) {
+            let mut cells: Vec<Cell> = row.cells.iter().take(5).cloned().collect();
+            let main = f.main_design.map(|d| produced.designs[d].name.clone()).map_or(Cell::Empty, Cell::Text);
+            cells.extend([
+                Cell::Value(if r.counting.units { f.total.clone() } else { f.units.clone() }),
+                Cell::Value(per_unit(f)),
+                Cell::Value(f.new.clone()),
+                Cell::Value(f.conversions.clone()),
+                main,
+            ]);
+            let _ = out.push(row.key.clone(), cells);
+        }
+        t = out;
+    }
+    let look = if designs(&r) {
+        &LOOK_DESIGNS
+    } else if at_type && options.choice(PERIOD.name) != TOTAL {
+        &LOOK_PERIOD
+    } else if at_type {
+        &LOOK_TYPE
+    } else {
+        &LOOK_ABOVE
+    };
+    let state = State::new(t);
+    let model = views::table::table(look, options, &state, population, hour)?;
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r))).map_err(|e| e.to_string())
+}
+
+fn lines_look(options: &Options, unit: &str) -> Look {
+    match options.choice("count") == UNITS {
+        true => Look { measure: if unit == "Ships" { "Ships" } else { "Units" }, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
+        false => Look { measure: IC_UNIT, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
+    }
+}
+
+const NO_LINE: u32 = u32::MAX - 1;
+
+fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, String> {
+    let held = |why: &str| Ok(Lines::part(options, beside, NO_LINE).nothing(why));
+    let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
+    let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
+    let token = match path.last().map(|id| &**id) {
+        Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
+        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && (options.choice("count") == UNITS || !options.toggle_or(w.purpose.name, true)) => return held(w.series_only),
+        Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
+        Some(id) if id.starts_with(produced_tree::TYPE) => {
+            let key = id.strip_prefix(produced_tree::TYPE).unwrap_or_default();
+            let types = types_state(beside);
+            match category {
+                Some(category) if type_token(types, key, category).is_some() && series_exact(types, key, category).is_none() => return held(SPLIT_CATEGORY),
+                Some(category) => type_token(types, key, category),
+                None => type_token(types, key, if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }),
+            }
+        }
+        _ => return held(w.one_type),
+    };
+    let label = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |l| l.to_string());
+    token.map(|token| Lines::part(options, beside, token)).ok_or_else(|| not_found(&label))
+}
+
+fn project_lines(w: &Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(&lines_look(options, w.unit), &lines_of(w, options, beside)?, slice, hour)
+}
+
+fn step_lines(w: &Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&lines_look(options, w.unit), &lines_of(w, options, beside)?, slice, model, gains, hour)
+}
+
+fn race_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+    bars(&EQUIPMENT, false, o, s, p, b, h)
+}
+fn race_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+    bars(&SHIPS, false, o, s, p, b, h)
+}
+fn mix_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+    bars(&EQUIPMENT, true, o, s, p, b, h)
+}
+fn mix_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+    bars(&SHIPS, true, o, s, p, b, h)
+}
+fn table_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, String> {
+    table(&EQUIPMENT, o, s, p, b, h)
+}
+fn table_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, String> {
+    table(&SHIPS, o, s, p, b, h)
+}
+fn lines_eq(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, String> {
+    project_lines(&EQUIPMENT, o, s, b, h)
+}
+fn lines_ships(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, String> {
+    project_lines(&SHIPS, o, s, b, h)
+}
+fn step_eq(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), String> {
+    step_lines(&EQUIPMENT, o, s, b, m, g, h)
+}
+fn step_ships(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), String> {
+    step_lines(&SHIPS, o, s, b, m, g, h)
+}
+
+pub static RACE: View = View { kind: "equipment-produced", view: "race", title: "Equipment Produced", group: "Economy", label: "Race", family: Family::Bars, reads: READS_EQ, options: RACE_EQ, choose: None, program: Program::BarsAt(race_eq) };
 pub static LINES: View = View {
     kind: "equipment-produced",
     view: "lines",
@@ -148,56 +545,26 @@ pub static LINES: View = View {
     group: "Economy",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &PRODUCED, params: PARAMS }, HOLDERS, TYPES_READ],
-    options: OPTIONS,
+    reads: LINES_EQ,
+    options: TABLE_EQ,
     choose: None,
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: lines_eq, step: step_eq, trailing: |_| None }),
 };
+pub static MIX: View = View { kind: "equipment-produced", view: "mix", title: "Equipment Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_EQ, options: MIX_EQ, choose: None, program: Program::BarsAt(mix_eq) };
+pub static TABLE: View = View { kind: "equipment-produced", view: "table", title: "Equipment Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_EQ, options: TABLE_EQ, choose: None, program: Program::Table(table_eq) };
 
-fn country_of(key: &RowKey) -> &str {
-    key.as_str().rsplit_once(':').map_or(key.as_str(), |(country, _)| country)
-}
-
-pub fn race_table(state: &State, tokens: &[u32]) -> Table {
-    let t = &state.table;
-    let mut table = Table::new(t.columns().to_vec());
-    let (Some(part), Some(value)) = (t.column(series::PART), t.column(AMOUNT.key)) else { return table };
-    let mut countries: BTreeMap<&str, (&Row, Vec<Value>)> = BTreeMap::new();
-    for row in t.rows() {
-        let Some(token) = row.cells[part].int().and_then(|p| u32::try_from(p).ok()) else { continue };
-        if !tokens.contains(&token) {
-            continue;
-        }
-        let Some(amount) = row.cells[value].value() else { continue };
-        countries.entry(country_of(&row.key)).or_insert_with(|| (row, Vec::new())).1.push(amount.clone());
-    }
-    for (country, (first, amounts)) in countries {
-        let mut cells = first.cells.clone();
-        cells[value] = Cell::Value(Value::sum(amounts.iter()).unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT))));
-        cells[part] = Cell::Empty;
-        let _ = table.push(RowKey::new(country), cells);
-    }
-    table
-}
-
-fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let drawn = drawn(options, beside)?;
-    let table = race_table(state, &drawn.tokens);
-    let format = if units(options) { Format::Integer } else { Format::Decimal1 };
-    let bind = Bind { ranks: true, unit: Some(Arc::clone(&drawn.unit)), format: Some(format), detail: Some(Arc::from(DETAIL)), ..views::common::countries(Bind::race(AMOUNT.key), options) };
-    let Population { refused, unplaced, breakdown } = population.clone();
-    widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
-}
-
-pub static RACE: View = View {
-    kind: "equipment-produced",
-    view: "race",
-    title: "Equipment Produced",
+pub static SHIPS_RACE: View = View { kind: "ships-produced", view: "race", title: "Ships Produced", group: "Economy", label: "Race", family: Family::Bars, reads: READS_SHIPS, options: RACE_SHIPS, choose: None, program: Program::BarsAt(race_ships) };
+pub static SHIPS_LINES: View = View {
+    kind: "ships-produced",
+    view: "lines",
+    title: "Ships Produced",
     group: "Economy",
-    label: "Race",
-    family: Family::Bars,
-    reads: &[Read { dataset: &PRODUCED, params: PARAMS }, LABELS, TYPES_READ],
-    options: OPTIONS,
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: LINES_SHIPS,
+    options: TABLE_SHIPS,
     choose: None,
-    program: Program::BarsAt(race),
+    program: Program::TimeChart(Stepping { project: lines_ships, step: step_ships, trailing: |_| None }),
 };
+pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
+pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };

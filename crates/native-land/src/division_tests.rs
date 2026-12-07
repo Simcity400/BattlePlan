@@ -118,6 +118,7 @@ pub(crate) fn names() -> Names {
 }
 
 const H1936: i32 = 60_759_360;
+const UNDATED_MARK: i32 = game_model::calendar::HOUR_EPOCH + game_model::calendar::DAYS_PER_YEAR * game_model::calendar::HOURS_PER_DAY;
 const REFUSED: u32 = 5;
 const UNREAD: u32 = 10;
 
@@ -134,6 +135,7 @@ fn templates_campaign() -> Campaign {
                 named(503, 999, "Lost Line", None),
                 named(504, 0, "Nobody", None),
                 named(505, KRR, "Old Guard", None),
+                named(506, MNN, "Setup Guard", None),
             ];
             snapshot(s, TableId::DivisionTemplates, &roster);
         }
@@ -143,7 +145,8 @@ fn templates_campaign() -> Campaign {
             let unreadable = DivisionTemplateIconRow { model_unreadable: 1, ..icon(502, TemplateGrids::default(), None) };
             let rifles = TemplateSettings { locked: 1, allow_new_equipment: 1, total_manpower: 10_000, ..settings(1, 1, 0) };
             let guard = TemplateSettings { obsolete_change_date: H1936, ..settings(2, 0, 1) };
-            snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, full, Some(rifles)), icon(501, odd, Some(settings(0, 5, 0))), unreadable, icon(505, TemplateGrids::default(), Some(guard))]);
+            let undated = TemplateSettings { obsolete_change_date: UNDATED_MARK, ..settings(3, 0, 1) };
+            snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, full, Some(rifles)), icon(501, odd, Some(settings(0, 5, 0))), unreadable, icon(505, TemplateGrids::default(), Some(guard)), icon(506, TemplateGrids::default(), Some(undated))]);
         }
         let count = |slot: u32, unresolved: i64| DivisionEquipmentCountRow { slot, side: DivisionEquipmentCountRow::OWNER, unresolved, ..Default::default() };
         snapshot(s, TableId::DivisionEquipmentCounts, &[count(0, 0), count(1, i64::from(h >= 3))]);
@@ -186,6 +189,11 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(value(cell(h1, "500", "manpower")), &whole(10_000), "the manpower a division of the template needs");
     assert!(matches!(value(cell(h1, "500", "obsolete-since")), Value::NotApplicable(_)), "a current template has no obsolete date");
     assert_eq!(value(cell(h1, "505", "obsolete-since")), &whole(i128::from(H1936)), "an obsolete template keeps the recorded date it was marked");
+    assert!(
+        matches!(value(cell(h1, "506", "obsolete-since")), Value::NotApplicable(why) if why.as_str() == crate::templates::UNDATED_OBSOLETE),
+        "a template the game holds obsolete with no date has no date to show, never a missing one: {:?}",
+        value(cell(h1, "506", "obsolete-since"))
+    );
     for absent in ["503", "504"] {
         assert!(row(h1, absent).is_none(), "template {absent} is not listed");
     }
@@ -606,7 +614,11 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(text(cell(h1, "o9002", "exile")).as_deref(), Some("MNN"), "the government in exile is named by its country's tag");
     assert_eq!(text(cell(h1, "o9001", "location")).as_deref(), Some("Vorn Crossing"), "an order names the province it deploys to as the game names it");
     assert_eq!(text(cell(&by_hour[&2], "o9001", "location")).as_deref(), Some("Vorn Gate"), "a rename reaches the order with nothing else changed");
-    assert!(matches!(cell(h1, "o9002", "location"), Cell::Text(TextValue::NotRecorded(_))), "an order with no recorded location names none");
+    assert!(
+        matches!(cell(h1, "o9002", "location"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == crate::training::NO_LOCATION),
+        "an order the game holds no deployment province for says so, never a missing location: {:?}",
+        cell(h1, "o9002", "location")
+    );
     assert!(matches!(cell(h1, "o9001/l1", "location"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
     assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
@@ -619,7 +631,11 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert!(matches!(fallback, TextValue::Partial { text, reason, .. } if text.as_str() == "Division 1 in training" && reason.as_str().contains("name group")));
     assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
     assert_eq!(value(cell(h1, "o9001/l2", "training")), &fixed(10_000_000));
-    assert!(why(cell(h1, "o9002/l3", "training")).contains("Maximum training not recorded"), "training without a maximum is missing, never zero");
+    assert!(
+        matches!(value(cell(h1, "o9002/l3", "training")), Value::NotApplicable(why) if why.as_str() == crate::training::ZERO_MAXIMUM),
+        "a division whose recorded maximum training is zero has no share of it, never a missing one: {:?}",
+        value(cell(h1, "o9002/l3", "training"))
+    );
     assert_eq!(value(cell(h1, "o9001/l1", "equipment")), &fixed(5_000_000), "100 rifles held out of 200 needed is 50%");
     assert_eq!(value(cell(h1, "o9001/l2", "equipment")), &fixed(10_000_000), "surplus rifles cap at template need (100%)");
     assert!(why(cell(h1, "o9002/l3", "equipment")).contains("composition was not recorded"), "missing template icons refuse equipment fill by name");

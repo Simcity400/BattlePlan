@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
-use game_model::resources::{DECIMALS, ResourceRow, balance};
+use game_model::resources::{ResourceRow, Screen, screen};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, Value};
@@ -13,16 +13,26 @@ use crate::resource_defs::ResourceDefs;
 
 pub const COL_SLOT: &str = "slot";
 pub const COL_RESOURCE: &str = "resource";
+pub const COL_PRODUCED: &str = "produced";
+pub const COL_IMPORTED: &str = "imported";
+pub const COL_EXPORTED: &str = "exported";
+pub const COL_PROJECTS: &str = "special-projects";
+pub const COL_PRODUCTION: &str = "production";
 pub const COL_NET: &str = "net";
-pub const COL_SUPPLY: &str = "supply";
-pub const COL_DEMAND: &str = "demand";
+pub const FIGURES: [(&str, &str); 6] = [
+    (COL_PRODUCED, "Produced"),
+    (COL_IMPORTED, "Imported"),
+    (COL_EXPORTED, "Exported"),
+    (COL_PROJECTS, "Special Projects"),
+    (COL_PRODUCTION, "Production"),
+    (COL_NET, "Net"),
+];
 
-const OUT_OF_RANGE: &str = "The recorded resource figure is out of range";
 const OPERAND_MISSING: &str = "A recorded resource balance operand was not recorded at this hour";
 
 pub static RESOURCES: Descriptor = Descriptor {
     name: "economy.resources",
-    version: 1,
+    version: 2,
     title: "Resource balance",
     shape: Shape::Table,
     key: "r:<id> for a recorded resource's metadata row (name, paint, icon), or <slot>/<id> for one country slot's daily balance of that resource",
@@ -32,14 +42,17 @@ pub static RESOURCES: Descriptor = Descriptor {
         ColumnSpec::new(NAME.key, CellKind::Text, "The resource's localised name from the recording's own content on a metadata row, or not recorded with why; empty on a balance row").label("Name"),
         ColumnSpec::new(PAINT.key, CellKind::Paint, "The resource's series paint derived from its recorded id on a metadata row; empty on a balance row").label("Paint"),
         ColumnSpec::new(ART.key, CellKind::Art, "The resource's icon handle on a metadata row, resolved from the current installation when drawn; empty when unspelled or on a balance row").label("Icon"),
-        ColumnSpec::new(COL_NET, CellKind::Value, "Signed daily net units after special projects and production lines (recorded in hundred-thousandths)").label("Net A Day").unit("Units Per Day").decimals(DECIMALS),
-        ColumnSpec::new(COL_SUPPLY, CellKind::Value, "Daily supply units: produced, positive subject adjustment and imported (recorded in hundred-thousandths)").label("In").unit("Units Per Day").decimals(DECIMALS),
-        ColumnSpec::new(COL_DEMAND, CellKind::Value, "Daily demand units: special projects, production lines, negative subject adjustment and export reserve (recorded in hundred-thousandths)").label("Out").unit("Units Per Day").decimals(DECIMALS),
+        ColumnSpec::new(COL_PRODUCED, CellKind::Value, "Whole units a day the game's trade screen shows as produced: CountryResources.produced rounded half away from zero, plus the resource's rounded adjustment while the country's adjustments over every resource add up above zero").label("Produced").unit("Units Per Day"),
+        ColumnSpec::new(COL_IMPORTED, CellKind::Value, "Whole units a day imported: CountryResources.imported rounded half away from zero, as the trade screen shows it").label("Imported").unit("Units Per Day"),
+        ColumnSpec::new(COL_EXPORTED, CellKind::Value, "Signed whole units a day exported, as the trade screen shows it: minus CountryResources.to_export rounded half away from zero, plus the resource's rounded adjustment while the country's adjustments over every resource add up below zero").label("Exported").unit("Units Per Day"),
+        ColumnSpec::new(COL_PROJECTS, CellKind::Value, "Signed whole units a day the trade screen shows for special projects: CountryResources.special_total minus used, rounded half away from zero").label("Special Projects").unit("Units Per Day"),
+        ColumnSpec::new(COL_PRODUCTION, CellKind::Value, "Signed whole units a day production lines take, as the trade screen shows it: CountryResources.production_demand rounded half away from zero").label("Production").unit("Units Per Day"),
+        ColumnSpec::new(COL_NET, CellKind::Value, "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand rounded half away from zero as one figure, so it can differ by rounding from the sum of the other figures, as on the game's own screen").label("Net").unit("Units Per Day"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, ResourceDefinitions or CountryResources is not complete; a resource without a recorded spelling or localisation keeps its reason; a balance figure whose recorded operands are absent is not recorded, never zero; rows for an unheld country id or an undefined resource are withheld and counted",
+    missing: "The hour is refused, naming why, while who holds each tag, ResourceDefinitions or CountryResources is not complete; a resource without a recorded spelling or localisation keeps its reason; a figure whose recorded operands are absent is not recorded, never zero, and Produced and Exported are not recorded while any of the country's adjustments is absent; rows for an unheld country id or an undefined resource are withheld and counted",
 };
 
 const RESOURCE_FIELDS: [&str; 7] = ["produced", "adjustment", "imported", "used", "special_total", "production_demand", "to_export"];
@@ -68,16 +81,15 @@ const RES_AT: usize = 4;
 type RawReading = [Option<i64>; 7];
 
 fn table_columns() -> Vec<Column> {
-    vec![
+    let mut columns = vec![
         Column::new(COL_SLOT, "Country").format(Format::Integer),
         Column::new(COL_RESOURCE, "Resource").format(Format::Integer),
         Column::new(NAME.key, "Name"),
         Column::new(PAINT.key, "Paint"),
         Column::new(ART.key, "Icon"),
-        Column::new(COL_NET, "Net A Day").format(Format::Number(NumberFormat::new(DECIMALS).signed())),
-        Column::new(COL_SUPPLY, "In").format(Format::Number(NumberFormat::new(DECIMALS))),
-        Column::new(COL_DEMAND, "Out").format(Format::Number(NumberFormat::new(DECIMALS))),
-    ]
+    ];
+    columns.extend(FIGURES.iter().map(|&(key, label)| Column::new(key, label).format(Format::Number(NumberFormat::new(0).signed()))));
+    columns
 }
 
 fn meta_key(id: u32) -> u64 {
@@ -88,44 +100,42 @@ fn balance_key(slot: u32, id: u32) -> u64 {
     (u64::from(slot) << 32) | u64::from(id)
 }
 
-fn fixed_amount(raw: i128) -> Value {
-    Fixed::new(raw, DECIMALS).map_or_else(|_| Value::NotRecorded(reason(OUT_OF_RANGE)), Value::known)
+fn adjustment_total(map: &BTreeMap<u32, RawReading>) -> Option<i128> {
+    map.values().try_fold(0i128, |sum, raw| Some(sum + i128::from(raw[1]?)))
 }
 
-fn figures(raw: RawReading) -> [Value; 3] {
-    if let [Some(produced), Some(adjustment), Some(imported), Some(used), Some(special_total), Some(production_demand), Some(to_export)] = raw {
-        let bars = balance(ResourceRow { produced, adjustment, imported, used, special_total, production_demand, to_export });
-        return [fixed_amount(bars.net), fixed_amount(bars.supply), fixed_amount(bars.demand)];
-    }
-    let net = match (raw[4], raw[5]) {
-        (Some(after_projects), Some(prod_demand)) => fixed_amount(i128::from(after_projects) + i128::from(prod_demand)),
-        _ => Value::NotRecorded(reason(OPERAND_MISSING)),
+fn figures(raw: RawReading, adjustments: Option<i128>) -> [Value; 6] {
+    let [produced, adjustment, imported, used, special_total, production_demand, to_export] = raw;
+    let shown = screen(
+        ResourceRow {
+            produced: produced.unwrap_or(0),
+            adjustment: adjustment.unwrap_or(0),
+            imported: imported.unwrap_or(0),
+            used: used.unwrap_or(0),
+            special_total: special_total.unwrap_or(0),
+            production_demand: production_demand.unwrap_or(0),
+            to_export: to_export.unwrap_or(0),
+        },
+        adjustments.unwrap_or(0),
+    );
+    let adjusted = adjustment.is_some() && adjustments.is_some();
+    let whole = |recorded: bool, figure: fn(&Screen) -> i64| {
+        if recorded { Value::known(Fixed::integer(i128::from(figure(&shown)))) } else { Value::NotRecorded(reason(OPERAND_MISSING)) }
     };
-    let supply = match (raw[0], raw[1], raw[2]) {
-        (Some(produced), Some(adjustment), Some(imported)) => fixed_amount(i128::from(produced) + i128::from(adjustment).max(0) + i128::from(imported)),
-        _ => Value::NotRecorded(reason(OPERAND_MISSING)),
-    };
-    let demand = match (raw[3], raw[4], raw[5], raw[1], raw[6]) {
-        (Some(used), Some(after_projects), Some(prod_demand), Some(adjustment), Some(to_export)) => {
-            fixed_amount(i128::from(used) - i128::from(after_projects) - i128::from(prod_demand) + (-i128::from(adjustment)).max(0) + i128::from(to_export))
-        }
-        _ => Value::NotRecorded(reason(OPERAND_MISSING)),
-    };
-    [net, supply, demand]
-}
-
-fn balance_cells(slot: u32, id: u32, raw: RawReading) -> Vec<Cell> {
-    let [net, supply, demand] = figures(raw);
-    vec![
-        count(Some(i64::from(slot)), None, None),
-        count(Some(i64::from(id)), None, None),
-        Cell::Empty,
-        Cell::Empty,
-        Cell::Empty,
-        Cell::Value(net),
-        Cell::Value(supply),
-        Cell::Value(demand),
+    [
+        whole(produced.is_some() && adjusted, |s| s.produced),
+        whole(imported.is_some(), |s| s.imported),
+        whole(to_export.is_some() && adjusted, |s| s.exported),
+        whole(used.is_some() && special_total.is_some(), |s| s.special_projects),
+        whole(production_demand.is_some(), |s| s.production),
+        whole(special_total.is_some() && production_demand.is_some(), |s| s.net),
     ]
+}
+
+fn balance_cells(slot: u32, id: u32, raw: RawReading, adjustments: Option<i128>) -> Vec<Cell> {
+    let mut cells = vec![count(Some(i64::from(slot)), None, None), count(Some(i64::from(id)), None, None), Cell::Empty, Cell::Empty, Cell::Empty];
+    cells.extend(figures(raw, adjustments).map(Cell::Value));
+    cells
 }
 
 pub struct Resources {
@@ -282,16 +292,14 @@ impl Fold for Resources {
             for (&id, res) in &resolved {
                 let key = meta_key(id);
                 next_keys.insert(key);
-                let cells = vec![
+                let mut cells = vec![
                     Cell::Empty,
                     count(Some(i64::from(id)), None, None),
                     Cell::Text(res.name.clone()),
                     Cell::Paint(res.paint()),
                     res.art().map_or(Cell::Empty, Cell::Art),
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
                 ];
+                cells.extend(FIGURES.map(|_| Cell::Empty));
                 self.shown.set(key, RowKey::new(format!("r:{id}")), cells);
             }
 
@@ -299,13 +307,14 @@ impl Fold for Resources {
             slots.sort_unstable();
             for slot in slots {
                 let Some(map) = holding.ids_of_slot(slot).find_map(|id| self.by_country.get(&id)) else { continue };
+                let adjustments = adjustment_total(map);
                 for (&res_id, &raw) in map {
                     if !resolved.contains_key(&res_id) {
                         continue;
                     }
                     let key = balance_key(slot, res_id);
                     next_keys.insert(key);
-                    self.shown.set(key, RowKey::new(format!("{slot}/{res_id}")), balance_cells(slot, res_id, raw));
+                    self.shown.set(key, RowKey::new(format!("{slot}/{res_id}")), balance_cells(slot, res_id, raw, adjustments));
                 }
             }
 
@@ -321,10 +330,11 @@ impl Fold for Resources {
             let defined_ids: Vec<u32> = self.keys.iter().filter(|&&k| (k >> 32) as u32 == u32::MAX).map(|&k| k as u32).collect();
             for slot in dirty_slots {
                 let active = holding.ids_of_slot(slot).find_map(|id| self.by_country.get(&id));
+                let adjustments = active.and_then(adjustment_total);
                 for &res_id in &defined_ids {
                     let key = balance_key(slot, res_id);
                     if let Some(&raw) = active.and_then(|map| map.get(&res_id)) {
-                        self.shown.set(key, RowKey::new(format!("{slot}/{res_id}")), balance_cells(slot, res_id, raw));
+                        self.shown.set(key, RowKey::new(format!("{slot}/{res_id}")), balance_cells(slot, res_id, raw, adjustments));
                         self.keys.insert(key);
                     } else if self.keys.remove(&key) {
                         self.shown.remove(key);

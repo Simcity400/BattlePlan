@@ -7,7 +7,7 @@ use widget_core::model::{Paint, Valid};
 use widget_core::{Format, TextValue, Value};
 use widget_flow::{FlowBuilder, FlowModel, Side, Who};
 
-use crate::common::COUNTRIES;
+use crate::common::{COUNTRIES, FOLLOW};
 use crate::pairs;
 use crate::{Beside, OptionKind, OptionSpec, Options};
 use crate::series::Labels;
@@ -20,6 +20,7 @@ pub struct FlowLook {
     pub label: &'static str,
     pub headers: (&'static str, &'static str),
     pub unread: &'static str,
+    pub unit: Option<&'static str>,
 }
 
 pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
@@ -33,6 +34,7 @@ pub struct Chosen {
     pub countries: Vec<Arc<str>>,
     pub between: bool,
     pub top: Option<u32>,
+    pub follow: Option<Arc<str>>,
 }
 
 impl Chosen {
@@ -40,21 +42,27 @@ impl Chosen {
         let countries = options.countries(COUNTRIES.name).to_vec();
         let between = options.choice("between") == "between";
         let top = if countries.is_empty() { options.count(SHOWN.name) } else { None };
-        Chosen { countries, between, top }
+        let follow = options.country(FOLLOW.name).map(Arc::from);
+        Chosen { countries, between, top, follow }
     }
 
     fn keeps(&self, labels: &Labels, from: u64, to: u64) -> bool {
         if self.countries.is_empty() {
             return true;
         }
-        let chosen = |end: u64| {
-            labels.tag(end).is_some_and(|tag| {
-                let bare = tag.split_once('#').map_or(tag.as_str(), |(bare, _)| bare);
-                self.countries.iter().any(|c| &**c == bare)
-            })
-        };
+        let chosen = |end: u64| bare(labels, end).is_some_and(|tag| self.countries.iter().chain(&self.follow).any(|c| **c == tag));
         if self.between { chosen(from) && chosen(to) } else { chosen(from) || chosen(to) }
     }
+
+    fn follows(&self, labels: &Labels, end: u64) -> bool {
+        self.follow.as_deref().is_some_and(|follow| bare(labels, end).as_deref() == Some(follow))
+    }
+}
+
+fn bare(labels: &Labels, end: u64) -> Option<String> {
+    let mut tag = labels.tag(end)?;
+    tag.truncate(tag.find('#').unwrap_or(tag.len()));
+    Some(tag)
 }
 
 fn who(labels: &Labels, end: u64) -> Who {
@@ -90,6 +98,9 @@ pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Bes
     read.pairs.retain(|&(from, to), _| chosen.keeps(&labels, from, to));
     let mut b = FlowBuilder::bipartite(hour, look.label, format);
     b.headers(look.headers.0, look.headers.1);
+    if let Some(unit) = look.unit {
+        b.unit(unit);
+    }
     if let Some(top) = chosen.top {
         b.top(top);
     }
@@ -99,16 +110,15 @@ pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Bes
     }
     let froms: BTreeSet<u64> = read.pairs.keys().map(|(from, _)| *from).collect();
     let tos: BTreeSet<u64> = read.pairs.keys().map(|(_, to)| *to).collect();
-    for &end in &froms {
-        let node = b.node(&format!("l:{end}"), Side::Left, who(&labels, end));
-        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
-            node.country(TextValue::Known(tag));
-        }
-    }
-    for &end in &tos {
-        let node = b.node(&format!("r:{end}"), Side::Right, who(&labels, end));
-        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
-            node.country(TextValue::Known(tag));
+    for (side, prefix, ends) in [(Side::Left, "l", &froms), (Side::Right, "r", &tos)] {
+        for &end in ends {
+            let mut node = b.node(&format!("{prefix}:{end}"), side, who(&labels, end));
+            if chosen.follows(&labels, end) {
+                node = node.held();
+            }
+            if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+                node.country(TextValue::Known(tag));
+            }
         }
     }
     for (&(from, to), &row) in &read.pairs {

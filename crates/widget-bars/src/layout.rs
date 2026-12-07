@@ -534,7 +534,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
             && match target {
                 BarTarget::Row(_) => form != Form::Split || held(c.value),
                 BarTarget::Part(_, part) => {
-                    matches!(form, Form::Shares | Form::Stacked)
+                    matches!(form, Form::Shares | Form::Stacked | Form::Race)
                         && (c.parts.iter().any(|&p| *t.columns()[p].key == **part)
                             || (!c.other.is_empty() && **part == *crate::facts::OTHER_PART)
                             || self.layout.placed(&t.rows()[i].key).is_some_and(|p| p.entering.iter().any(|(k, _)| k == part)))
@@ -1733,10 +1733,12 @@ fn place(
                         let colour = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                         let corners = if last { Corners::ROUND_RIGHT } else { Corners::SQUARE };
+                        r.marks.push(Mark::Own(s.index.map(|k| BarTarget::Part(key.clone(), parts[k].key.clone()))));
                         match s.index.filter(|&k| spec.hatched.contains(&parts[k].key)) {
                             Some(_) => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, colour, radius) }),
                             None => r.marks.push(Mark::Bar { axis: 0, rect, colour, corners, radius, sign: Sign::Any }),
                         }
+                        r.marks.push(Mark::Own(None));
                         if let Some(p) = s.index.map(|k| &parts[k]) {
                             r.shows(Field::Part(p.key.clone()), p.count.text().look);
                         }
