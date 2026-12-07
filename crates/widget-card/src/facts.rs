@@ -10,7 +10,7 @@ use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fact, Format, Formatted, Look, TextValue, Value};
 use widget_meter::MeterModel;
 
-use crate::model::{CardSpec, FLAG_KEY, Hero, HeroLook, ItemLook, RowKind, StateMark, aside_key, col, profile, then_key};
+use crate::model::{CardSpec, FLAG_KEY, Hero, HeroLook, ItemLook, RowKind, StateMark, col, profile, then_key, tip};
 
 pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
 pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
@@ -162,7 +162,6 @@ pub struct HeroFacts<'a> {
     pub value: Fact<'a>,
     pub then: Option<Fact<'a>>,
     pub change: Option<Change>,
-    pub asides: Vec<(&'a str, &'a TextValue)>,
 }
 
 pub struct ProfileFacts<'a> {
@@ -208,8 +207,7 @@ pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts
         }
         _ => None,
     };
-    let asides = h.asides.iter().enumerate().filter_map(|(n, label)| head.get(&aside_key(&h.key, n)).text().map(|t| (&**label, t))).collect();
-    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), value, then, change, asides }
+    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), value, then, change }
 }
 
 fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {
@@ -246,7 +244,6 @@ impl HeroFacts<'_> {
             if self.value.text().look.is_missing() {
                 rows.push(TipRow::of(self.label, self.value.text()));
             }
-            rows.extend(self.asides.iter().map(|(label, t)| TipRow::new(*label, shown_text(t, label))));
             return rows;
         }
         let mut rows = vec![TipRow::of(self.label, self.value.text())];
@@ -453,6 +450,22 @@ impl ItemFacts<'_> {
         }
         rows
     }
+}
+
+pub fn tip_rows(tips: &Table, target: &str) -> Vec<TipRow> {
+    let (Some(t), Some(l), Some(v), Some(k)) = (tips.column(tip::TARGET), tips.column(tip::LABEL), tips.column(tip::VALUE), tips.column(tip::TONE)) else { return Vec::new() };
+    let prefix = format!("{target}/");
+    tips.rows()
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| r.key.as_str().starts_with(&prefix) && tips.cell(*i, t).text().and_then(words) == Some(target))
+        .map(|(i, _)| {
+            let label = tips.cell(i, l).text().map(|tv| text_of(tv, "Label").drawn).unwrap_or_default();
+            let value = tips.cell(i, v).text().map_or(TipValue::Text(String::new()), |tv| shown_text(tv, &label));
+            let tone = tips.cell(i, k).int().and_then(|n| usize::try_from(n).ok()).and_then(|n| tip::TONES.get(n)).copied().unwrap_or_default();
+            TipRow::new(label, value).tone(tone)
+        })
+        .collect()
 }
 
 pub fn shown_text(t: &TextValue, label: &str) -> TipValue {
