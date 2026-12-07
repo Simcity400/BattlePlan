@@ -40,9 +40,20 @@ impl Family for Flow {
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {
             match e {
+                ListEvent::Activate(FlowTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
+                ListEvent::Activate(FlowTarget::Legend(id)) => {
+                    let ids = layout.fixed.legend.as_ref().map(|(_, entries, ..)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
+                }
+                ListEvent::Activate(FlowTarget::Node(End::Node(k))) if model.spec.0.drill.as_ref().and_then(|d| d.part(k.as_str())).is_some() => {
+                    if let Some(into) = model.spec.0.drill.as_ref().and_then(|d| d.part(k.as_str())) {
+                        intents.push(Intent::Drill(into.clone()));
+                    }
+                }
                 ListEvent::Activate(FlowTarget::Node(End::Node(k))) => {
                     if let Some(i) = model.nodes.position(&k)
                         && let Some(tag) = model.nodes.cell(i, layout.cols.country).text().and_then(widget_core::TextValue::text)
@@ -62,7 +73,7 @@ impl Family for Flow {
                 }
             }
         }
-        (FlowState { list }, intents)
+        (FlowState { list, legend_open }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -84,11 +95,19 @@ impl Family for Flow {
     }
 
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        FlowState { list: state.list.settled(&layout.rows(model)) }
+        FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }
 
     fn pinned(state: &FlowState, target: &FlowTarget) -> bool {
         state.list.pinned.as_ref() == Some(target)
+    }
+
+    fn drillable(model: &FlowModel) -> Option<&widget_core::Drillable> {
+        model.spec.0.drill.as_ref()
+    }
+
+    fn total(model: &FlowModel) -> Option<&widget_core::frame::Total> {
+        model.spec.0.foot.as_ref()
     }
 
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {
@@ -119,7 +138,10 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
             let i = model.nodes.position(k)?;
             let mut f = compose_node(model, &cols, &ix, i);
             f.unshown = unshown(target);
-            (f.named().drawn, f.tip_rows(model))
+            let art = f.art.cloned();
+            let rows = f.tip_rows(model);
+            let rows = if rows.is_empty() { vec![TipRow::new("", TipValue::Text(String::new()))] } else { rows };
+            return Some(Tooltip::new(f.named().drawn, Some(model.hour), rows, anchor(l, target)).art(art));
         }
         FlowTarget::Node(end @ End::Others(_)) => {
             let e = &plan.entries[plan.position(end)?];
@@ -133,10 +155,11 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                 })
                 .collect();
             let total = crate::facts::summed(e.members.iter().filter_map(|k| model.nodes.position(k)).map(|i| compose_node(model, &cols, &ix, i).figure().value().clone()).collect::<Vec<_>>().iter());
-            let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed(&total, &format))];
+            let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed_to_magnitude(&total, &format))];
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
+        FlowTarget::Legend(_) => return None,
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));
@@ -145,20 +168,21 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                     let e = model.edges.position(one)?;
                     let f = compose_edge(model, &cols, e);
                     let (from, to) = ends_named(model, &cols, &f);
-                    let rows = f.tip_rows();
+                    let rows = f.tip_rows(model.spec.0.unit.as_deref());
                     (title(model, &from.drawn, &to.drawn), rows)
                 }
                 (edges, _) => {
                     let amounts: Vec<widget_core::Value> = edges.iter().filter_map(|k| model.edges.position(k)).map(|e| crate::facts::amount_of(model, &cols, e).clone()).collect();
                     let total = crate::facts::summed(amounts.iter());
-                    let mut rows = vec![tip(&model.edges.columns()[cols.amount].label, &widget_core::fact::printed(&total, &format))];
+                    let mut rows = vec![tip(&model.edges.columns()[cols.amount].label, &widget_core::fact::printed_to_magnitude(&total, &format)).unit(model.spec.0.unit.as_deref())];
                     for k in edges {
                         let Some(e) = model.edges.position(k) else { continue };
                         let f = compose_edge(model, &cols, e);
                         let (from, to) = ends_named(model, &cols, &f);
                         rows.push(TipRow { indent: true, ..tip(&title(model, &from.drawn, &to.drawn), f.amount.text()) });
                     }
-                    (title(model, &end_name(model, &cols, plan, a), &end_name(model, &cols, plan, b)), rows)
+                    let titled = if others { format!("{} {}", edges.len(), crate::facts::PAIRS) } else { title(model, &end_name(model, &cols, plan, a), &end_name(model, &cols, plan, b)) };
+                    (titled, rows)
                 }
             }
         }

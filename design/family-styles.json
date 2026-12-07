@@ -1613,6 +1613,8 @@
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5,
   "nameFont": "type-label",
+  "nameStrongFont": "type-label-strong",
+  "tinyTopCount": 5,
   "figureFont": "type-label",
   "headerFont": "type-label",
   "noneFont": "type-body",

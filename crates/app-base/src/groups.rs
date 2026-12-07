@@ -107,7 +107,7 @@ mod tests {
             OptionEntry { name: "countries".into(), label: "Countries".into(), kind: OptionKind::Countries, single_country: false, when: None },
             OptionEntry { name: "top".into(), label: "Countries Shown".into(), kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) }, single_country: false, when: None },
         ];
-        let view = ViewEntry {
+        let view = ViewEntry { totals: None,
             view: ViewRef { kind: "army-size".into(), view: "race".into() },
             title: "Army Size".into(),
             category: "Army".into(),
