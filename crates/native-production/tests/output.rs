@@ -574,7 +574,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
             ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 10, Some(100)), (2, 0, Some(20))]),
             ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, true, &[(1, 25, Some(50))]),
             ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &[(1, 300, Some(30))]),
-            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300))]),
+            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300)), (2, 0, Some(0))]),
             ("KQB#1", 5, "Zq-5", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 4, Some(40))]),
         ],
     );
@@ -646,8 +646,16 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     assert_eq!((labels(&m), total(&m)), (vec!["Zeqq Hulls".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
     let hull = ships.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("c:interface_category_capital_ships"), Arc::from("t:big_hull")], root: 0, label: None }));
     let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
-    assert_eq!(labels(&m), ["New Ships"], "a hull without module slots cannot be refit, so it has no Refits part");
+    assert_eq!(labels(&m), ["New Ships"], "the recorded definitions rule out a refit into this hull");
     assert_eq!(held(&m), [format!("refits: {}", produced_view::NOTHING_REFITS)], "and Count Refits is held with its reason");
+
+    let Side::Read(original) = &sides[0] else { unreachable!() };
+    let mut unknown = original.as_ref().clone();
+    let row = unknown.table.position(&RowKey::from("M/KQA#0/d:4")).unwrap();
+    unknown.table.set(row, unknown.table.column("reworks").unwrap(), Cell::Empty);
+    let sides = [Side::Read(Arc::new(unknown)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!(labels(&m), ["New Ships", "Refits"]);
 
     let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
     assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));

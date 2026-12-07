@@ -3,6 +3,7 @@ pub mod conversions;
 pub mod repairs;
 pub mod spending;
 mod tree;
+mod rework;
 pub mod spending_views;
 pub mod designs;
 pub mod designs_view;
