@@ -14,7 +14,7 @@ use game_model::leader_career::{
     COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY,
     LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
 };
-use native_land::career_views::{DOSSIER, TIMELINE};
+use native_land::career_views::{self, DOSSIER, TIMELINE};
 use native_land::generals::LAND;
 use native_land::leader_career::{
     self, DATE_HOUR, DATE_KIND, LEADER_CAREER, MAX_SKILL, REQUIRED, SERVICE_BEFORE, SERVICE_SINCE, SERVICE_UNKNOWN,
@@ -532,39 +532,39 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let camp = career_campaign(70);
     let choice_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
     let career_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let country_states = dataset_fixtures::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let names_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
 
     let Program::Stamped(views::Stamped::Card(dossier_prog)) = DOSSIER.program else { panic!("dossier is a card") };
     let run_dossier = |h: i32, given: Vec<(String, OptionValue)>| {
-        let sides = [Side::Read(Arc::new(choice_states[&h].clone()))];
+        let unread = || Side::Without(Arc::from("not read in this test"));
+        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), unread(), unread(), unread(), Side::Read(Arc::new(country_states[&h].clone()))];
         let beside = Beside::new(DOSSIER.beside(), &sides);
         let opts = DOSSIER.options(given).unwrap();
         dossier_prog(&opts, &career_states[&h], &career_states[&h].population, &beside, h)
     };
 
-    let d25 = run_dossier(25, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
-    let leader_row = d25.rows.position(&RowKey::from("leader")).unwrap();
-    assert_eq!(d25.rows.cell(leader_row, d25.rows.column(card_col::TITLE).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"));
-    assert_eq!(
-        d25.rows.cell(leader_row, d25.rows.column(card_col::ART).unwrap()),
-        &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD"))
-    );
-    assert!(d25.rows.position(&RowKey::from("record")).is_some());
-    assert!(d25.rows.position(&RowKey::from("service")).is_some());
-    assert!(d25.rows.position(&RowKey::from("experience")).is_some());
-    assert!(d25.rows.position(&RowKey::from("traits")).is_some());
-    assert!(d25.rows.position(&RowKey::from(format!("training:{one}/x/0").as_str())).is_some());
+    let d25 = run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from(one.as_str()))))]).unwrap();
+    let head = |key: &str| d25.head.get(key).clone();
+    assert_eq!(head(widget_card::profile::NAME).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"), "the profile head names the commander");
+    assert_eq!(head(widget_card::profile::ART), Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")), "beside the portrait");
+    assert_eq!(head(widget_card::profile::LINE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("10 Battles \u{b7} 7 Won \u{b7} 2 Lost"), "under the skills, the battles fought, won and lost");
+    let looks: Vec<(&str, widget_card::HeroLook)> = d25.spec.0.heroes.iter().map(|h| (&*h.label, h.look)).collect();
+    assert_eq!(looks, [("Skill", widget_card::HeroLook::Badge), ("Attack", widget_card::HeroLook::Skill), ("Defense", widget_card::HeroLook::Skill), ("Planning", widget_card::HeroLook::Skill), ("Logistics", widget_card::HeroLook::Skill)], "the skill badge, then the four skills");
+    assert!(d25.rows.position(&RowKey::from(career_views::EXPERIENCE_ROW)).is_some(), "experience is a meter row");
+    let keys: Vec<&str> = d25.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    let traits = keys.iter().position(|k| *k == career_views::TRAITS_SECTION).expect("a Traits section");
+    let training = keys.iter().position(|k| *k == career_views::TRAINING_SECTION).expect("a Trait Experience section");
+    assert!(traits < training, "Traits before Trait Experience: {keys:?}");
     let words = |t: &widget_core::model::Table, row: &str, col: &str| t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!(words(&d25.rows, "leader", card_col::FIGURE).as_deref(), Some("7 won \u{b7} 2 lost \u{b7} 78% \u{b7} 1 unresolved"), "the header reads the battles fought without a result beside the won and lost");
-    assert_eq!(words(&d25.meters.rows, "record", widget_meter::col::NAME).as_deref(), Some("7 won \u{b7} 2 lost"), "the record names both outcomes");
-    let held = words(&d25.rows, "traits", &format!("{}0", card_col::ITEM)).unwrap();
-    assert!(held.contains("Alpha Knack") && held.contains("\u{b7} before "), "a trait held before its date says so: {held}");
-    let service = words(&d25.rows, "service", &format!("{}0", card_col::ITEM)).unwrap();
-    assert!(service.starts_with("Serving before "), "a service start only known as a lower bound says before, never since: {service}");
+    let held = keys[traits + 1];
+    assert_eq!(d25.rows.cell(traits + 1, d25.rows.column(card_col::LOOK).unwrap()), &Cell::Int(widget_card::ItemLook::Tile.code()), "a held trait is a tile");
+    assert!(words(&d25.rows, held, card_col::SUB).is_some_and(|said| said.starts_with("Held By ") || said.starts_with("Gained ")), "a trait's hover card says when it was gained, or held by");
+    assert!(d25.rows.position(&RowKey::from(format!("{one}/x/0").as_str())).is_some(), "each trait in training is its own meter row");
 
     let admiral_dossier = run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from(three.as_str()))))]).unwrap();
     let hero_labels: Vec<&str> = admiral_dossier.spec.0.heroes.iter().map(|h| &*h.label).collect();
-    assert_eq!(hero_labels, ["Attack", "Defense", "Maneuvering", "Coordination"]);
+    assert_eq!(hero_labels, ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"], "an admiral's badge, then the navy's four skills");
 
     assert_eq!(
         run_dossier(40, vec![("leader".into(), OptionValue::Row(Some(Arc::from(two.as_str()))))]).unwrap_err(),

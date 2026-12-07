@@ -130,7 +130,9 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let h = spec.heroes.iter().find(|h| &h.key == key)?;
             let facts = hero(spec, &model.head, h);
             let hour = (facts.look == crate::model::HeroLook::Figure).then_some(model.hour);
-            Some(Tooltip::new(facts.title(), hour, facts.tip_rows(), l.hero_rect(key)?).art(facts.art.cloned()))
+            let mut rows = facts.tip_rows();
+            rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
+            Some(Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned()))
         }
         CardTarget::Row(key) => {
             let i = model.rows.position(key)?;
@@ -161,6 +163,8 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     (title, rows, None, m.meter.picture.cloned(), note)
                 }
             };
+            let mut rows = rows;
+            rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
             Some(Tooltip::new(title, None, rows, anchor).art(art).sub(sub).note(note))
         }
     }
