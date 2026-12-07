@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_core::legend_at::LegendAt;
 use widget_core::value::Reason;
 use widget_core::{Art, Fixed, TextValue, Value};
 
@@ -56,6 +57,9 @@ pub struct LanesSpec {
     pub end: i32,
     pub gaps: Vec<Gap>,
     pub empty: Option<Arc<str>>,
+    pub legend: LegendAt,
+    pub ends: Option<(Arc<str>, Arc<str>)>,
+    pub drill: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -309,7 +313,7 @@ impl LanesBuilder {
     pub fn new(hour: i32, window: (i32, i32), scale: Scale) -> Self {
         Self {
             hour,
-            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None },
+            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None, legend: LegendAt::Top, ends: None, drill: false },
             lanes: Table::new(LANE_COLUMNS.iter().map(|k| Column::new(*k, *k)).collect()),
             runs: Log::new(vec![Column::new(col::RUN, col::RUN)]),
             error: None,
@@ -332,6 +336,21 @@ impl LanesBuilder {
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
         self.spec.empty = Some(message.into());
+        self
+    }
+
+    pub fn legend(&mut self, at: LegendAt) -> &mut Self {
+        self.spec.legend = at;
+        self
+    }
+
+    pub fn ends(&mut self, low: &str, high: &str) -> &mut Self {
+        self.spec.ends = Some((low.into(), high.into()));
+        self
+    }
+
+    pub fn drillable(&mut self) -> &mut Self {
+        self.spec.drill = true;
         self
     }
 
@@ -427,6 +446,12 @@ impl Codec for LanesSpec {
             g.reason.encode(w);
         });
         w.opt(&self.empty, |w, s| w.str(s));
+        self.legend.encode(w);
+        w.opt(&self.ends, |w, (low, high)| {
+            w.str(low);
+            w.str(high);
+        });
+        w.bool(self.drill);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -437,6 +462,9 @@ impl Codec for LanesSpec {
             end: i32_of(r.i64()?)?,
             gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, reason: Reason::decode(r)? }))?,
             empty: r.opt(Reader::str)?,
+            legend: LegendAt::decode(r)?,
+            ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,
+            drill: r.bool()?,
         })
     }
 }
