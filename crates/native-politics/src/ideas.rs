@@ -1116,10 +1116,10 @@ fn kept_text(key: &NameKey) -> Option<Option<String>> {
 fn keyed_look(facts: &Facts, key: &NameKey, asked: i32) -> Option<(TextValue, Look)> {
     match key.list() {
         [NameKey::Code(SHARED_ROW)] => Some((TextValue::NotRecorded(reason(SHARED_KEY)), shared_look())),
-        [NameKey::Code(LOOK_ROW), NameKey::Spelling(token), seat, country, NameKey::Code(shared), noted] => {
+        [NameKey::Code(LOOK_ROW), NameKey::Spelling(token), seat, country, NameKey::Code(shared), noted @ ..] => {
             let hour = match noted {
-                NameKey::Code(NONE) => asked,
-                NameKey::Hour(hour) => *hour,
+                [] | [NameKey::Code(NONE)] => asked,
+                [NameKey::Hour(hour)] => *hour,
                 _ => return None,
             };
             let (seat, read) = match seat {
@@ -2015,5 +2015,7 @@ mod tests {
         assert_eq!(name(&noted).as_deref(), Some("Tag(\"ZZQ\") at 4 Artillery"), "a names log row is read for the hour its holder was seen holding it");
         let held = look_key("zz_idea", None, &AuxRead::default(), Some(&ctx), false, None);
         assert_eq!(name(&held).as_deref(), Some("Tag(\"ZZQ\") at 20 Artillery"), "a held idea is read for the hour asked");
+        let kept = NameKey::List(held.list()[..5].to_vec());
+        assert_eq!(name(&kept).as_deref(), Some("Tag(\"ZZQ\") at 20 Artillery"), "a key a form kept before it carried an hour is read for the hour asked");
     }
 }
