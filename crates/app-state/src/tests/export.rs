@@ -11,7 +11,8 @@ use crate::session::RecordingId;
 const EXTENT: Extent = Extent { first: 0, last: 500 };
 
 fn configure(n: u32) -> ExportEvent {
-    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map, framed: crate::export::Framed::default() }
+    let target = if n / 2 % 2 == 0 { Target::Map } else { Target::Widget(PageId("overview".into()), PlacementId(3)) };
+    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target, framed: crate::export::Framed::default() }
 }
 
 #[test]
@@ -44,7 +45,8 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 16 => ExportEvent::SavePartial,
                 17 => ExportEvent::Reveal,
                 18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture][pick as usize % 2], ..ExportConfig::new(EXTENT) }),
-                13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT },
+                13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
+                13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200 },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
             }
         },
@@ -66,6 +68,33 @@ fn the_dialog_offers_24_30_60_and_120_frames_a_second_and_starts_at_60() {
     }
     assert_eq!(Fps::of(25), None, "an unlisted rate is refused, never rounded to another");
     assert_eq!(ExportConfig::new(EXTENT).fps, Fps::Sixty);
+}
+
+#[test]
+fn a_picture_is_first_set_to_the_playhead_and_a_video_to_the_whole_history() {
+    let mut export = Export::default();
+    let at_playhead = |hour| ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Map, framed: crate::export::Framed { hour, ..crate::export::Framed::default() } };
+    export.step(at_playhead(320));
+    let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+    assert_eq!((job.config.at, job.config.from, job.config.to), (320.0, EXTENT.first, EXTENT.last), "the picture shows the playhead's hour; the video runs the whole history");
+    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 140 });
+    let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+    assert_eq!((job.config.at, job.framed.hour), (140.0, 140), "another branch takes the playhead's hour there");
+}
+
+#[test]
+fn a_widget_export_keeps_the_drill_it_was_opened_with_and_another_target_takes_none() {
+    let land = crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+    let mut export = Export::default();
+    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
+    assert_eq!(export.step(ExportEvent::Drilled(Some(land.clone()))), Outcome::none());
+    export.step(ExportEvent::Moved { recording: RecordingId("r0".into()), branch: 1, extent: EXTENT, hour: 40 });
+    export.step(ExportEvent::Destination(PathBuf::from("land.mp4")));
+    let [ExportEffect::Start { ref job, .. }] = export.step(ExportEvent::Start).effects()[..] else { panic!() };
+    assert_eq!(job.framed.drill.as_ref(), Some(&land), "the drill rides with the job, across a branch change, into the export");
+    let mut export = Export::default();
+    export.step(configure(0));
+    assert_eq!(export.step(ExportEvent::Drilled(Some(land))), Outcome::Ignored(Ignored::NotNow), "only a widget drills");
 }
 
 #[test]

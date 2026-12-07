@@ -62,7 +62,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
     let ink = Ink::of(cx);
     let r_outer_ring = f32::midpoint(size, 0.0);
     let r1 = r_outer_ring - st.outer_width - st.outer_gap;
-    let r0 = (r1 * (1.0 - st.ring_thickness * 1.6)).max(r1 * 0.45);
+    let r0 = r1 * (1.0 - st.ring_thickness * st.ring_band_ratio);
     let parts: Vec<&Shown> = c.level.parts.iter().collect();
     let inner = spans(&parts, c.level.base, START, START + TAU);
     let hover = c.hover().cloned();
@@ -72,7 +72,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         let lift = if lifted { st.ring_lift } else { 0.0 };
         let fill = if s.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(s, cx) };
         marks.push(Mark::Own(Some(p.clone())));
-        marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 + lift * 0.5, r1 + lift), angles: (*a0, *a1), gap: st.sector_gap, colour: dimmed(fill, c.dim(p) && !lifted, cx) });
+        marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 + f32::midpoint(lift, 0.0), r1 + lift), angles: (*a0, *a1), gap: st.sector_gap, colour: dimmed(fill, c.dim(p) && !lifted, cx) });
         marks.push(Mark::Own(None));
         anchors.insert(p.clone(), arc_bounds(centre, r1, *a0, *a1));
         if c.model.spec.0.labels && c.size >= Size::Medium
@@ -82,7 +82,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let mid = f32::midpoint(*a0, *a1);
             let rr = f32::midpoint(r0, r1);
             let arc_len = (a1 - a0) * rr;
-            if arc_len >= t.width + st.segment_label_pad * 2.0 && r1 - r0 >= t.ascent + t.descent {
+            if arc_len >= t.width + st.segment_label_pad + st.segment_label_pad && r1 - r0 >= t.ascent + t.descent {
                 let at = Point::new(centre.x + rr * mid.cos(), centre.y + rr * mid.sin());
                 marks.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - f32::midpoint(t.width, 0.0)).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
             }
@@ -96,13 +96,13 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let fill = if o.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(o, cx) };
             let ro = r1 + st.outer_gap + lift;
             marks.push(Mark::Own(Some(o.piece.clone())));
-            marks.push(Mark::Sector { key: key("outer", &o.piece), centre, radii: (ro, ro + st.outer_width), angles: (b0, b1), gap: st.sector_gap * 0.5, colour: dimmed(fill, c.dim(&o.piece) && hover.as_ref() != Some(&o.piece) && !lifted, cx) });
+            marks.push(Mark::Sector { key: key("outer", &o.piece), centre, radii: (ro, ro + st.outer_width), angles: (b0, b1), gap: f32::midpoint(st.sector_gap, 0.0), colour: dimmed(fill, c.dim(&o.piece) && hover.as_ref() != Some(&o.piece) && !lifted, cx) });
             marks.push(Mark::Own(None));
             anchors.insert(o.piece.clone(), arc_bounds(centre, ro + st.outer_width, b0, b1));
         }
     }
     if let Some(h) = hover.as_ref().and_then(|h| c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).find(|p| p.piece == *h)) {
-        let hole = r0 * 2.0 * 0.82;
+        let hole = (r0 + r0) * st.hole_fill_ratio;
         if let Some(text) = layout::share_drawn(h) {
             let t = cx.shape(&text, st.hole_figure_font, Some(hole));
             let tw = t.width;
@@ -110,7 +110,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
             let n = cx.fit_label(&h.name, st.hole_name_font, hole);
             let nw = n.width;
-            marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * 0.9).round()), text: n, ink: ink.secondary });
+            marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
         }
     }
     let _ = facts::TOTAL;

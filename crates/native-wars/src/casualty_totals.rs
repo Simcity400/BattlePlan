@@ -52,7 +52,7 @@ pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session, so once a country's history crosses a load they are an at-least lower bound, or not recorded where either side is; a country with no war relation (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a country with no war relation (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
 };
 
 pub const FIELDS: [&str; 4] = ["dealt", "taken", "unknown", "partial"];
@@ -74,7 +74,7 @@ pub static DATASET: Dataset = Dataset {
 pub const PARTIAL: &str = "Part of this country's war history fell in a recording gap, so its casualties may be higher than shown";
 pub const NOT_SUMMED: &str = "The recording could not sum this country's casualties at this hour";
 pub const UNKNOWN_NOT_RECORDED: &str = "Casualties from unknown attackers could not be told apart from the war relations' counters at this hour";
-pub const UNKNOWN_ACROSS: &str = "Recounted after a load";
+pub const UNKNOWN_UNREAD: &str = "Casualties from unknown attackers in hours the recording did not read are not counted";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Witnessed {
@@ -571,7 +571,7 @@ fn unknown_of(r: &mut Reader<'_>) -> Result<Unknown, CodecError> {
 
 fn unknown_cell(unknown: Option<&Unknown>) -> Cell {
     Cell::Value(match unknown {
-        Some(Unknown { now: Some(value), lower: true, .. }) => Value::partial(Fixed::integer(i128::from(*value)), reason(UNKNOWN_ACROSS), Bound::AtLeast),
+        Some(Unknown { now: Some(value), lower: true, .. }) => Value::partial(Fixed::integer(i128::from(*value)), reason(UNKNOWN_UNREAD), Bound::AtLeast),
         Some(Unknown { now: Some(value), .. }) => Value::known(Fixed::integer(i128::from(*value))),
         _ => Value::NotRecorded(reason(UNKNOWN_NOT_RECORDED)),
     })
@@ -650,7 +650,7 @@ impl CasualtyTotals {
         let (now, lower) = match (before, raw) {
             (None, raw) => (raw.and_then(|raw| raw.unknown), false),
             (Some(held), None) => held,
-            (Some((Some(was), _)), Some(Raw { unknown: Some(now), .. })) => (Some(was.max(now)), true),
+            (Some((Some(was), lower)), Some(Raw { unknown: Some(now), .. })) => (was.checked_add(now), lower),
             (Some(_), Some(_)) => (None, false),
         };
         let next = Unknown { before, now, lower };

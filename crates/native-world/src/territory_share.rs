@@ -237,7 +237,7 @@ impl Fold for TerritoryShare {
 
 const UNHELD_NAME: &str = "Held By No Country";
 const REST_NAME: &str = "Rest Of The World";
-const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, views::common::TOP, COUNTRIES, LABELS_ON_BAR];
+const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, views::common::TOP, COUNTRIES, views::common::FOLLOW, LABELS_ON_BAR];
 pub const TITLE: &str = "Territory";
 pub const TERRITORY: &str = "Territory";
 
@@ -293,8 +293,13 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     known.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut ordered = Vec::with_capacity(known.len() + unread.len() + 1);
     if let Some(limit) = top {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut countries: Vec<(Fixed, usize, Part)> = known.into_iter().filter(|(_, _, p)| !p.key.starts_with('#')).collect();
+        let follow = options.country(views::common::FOLLOW.name).map(Arc::<str>::from);
+        let outside = follow.and_then(|tag| countries.iter().position(|(_, _, p)| matches_chosen(&p.key, std::slice::from_ref(&tag)))).filter(|&at| at >= limit);
+        let held = outside.map(|at| countries.remove(at));
         let mut shown = Fixed::integer(0);
-        for (n, _, part) in known.into_iter().filter(|(_, _, p)| !p.key.starts_with('#')).take(usize::try_from(limit).unwrap_or(usize::MAX)) {
+        for (n, _, part) in countries.into_iter().take(limit).chain(held) {
             shown = shown.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
             ordered.push(part);
         }

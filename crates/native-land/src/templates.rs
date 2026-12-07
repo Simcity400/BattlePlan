@@ -12,7 +12,7 @@ use crate::template;
 
 const NULL_DATE: i32 = game_model::calendar::HOUR_EPOCH + game_model::calendar::DAYS_PER_YEAR * game_model::calendar::HOURS_PER_DAY;
 const NOT_OBSOLETE: &str = "The template is not obsolete";
-const NO_OBSOLETE_DATE: &str = "When the template was marked obsolete was not recorded";
+pub const UNDATED_OBSOLETE: &str = "The game holds no date for this template's obsolete mark";
 const NONE_OF_PART: &str = "The template has none";
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
@@ -32,7 +32,7 @@ pub const RECRUITS: ColumnSpec = ColumnSpec::new("recruits", CellKind::Value, "O
 pub const NEW_EQUIPMENT: ColumnSpec = ColumnSpec::new("new-equipment", CellKind::Value, "One when the template accepts new equipment, zero when it does not").label("Accepts New Equipment");
 pub const FOREIGN_EQUIPMENT: ColumnSpec = ColumnSpec::new("foreign-equipment", CellKind::Value, "One when the template accepts foreign equipment, zero when it does not").label("Accepts Foreign Equipment");
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "The manpower one division of the template needs, in whole people, as the game holds it").label("Manpower").unit("Manpower");
-pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete").label("Obsolete Since");
+pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete, or when the game holds it obsolete with no date").label("Obsolete Since");
 
 pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE];
 
@@ -316,7 +316,7 @@ impl Templates {
             Ok(s) => {
                 let since = match (s.obsolete != 0, s.obsolete_change_date) {
                     (false, _) => Value::NotApplicable(reason(NOT_OBSOLETE)),
-                    (true, NULL_DATE) => Value::NotRecorded(reason(NO_OBSOLETE_DATE)),
+                    (true, NULL_DATE) => Value::NotApplicable(reason(UNDATED_OBSOLETE)),
                     (true, hour) => Value::known(Fixed::integer(i128::from(hour))),
                 };
                 let kept = [flag(s.locked), flag(s.force_allow_recruiting), flag(s.allow_new_equipment), flag(s.allow_foreign_equipment), Cell::Value(Value::known(Fixed::integer(i128::from(s.total_manpower)))), Cell::Value(since)];

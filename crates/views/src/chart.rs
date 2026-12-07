@@ -77,7 +77,20 @@ pub fn months(options: &Options) -> Option<Months> {
     Some(Months { fold: options.choice(MONTH_AXIS.name) != TRUE_TIME, yearly: options.choice(COLUMNS.name) != BY_MONTH })
 }
 
-pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, COLUMNS.name, MONTH_AXIS.name];
+pub const LEGEND: OptionSpec = OptionSpec {
+    name: widget_core::legend_at::OPTION,
+    label: "Legend",
+    kind: OptionKind::Choice { choices: &[(widget_core::legend_at::TOP, "Top"), (widget_core::legend_at::BOTTOM, "Bottom"), (widget_core::legend_at::SIDE, "Side")], default: widget_core::legend_at::TOP },
+};
+
+pub fn legend_at(options: &Options) -> widget_core::legend_at::LegendAt {
+    match options.get(LEGEND.name) {
+        Some(OptionValue::Choice(at)) => widget_core::legend_at::LegendAt::of(at),
+        _ => widget_core::legend_at::LegendAt::Top,
+    }
+}
+
+pub const CHART: &[&str] = &[LEGEND.name, SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, COLUMNS.name, MONTH_AXIS.name];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }

@@ -1,3 +1,4 @@
+pub mod advisor_modifiers;
 pub mod balance_of_power_view;
 pub mod command_power;
 pub mod command_power_view;
@@ -46,6 +47,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&feed_logs::CHOICES_DATASET),
     dataset::Registration::Stream(&feed::DATASET),
     dataset::Registration::Chain(&ideas::CATEGORIES_DATASET),
+    dataset::Registration::Chain(&advisor_modifiers::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
