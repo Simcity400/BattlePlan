@@ -550,6 +550,8 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let sizes: Vec<(f32, f32)> = heroes.iter().map(|h| hero_width(model, h, size, cx)).collect();
     let skills: Vec<usize> = (0..heroes.len()).filter(|&k| heroes[k].look != HeroLook::Badge).collect();
     let skills_w: f32 = skills.iter().map(|&k| sizes[k].0).sum::<f32>() + st.skill_gap * skills.len().saturating_sub(1) as f32;
+    let battles_w = profile_of(&model.head).and_then(|p| p.line).map_or(0.0, |line| draw::battles_width(line, cx));
+    let block_w = skills_w.max(battles_w);
     let skill_h = skills.iter().map(|&k| sizes[k].1).fold(0.0f32, f32::max);
     let battle_h = cx.ty(st.battle_font).line_height;
     let block_h = skill_h + st.profile_row_gap + battle_h;
@@ -578,7 +580,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
             rects[k] = Rect::from_size(x, sy + f32::midpoint(skill_h, -sizes[k].1).round(), sizes[k].0, sizes[k].1);
             x += sizes[k].0 + st.skill_gap;
         }
-        let mut name_right = right - skills_w - st.profile_gap;
+        let mut name_right = right - block_w - st.profile_gap;
         if let Some(k) = badge {
             let bx = name_right - badge_size.0;
             rects[k] = Rect::from_size(bx, top + f32::midpoint(row_h, -badge_size.1).round(), badge_size.0, badge_size.1);
@@ -592,7 +594,9 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
 pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], cx: &Ctx<'_>) -> Option<(f32, f32)> {
     let st = &cx.styles.card;
     let skills: Vec<&Rect> = model.spec.0.heroes.iter().zip(parts_heroes).filter(|(h, _)| h.look == HeroLook::Skill).map(|(_, r)| r).collect();
-    let right = skills.iter().map(|r| r.x1).fold(f32::MIN, f32::max);
+    let left = skills.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
+    let battles_w = profile_of(&model.head).and_then(|p| p.line).map_or(0.0, |line| draw::battles_width(line, cx));
+    let right = skills.iter().map(|r| r.x1).fold(f32::MIN, f32::max).max(left + battles_w);
     let bottom = skills.iter().map(|r| r.y1).fold(f32::MIN, f32::max);
     (!skills.is_empty()).then(|| (right, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
 }

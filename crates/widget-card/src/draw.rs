@@ -291,6 +291,23 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, si
     HeroDrawn { marks: pen.marks, spoken }
 }
 
+pub fn battles_width(line: &TextValue, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let f = text_of(line, "Battles");
+    if f.look.is_missing() {
+        return cx.text.width(&f.drawn, &cx.ty(cx.styles.missing.not_applicable_font));
+    }
+    let parts: Vec<&str> = f.drawn.split(crate::facts::SUB_JOIN).collect();
+    let words: f32 = parts
+        .iter()
+        .map(|part| {
+            let (figure, word) = part.split_once(' ').unwrap_or((part, ""));
+            cx.text.width(figure, &cx.ty(st.battle_font)) + if word.is_empty() { 0.0 } else { st.battle_word_gap + cx.text.width(word, &cx.ty(st.battle_word_font)) }
+        })
+        .sum();
+    (words + st.battle_gap * parts.len().saturating_sub(1) as f32).ceil()
+}
+
 pub fn hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     match facts.look {
         HeroLook::Figure => figure_hero(facts, rect, cx),
