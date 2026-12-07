@@ -446,7 +446,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let cols = model.columns.len().max(1) as f32;
     let row_min = if tiny { st.row_min_tiny } else { st.row_min };
     let cw = clamp((fits(grid_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
-    let ch = clamp(cw, row_min, st.row_height.max(row_min));
+    let lines = model.rows.len() as f32 + 1.0;
+    let fitted = (fits(grid_y1 - grid_y0) / lines).floor();
+    let ch = clamp(cw.min(fitted), row_min, st.row_height.max(row_min));
+    let shown = (fits(grid_y1 - grid_y0) / ch).floor();
+    let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };
     let column_flag = (sums.flags() && cw - st.cell_gap >= st.flag_min_width).then(|| {
         let w = (cw - st.cell_gap - st.cell_gap).min(st.flag_w);
         (w, w * st.flag_h / st.flag_w.max(1.0))

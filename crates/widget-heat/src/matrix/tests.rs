@@ -1128,3 +1128,18 @@ fn hovering_a_cell_lights_its_row_and_column_and_gives_its_card() {
     let tip = p.tooltip().expect("the hovered cell has a card");
     assert_eq!(tip.title, "GER#1 \u{2192} SOV#3");
 }
+
+#[test]
+fn a_matrix_fits_its_rows_and_add_row_or_ends_on_a_whole_row() {
+    let kit = Kit::new();
+    let st = &kit.styles.heat_matrix;
+    let m = big(10);
+    let roomy = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 300.0));
+    let g = roomy.layout.geo;
+    assert!(g.extent_y <= g.grid.height() + 0.5 && g.ch >= st.row_min, "ten rows and Add Country fit by trimming rows toward their minimum: {g:?}");
+    let cramped = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 170.0));
+    let g = cramped.layout.geo;
+    assert_eq!(g.ch, st.row_min, "rows stop at their minimum");
+    let whole = g.grid.height() / g.ch;
+    assert!((whole - whole.round()).abs() < 1e-3 && g.extent_y > g.grid.height(), "the grid ends on a row boundary and scrolls for the rest: {g:?}");
+}

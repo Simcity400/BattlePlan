@@ -4,6 +4,7 @@ use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKin
 use widget_core::icons::Icon;
 
 const SIZE: Size = Size { w: 4, h: 10 };
+const MATRIX_SIZE: Size = Size { h: 13, ..SIZE };
 const MIN: Size = Size { w: 3, h: 6 };
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -499,7 +500,7 @@ pub fn build() -> Catalogue {
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
             min: MIN,
-            size: SIZE,
+            size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
             options: view.options.iter().map(option).collect(),
             times: time_kinds(view),
             map: false,
