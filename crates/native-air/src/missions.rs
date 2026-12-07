@@ -66,7 +66,7 @@ pub static MISSIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while TagHolders or AirMissionCounts is not complete; strategic region names come from the recording's strategic region definitions and names, falling back to Region <id> as partial with why when missing; mission cells are empty when no wing in the region flies that mission; rows whose slot has no holder are counted as unplaced",
+    missing: "The hour is refused while TagHolders or AirMissionCounts is not complete; strategic region names come from the recording's strategic region definitions and names, falling back to Region <id> as partial with why when missing; a mission no wing in the region flies holds zero aircraft; rows whose slot has no holder are counted as unplaced",
 };
 
 const COUNT_FIELDS: [&str; 1 + MISSION_COUNT] = [
@@ -209,7 +209,7 @@ impl AirMissions {
         for count in entry.missions {
             cells.push(match count {
                 Some(planes) => Cell::Value(Value::known(Fixed::from(planes))),
-                None => Cell::Empty,
+                None => Cell::Value(Value::Zero),
             });
         }
         self.shown.set(key, RowKey::new(format!("{}/{region}", country.key.as_str())), cells);
