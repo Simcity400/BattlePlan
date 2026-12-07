@@ -86,6 +86,16 @@ pub trait Family {
         None
     }
 
+    fn total(model: &Self::Model) -> Option<&crate::frame::Total> {
+        let _ = model;
+        None
+    }
+
+    fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
+        let _ = model;
+        None
+    }
+
     fn leave(state: &Self::State) -> Self::State {
         state.clone()
     }
@@ -97,6 +107,11 @@ pub trait Family {
 
     fn rooted(state: &Self::State, root: &[String]) -> Self::State {
         let _ = root;
+        state.clone()
+    }
+
+    fn holding(state: &Self::State, drill: &[String]) -> Self::State {
+        let _ = drill;
         state.clone()
     }
 
@@ -226,4 +241,6 @@ pub enum Intent {
     Copy { text: String },
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
+    Drill(crate::drill::Into),
+    Rows { option: &'static str, keys: Vec<Arc<str>> },
 }

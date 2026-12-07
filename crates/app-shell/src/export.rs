@@ -235,7 +235,7 @@ pub fn presented<'f, 'g>(
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
                 views: crate::catalogue::switch(&placement.view, display_title),
-                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None)),
+                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
                 window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,
                 editing,
@@ -243,6 +243,7 @@ pub fn presented<'f, 'g>(
                 table: Some(crate::table_choices::saved(&placement.table)),
                 exported: None,
                 root: placement.root.clone(),
+                drill: Vec::new(),
             },
         );
     }
@@ -317,11 +318,20 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
     let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
+    let drill = match (&job.target, &job.framed.drill) {
+        (Target::Widget(..), Some(drill)) => drill.path.clone(),
+        _ => Vec::new(),
+    };
     for presentation in presentations.values_mut() {
         presentation.exported = Some(header);
+        presentation.drill.clone_from(&drill);
     }
     let (rects, scale) = match &job.target {
-        Target::Widget(..) => (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32))).collect(), 1.0),
+        Target::Widget(..) => {
+            let tokens = scene_style::Tokens::resolve(&inputs.theme, scene_style::Scale::ONE);
+            let band = if config.date_stamp { widget_core::states::date_stamp_band(&tokens, &tokens.styles()) } else { 0.0 };
+            (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, (size[1] as f32 - band).max(0.0)))).collect(), 1.0)
+        }
         _ => {
             let arrangement = app_state::layout::arranged(&inputs.placements, size[0], inputs.grid);
             let scale = match config.framing {
@@ -957,7 +967,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport };
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, drill: None };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 

@@ -164,12 +164,13 @@ impl Family for Breakdown {
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {
         let spec = &model.spec.0;
         let mut s = state.clone();
+        let floor = s.root.max(s.held);
         if s.seen.as_ref().is_some_and(|seen| seen.hierarchy != spec.hierarchy) {
-            s.path.truncate(s.root);
+            s.path.truncate(floor);
         }
         let tree = Tree::of(&model.rows);
         let resolved = level::resolve(model, &tree, &s.path);
-        s.path.truncate(resolved.depth.max(s.root));
+        s.path.truncate(resolved.depth.max(floor));
         if s.path != state.path {
             s.list = widget_core::ListState::default();
             return s;
@@ -236,6 +237,14 @@ impl Family for Breakdown {
         s
     }
 
+    fn holding(state: &BreakdownState, drill: &[String]) -> BreakdownState {
+        let steps: Vec<Step> = drill.iter().filter_map(|t| step(t)).collect();
+        if !steps.starts_with(&state.path[..state.root.min(state.path.len())]) {
+            return state.clone();
+        }
+        BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() }
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         layout
             .picture
@@ -266,7 +275,7 @@ fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
     let t = &model.rows;
     let mut out = Vec::new();
     if let Some(i) = s.row {
-        if let Some(r) = level::name_of(t, i).and_then(facts::partial_name) {
+        if let Some(r) = level::name_of(t, i).and_then(|n| facts::partial_name(n).or_else(|| facts::unnamed(n))) {
             out.push(r.to_owned());
         }
         if let Some(n) = level::text_of(t, i, col::NOTE) {
@@ -344,8 +353,8 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let more = own.len().saturating_sub(5);
-            for (n, o) in own.into_iter().take(5).enumerate() {
+            let more = own.len().saturating_sub(layout.tip_parts);
+            for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f);
                 row.indent = true;

@@ -34,7 +34,7 @@ pub const TRAIT_FIRST_OBSERVED: &str = "first-observed";
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander row; the commander's 64-bit reference on trait and training rows");
 pub const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "leader, trait, or training");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Commander name, held trait name, or trait-in-training name").label("Name");
-pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Commander portrait on a leader row; trait sprite on a trait row");
+pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Commander portrait on a leader row; trait sprite on a trait or training row");
 pub const RANK: ColumnSpec = ColumnSpec::new("rank", CellKind::Text, "Commander rank text from the recording's localisation").label("Rank");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "Country tag served by the commander").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "Country flag").label("Flag");
@@ -54,8 +54,10 @@ pub const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "
 pub const DATE_HOUR: ColumnSpec = ColumnSpec::new("date-hour", CellKind::Value, "Service-start hour on a leader row, or trait date hour on a trait row").label("Date");
 pub const TRAITS_STATUS: ColumnSpec = ColumnSpec::new("traits-status", CellKind::Text, "Empty when UnitLeaderTraits is complete; otherwise the refusal reason");
 pub const TRAINING_STATUS: ColumnSpec = ColumnSpec::new("training-status", CellKind::Text, "Empty when UnitLeaderTraitExperience is complete; otherwise the refusal reason");
+pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "On a leader row, the commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
+pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Value, "On a leader row, the commander's leader category (UnitLeaders.category): 0 field marshal, 1 corps commander, 2 navy, as land.leader-skill-values keys its skill tables");
 
-pub const COLUMNS: [ColumnSpec; 23] = [
+pub const COLUMNS: [ColumnSpec; 25] = [
     PARENT,
     ROW_KIND,
     NAME,
@@ -79,11 +81,13 @@ pub const COLUMNS: [ColumnSpec; 23] = [
     DATE_HOUR,
     TRAITS_STATUS,
     TRAINING_STATUS,
+    CHARACTER,
+    CATEGORY,
 ];
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 3,
+    version: 4,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -331,6 +335,13 @@ fn training_name(names: &Names, definitions: &Definitions, spelled: Option<Spell
     }
 }
 
+fn training_art(spelled: Option<Spelled<'_>>) -> Cell {
+    match spelled {
+        Some(Spelled::Spelling(spelling)) if !spelling.is_empty() => Cell::Art(dataset::art::leader_trait(spelling)),
+        _ => Cell::Empty,
+    }
+}
+
 fn flag_cell(identities: &dataset::Identities, key: &NameKey, hour: i32) -> Option<Cell> {
     match key {
         NameKey::Code(NO_FLAG) => Some(Cell::Empty),
@@ -358,7 +369,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
                 NameKey::Code(NO_TOKEN) => None,
                 other => Some(other.spelled()?),
             };
-            vec![Cell::Text(training_name(names, definitions, spelled, tag.text())), Cell::Empty, Cell::Empty, Cell::Empty]
+            vec![Cell::Text(training_name(names, definitions, spelled, tag.text())), training_art(spelled), Cell::Empty, Cell::Empty]
         }
         _ => return None,
     };
@@ -684,6 +695,8 @@ impl LeaderCareerFold {
             service_hour,
             traits_status,
             training_status,
+            Cell::Value(integer(i64::from(leader.character))),
+            Cell::Value(integer(i64::from(leader.category))),
         ];
         let row = RowKey::new(key.clone());
         self.keyed.set(&row, leader_key);
@@ -757,6 +770,7 @@ impl LeaderCareerFold {
             row[0] = known_text(&key);
             row[1] = known_text(ROW_TRAINING);
             row[2] = Cell::Text(tname);
+            row[3] = training_art(spelled);
             row[14] = Cell::Value(integer(entry.experience));
             row[15] = Cell::Value(req);
             let training_row = RowKey::new(format!("{key}/x/{ord}"));

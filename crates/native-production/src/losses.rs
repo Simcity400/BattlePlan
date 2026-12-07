@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
+use dataset::categories::Category;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -129,6 +130,7 @@ const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from th
 const UNPLACED: &str = "Some equipment losses could not be placed on a country because no tag holds their country at this hour";
 const NO_DESIGN: &str = "These losses name no design, so they have no production cost";
 const NO_CONVOY_DESIGN: &str = "No convoy design is recorded, so sunk convoys have no production cost";
+pub const CONVOYS_MIXED: &str = "The convoy designs fall in more than one production category";
 const UNPRICED_PARTS: &str = "Lost equipment with no recorded production cost is not counted";
 const CONVOYS: u32 = u32::MAX;
 
@@ -160,8 +162,10 @@ const CAUSE_KEY: u8 = 16;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
-    if let Some(cause) = Cause::of_key(key) {
-        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]));
+    if let Some((cause, types)) = Cause::of_key(key) {
+        let mut cells = vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty];
+        cells.extend(tree::category_cells(&facts.names, convoy_category(&facts.definitions, types).as_ref()));
+        return Some(Named::Cells(cells));
     }
     tree::categorised_cells(facts, key).map(Named::Cells)
 }
@@ -178,16 +182,22 @@ impl Cause {
         NameKey::List(vec![NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)])
     }
 
-    fn of_key(key: &NameKey) -> Option<Self> {
-        let [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] = key.list() else { return None };
-        Some(match kind {
-            0 => Self::CombatLog(*n),
+    fn of_key(key: &NameKey) -> Option<(Self, &[NameKey])> {
+        let (types, at) = match key.list() {
+            [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] => (&[][..], (*kind, *n)),
+            [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n), NameKey::List(types)] => (types.as_slice(), (*kind, *n)),
+            _ => return None,
+        };
+        let (kind, n) = at;
+        let cause = match kind {
+            0 => Self::CombatLog(n),
             1 => Self::SunkShips,
             2 => Self::SunkConvoys,
             3 => Self::LendLeaseSunk,
-            4 => Self::Destruction(*n),
+            4 => Self::Destruction(n),
             _ => return None,
-        })
+        };
+        Some((cause, types))
     }
 
     fn from_source(code: u8) -> Option<Self> {
@@ -578,6 +588,25 @@ pub struct Losses {
     ship_bank: Banked<(u32, u32, u64), 1>,
     costs: DesignCosts,
     convoys: BTreeSet<u32>,
+    convoy_types: Option<BTreeSet<u32>>,
+}
+
+fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Result<Option<Category>, String>> {
+    let mut found: Option<Option<Category>> = None;
+    for key in types {
+        let category = match key {
+            NameKey::Spelling(spelling) => tree::type_category(definitions, spelling),
+            NameKey::Recorded(why) => Err(why.to_string()),
+            _ => Err(TYPE_NOT_RECORDED.to_owned()),
+        };
+        match (category, found) {
+            (Err(why), _) => return Some(Err(why)),
+            (Ok(c), None) => found = Some(c),
+            (Ok(c), Some(seen)) if c == seen => {}
+            (Ok(_), Some(_)) => return Some(Err(CONVOYS_MIXED.to_owned())),
+        }
+    }
+    found.map(Ok)
 }
 
 impl Losses {
@@ -612,6 +641,7 @@ impl Losses {
             ship_bank: Banked::default(),
             costs: DesignCosts::new(),
             convoys: BTreeSet::new(),
+            convoy_types: None,
         }
     }
 
@@ -669,6 +699,7 @@ impl Losses {
         self.country_cov.clear();
         self.variant_handles.clear();
         self.convoys.clear();
+        self.convoy_types = None;
         self.costs.forget();
         self.totals.clear();
         self.uses.clear();
@@ -847,6 +878,7 @@ impl Losses {
         }
         self.variant_handles.clear();
         self.convoys.clear();
+        self.convoy_types = None;
         for (slot, key) in defs.rows() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
@@ -877,10 +909,12 @@ impl Losses {
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
                 self.variant_handles.insert(id, handle);
                 convoys_changed |= if self.convoy(defs, slot) { self.convoys.insert(id) } else { self.convoys.remove(&id) };
+                convoys_changed |= self.convoys.contains(&id);
                 changed.insert(id);
             }
         }
         if convoys_changed || self.convoys.len() != convoys {
+            self.convoy_types = None;
             changed.insert(CONVOYS);
         }
         changed
@@ -943,13 +977,44 @@ impl Losses {
         }
     }
 
-    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
-        let token = handle
+    fn type_token(&self, defs: &In<'_>, handle: Option<u64>) -> u32 {
+        handle
             .filter(|_| defs.complete())
             .and_then(|h| defs.find(u128::from(h)))
             .and_then(|s| defs.number(self.fields.archetype, s))
             .and_then(|t| u32::try_from(t).ok())
-            .unwrap_or(0);
+            .unwrap_or(0)
+    }
+
+    fn convoy_part(&mut self, defs: &In<'_>, lexical: &In<'_>) -> Part {
+        let tokens = match self.convoy_types.take() {
+            Some(tokens) => tokens,
+            None => self.convoys.iter().map(|v| self.type_token(defs, self.variant_handles.get(v).copied())).collect(),
+        };
+        let types: Vec<NameKey> = tokens
+            .iter()
+            .map(|&token| {
+                if token == 0 {
+                    return NameKey::Recorded(Arc::from(TYPE_NOT_RECORDED));
+                }
+                match spell_token(lexical, self.fields.literal, token) {
+                    Ok(Some(spelled)) => NameKey::Spelling(Arc::from(spelled.as_str())),
+                    Ok(None) => NameKey::Recorded(Arc::from(format!("Lexical tokens lack equipment type token {token}").as_str())),
+                    Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+                }
+            })
+            .collect();
+        self.convoy_types = Some(tokens);
+        let mut part = self.cause_part(Cause::SunkConvoys);
+        part.category = convoy_category(&self.definitions, &types);
+        let Some(NameKey::List(mut key)) = part.named.take() else { unreachable!("a cause is named by a list") };
+        key.push(NameKey::List(types));
+        part.named = Some(NameKey::List(key));
+        part
+    }
+
+    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
+        let token = self.type_token(defs, handle);
         if token == 0 {
             return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
         }
@@ -1180,7 +1245,7 @@ impl Losses {
                 if cause == Cause::LendLeaseSunk {
                     emitted_lend = true;
                 }
-                let cpart = self.cause_part(cause);
+                let cpart = if cause == Cause::SunkConvoys { self.convoy_part(&defs, &lexical) } else { self.cause_part(cause) };
                 if let Some(v) = variant {
                     let handle = self.variant_handles.get(&v).copied();
                     let tpart = self.type_part(&defs, &lexical, handle);
@@ -1205,7 +1270,7 @@ impl Losses {
                 && let Some(why) = ctx.convoys_unread
             {
                 let unread = Value::NotRecorded(reason(why));
-                tree.add_priced(&[self.cause_part(Cause::SunkConvoys)], &unread, Some(&unread));
+                tree.add_priced(&[self.convoy_part(&defs, &lexical)], &unread, Some(&unread));
             }
             if !emitted_lend
                 && let Some(ref why) = lend_issue

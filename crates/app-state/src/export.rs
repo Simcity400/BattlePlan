@@ -66,11 +66,19 @@ pub fn within(size: [u32; 2], bound: [u32; 2]) -> [u32; 2] {
     [even(f64::from(size[0]) * factor), even(f64::from(size[1]) * factor)]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Framed {
     pub hour: i32,
     pub place: Option<Place>,
     pub viewport: Option<[u32; 2]>,
+    #[serde(default)]
+    pub drill: Option<Drill>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drill {
+    pub path: Vec<String>,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +205,10 @@ fn video() -> Output {
 }
 
 impl ExportConfig {
+    pub fn at_playhead(extent: Extent, playhead: i32) -> Self {
+        ExportConfig { at: f64::from(playhead.clamp(extent.first, extent.last)), ..ExportConfig::new(extent) }
+    }
+
     pub fn new(extent: Extent) -> Self {
         ExportConfig {
             from: extent.first,
@@ -336,8 +348,9 @@ pub enum ExportEvent {
     #[serde(skip)]
     Configure { recording: RecordingId, branch: u64, extent: Extent, target: Target, framed: Framed },
     #[serde(skip)]
-    Moved { recording: RecordingId, branch: u64, extent: Extent },
+    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32 },
     Edit(ExportConfig),
+    Drilled(Option<Drill>),
     Destination(PathBuf),
     Viewport([u32; 2]),
     Preview,
@@ -377,6 +390,7 @@ impl Kind for ExportEvent {
             ExportEvent::Configure { .. } => "configure",
             ExportEvent::Moved { .. } => "moved",
             ExportEvent::Edit(_) => "edit",
+            ExportEvent::Drilled(_) => "drilled",
             ExportEvent::Destination(_) => "destination",
             ExportEvent::Viewport(_) => "viewport",
             ExportEvent::Preview => "preview",
@@ -483,6 +497,7 @@ impl Machine for Export {
         "failed", "configure" => "configuring" ["forget"];
         "cancelled", "configure" => "configuring";
         "configuring", "edit" => "configuring";
+        "configuring", "drilled" => "configuring";
         "configuring", "destination" => "configuring";
         "configuring", "viewport" => "configuring";
         "configuring", "preview" => "configuring" ["render-preview"];
@@ -528,13 +543,15 @@ impl Machine for Export {
             (Exporting::Running { .. } | Exporting::Saving { .. }, ExportEvent::Configure { .. }) => Outcome::refuse(BUSY),
             (_, ExportEvent::Configure { recording, branch, extent, target, framed }) => {
                 self.behind = false;
-                let job = Job { recording, branch, extent, target, config: ExportConfig::new(extent), destination: None, framed };
+                let job = Job { recording, branch, extent, target, config: ExportConfig::at_playhead(extent, framed.hour), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
             (Exporting::Configuring { job, .. }, ExportEvent::Moved { recording, branch, .. }) if job.recording == recording && job.branch == branch => Outcome::Ignored(Ignored::Unchanged),
-            (Exporting::Configuring { job, preview, .. }, ExportEvent::Moved { recording, branch, extent }) => {
-                let config = ExportConfig { from: extent.first, to: extent.last, at: f64::from(extent.first), ..job.config };
-                *job = Job { recording, branch, extent, target: job.target.clone(), config, destination: job.destination.clone(), framed: job.framed };
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Moved { recording, branch, extent, hour }) => {
+                let defaults = ExportConfig::at_playhead(extent, hour);
+                let config = ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config };
+                let framed = Framed { hour: hour.clamp(extent.first, extent.last), ..job.framed.clone() };
+                *job = Job { recording, branch, extent, target: job.target.clone(), config, destination: job.destination.clone(), framed };
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -553,6 +570,15 @@ impl Machine for Export {
                 if !(crop_only && *preview == Preview::Whole) {
                     *preview = Preview::Stale;
                 }
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, .. }, ExportEvent::Drilled(_)) if !matches!(job.target, Target::Widget(..)) => Outcome::Ignored(Ignored::NotNow),
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Drilled(drill)) => {
+                if job.framed.drill == drill {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                job.framed.drill = drill;
+                *preview = Preview::Stale;
                 Outcome::none()
             }
             (Exporting::Configuring { job, .. }, ExportEvent::Destination(path)) => match destination_for(&path, job.config.output) {

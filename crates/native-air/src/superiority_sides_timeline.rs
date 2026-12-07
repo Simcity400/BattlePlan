@@ -13,10 +13,10 @@ use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run,
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;
 use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, split_series_key};
-use crate::superiority_timeline::{Lane, TOP_REGIONS, partial_region_name, read_of, reason, region_names};
+use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
-pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, TOP_REGIONS];
+pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::lanes::hidden(&crate::choices::STRATEGIC_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY_SIDES, params: &[] },
     HOLDERS,
@@ -30,9 +30,7 @@ const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer 
 const UNREASONED: &str = "The recording gives no reason.";
 const UNNAMED: &str = "\u{2014}";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
-const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const NEW_SIDE: &str = "A war side enters at this hour, so the lanes are projected again";
-const CLEARED: &str = "A region became inactive at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 const WHOLE: i64 = 10_000;
 
@@ -278,23 +276,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         lanes.retain(|region, _| chosen.contains(region));
     }
 
-    let mut ordered: Vec<u32> = Vec::new();
-    for region in picked(options) {
-        if !ordered.contains(&region) {
-            ordered.push(region);
-        }
-    }
-    let mut active: Vec<u32> = lanes.keys().copied().filter(|region| !ordered.contains(region)).collect();
-    if let Some(top) = options.count(TOP_REGIONS.name)
-        && active.len() > top as usize
-    {
-        active.sort_by(|a, b| {
-            let (la, lb) = (&lanes[a], &lanes[b]);
-            lb.active_at_end().cmp(&la.active_at_end()).then_with(|| lb.latest_hour(hour).cmp(&la.latest_hour(hour))).then_with(|| a.cmp(b))
-        });
-        active.truncate(top as usize);
-    }
-    ordered.append(&mut active);
+    let ordered = arranged(options, &lanes, hour);
 
     let mut shown_sides: BTreeSet<u64> = BTreeSet::new();
     for region in &ordered {
@@ -304,7 +286,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
-    b.empty("No air regions active yet at this date.");
+    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }
@@ -339,6 +321,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     }
     let kept = Kept::of(options, beside)?;
     let chosen = regions_of_chosen(options, beside)?;
+    let picks = picked(options);
+    let manual = !views::lanes::manual(options).is_empty();
     let read = read_of(slice)?;
     let mut own: BTreeMap<u32, BTreeMap<u64, Reading>> = BTreeMap::new();
     let hold = |own: &mut BTreeMap<u32, BTreeMap<u64, Reading>>, key: u64, held: &Held| {
@@ -406,13 +390,14 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
         for region in touched {
             let lane = RowKey::new(region.to_string());
+            let now = own.get(&region).and_then(|readings| tile(readings, &kept));
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
+                    continue;
+                }
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
             }
-            let Some(now) = own.get(&region).and_then(|readings| tile(readings, &kept)) else {
-                return Err(CLEARED.to_owned());
-            };
-            if let Tile::Parts(parts) = &now
+            if let Some(Tile::Parts(parts)) = &now
                 && parts.iter().any(|(key, _)| !declared.contains(&**key))
             {
                 return Err(NEW_SIDE.to_owned());
@@ -422,7 +407,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 Some(Open::Added(i)) => runs.appended[*i].cells.first().map(|run| &run.tile),
                 None => None,
             };
-            if was == Some(&now) {
+            if was == now.as_ref() {
                 continue;
             }
             match open.remove(&lane) {
@@ -434,8 +419,10 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 }
                 None => {}
             }
-            open.insert(lane.clone(), Open::Added(runs.appended.len()));
-            runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile: now }]));
+            if let Some(tile) = now {
+                open.insert(lane.clone(), Open::Added(runs.appended.len()));
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
+            }
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
@@ -452,5 +439,5 @@ pub static SIDES_TIMELINE: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
