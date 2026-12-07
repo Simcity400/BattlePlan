@@ -3,6 +3,7 @@
     python tools/dev.py <task> --help        each task's arguments
 
 Tasks:
+  app         build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
@@ -22,6 +23,13 @@ process it started have ended, then releases it. A full `-Action Smoke` takes th
 processes the command started (a Job object) at its --minutes limit. Map harness, golden frames and first-data runs go through `run` the same way
 (tools/e2e/playback.py harness, tools/map_golden.py).
 
+The app: `python tools/dev.py app [--recording FILE] [--data DIR] [--theme FILE] [-- battleplan arguments]` builds
+through `tools/cargo.py --local` and runs a copy from <scratch>/app with --dev-styles design. A save to
+design/tokens.json or design/family-styles.json restyles the running app; a save under crates/ rebuilds, and a build that
+succeeds replaces the app, which reopens at the recording, page, scroll, playhead, play state and widget menu it had
+(<scratch>/app/session.json). A failed build leaves the app running. Closing the window ends the run. Without --data the
+app uses the user's own settings and pages, as an installed BattlePlan does.
+
 Exit 0 when the task succeeded and every run it made was accepted, 1 when a run was refused, 2 when the task could not run.
 """
 
@@ -37,6 +45,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "local")]
 
+import app_loop
 import machine
 import record
 import recordings
@@ -143,6 +152,17 @@ def run_task(args):
     return 0 if run["accepted"] else 1
 
 
+def app_task(args):
+    folder = scratch.root(args.scratch) / "app"
+    arguments = ["--dev-styles", str(ROOT / "design"), "--dev-session", str(folder / "session.json")]
+    for flag, value in (("--dev-theme", args.theme), ("--data", args.data)):
+        if value:
+            arguments += [flag, str(Path(value).resolve())]
+    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+    first = ["--recording", str(Path(args.recording).resolve())] if args.recording else []
+    return app_loop.run(folder, [*arguments, *extra], first)
+
+
 def runs_task(args):
     found = record.read(record.results_dir(args.results))
     found = [run for run in found if (not args.only_task or run["task"] == args.only_task) and (not args.label or args.label in run["label"])
@@ -176,6 +196,12 @@ def folder_arguments(parser):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="python tools/dev.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     tasks = parser.add_subparsers(dest="task", required=True, metavar="task")
+    one = tasks.add_parser("app", help="run the desktop app with live styles, rebuilding and relaunching it on a source change")
+    one.add_argument("--recording", help="open this recording on the first launch (later launches reopen where the app was)")
+    one.add_argument("--data", help="the app's settings and pages folder (default the user's own, as an installed BattlePlan)")
+    one.add_argument("--theme", help="a theme file the app follows live, as --dev-theme")
+    one.add_argument("--scratch")
+    one.add_argument("extra", nargs=argparse.REMAINDER, help="-- then more battleplan arguments")
     one = tasks.add_parser("recordings", help="copy recordings into scratch, hashed")
     one.add_argument("--add", nargs="+", metavar="FILE")
     one.add_argument("--name", help="name of the single recording added (default its file name)")
@@ -202,7 +228,7 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task}
+TASKS = {"app": app_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task}
 
 
 def main(argv):
