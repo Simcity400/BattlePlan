@@ -123,7 +123,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
-        Input { table: TableId::Characters, columns: &["token"], keyed: true },
+        Input { table: TableId::Characters, columns: &crate::leaders::CHARACTER_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
         Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
@@ -294,7 +294,7 @@ pub struct LeaderCareerFold {
     prior: PriorLeaders,
     service_starts: HashMap<u64, ServiceStart>,
     fields: [usize; 12],
-    character: usize,
+    character: [usize; 2],
     portraits: usize,
     trait_token: usize,
     trait_date_fields: [usize; 4],
@@ -404,7 +404,7 @@ impl LeaderCareerFold {
             prior: PriorLeaders::BranchStart,
             service_starts: HashMap::new(),
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
-            character: fold::column(TableId::Characters, "token"),
+            character: crate::leaders::character_columns(),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             trait_token: fold::column(TableId::UnitLeaderTraits, "token"),
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
@@ -611,8 +611,8 @@ impl LeaderCareerFold {
         };
         let characters = at.input(3);
         let (name, name_key) = if characters.complete() {
-            let token = characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default());
-            (person(&self.names, token), token_key(token))
+            let character = crate::leaders::person_of(&characters, self.character, leader.character);
+            (person(&self.names, character), token_key(character))
         } else {
             unread_name(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters)))
         };

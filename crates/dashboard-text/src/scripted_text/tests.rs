@@ -214,6 +214,18 @@ fn scripted_map_state_hovers_use_controller_continent_occupied_country_and_cache
     );
     drop(text);
     if let TableView::Complete(TableRows::States(rows)) = &mut *f.tables[TableId::States.index()] {
+        rows[0].best_vp_index = None.into();
+    }
+    if let TableView::Complete(TableRows::Provinces(rows)) = &mut *f.tables[TableId::Provinces.index()] {
+        rows[0].victory_points = 60;
+    }
+    assert_eq!(
+        ScriptedText::new(&f, &cat.localisation, content, 1)
+            .expand_in("[Root.GetCapitalVictoryPointName]", &scopes),
+        Ok("Cached city".into()),
+        "an index the recording did not capture is the state's first province with the most positive victory points, as the game caches it"
+    );
+    if let TableView::Complete(TableRows::States(rows)) = &mut *f.tables[TableId::States.index()] {
         rows[0].best_vp_index = Some(-1).into();
     }
     assert_eq!(
