@@ -294,7 +294,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         hidden_ticks: Vec::new(),
         legend: None,
         placed,
-        legend_next: None,
         legend_hidden: None,
         lines: Vec::new(),
         stack_key: 0,
@@ -334,13 +333,27 @@ fn hover(model: &TimeChartModel, state: &ChartState, place: &PanelsPlace) -> Opt
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     out.domain(l.domain);
-    let slots: Vec<Key> = p
+    let shown: Vec<bool> = p.layers.iter().map(|layer| !widget_core::legend_toggle::is_hidden(&model.spec().hidden, &layer.name)).collect();
+    let slots: Vec<(Key, Vec<Option<Key>>)> = p
         .panels
         .iter()
         .map(|q| {
+            let y = Some((l.domain.key, (q.plot.y1, q.plot.y0)));
             let key = Key::of(("tc", "panel", q.key.as_str()));
-            out.project(Projection { key, x: None, y: Some((l.domain.key, (q.plot.y1, q.plot.y0))), point: None, fade: None, opacity: 1.0 });
-            key
+            out.project(Projection { key, x: None, y, point: None, fade: None, opacity: 1.0 });
+            let layers = p
+                .layers
+                .iter()
+                .zip(&shown)
+                .map(|(layer, &shown)| {
+                    let key = key.child(("layer", layer.name.as_str()));
+                    shown.then(|| {
+                        out.project(Projection { key, x: None, y, point: None, fade: None, opacity: 1.0 });
+                        key
+                    })
+                })
+                .collect();
+            (key, layers)
         })
         .collect();
     out.still();
@@ -357,25 +370,28 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             out.b.text(Key::of(("tc", "panel-unit")), Point::new(at.x.round(), (at.y + text.ascent).round()), text, cx.ink(st.unit_ink));
         }
         let (grid, base) = (cx.ink(st.grid), cx.ink(st.baseline));
-        for (i, (q, slot)) in p.panels.iter().zip(&slots).enumerate() {
+        for (i, (q, (slot, layers))) in p.panels.iter().zip(&slots).enumerate() {
             let k = Key::of(("tc", "panel-marks", q.key.as_str()));
             out.b.select_slot(*slot);
             for (n, v) in [p.top, f32::midpoint(p.top, 0.0)].into_iter().enumerate() {
                 out.b.line(k.child(("grid", n)), (Point::new(q.plot.x0, v), Point::new(q.plot.x1, v)), cx.hairline(), grid);
             }
-            out.b.join(k.child("stack"));
-            for w in 0..q.xs.len().saturating_sub(1) {
-                let (Some(a), Some(b)) = (&q.stacks[w], &q.stacks[w + 1]) else { continue };
-                let (mut lo_a, mut lo_b) = (0.0f32, 0.0f32);
-                for (j, layer) in p.layers.iter().enumerate() {
-                    let (hi_a, hi_b) = (a[j], b[j]);
+            for (j, (layer, layer_slot)) in p.layers.iter().zip(layers).enumerate() {
+                let Some(layer_slot) = layer_slot else { continue };
+                let lk = k.child(("layer", layer.name.as_str()));
+                out.b.select_slot(*layer_slot);
+                out.b.join(lk.child("stack"));
+                for w in 0..q.xs.len().saturating_sub(1) {
+                    let (Some(a), Some(b)) = (&q.stacks[w], &q.stacks[w + 1]) else { continue };
+                    let below = |s: &[f32]| j.checked_sub(1).map_or(0.0, |under| s[under]);
+                    let (lo_a, lo_b, hi_a, hi_b) = (below(a), below(b), a[j], b[j]);
                     if hi_a > lo_a || hi_b > lo_b {
-                        out.b.band(k.child(("band", w, j)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
+                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
                     }
-                    (lo_a, lo_b) = (hi_a, hi_b);
                 }
+                out.b.end_join();
             }
-            out.b.end_join();
+            out.b.select_slot(*slot);
             out.still();
             let y = q.plot.y1.round() + f32::midpoint(cx.hairline(), 0.0);
             out.b.line(k.child("base"), (Point::new(q.plot.x0, y), Point::new(q.plot.x1, y)), cx.hairline(), base);

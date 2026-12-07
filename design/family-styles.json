@@ -639,7 +639,6 @@
   "barRadiusCapRatio": 0.3333,
   "comfortableMaxCount": 10,
   "fillRowMax": 88,
-  "valueInsideBelow": 300,
   "valueInsidePad": 6,
   "partialTabGap": 5,
   "orderedNameMax": 320,

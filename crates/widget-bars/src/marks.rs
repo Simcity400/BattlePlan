@@ -3,7 +3,7 @@ use widget_core::out::{TickLabel, Ticks};
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
+use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
 use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, lift_plate, rank_cues, sort_arrow};
@@ -318,9 +318,10 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
             let end = after.iter().position(|m| matches!(m, Mark::Own(_))).unwrap_or(after.len());
             let (run, tail) = after.split_at(end);
             if run.iter().any(|m| m.axis() == Some(ai)) {
-                let from = run.iter().find_map(|m| if let Mark::From(r) = m { Some(*r) } else { None });
+                let from = run.iter().find_map(|m| if let Mark::From(d) = m { Some(drill(d, cx)) } else { None });
+                let gone = run.iter().any(|m| matches!(m, Mark::Leaving));
                 let mut part_key = |kind: &'static str| match t {
-                    BarTarget::Part(_, part) if kind == "bar" => Key::of(("bars", rk, "part", &**part)),
+                    BarTarget::Part(_, part) if kind == "bar" => Key::of(("bars", rk, if gone { "gone" } else { "part" }, &**part)),
                     _ => next_key(kind),
                 };
                 out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
@@ -334,7 +335,13 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     }
 }
 
-fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Option<Key>, Option<Rect>), next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
+fn drill(d: &crate::layout::Drill, cx: &Ctx<'_>) -> (Rect, Phases) {
+    let m = &cx.tokens.motion;
+    let (first, second) = if d.out { (m.split, m.widen) } else { (m.widen, m.split) };
+    (d.from, Phases { via: d.via.to_array(), tint: d.tint, tint_first: d.out, first, second })
+}
+
+fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Option<Key>, Option<(Rect, Phases)>), next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
     match m {
         Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
             let a = l.axes[ai];
@@ -349,7 +356,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             }
             let key = next_key("bar");
             if let Some(bar) = within {
-                out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from));
+                out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from.map(|f| f.0)).phased(from.map(|f| f.1)));
             }
             out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
             if let Some(bar) = within {

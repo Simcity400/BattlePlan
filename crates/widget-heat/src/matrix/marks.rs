@@ -113,7 +113,7 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
     for (rect, id, hidden) in &l.legend_marks.hits {
         out.area(MatrixTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(Key::of(("heat-matrix", "legend-entry", &**id)), *rect, label, *hidden));
     }
 }

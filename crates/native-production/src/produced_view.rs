@@ -286,8 +286,12 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
     Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone(), moved: r.moved.map(Arc::from) }
 }
 
-fn total(r: &Read2<'_>) -> Total {
-    Total { value: r.world.clone(), format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
+fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
+    let keys = part_keys(r);
+    let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_core::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_bars::col::PART))).map(|(at, _)| at).collect();
+    let left = gone.iter().flat_map(|&at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
+    let value = left.unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
+    Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
 }
 
 const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
@@ -396,7 +400,8 @@ fn designs(r: &Read2<'_>) -> bool {
 fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, String> {
     let mut model = model.into_model();
     model.spec.0.drill = Some(drillable(r, keys));
-    model.spec.0.total = Some(total(r));
+    let hidden = model.spec.0.hidden.to_vec();
+    model.spec.0.total = Some(total(r, &hidden));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
@@ -495,7 +500,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, hour)?;
-    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r))).map_err(|e| e.to_string())
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string())
 }
 
 fn lines_look(options: &Options, unit: &str) -> Look {

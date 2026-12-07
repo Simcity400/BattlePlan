@@ -237,7 +237,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     let (_, entries, hits) = d.layout.legend.clone().unwrap();
     let shown = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
     let more = entries.last().unwrap();
-    assert_eq!(more.label, format!("+{} more", 40 - shown), "the entry counts exactly the series this page does not show");
+    assert_eq!(more.label, format!("+{} More", 40 - shown), "the entry counts exactly the series the folded legend does not show");
     assert!(has(&read(&m, &d.layout), "legend", "more", Shown::Exact), "{:?}", read(&m, &d.layout));
 }
 

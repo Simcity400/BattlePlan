@@ -164,6 +164,7 @@ pub enum Pattern {
 }
 
 pub const MORE: &str = "More";
+pub const FEWER: &str = "Fewer";
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
@@ -175,14 +176,23 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
 }
 
 pub fn legend_more(count: usize) -> LegendEntry {
-    LegendEntry { pattern: Pattern::Words, ..LegendEntry::new(format!("+{count} {MORE}"), Color::TRANSPARENT) }
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(format!("+{count} {MORE}"), Color::TRANSPARENT) }
 }
 
-pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, lines: usize, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_fewer() -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: false, ..LegendEntry::new(FEWER, Color::TRANSPARENT) }
+}
+
+pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let lines = lines.max(1);
     let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
     if fits(&entries) {
         return entries;
+    }
+    if open {
+        let mut all = entries;
+        all.push(legend_fewer());
+        return all;
     }
     let with_more = |n: usize| {
         let mut e = entries[..n].to_vec();

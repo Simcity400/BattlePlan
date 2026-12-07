@@ -8,6 +8,8 @@ use crate::out::Out;
 use crate::paint::LegendEntry;
 
 pub const OPTION: &str = "hidden";
+pub const OTHER_ID: &str = "@other";
+pub const MORE_ID: &str = "@more";
 pub const SHOWN: &str = "Shown";
 pub const HIDDEN: &str = "Hidden";
 
@@ -27,7 +29,14 @@ pub fn toggled(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Vec<Ar
 }
 
 pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent> {
+    if id == MORE_ID {
+        return None;
+    }
     toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION, keys })
+}
+
+pub fn is_more(id: &str) -> bool {
+    id == MORE_ID
 }
 
 pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {
@@ -35,7 +44,7 @@ pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {
 }
 
 pub fn ids(entries: &[LegendEntry]) -> Vec<Arc<str>> {
-    entries.iter().filter_map(|e| e.id.clone()).collect()
+    entries.iter().filter_map(|e| e.id.clone()).filter(|id| !is_more(id)).collect()
 }
 
 pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) {

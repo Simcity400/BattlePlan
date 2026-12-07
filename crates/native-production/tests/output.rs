@@ -574,6 +574,10 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
         "Zeqq Treads is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
     );
     assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
+    let gear = top.rows.columns().iter().find(|c| &*c.label == "Zeqq Gear").map(|c| Arc::clone(&c.key)).unwrap();
+    let without = project_at(&race.options([("hidden".to_owned(), O::Rows(vec![gear]))]).unwrap()).unwrap();
+    assert_eq!(total(&without), "Total 210 IC", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
+    assert!(matches!(without.spec.0.total.as_ref().unwrap().value, Value::Partial { .. }), "a lower bound less a lower bound is still partial, with no direction to mark");
     let drill = top.spec.0.drill.as_ref().unwrap();
     let into = drill.part(&format!("part:{armor}/t:heavy_tread")).map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
     assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tread".to_owned()], "Heavy Tread Produced".to_owned())), "a part inside an open part drills through it");

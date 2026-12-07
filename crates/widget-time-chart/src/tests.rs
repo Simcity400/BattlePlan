@@ -310,9 +310,13 @@ fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
 const PART_LEFT: i32 = H1936 + 20 * 24;
 
 fn parted(split: bool) -> TimeChartModel {
+    parted_hiding(split, &[])
+}
+
+fn parted_hiding(split: bool, hidden: &[&str]) -> TimeChartModel {
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
-    b.step().unit("Factories").split(split);
+    b.step().unit("Factories").split(split).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
     for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
         let total: i64 = parts.iter().sum();
         let left = if tag == "GER" { total - parts[1] } else { total };
@@ -570,6 +574,64 @@ fn a_legend_entry_hides_its_series_from_the_plot_and_stays_in_the_legend_dimmed(
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed == Some(false) && n.name == "Line A"), "and it is a toggle that reads as off");
     let (_, intents) = TimeChart::reduce(&hidden, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("B"))), &kit.cx());
     assert!(intents.is_empty(), "the last series shown cannot be hidden");
+}
+
+#[test]
+fn a_hidden_line_or_layer_fades_out_over_the_exit_motion_and_back_in_over_the_enter_motion_and_a_cut_snaps() {
+    use widget_core::Clock;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    for stacked in [false, true] {
+        let model = |hidden: &[&str]| {
+            let mut b = if stacked { TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer) } else { TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer) };
+            b.legend(true).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+            for (i, k) in ["A", "B"].iter().enumerate() {
+                b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + 10 * i as i64)), (H1936 + 100, known(20 + 10 * i as i64))]);
+            }
+            widget_core::model::Valid::new(b.build().unwrap().into_model()).unwrap()
+        };
+        let m = &kit.tokens.motion;
+        let fades = Fades { enter: m.enter.seconds(), exit: m.exit.seconds() };
+        let mut panel = chart_panel((800.0, 300.0));
+        panel.set_model(model(&[]), None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(1.0));
+        let rgb = panel.layout().unwrap().line(&RowKey::from("A")).unwrap().colour.0 & 0x00ff_ffff;
+        let a = |panel: &widget_core::Panel<TimeChart>| panel.scene().draw_list().into_iter().filter(|(r, _)| r.color & 0x00ff_ffff == rgb).map(|(_, s)| s.opacity).reduce(f32::min);
+        assert_eq!(a(&panel), Some(1.0), "A is drawn, stacked {stacked}");
+        panel.set_model(model(&["A"]), None);
+        panel.rebuild(&cx, fades);
+        panel.pose(&cx, &Clock { dt: fades.exit * 0.5, ..Clock::still(1.0) });
+        assert!(a(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "half way through the exit motion hidden A is fading where it was, stacked {stacked}: {:?}", a(&panel));
+        panel.pose(&cx, &Clock { dt: fades.exit, ..Clock::still(1.0) });
+        assert_eq!(a(&panel), None, "then it is gone, stacked {stacked}");
+        panel.set_model(model(&[]), None);
+        panel.rebuild(&cx, fades);
+        panel.pose(&cx, &Clock { dt: fades.enter * 0.5, ..Clock::still(1.0) });
+        assert!(a(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "shown again it fades in, stacked {stacked}: {:?}", a(&panel));
+        panel.pose(&cx, &Clock { dt: fades.enter, ..Clock::still(1.0) });
+        assert_eq!(a(&panel), Some(1.0));
+        panel.set_model(model(&["A"]), None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(1.0));
+        assert_eq!(a(&panel), None, "a cut, as under reduced motion, takes it at once, stacked {stacked}");
+    }
+
+    let m = &kit.tokens.motion;
+    let fades = Fades { enter: m.enter.seconds(), exit: m.exit.seconds() };
+    let mut panel = chart_panel((800.0, 320.0));
+    panel.set_model(widget_core::model::Valid::new(parted_hiding(true, &[])).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(1.0));
+    let rgb = panel.layout().unwrap().panels.as_ref().unwrap().layers[0].colour.0 & 0x00ff_ffff;
+    let military = |panel: &widget_core::Panel<TimeChart>| panel.scene().draw_list().into_iter().filter(|(r, _)| r.color & 0x00ff_ffff == rgb).map(|(_, s)| s.opacity).reduce(f32::min);
+    assert_eq!(military(&panel), Some(1.0));
+    panel.set_model(widget_core::model::Valid::new(parted_hiding(true, &["Military"])).unwrap(), None);
+    panel.rebuild(&cx, fades);
+    panel.pose(&cx, &Clock { dt: fades.exit * 0.5, ..Clock::still(1.0) });
+    assert!(military(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "a part hidden from split panels fades out of every panel: {:?}", military(&panel));
+    panel.pose(&cx, &Clock { dt: fades.exit, ..Clock::still(1.0) });
+    assert_eq!(military(&panel), None);
 }
 
 fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
@@ -2550,8 +2612,8 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     let rel = Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
     let d = draw(&kit, &m, None, &s, body.width(), body.height());
-    let after = d.layout.legend.as_ref().unwrap().2.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
-    assert_ne!(after, first, "the overflow entry shows the next entries");
+    let shown = d.layout.legend.as_ref().unwrap().2.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+    assert!(first.is_some() && shown == 40, "the overflow entry opens the legend to every series: {shown}");
 }
 
 
