@@ -654,7 +654,7 @@ pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != views::matrix::ORDER.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {

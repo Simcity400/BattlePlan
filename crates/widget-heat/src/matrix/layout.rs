@@ -408,7 +408,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
     let wide = size == Size::Wide;
-    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), if wide { st.legend_lines.max(1.0) as usize } else { 1 }, st.legend_step_width, cx) };
+    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), st.legend_lines.max(1.0) as usize, st.legend_step_width, cx) };
     let (legend_at, plot) = if legend.is_empty() {
         (None, body)
     } else {
@@ -494,7 +494,11 @@ fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Ce
         return (CellLook::Own, Shown::Exact);
     }
     if cell.empty {
-        return (CellLook::Empty, Shown::Exact);
+        let shown = match &cell.said {
+            Said::Figure(f) => Shown::of(f.text().look),
+            _ => Shown::Exact,
+        };
+        return (CellLook::Empty, shown);
     }
     match &cell.said {
         Said::Figure(f) => {
@@ -675,7 +679,7 @@ pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<B
     };
     let mut b = BreakdownBuilder::new(model.hour, Form::Parts, &drill.noun, model.spec.0.scale.format.clone());
     b.title(&drill.title).whole(value.clone()).unit(&drill.unit).hierarchy(PAIR).basis(&format!("{}>{column}", row.as_str())).empty(facts::NOTHING);
-    b.part(PAIR, Who::unpainted(TextValue::from_option(Some(&pair), widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), value).title(&format!("{pair} {}", drill.noun));
+    b.part(PAIR, Who::unpainted(TextValue::from_option(Some(&pair), widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), value).title(&format!("{pair} {}", drill.noun)).rest();
     let mut sorted: Vec<&Part> = parts.iter().collect();
     sorted.sort_by(|a, b| b.value.measured().cmp(&a.value.measured()).then_with(|| a.key.cmp(&b.key)));
     for p in sorted {
@@ -766,7 +770,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     });
     let legend_marks = match geo.legend {
         Some((r, LegendAt::Side)) => legend::place_column(&legend, r, st.legend_height, st.legend_step_width, st.legend_ramp_radius, cx),
-        Some((r, _)) => legend::place(&legend, r, if geo.size == Some(Size::Wide) { st.legend_lines.max(1.0) as usize } else { 1 }, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, _)) => legend::place(&legend, r, st.legend_lines.max(1.0) as usize, st.legend_step_width, st.legend_ramp_radius, cx),
         None => legend::Placed::default(),
     };
     let add = Some((geo.rows_extent, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
@@ -776,7 +780,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let mut keep_ctx = false;
     let mut prev_model = None;
     let mut prev_next = None;
-    if let Some(p) = previous.filter(|_| held && reuse) {
+    if let Some(p) = previous.filter(|_| reuse) {
         let pl = p.layout;
         let same_ctx = Context { geo: pl.geo, cols: pl.cols } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
         keep_ctx = same_ctx && p.model.spec == model.spec && pl.columns == columns;
@@ -784,7 +788,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
             stamps.0 = pl.chrome;
             stamps.1 = pl.heads;
         }
-        if p.state == state && p.body == body {
+        if held && p.state == state && p.body == body && p.next.is_none() == next.is_none() {
             stamps.2 = pl.overlay;
         }
         old = pl.visible.into_iter().map(|r| (r.key.clone(), r)).collect();

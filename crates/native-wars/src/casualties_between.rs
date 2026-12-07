@@ -7,7 +7,7 @@ use game_model::casualties::{LabelEntry, disambiguate_labels};
 use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::LABELS;
-use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Paint, RowKey, Valid};
