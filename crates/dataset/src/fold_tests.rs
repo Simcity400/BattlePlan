@@ -884,7 +884,7 @@ fn army_equipment_value_is_each_held_design_at_its_cost_at_the_hour_and_not_reco
         values[VariantStatsRow::BUILD_COST_IC] = Some(raw);
         VariantStatsRow { variant: (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE), values, ..Default::default() }
     };
-    let design = |side: u8, variant: Option<u32>, held: i64| DivisionEquipmentDesignRow { slot: 7, side, archetype: Some(30), variant, held: Recorded::Value(held) };
+    let design = |side: u8, variant: Option<u32>, items: i64| DivisionEquipmentDesignRow { slot: 7, side, archetype: Some(30), variant, held: Recorded::Value(items * 100_000) };
     let held = recording(6, |synthetic, hour| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
         tokens(synthetic, &[(30, "zq_rifles")]);
@@ -906,7 +906,7 @@ fn army_equipment_value_is_each_held_design_at_its_cost_at_the_hour_and_not_reco
     let ic = |whole: i128| Cell::Value(Value::known(Fixed::new(whole * 100_000, crate::army::EQUIPMENT_DECIMALS).unwrap()));
     let not_recorded = |state: &State, column: &str, says: &str| matches!(cell(state, "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(says));
     let owner = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 6);
-    assert_eq!(cell(&owner[0], "AAA#7", "equipment"), &ic(100), "100 items at 0.5 IC and 50 at 1 IC");
+    assert_eq!(cell(&owner[0], "AAA#7", "equipment"), &ic(100), "100 items at 0.5 IC and 50 at 1 IC: items and costs are both hundred-thousandths, so the product drops one scale");
     assert_eq!(cell(&owner[1], "AAA#7", "equipment"), &ic(90), "a design's cost is read at the hour, so a cheaper design lowers the value");
     assert!(not_recorded(&owner[2], "equipment", "design 6"), "a held design whose cost is not recorded leaves the value not recorded, naming it: {:?}", cell(&owner[2], "AAA#7", "equipment"));
     assert_eq!(cell(&owner[3], "AAA#7", "equipment"), &ic(90));

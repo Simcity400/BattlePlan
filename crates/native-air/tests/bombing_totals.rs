@@ -5,7 +5,7 @@ use dataset_fixtures::{states};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::bombing_totals::{
-    self, ABSENT, BOMBING_TOTALS, DEALT_COL, OVERFLOW_WHY, TAKEN_COL, TOTAL_COL, UNATTRIBUTED_BOTH, UNATTRIBUTED_DEALT, UNATTRIBUTED_TAKEN, UNSUPPORTED_CAUSE,
+    self, ABSENT, BOMBING_TOTALS, DEALT_COL, OVERFLOW_WHY, TAKEN_COL, UNATTRIBUTED_BOTH, UNATTRIBUTED_DEALT, UNATTRIBUTED_TAKEN, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_totals_view;
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, Recorded, TableId, TagNameRow};
@@ -119,17 +119,16 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
     assert!(h0.table.position(&RowKey::from("PQQ#2")).is_none());
     assert_eq!(cell(h0, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(35_000_000, 7).unwrap())));
     assert_eq!(cell(h0, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(15_000_000, 7).unwrap())));
-    assert_eq!(cell(h0, "KRR#0", TOTAL_COL.key), &Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())));
+    assert!(h0.table.column("total").is_none(), "damage inflicted and suffered are two views of the same hits, so no figure adds them");
     assert_eq!(cell(h0, "MNN#1", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(5_000_000, 7).unwrap())));
     assert_eq!(cell(h0, "MNN#1", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(60_000_000, 7).unwrap())));
-    assert_eq!(cell(h0, "MNN#1", TOTAL_COL.key), &Cell::Value(Value::known(Fixed::new(65_000_000, 7).unwrap())));
 
     let h2 = &by_hour[&2];
     assert!(matches!(
         cell(h2, "KRR#0", TAKEN_COL.key),
         Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::new(35_000_000, 7).unwrap() && reason.as_str() == UNSUPPORTED_CAUSE
     ));
-    assert_eq!(cell(h2, "MNN#1", TOTAL_COL.key), &Cell::Value(Value::known(Fixed::new(65_000_000, 7).unwrap())));
+    assert_eq!(cell(h2, "MNN#1", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(60_000_000, 7).unwrap())));
     assert_eq!(h2.population.refused.as_ref().map(|r| r.as_str()), Some(UNSUPPORTED_CAUSE));
 
     let h3 = &by_hour[&3];
@@ -137,10 +136,6 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
     assert!(matches!(
         cell(h3, "KRR#0", DEALT_COL.key),
         Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::new(15_000_000, 7).unwrap() && reason.as_str() == UNATTRIBUTED_DEALT
-    ));
-    assert!(matches!(
-        cell(h3, "KRR#0", TOTAL_COL.key),
-        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == UNATTRIBUTED_DEALT
     ));
     assert_eq!(h3.population.refused.as_ref().map(|r| r.as_str()), Some(UNATTRIBUTED_DEALT));
 
@@ -153,16 +148,11 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
         cell(h4, "KRR#0", DEALT_COL.key),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == UNATTRIBUTED_DEALT
     ));
-    assert!(matches!(
-        cell(h4, "KRR#0", TOTAL_COL.key),
-        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == UNATTRIBUTED_BOTH
-    ));
     assert_eq!(h4.population.refused.as_ref().map(|r| r.as_str()), Some(UNATTRIBUTED_BOTH));
 
     let h5 = &by_hour[&5];
     assert!(matches!(cell(h5, "KRR#0", TAKEN_COL.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
     assert_eq!(cell(h5, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(15_000_000, 7).unwrap())));
-    assert!(matches!(cell(h5, "KRR#0", TOTAL_COL.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
 
     assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing totals")));
     assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
@@ -170,16 +160,16 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
     let h8 = &by_hour[&8];
     assert_eq!(h8.missing, None);
     assert!(h8.table.position(&RowKey::from("QRR#0")).is_some());
-    assert_eq!(cell(h8, "QRR#0", TOTAL_COL.key), &Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())));
+    assert_eq!(cell(h8, "QRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(35_000_000, 7).unwrap())));
     assert_eq!(h8.population.unplaced, 1);
 
     assert!(by_hour[&9].missing.is_some());
     assert_eq!(by_hour[&10].missing, None);
-    assert_eq!(cell(&by_hour[&10], "QRR#0", TOTAL_COL.key), &Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())));
+    assert_eq!(cell(&by_hour[&10], "QRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(15_000_000, 7).unwrap())));
 }
 
 #[test]
-fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_handles_options_and_refusals() {
+fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_ratio_and_handles_options_and_refusals() {
     let view = &bombing_totals_view::DEFAULT;
     assert_eq!(
         (view.kind, view.view, view.title, view.label, view.group, view.family),
@@ -201,7 +191,9 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     assert_eq!(m0.spec.0.readout_header, None);
     assert_eq!(m0.spec.0.unit.as_deref(), Some("Building Levels"));
     assert_eq!(m0.spec.0.unranked, None);
-    assert_eq!(bar_keys(&m0), vec!["MNN#1", "KRR#0"]);
+    assert_eq!(bar_keys(&m0), vec!["MNN#1", "KRR#0"], "damage inflicted ranks by default");
+    let by_suffered = view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("taken")))]).unwrap();
+    assert_eq!(bar_keys(&project(&by_suffered, h0, &pop0, &Beside::NONE, 0).unwrap()), vec!["KRR#0", "MNN#1"], "damage suffered alone ranks when chosen, never the two added");
     assert_eq!(bar_cell(&m0, "MNN#1", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(5_000_000, 7).unwrap())));
     assert_eq!(bar_cell(&m0, "MNN#1", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(60_000_000, 7).unwrap())));
     assert_eq!(bar_cell(&m0, "MNN#1", bars_col::READOUT), &Cell::Empty);
@@ -229,7 +221,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
 
     let h5 = &by_hour[&5];
     let pop5 = dataset::rows::population(h5);
-    let m5 = project(&opts, h5, &pop5, &Beside::NONE, 5).unwrap();
+    let m5 = project(&by_suffered, h5, &pop5, &Beside::NONE, 5).unwrap();
     assert!(m5.spec.0.unranked.as_deref().is_some_and(|why| why.contains("not recorded")));
     assert!(matches!(bar_cell(&m5, "KRR#0", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
 

@@ -10,7 +10,7 @@ use widget_core::model::Cell;
 use widget_core::{Fixed, Value};
 
 use super::*;
-use crate::resources::{COL_DEMAND, COL_NET, COL_SUPPLY, DATASET, RESOURCES};
+use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, DATASET, RESOURCES};
 use crate::resources_view::{BARS_VIEW, NO_COUNTRY, NO_ROW};
 
 const RES_GONE: u32 = 10;
@@ -71,7 +71,7 @@ fn resource_campaign() -> Campaign {
                     imported: 0,
                     used: 300_000,
                     special_total: 200_000,
-                    production_demand: -600_000,
+                    production_demand: -560_000,
                     to_export: 0,
                     ..Default::default()
                 },
@@ -102,13 +102,21 @@ fn resource_campaign() -> Campaign {
     Campaign { facts: resource_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }
 }
 
+fn whole(units: i128) -> Cell {
+    Cell::Value(Value::known(Fixed::integer(units)))
+}
+
+fn screen_of(state: &State, key: &str) -> [Cell; 6] {
+    [COL_PRODUCED, COL_IMPORTED, COL_EXPORTED, COL_PROJECTS, COL_PRODUCTION, COL_NET].map(|column| cell(state, key, column).clone())
+}
+
 fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 #[test]
-fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource() {
+fn resource_balance_shows_the_trade_screens_whole_figures_for_each_country_and_resource() {
     let campaign = resource_campaign();
     let instance = RESOURCES.instance(RESOURCES.defaults());
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
@@ -128,32 +136,21 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
     assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(t) if t.text().is_some_and(|t| t.as_str() == "PRODUCTION_MATERIALS_ZQ_QUARTZ")), "a resource the recording does not name shows its localisation key: {:?}", cell(h0, "r:5", "name"));
     assert_eq!(cell(h0, "r:5", "art"), &Cell::Art(art::resource("zq_quartz", 1, "zq_quartz")));
 
-    assert_eq!(cell(h0, "0/1", COL_NET), &value(300_000, 5));
-    assert_eq!(cell(h0, "0/1", COL_SUPPLY), &value(1_500_000, 5));
-    assert_eq!(cell(h0, "0/1", COL_DEMAND), &value(1_200_000, 5));
-
-    assert_eq!(cell(h0, "0/2", COL_NET), &value(-400_000, 5));
-    assert_eq!(cell(h0, "0/2", COL_SUPPLY), &value(400_000, 5));
-    assert_eq!(cell(h0, "0/2", COL_DEMAND), &value(800_000, 5));
-
-    assert_eq!(cell(h0, "0/3", COL_NET), &Cell::Value(Value::Zero));
-    assert_eq!(cell(h0, "0/3", COL_SUPPLY), &Cell::Value(Value::Zero));
-    assert_eq!(cell(h0, "0/3", COL_DEMAND), &Cell::Value(Value::Zero));
-
-    assert_eq!(cell(h0, "0/4", COL_NET), &value(-600_000, 5));
-    assert_eq!(cell(h0, "1/1", COL_NET), &value(400_000, 5));
+    assert_eq!(screen_of(h0, "0/1"), [12, 3, -6, -1, -5, 3].map(whole), "the country's adjustments add up above zero, so Produced takes amber's adjustment");
+    assert_eq!(screen_of(h0, "0/2"), [3, 0, 0, -1, -6, -4].map(whole), "Produced takes cobalt's negative adjustment too; 5.6 shows 6 and the net of -3.6 shows -4");
+    assert_eq!(screen_of(h0, "0/3"), [0, 0, 0, 0, 0, 0].map(whole));
+    assert_eq!(cell(h0, "0/4", COL_NET), &whole(-6));
+    assert_eq!(screen_of(h0, "1/1"), [5, 0, 0, 0, -1, 4].map(whole), "a country whose adjustments add up to zero shows them nowhere");
     assert!(h0.table.position(&RowKey::from("0/5")).is_none());
     assert!(h0.table.position(&RowKey::from("0/99")).is_none());
 
     let h4 = at(&states, OUTPUT_MOVED);
-    assert_eq!(cell(h4, "0/1", COL_NET), &value(500_000, 5));
-    assert_eq!(cell(h4, "0/1", COL_SUPPLY), &value(1_700_000, 5));
-    assert_eq!(cell(h4, "0/1", COL_DEMAND), &value(1_000_000, 5));
+    assert_eq!(screen_of(h4, "0/1"), [14, 3, -6, 1, -5, 5].map(whole));
 
     let no_res = at(&states, RES_GONE);
     assert!(no_res.missing.as_deref().is_some_and(|why| why.starts_with("Resources are not known at this hour")));
     assert!(no_res.table.is_empty());
-    assert_eq!(cell(at(&states, RES_GONE + 1), "0/1", COL_NET), &value(500_000, 5));
+    assert_eq!(cell(at(&states, RES_GONE + 1), "0/1", COL_NET), &whole(5));
 
     let no_defs = at(&states, DEFS_GONE);
     assert!(no_defs.missing.as_deref().is_some_and(|why| why.starts_with("Resource definitions are not known at this hour")));
@@ -163,16 +160,16 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
     assert_eq!(no_tokens.missing, None);
     assert!(says(cell(no_tokens, "r:1", "name"), "spelling was not recorded"), "missing lexical tokens never reuse stale spellings");
     assert_eq!(cell(no_tokens, "r:1", "art"), &Cell::Empty);
-    assert_eq!(cell(no_tokens, "0/1", COL_NET), &value(500_000, 5));
+    assert_eq!(cell(no_tokens, "0/1", COL_NET), &whole(5));
     assert_eq!(cell(at(&states, TOKENS_GONE + 1), "r:1", "name"), &known("Zeqq Amber"));
 
-    assert_eq!(cell(at(&states, HANDOVER), "1/1", COL_NET), &value(400_000, 5));
+    assert_eq!(cell(at(&states, HANDOVER), "1/1", COL_NET), &whole(4));
     assert!(at(&states, 21).missing.is_some() && at(&states, 21).table.is_empty(), "a gap refuses the hour");
-    assert_eq!(cell(at(&states, 23), "0/1", COL_NET), &value(500_000, 5));
+    assert_eq!(cell(at(&states, 23), "0/1", COL_NET), &whole(5));
 }
 
 #[test]
-fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and_hides_unused_by_default() {
+fn resource_balance_bars_view_shows_the_whole_net_in_out_of_the_named_figures_sorted_shortages_first_and_hides_unused_by_default() {
     let campaign = resource_campaign();
     let instance = RESOURCES.instance(RESOURCES.defaults());
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
@@ -209,9 +206,11 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and
         let r = model.rows.position(&RowKey::from(key)).unwrap();
         model.rows.cell(r, model.rows.column(col).unwrap()).clone()
     };
-    assert_eq!(cell_of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::from_i64(-400_000, 5).unwrap())));
-    assert_eq!(cell_of("2", bars_col::IN), Cell::Value(Value::known(Fixed::from_i64(400_000, 5).unwrap())));
-    assert_eq!(cell_of("2", bars_col::OUT), Cell::Value(Value::known(Fixed::from_i64(800_000, 5).unwrap())));
+    assert_eq!([cell_of("2", bars_col::VALUE), cell_of("2", bars_col::IN), cell_of("2", bars_col::OUT)], [whole(-4), whole(3), whole(7)], "In is Produced plus Imported and Out the rest, each the game's whole figure");
+    assert_eq!([cell_of("1", bars_col::VALUE), cell_of("1", bars_col::IN), cell_of("1", bars_col::OUT)], [whole(3), whole(15), whole(12)]);
+    let amber = model.rows.position(&RowKey::from("1")).unwrap();
+    let facts: Vec<(String, Cell)> = model.rows.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(bars_col::FACT)).map(|(at, c)| (c.label.to_string(), model.rows.cell(amber, at).clone())).collect();
+    assert_eq!(facts, [("Produced", 12), ("Imported", 3), ("Exported", -6), ("Special Projects", -1), ("Production", -5)].map(|(label, units)| (label.to_owned(), whole(units))), "each figure behind In and Out is named");
     assert_eq!(cell_of("1", bars_col::ART), Cell::Art(art::resource("zq_amber", 1, "zq_amber")));
     assert!(matches!(cell_of("5", bars_col::VALUE), Cell::Value(Value::NotRecorded(why)) if why.as_str() == NO_ROW));
 

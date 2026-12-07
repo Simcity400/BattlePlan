@@ -38,6 +38,6 @@ The serial test oracle reads each original field directly. Comparison fixtures s
 
 ## Read autonomy progress as the game's bar does
 
-The bar's ratio is the score's distance above the tier's lower bound over its distances above the lower and below the upper bound, each at least zero, clamped to 0 to 1 (FUN_1406bfc10), so a score past the last tier's upper bound reads full. `CSubjectRelation::Apply` makes a subject's autonomy object only outside the game-state flag at +0xA35, so a subject can hold none; when the Autonomy table is complete and holds no row for a subject, its autonomy is not applicable, not unrecorded.
+The bar's ratio is the score's distance above the tier's lower bound over its distances above the lower and below the upper bound, each at least zero, clamped to 0 to 1 as the game's autonomy bar does, so a score past the last tier's upper bound reads full. Applying a subject relation makes the subject's autonomy object only when a game-state flag is clear, so a subject can hold none; when the Autonomy table is complete and holds no row for a subject, its autonomy is not applicable, not unrecorded.
 
 [Autonomy progress](../../crates/game-model/src/autonomy.rs) · [Autonomy levels](../../crates/native-diplomacy/src/autonomy.rs)
