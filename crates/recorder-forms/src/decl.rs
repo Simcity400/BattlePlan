@@ -59,6 +59,7 @@ pub const DECLS: &[Decl] = &[
     decl("wars.scoreboard", Shape::Points, Carry::None, &[]),
     decl("production.produced-types", Shape::Points, Carry::None, &["factory", "category", "category-key", "type-key"]),
     decl("production.produced-models", Shape::Points, Carry::None, &["type-name", "factory", "category", "category-key", "type-key", "reworks"]),
+    decl("production.lines", Shape::Points, Carry::None, CATEGORY_DISPLAY),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
@@ -150,6 +151,9 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("wars.scoreboard", 3),
     ("production.produced-types", 2),
     ("production.produced-models", 2),
+    ("production.spending-months", 2),
+    ("production.lines", 4),
+    ("production.spending-month-totals", 2),
 ];
 
 pub const VERSION: &str = "#v";
