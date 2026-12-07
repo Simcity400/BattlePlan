@@ -1265,3 +1265,47 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
     assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
     assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
 }
+
+#[test]
+fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let fades = Fades { enter: cx.tokens.motion.enter.seconds(), exit: cx.tokens.motion.exit.seconds() };
+    let row_slot = |k: &str| Key::of(("heat-matrix", "row-slot", k));
+    let column_slot = |k: &str| Key::of(("heat-matrix", "column-slot", k));
+    let cell_slot = |r: &str, c: &str| Key::of(("heat-matrix", "cell-slot", r, c));
+    let ty = |p: &Panel<HeatMatrix>, k: Key| p.scene().transform(k).map(|t| t.translate);
+    let step = widget_core::Clock { dt: 0.03, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let leaving = |reduced: bool| {
+        let mut p = panel_of(ranked(&["A", "B", "C"], &[1, 2, 3]), (900.0, 420.0), &cx);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let rest = (ty(&p, row_slot("B")).unwrap(), ty(&p, column_slot("B")).unwrap());
+        p.set_model(ranked(&["A", "C"], &[1, 2]), None);
+        p.rebuild(&cx, fades);
+        p.pose(&cx, &widget_core::Clock { reduced, ..step });
+        (p, rest)
+    };
+    let (mut p, (row_rest, column_rest)) = leaving(false);
+    let geo = p.layout().unwrap().geo;
+    let away = |p: &Panel<HeatMatrix>| (ty(p, row_slot("B")).map(|t| t.y - row_rest.y), ty(p, column_slot("B")).map(|t| t.x - column_rest.x));
+    let (down, right) = away(&p);
+    assert!(down.is_some_and(|d| d > 0.0 && d < geo.grid.height()), "B's row is drawn on its way down after it left the model: {down:?}");
+    assert!(right.is_some_and(|r| r > 0.0 && r < geo.grid.width()), "and its column on its way right: {right:?}");
+    let rising = ty(&p, row_slot("C")).unwrap().y - row_rest.y;
+    assert!(rising > 0.0 && rising < geo.ch, "while C closes up from below: {rising}");
+    let (gone_cell, kept_cell) = (ty(&p, cell_slot("C", "B")).unwrap(), ty(&p, cell_slot("C", "A")).unwrap());
+    assert!((gone_cell.y - kept_cell.y + geo.ch).abs() < 1.0, "B's cell in C's row rides up with C: {gone_cell:?} against {kept_cell:?}");
+    let mut last = (0.0, 0.0);
+    for _ in 0..240 {
+        if let (Some(d), Some(r)) = away(&p) {
+            assert!(d >= last.0 && r >= last.1, "B only ever moves out");
+            last = (d, r);
+        }
+        p.pose(&cx, &step);
+    }
+    assert!(last.0 >= geo.grid.height() - geo.ch && last.1 >= geo.grid.width() - geo.cw, "B was drawn until it cleared the grid: {last:?}");
+    assert_eq!(away(&p), (None, None), "then it is gone");
+    assert!((ty(&p, row_slot("C")).unwrap().y - row_rest.y).abs() < 1.0, "and C rests in B's old place");
+    let (q, _) = leaving(true);
+    assert_eq!(away(&q), (None, None), "reduced motion takes it straight out");
+}
