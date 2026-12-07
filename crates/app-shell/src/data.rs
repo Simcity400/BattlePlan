@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dashboard_engine::{Content, Found, Request};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
-use dataset::{Descriptor, Instance, Shape, State};
+use dataset::{CellKind, ColumnSpec, Descriptor, Instance, Shape, State};
 use game_model::calendar::{GameDate, engine_hour, game_date};
 use timeline::Quality;
 use views::{Base, Beside, LogAsk, Scope, Side};
@@ -19,7 +19,7 @@ pub const USAGE: &str = "battleplan data datasets [--json]
 battleplan data read RECORDING DATASET [--param NAME=VALUE]... (--hour WHEN | --from WHEN --to WHEN) [--format json|csv] [--out FILE] [--branch ID] [--join SEGMENT:PARENT]...
 
 WHEN is one of the recording's game hours, or a game date YEAR.MONTH.DAY or YEAR.MONTH.DAY.HOUR (HOUR 1 to 24; a date without one is its first hour).
-A table or a series is read at every hour asked; a log lists the occurrences born in the hours asked, as known at the last of them.
+A table or a series is read at every hour asked; a log lists the occurrences born in the hours asked, as known at the last of them; a history lists its runs open at any hour asked, as known at the last of them, with the hours it was not recorded.
 --branch picks a history (the main history when left out, as the app opens a recording); --join SEGMENT:PARENT picks where a history goes on from.
 Reads come directly from the recording.
 
@@ -30,7 +30,6 @@ pub const NOT_A_PARAMETER: &str = "is not a parameter of";
 pub const NOT_A_CHOICE: &str = "cannot be";
 pub const OUTSIDE: &str = "is outside the history read";
 pub const UNREADABLE: &str = "cannot be read";
-pub const HISTORY: &str = "is a history of runs, read by the app as a window of changes; this command reads tables, series and logs";
 pub const PAGE: u32 = 256;
 
 const HOUR_NOTE: &str = "*";
@@ -282,10 +281,23 @@ fn text(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+const SERIES_SLOT: ColumnSpec = ColumnSpec::new(views::series::SLOT, CellKind::Value, "The holder's slot, the slot of world.countries' TAG#slot rows").label("Slot");
+const SERIES_PART: ColumnSpec = ColumnSpec::new(views::series::PART, CellKind::Value, "The part of the series key; where the dataset has several measures, the measure's place among its columns, and the row's measure cell is that column").label("Part");
+const SERIES_KEY: ColumnSpec = ColumnSpec::new(views::series::KEY, CellKind::Value, "The series key the value is held under, as the dataset's key describes it").label("Key");
+
 fn columns_json(descriptor: &Descriptor) -> String {
-    let columns: Vec<String> = descriptor
-        .columns
-        .iter()
+    specs_json(descriptor.columns.iter())
+}
+
+fn reading_columns_json(descriptor: &Descriptor) -> String {
+    match descriptor.shape {
+        Shape::Series => specs_json([&dataset::NAME, &dataset::PAINT, &dataset::ART].into_iter().chain(&descriptor.columns[..]).chain([&SERIES_SLOT, &SERIES_PART, &SERIES_KEY])),
+        Shape::Table | Shape::History | Shape::Log => columns_json(descriptor),
+    }
+}
+
+fn specs_json<'c>(specs: impl Iterator<Item = &'c ColumnSpec>) -> String {
+    let columns: Vec<String> = specs
         .map(|c| {
             format!(
                 "{{\"key\":{},\"label\":{},\"kind\":{},\"unit\":{},\"decimals\":{},\"family\":{},\"indexed\":{},\"meaning\":{}}}",
@@ -358,9 +370,6 @@ pub fn datasets(json: bool, out: &mut dyn Write) -> Result<(), Refused> {
 fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     let asked = parse(args)?;
     let instance = instance(&asked.dataset, &asked.params)?;
-    if instance.descriptor.shape == Shape::History {
-        return Err(Refused::asked(format!("{instance} {HISTORY}")));
-    }
     if let Some(file) = &asked.out
         && same_file(file, &asked.recording)
     {
@@ -371,7 +380,7 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
         return Err(outside(hour, opened.branch, opened.span));
     }
     let mut reading = opened.reading;
-    if instance.descriptor.shape != Shape::Log {
+    if matches!(instance.descriptor.shape, Shape::Table | Shape::Series) {
         table_at(&mut reading, &instance, asked.from)?;
     }
     emit(&mut reading, &instance, &asked, opened.branch, out)
@@ -442,7 +451,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
         Found::Gap(gap) => (hour, Quality::Exact, Arc::new(State::with_missing(widget_core::model::Table::default(), gap.reason))),
         found => return Err(refusal(instance, hour, found)),
     };
-    if instance.descriptor.shape != Shape::Series {
+    if instance.descriptor.shape != Shape::Series && !named_by_holders(instance.descriptor, &state) {
         return Ok(TableReading { shows, quality, state });
     }
     let side = match store.ask(&holders(), &request(hour, 0, None)) {
@@ -455,6 +464,13 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let named = views::series::label_every_row(&state, &Beside::new(std::slice::from_ref(&HOLDERS_READ), std::slice::from_ref(&side)));
     store.shown(instance, &named)?;
     Ok(TableReading { shows, quality, state: named })
+}
+
+fn named_by_holders(descriptor: &Descriptor, state: &State) -> bool {
+    let table = &state.table;
+    let slotted = descriptor.columns.iter().any(|column| column.key == views::series::SLOT && column.kind == CellKind::Value);
+    let unnamed = table.column(dataset::NAME.key).is_some_and(|name| table.rows().iter().all(|row| matches!(row.cells[name], Cell::Empty)));
+    slotted && unnamed && !table.rows().is_empty()
 }
 
 pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Refused> {
@@ -594,7 +610,7 @@ pub fn write(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, for
     match instance.descriptor.shape {
         Shape::Log => log(store, instance, from, to, format, header, out),
         Shape::Table | Shape::Series => tables(store, instance, from, to, format, header, out),
-        Shape::History => Err(Refused::asked(format!("{instance} {HISTORY}"))),
+        Shape::History => history(store, instance, from, to, format, header, out),
     }
 }
 
@@ -607,8 +623,35 @@ fn opening(instance: &Instance, from: i32, to: i32, header: &Header) -> String {
         text(&instance.to_string()),
         text(kind(instance.descriptor.shape)),
         instance.descriptor.version,
-        columns_json(instance.descriptor)
+        reading_columns_json(instance.descriptor)
     )
+}
+
+struct Written<'t> {
+    key: String,
+    cells: Vec<(&'t str, &'t Cell)>,
+}
+
+fn measure_of(descriptor: &Descriptor, table: &widget_core::model::Table, row: usize) -> Option<(u64, &'static ColumnSpec)> {
+    if descriptor.shape != Shape::Series || descriptor.columns.len() < 2 {
+        return None;
+    }
+    let part = table.column(views::series::PART).and_then(|column| table.cell(row, column).int()).and_then(|part| u64::try_from(part).ok())?;
+    Some((part, descriptor.columns.get(usize::try_from(part).ok()?)?))
+}
+
+fn written<'t>(descriptor: &Descriptor, table: &'t widget_core::model::Table, row: usize) -> Written<'t> {
+    let key = table.rows()[row].key.as_str();
+    let cells = table.columns().iter().zip(&table.rows()[row].cells).map(|(column, cell)| (&*column.key, cell));
+    let Some((part, measure)) = measure_of(descriptor, table, row) else {
+        return Written { key: key.to_owned(), cells: cells.collect() };
+    };
+    let first = descriptor.columns[0].key;
+    let key = match key.strip_suffix(&format!(":{part}")) {
+        Some(base) => format!("{base}:{}", measure.key),
+        None => format!("{key}:{}", measure.key),
+    };
+    Written { key, cells: cells.map(|(column, cell)| (if column == first { measure.key } else { column }, cell)).collect() }
 }
 
 fn tables(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
@@ -632,9 +675,10 @@ fn tables(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format
                     text(quality(read.quality)),
                     notes.join(",")
                 )?;
-                for (at, row) in table.rows().iter().enumerate() {
-                    let cells: Vec<String> = table.columns().iter().zip(&row.cells).map(|(column, cell)| format!("{}:{}", text(&column.key), said_json(&said(cell)))).collect();
-                    write!(out, "{}\n{{\"key\":{},\"name\":{},\"cells\":{{{}}}}}", if at == 0 { "" } else { "," }, text(row.key.as_str()), said_json(&name_of(state, at)), cells.join(","))?;
+                for at in 0..table.rows().len() {
+                    let row = written(instance.descriptor, table, at);
+                    let cells: Vec<String> = row.cells.iter().map(|(column, cell)| format!("{}:{}", text(column), said_json(&said(cell)))).collect();
+                    write!(out, "{}\n{{\"key\":{},\"name\":{},\"cells\":{{{}}}}}", if at == 0 { "" } else { "," }, text(&row.key), said_json(&name_of(state, at)), cells.join(","))?;
                 }
                 write!(out, "]}}")?;
             }
@@ -644,11 +688,12 @@ fn tables(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format
                     let (value, state) = said_csv(&said);
                     writeln!(out, "{lead},{HOUR_NOTE},{HOUR_NOTE},{note},{},{}", csv(&value), csv(&state))?;
                 }
-                for (at, row) in table.rows().iter().enumerate() {
+                for at in 0..table.rows().len() {
                     let (name, _) = said_csv(&name_of(state, at));
-                    for (column, cell) in table.columns().iter().zip(&row.cells) {
+                    let row = written(instance.descriptor, table, at);
+                    for (column, cell) in &row.cells {
                         let (value, said_state) = said_csv(&said(cell));
-                        writeln!(out, "{lead},{},{},{},{},{}", csv(row.key.as_str()), csv(&name), csv(&column.key), csv(&value), csv(&said_state))?;
+                        writeln!(out, "{lead},{},{},{},{},{}", csv(&row.key), csv(&name), csv(column), csv(&value), csv(&said_state))?;
                     }
                 }
             }
@@ -763,6 +808,63 @@ fn log(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: F
             }
             let (value, state) = said_csv(&count_said);
             writeln!(out, "count,{HOUR_NOTE},{HOUR_NOTE},{HOUR_NOTE},{to},{},occurrences,{},{}", csv(&date_csv(to)), csv(&value), csv(&state))?;
+        }
+    }
+    Ok(())
+}
+
+fn history(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
+    let scope = Scope { trailing: None, px: 0, zoom: None, log: None };
+    let slice = match store.ask(instance, &request(to, 1, Some(scope))) {
+        Found::Reading { shows, content: Content::Window(slice), .. } if shows == to => slice,
+        Found::Reading { shows, content: Content::Window(_), .. } => return Err(Refused::failed(format!("{instance} is recorded only through hour {}, before the requested hour {}.", dated(shows), dated(to)))),
+        other => return Err(refusal(instance, to, other)),
+    };
+    let (runs, gaps, _) = views::history::runs(&slice, to).map_err(|why| Refused::failed(format!("{instance} {why}")))?;
+    let runs: Vec<_> = runs.into_iter().filter(|run| run.start <= to && run.end.is_none_or(|end| end >= from)).collect();
+    let gaps: Vec<_> = gaps.into_iter().filter(|gap| gap.first <= to && gap.last.is_none_or(|last| last >= from)).collect();
+    let darkness = |kind: widget_core::model::Darkness| match kind {
+        widget_core::model::Darkness::Gap => "gap",
+        widget_core::model::Darkness::Blind => "blind",
+        widget_core::model::Darkness::Varies => "varies",
+    };
+    let end_json = |end: Option<i32>| end.map_or_else(|| "null".to_owned(), |end| end.to_string());
+    let end_date = |end: Option<i32>| end.map_or_else(|| "null".to_owned(), date_json);
+    match format {
+        Format::Json => {
+            write!(out, "{},\"asOf\":{to},\"runs\":[", opening(instance, from, to, header))?;
+            for (at, run) in runs.iter().enumerate() {
+                write!(
+                    out,
+                    "{}
+{{\"key\":{},\"lane\":{},\"id\":{},\"start\":{},\"startDate\":{},\"end\":{},\"endDate\":{},\"heldBefore\":{},\"unseen\":{}}}",
+                    if at == 0 { "" } else { "," },
+                    run.key,
+                    run.lane,
+                    run.id,
+                    run.start,
+                    date_json(run.start),
+                    end_json(run.end),
+                    end_date(run.end),
+                    run.held_before,
+                    run.unseen
+                )?;
+            }
+            let listed: Vec<String> = gaps.iter().map(|gap| format!("{{\"first\":{},\"last\":{},\"kind\":{},\"reason\":{}}}", gap.first, end_json(gap.last), text(darkness(gap.kind)), text(gap.reason.as_str()))).collect();
+            writeln!(out, "
+],\"gaps\":[{}],\"count\":{}}}", listed.join(","), runs.len())?;
+        }
+        Format::Csv => {
+            writeln!(out, "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state")?;
+            let end_csv = |end: Option<i32>| end.map_or_else(|| ("open".to_owned(), "open".to_owned()), |end| (end.to_string(), date_csv(end)));
+            for run in &runs {
+                let (end, end_date) = end_csv(run.end);
+                writeln!(out, "run,{},{},{},{},{},{end},{},{},{},recorded", run.key, run.lane, run.id, run.start, csv(&date_csv(run.start)), csv(&end_date), run.held_before, run.unseen)?;
+            }
+            for gap in &gaps {
+                let (last, last_date) = end_csv(gap.last);
+                writeln!(out, "{},{HOUR_NOTE},{HOUR_NOTE},{HOUR_NOTE},{},{},{last},{},{HOUR_NOTE},{HOUR_NOTE},{}", darkness(gap.kind), gap.first, csv(&date_csv(gap.first)), csv(&last_date), csv(&format!("not recorded: {}", gap.reason.as_str())))?;
+            }
         }
     }
     Ok(())
