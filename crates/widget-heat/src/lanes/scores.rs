@@ -138,7 +138,7 @@ pub fn place(m: &LanesModel, next: Option<&LanesModel>, index: &Index, next_inde
     let keys_w = head.width() - peak_text.as_ref().map_or(0.0, |(t, _)| t.width + st.pad);
     let keys = legend::place(&legend, Rect::new(head.x0, head.y0, head.x0 + keys_w.max(0.0), head.y1), 1, st.legend_step_width, st.legend_ramp_radius, cx);
     let mid = f32::midpoint(plot.y0, plot.y1).round();
-    let half = plot.height() / 2.0;
+    let half = f32::midpoint(plot.height(), 0.0);
     let later = next.zip(next_index).map(|(n, nx)| binned(n, nx, lane, geo, plot, step));
     let now: Vec<(f32, f32)> = heights(&bins, half).collect();
     let then: Vec<(f32, f32)> = later.as_ref().map_or_else(|| now.clone(), |b| heights(b, half).collect());
