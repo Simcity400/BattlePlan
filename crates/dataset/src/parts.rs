@@ -55,9 +55,9 @@ impl Row<'_> {
         }
     }
 
-    pub fn cells(self) -> Vec<Cell> {
+    pub fn write_cells(self, out: &mut Vec<Cell>) {
         let text = |t: Option<&str>| t.map_or(Cell::Empty, |t| Cell::Text(TextValue::from_option(Some(t), crate::rows::reason("The recording gives no key"))));
-        vec![
+        out.extend([
             text(Some(self.owner)),
             text(self.part),
             text(self.parent),
@@ -66,6 +66,12 @@ impl Row<'_> {
             self.art.map_or(Cell::Empty, Cell::Art),
             Cell::Value(self.value),
             self.composition.map_or(Cell::Empty, Cell::Text),
-        ]
+        ]);
+    }
+
+    pub fn cells(self) -> Vec<Cell> {
+        let mut out = Vec::with_capacity(8);
+        self.write_cells(&mut out);
+        out
     }
 }

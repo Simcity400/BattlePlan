@@ -1066,6 +1066,10 @@ impl Decoded {
         Ok(Some(StrategicRegion { name_key: region.name_key.clone(), sea, naval_terrain: region.naval_terrain.clone() }))
     }
 
+    pub fn strategic_region_empty(&self, from: &dyn Holder, id: u32) -> Result<bool, String> {
+        Ok(self.regions(from)?.regions.get(&id).is_some_and(|region| region.provinces.is_empty()))
+    }
+
     pub fn terrain(&self, from: &dyn Holder, name: &str) -> Result<Option<Terrain>, String> {
         let terrain = self.terrains(from)?;
         Ok(terrain.category(name.as_bytes()).map(|at| Terrain { minimum_seazone_dominance: terrain.categories[at].minimum_seazone_dominance }))
@@ -1613,6 +1617,10 @@ mod source {
 
         fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
             self.decoded.strategic_region(&*self.content, id)
+        }
+
+        fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
+            self.decoded.strategic_region_empty(&*self.content, id)
         }
 
         fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {

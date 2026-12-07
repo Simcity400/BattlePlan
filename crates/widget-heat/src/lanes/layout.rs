@@ -206,6 +206,8 @@ pub struct LanesLayout {
     pub gap_bridges: Vec<Rect>,
     pub visible: Vec<PlacedLane>,
     pub add: Option<(f32, ShapedText)>,
+    pub scores: Index,
+    pub detail: Option<crate::lanes::scores::Detail>,
     pub playhead: Tween<f32>,
     pub chrome: Stamp,
     pub overlay: Stamp,
@@ -640,7 +642,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     };
     let shaped = cx.fit_whole(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size));
     let x_after = (x + shaped.width + st.flag_gap).round();
-    let remove = Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size);
+    let remove = if m.spec.0.drilled() { Rect::default() } else { Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size) };
     let track = Rect::new(g.plot.x0, if g.stacked { g.label_h } else { st.track_inset }, g.plot.x1, height - st.track_inset);
     let runs: Vec<&Run> = index.runs(m, &key).collect();
     let next_runs: Vec<&Run> = match (f.next, &f.next_index) {
@@ -768,6 +770,13 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let legend = legend_of(model, &census, cx);
     let mut geo = geometry(model, body, &legend, &saids, cx);
     geo.start = axis_start(model, &census);
+    let drilled = model.spec.0.drilled();
+    let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + st.row_gap, geo.body.x1, geo.axis.y0));
+    if drilled {
+        geo.viewport = geo.viewport.min(geo.lanes_extent);
+        geo.extent = geo.lanes_extent;
+    }
+    let scores = Index::of_scores(model, previous.as_ref().map(|p| (&p.layout.scores, p.model)));
     let mut order = display_order(model, state);
     let scroll = state.list.scroll.clamp(0.0, fits(geo.extent - geo.viewport));
     let lifted = dragged(&mut order, model, state, geo.row_h + st.row_gap, geo.rows_top, scroll);
@@ -841,7 +850,9 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         visible.push(placed);
     }
     let gap_bridges = gap_bridges(model, &geo, cx);
-    let add = Some((geo.lanes_extent + st.row_gap, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
+    let add = (!drilled).then(|| (geo.lanes_extent + st.row_gap, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
+    let next_scores = next.map(|n| Index::of_scores(n, None));
+    let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
     LanesLayout {
         geo,
         scroll,
@@ -860,6 +871,8 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         gap_bridges,
         visible,
         add,
+        scores,
+        detail,
         playhead,
         chrome,
         overlay,

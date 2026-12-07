@@ -5,6 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::level::RECORDED;
 use dataset::rows::{Population, count, reason};
+use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
@@ -32,10 +33,10 @@ const UNPLACED_WHY: &str = "Some air superiority scores belong to a country id w
 
 pub static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
-    version: 2,
+    version: 3,
     title: "Air superiority by region",
     shape: Shape::Table,
-    key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | region and holds the friendly share in basis points (0..=10000)",
+    key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the friendly share in basis points (0..=10000), for 1 the friendly score and for 2 the enemy score in hundred-thousandths",
     columns: &[
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The country's canonical holder slot (matching #slot in world.countries)").label("Country"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region ID"),
@@ -98,6 +99,19 @@ fn score_cell(value: Option<i64>) -> Cell {
         Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         None => Value::NotRecorded(reason(SCORE_MISSING)),
     })
+}
+
+fn score_reading(value: Option<i64>) -> Reading {
+    match value {
+        Some(raw) if raw < 0 => Reading::Missing(Arc::from(NEGATIVE_SCORE)),
+        Some(raw) => Reading::Value(raw),
+        None => Reading::Missing(Arc::from(SCORE_MISSING)),
+    }
+}
+
+fn main_of(key: u64) -> u64 {
+    let (slot, region, _) = sided::split(key);
+    row_id(slot, region)
 }
 
 enum ShareState {
@@ -289,11 +303,27 @@ impl AirSuperiority {
         if id == RECORDED {
             return;
         }
+        let (slot, region) = split_row_id(id);
+        let (Some(main), Some(friendly), Some(enemy)) = (sided::key(slot, region, Measure::Main), sided::key(slot, region, Measure::Friendly), sided::key(slot, region, Measure::Enemy)) else { return };
         let readings = self.active_readings(id);
         match share_of(&readings) {
-            ShareState::Absent => self.series.gone(id),
-            ShareState::Known(bps) => self.series.set(id, Reading::Value(i64::from(bps))),
-            ShareState::Missing(why) => self.series.set(id, Reading::Missing(Arc::from(why))),
+            ShareState::Absent => self.series.gone(main),
+            ShareState::Known(bps) => self.series.set(main, Reading::Value(i64::from(bps))),
+            ShareState::Missing(why) => self.series.set(main, Reading::Missing(Arc::from(why))),
+        }
+        match readings.as_slice() {
+            [] => {
+                self.series.gone(friendly);
+                self.series.gone(enemy);
+            }
+            [(f, e)] => {
+                self.series.set(friendly, score_reading(*f));
+                self.series.set(enemy, score_reading(*e));
+            }
+            _ => {
+                self.series.set(friendly, Reading::Missing(Arc::from(SHARED_SLOT)));
+                self.series.set(enemy, Reading::Missing(Arc::from(SHARED_SLOT)));
+            }
         }
     }
 
@@ -390,7 +420,7 @@ impl Fold for AirSuperiority {
         }
         if lit || all {
             let live: BTreeSet<u64> = self.groups.keys().copied().filter(|&k| k != RECORDED).collect();
-            let stale: Vec<u64> = self.series.keys().filter(|k| !live.contains(k)).collect();
+            let stale: Vec<u64> = self.series.keys().filter(|&k| !live.contains(&main_of(k))).collect();
             for key in stale {
                 self.series.gone(key);
             }

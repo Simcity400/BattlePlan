@@ -685,6 +685,46 @@ fn heat_lanes_saved_before_version_9_drop_their_old_options_and_weather_modifier
 }
 
 #[test]
+fn heat_matrices_saved_before_version_11_take_the_nearest_offered_count_and_decryption_drops_its_role_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let top = |n: u32| ("top", OptionValue::Count(Some(n)));
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("intel-network-coverage", "default", 1, &[top(12), ("basis", choice("core")), ("measure", choice("strength"))]),
+        at("intel-network-coverage", "default", 2, &[]),
+        at("casualties-between", "matrix", 3, &[top(7), ("between", choice("between")), ("follow", OptionValue::Country(Some("GER".into())))]),
+        at("trade-flows", "matrix", 4, &[top(50)]),
+        at("decryption", "matrix", 5, &[("role", choice("target")), ("countries", OptionValue::Countries(vec!["ENG".into()]))]),
+        at("decryption", "ciphers", 6, &[("role", choice("target"))]),
+        at("casualties-between", "race", 7, &[top(12)]),
+        at("who-spies-on-whom", "matrix", 8, &[top(15)]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":10", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, String, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |kind: &str, view: &str, options: &[(&str, OptionValue)]| (kind.to_owned(), view.to_owned(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("intel-network-coverage", "default", &[("basis", choice("core")), ("measure", choice("strength")), top(10)]),
+        want("intel-network-coverage", "default", &[]),
+        want("casualties-between", "matrix", &[("between", choice("between")), ("follow", OptionValue::Country(Some("GER".into()))), top(5)]),
+        want("trade-flows", "matrix", &[top(20)]),
+        want("decryption", "matrix", &[("countries", OptionValue::Countries(vec!["ENG".into()]))]),
+        want("decryption", "ciphers", &[("role", choice("target"))]),
+        want("casualties-between", "race", &[top(12)]),
+        want("who-spies-on-whom", "matrix", &[top(15)]),
+    ], "a matrix count not offered takes the nearest offered one, an unset count reads as the view's default, Decryption's matrix drops its role, and other views and options stay");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 11 is read as it is");
+}
+
+#[test]
 fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_count_once() {
     use crate::document::{Document, Stored};
     let catalogue = catalogue();
@@ -717,7 +757,7 @@ fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_cou
 }
 
 #[test]
-fn war_goals_saved_before_version_11_drop_show_names_once() {
+fn war_goals_saved_before_version_12_drop_show_names_once() {
     use crate::document::{Document, Stored};
     let catalogue = catalogue();
     let at = |kind: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
@@ -728,12 +768,12 @@ fn war_goals_saved_before_version_11_drop_show_names_once() {
     let country = OptionValue::Country(Some("GER".into()));
     let mut doc = catalogue.document();
     doc.pages[0].layouts[0].placements = vec![at("war-goals", 1, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))]), at("national-focus", 2, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))])];
-    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":10", 1);
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":11", 1);
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
     let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
-    assert_eq!(got, [vec![("country".to_owned(), country.clone())], vec![("country".to_owned(), country.clone()), ("targetNames".to_owned(), OptionValue::Toggle(true))]], "War Goals drops Show Names, which names always show now; other widgets keep what they hold");
+    assert_eq!(got, [vec![("country".to_owned(), country.clone())], vec![("country".to_owned(), country), ("targetNames".to_owned(), OptionValue::Toggle(true))]], "War Goals drops Show Names, which names always show now; other widgets keep what they hold");
     let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
-    assert_eq!(again, read, "a document saved at version 11 is read as it is");
+    assert_eq!(again, read, "a document saved at version 12 is read as it is");
 }
 
 #[test]

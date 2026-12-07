@@ -448,7 +448,7 @@ pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { name: crate::reader_windows::NOT_OVER_TIME, detail } => Some(Found::NotOverTime(detail.to_string())),
-        Refusal::Refused { name: recorder_forms::back::NOT_IN_FORMAT | recorder_forms::back::NAMES_UNRESOLVED | recorder_forms::windows::FILTER_NOT_STORED | crate::reader_windows::OUTPUT_NOT_STORED, detail } => Some(Found::NotShown(detail.to_string())),
+        Refusal::Refused { name: recorder_forms::back::NOT_IN_FORMAT | recorder_forms::decl::OLDER_FORM | recorder_forms::back::NAMES_UNRESOLVED | recorder_forms::windows::FILTER_NOT_STORED | crate::reader_windows::OUTPUT_NOT_STORED, detail } => Some(Found::NotShown(detail.to_string())),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),
         Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
     }
@@ -463,5 +463,7 @@ mod superseded_tests {
         assert!(refusal_found(Refusal::Superseded).is_none(), "the dashboard keeps its picture and asks again: no error sentence");
         assert!(refusal_found(Refusal::Late).is_none(), "as it does for a late answer");
         assert_eq!(crate::on_reader::refusal(recording::Refusal::Superseded), Refusal::Superseded, "the reader's refusal reaches the dashboard by name");
+        let older = Refusal::Refused { name: recorder_forms::decl::OLDER_FORM, detail: std::sync::Arc::from("air.superiority in this recording was formed by an older build") };
+        assert!(matches!(refusal_found(older), Some(super::Found::NotShown(why)) if why.contains("air.superiority")), "a series formed before its dataset changed is refused by name, not as a failure");
     }
 }

@@ -78,8 +78,6 @@ struct MatrixEntityJson {
     #[serde(default)]
     short: Option<String>,
     #[serde(default)]
-    colour: Option<String>,
-    #[serde(default)]
     flag: Option<Flag>,
 }
 
@@ -106,13 +104,9 @@ struct MatrixMarginJson {
 #[derive(Deserialize)]
 struct MatrixSpecJson {
     #[serde(default)]
-    wide: bool,
-    #[serde(default)]
     diverging: bool,
     #[serde(default)]
     unit: Option<String>,
-    #[serde(default)]
-    corner: Option<String>,
     #[serde(default)]
     margin_header: Option<String>,
     #[serde(default)]
@@ -300,10 +294,6 @@ fn make_head(e: &MatrixEntityJson, i: usize) -> Result<Head, String> {
     if e.flag.is_some() {
         h = h.art(Art::new(format!("look:{i}"), e.key.clone()));
     }
-    if let Some(c) = &e.colour {
-        let [r, g, b] = hex(c)?;
-        h = h.paint(Paint::Recorded(Color::rgba(r, g, b, u8::MAX)));
-    }
     if let Some(s) = &e.short {
         h = h.short(s);
     }
@@ -316,12 +306,6 @@ fn build_matrix(spec: &Spec, m: &MatrixSpecJson, missing: bool, empty: bool) -> 
         scale = scale.unit(u);
     }
     let mut b = MatrixBuilder::new(spec.hour, scale);
-    if m.wide {
-        b.wide();
-    }
-    if let Some(c) = &m.corner {
-        b.corner(c);
-    }
     if let Some(mh) = &m.margin_header {
         b.margin(mh, Format::Integer);
     }

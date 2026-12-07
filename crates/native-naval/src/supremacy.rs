@@ -5,6 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::level::RECORDED;
 use dataset::rows::{Population, count, reason};
+use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
@@ -40,10 +41,10 @@ pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was n
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
-    version: 2,
+    version: 3,
     title: "Naval supremacy by sea region",
     shape: Shape::Table,
-    key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | region and holds the game's naval control state (0 contested, 1 friendly, 2 enemy)",
+    key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the game's naval control state (0 contested, 1 friendly, 2 enemy), for 1 the friendly and for 2 the hostile dominance score in hundred-thousandths",
     columns: &[
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The viewing country's canonical holder slot (matching #slot in world.countries), or empty on a fallback row for viewers without their own row").label("Viewer"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The sea region's recorded strategic region id").label("Region"),
@@ -61,7 +62,7 @@ pub static SUPREMACY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while NavalRegionControl is not complete; a recorded control_refusal or share_refusal marks its scores, share and control not recorded with that reason; missing strategic region definitions, terrain minimum or NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO withhold share, control and the series tile by name while keeping recorded scores; idle regions (zero friendly and hostile score) mark share and control not applicable and emit no series tile; missing Ships, NavalMissionLedgers, Countries, CountryLinks, or AirCountryRelations withhold the affected ship counts by name while keeping recorded scores",
+    missing: "The hour is refused, naming why, while NavalRegionControl is not complete; a recorded control_refusal or share_refusal marks its scores, share and control not recorded with that reason; missing strategic region definitions, terrain minimum or NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO withhold share, control and the series tile by name while keeping recorded scores; idle regions (zero friendly and hostile score) mark share and control not applicable and emit no series tile or scores; missing Ships, NavalMissionLedgers, Countries, CountryLinks, or AirCountryRelations withhold the affected ship counts by name while keeping recorded scores",
 };
 
 const CONTROL_FIELDS: [&str; 7] = [
@@ -696,15 +697,33 @@ impl NavalSupremacy {
             return;
         }
         let Some(reading) = self.control.get(&key).cloned() else {
-            self.series.gone(key);
+            let (viewer, region) = split_series_key(key);
+            for measure in [Measure::Main, Measure::Friendly, Measure::Enemy] {
+                if let Some(gone) = sided::key(viewer, region, measure) {
+                    self.series.gone(gone);
+                }
+            }
             return;
         };
-        let (_, region) = split_series_key(key);
+        let (viewer, region) = split_series_key(key);
+        let (Some(main), Some(friendly), Some(enemy)) = (sided::key(viewer, region, Measure::Main), sided::key(viewer, region, Measure::Friendly), sided::key(viewer, region, Measure::Enemy)) else { return };
         match self.control_state(region, &reading) {
-            Ok(Some(state)) => self.series.set(key, Reading::Value(i64::from(state))),
-            Ok(None) => self.series.gone(key),
-            Err(why) => self.series.set(key, Reading::Missing(Arc::from(why.as_str()))),
+            Ok(Some(state)) => self.series.set(main, Reading::Value(i64::from(state))),
+            Ok(None) => {
+                self.series.gone(main);
+                self.series.gone(friendly);
+                self.series.gone(enemy);
+                return;
+            }
+            Err(why) => self.series.set(main, Reading::Missing(Arc::from(why.as_str()))),
         }
+        let score = |value: Option<i64>| match (&reading.control_refusal, value) {
+            (Some(why), _) => Reading::Missing(Arc::from(why.as_str())),
+            (None, Some(raw)) => Reading::Value(raw),
+            (None, None) => Reading::Missing(Arc::from(CONTROL_OPERANDS_MISSING)),
+        };
+        self.series.set(friendly, score(reading.friendly));
+        self.series.set(enemy, score(reading.enemy));
     }
 }
 
@@ -780,7 +799,10 @@ impl Fold for NavalSupremacy {
 
         if self.series.lit() || all_control {
             let live: BTreeSet<u64> = self.control.keys().copied().filter(|&k| k != RECORDED).collect();
-            let stale: Vec<u64> = self.series.keys().filter(|k| !live.contains(k)).collect();
+            let stale: Vec<u64> = self.series.keys().filter(|&k| {
+                let (viewer, region, _) = sided::split(k);
+                !live.contains(&series_key(viewer, region))
+            }).collect();
             for key in stale {
                 self.series.gone(key);
             }
@@ -849,6 +871,7 @@ impl Fold for NavalSupremacy {
 mod tests {
     use super::*;
     use dataset_fixtures::{Dark as ReadDark, Held};
+    use dataset::sided::{self, Measure};
     use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
     use dataset::{Facts, Registration};
     use dataset::testing::{Campaign, recording, snapshot};
@@ -1202,6 +1225,21 @@ mod tests {
         assert_eq!(series.at(3, series_key(4, 7)), Held::Value(i64::from(CONTROL_FRIENDLY)));
         assert!(matches!(series.dark(4), Some(ReadDark::Gap(_))));
         assert_eq!(series.at(5, series_key(4, 7)), Held::Value(i64::from(CONTROL_CONTESTED)));
+
+        let scored = |viewer: u32, region: u32, measure: Measure| sided::key(viewer, region, measure).unwrap();
+        assert_eq!(SUPREMACY.version, 3, "the series holds both dominance scores beside the control state");
+        assert_eq!(scored(4, 7, Measure::Main), series_key(4, 7), "the control state keeps its key");
+        assert_eq!(series.at(0, scored(4, 7, Measure::Friendly)), Held::Value(300_000), "each side's dominance is held in hundred-thousandths");
+        assert_eq!(series.at(0, scored(4, 7, Measure::Enemy)), Held::Value(100_000));
+        assert_eq!(series.at(0, scored(NavalRegionControlRow::EVERY_VIEWER, 9, Measure::Enemy)), Held::Value(200_000), "the shared row holds its scores as it holds its control");
+        assert!(matches!(series.at(0, scored(4, 12, Measure::Friendly)), Held::Missing(why) if why.contains("Dominance owner unresolved")), "a refused control reading refuses its scores by the same reason");
+        assert_eq!(series.at(0, scored(4, 15, Measure::Friendly)), Held::Value(-10_000), "scores stand when only the terrain minimum is missing");
+        assert_eq!(series.at(1, scored(4, 7, Measure::Friendly)), Held::Value(100_000));
+        assert_eq!(series.at(1, scored(4, 7, Measure::Enemy)), Held::Value(300_000));
+        assert_eq!(series.at(1, scored(4, 19, Measure::Friendly)), Held::Absent, "an idle region holds no scores");
+        assert_eq!(series.at(1, scored(4, 15, Measure::Enemy)), Held::Absent, "a region with no row drops its scores");
+        assert_eq!(series.at(3, scored(4, 7, Measure::Enemy)), Held::Value(0));
+        assert_eq!(series.at(5, scored(4, 7, Measure::Friendly)), Held::Value(150_000));
 
         let unopened = Campaign { facts: Facts::default(), ..campaign };
         let refused_h0 = &dataset_fixtures::states(&unopened, reg, &instance)[&0];

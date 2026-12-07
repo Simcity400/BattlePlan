@@ -12,7 +12,7 @@ use replay_data::rows::{RegionCombatWeather, TableId};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
-use crate::weather::{REGIONS, WEATHER, no_region, region_name};
+use crate::weather::{REGIONS, WEATHER, region_name, unshown_region};
 
 pub const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
@@ -53,7 +53,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| Box::new(RegionModifiers::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
+    open: |_, facts| Box::new(RegionModifiers::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),
 };
 
 const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The modifier's name from the recording's modifier definitions and localisation").label("Modifier");
@@ -128,6 +128,7 @@ struct RegionModifiers {
     fields: Fields,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    show_hidden: bool,
     region_names: HashMap<u32, TextValue>,
     shown: Shown<u64>,
     series: SeriesOut,
@@ -135,7 +136,7 @@ struct RegionModifiers {
 }
 
 impl RegionModifiers {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, show_hidden: bool) -> Self {
         let column = |name| fold::column(TableId::WeatherRegions, name);
         Self {
             fields: Fields {
@@ -148,6 +149,7 @@ impl RegionModifiers {
             },
             names,
             definitions,
+            show_hidden,
             region_names: HashMap::new(),
             shown: Shown::new(columns()),
             series: SeriesOut::new(ABSENT),
@@ -157,7 +159,7 @@ impl RegionModifiers {
 
     fn update_region(&mut self, regions: &In<'_>, slot: u32, key: u128) {
         let region = key as u32;
-        if no_region(region, &self.definitions) {
+        if unshown_region(region, &self.definitions, self.show_hidden) {
             self.remove_region(region);
             return;
         }

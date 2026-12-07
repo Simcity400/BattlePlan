@@ -346,6 +346,12 @@ impl LeaderChoices {
         if leader.kind != KIND_ARMY && leader.kind != KIND_NAVY {
             return;
         }
+        if leader.owner == fold::ZERO_COUNTRY {
+            if self.remembered.remove(&handle).is_some() {
+                self.shown.remove(handle);
+            }
+            return;
+        }
         let holding = held.holding();
         let placed = holding.slots_of_id(leader.owner).filter(|&slot| holding.held(slot)).find_map(|slot| held.country(slot));
         let country = match placed {

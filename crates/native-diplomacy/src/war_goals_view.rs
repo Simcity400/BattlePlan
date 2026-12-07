@@ -293,8 +293,8 @@ mod tests {
 
         let owner = baked.card(Some("KQA"), 0).unwrap();
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0"], "held goals sit under their section, a goal at war before a ready one");
-        assert_eq!(words(&owner, HELD_SECTION, col::COUNT).as_deref(), Some("2"));
+        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0", "KQA#0/goal/2"], "held goals sit under their section, a goal at war before a ready one");
+        assert_eq!(words(&owner, HELD_SECTION, col::COUNT).as_deref(), Some("3"));
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At War"));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");

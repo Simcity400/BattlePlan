@@ -12577,6 +12577,7 @@ name = "scene-style"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "test-unify",
 ]
 
 [[package]]
@@ -16105,6 +16106,7 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+ "widget-breakdown",
  "widget-core",
 ]
 

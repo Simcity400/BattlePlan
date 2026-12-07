@@ -38,14 +38,6 @@ struct Placing {
     slots: Vec<(Key, Transform)>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Sliding {
-    key: Key,
-    to: f32,
-    offset: f32,
-    follower: Follower,
-}
-
 #[derive(Clone, Debug)]
 struct Leaving {
     row: Key,
@@ -73,9 +65,37 @@ impl Ease {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slid {
+    x: Follower,
+    y: Follower,
+    sx: Follower,
+    sy: Follower,
+}
+
+impl Slid {
+    fn at(at: Point, scale: Point) -> Self {
+        let still = |position| Follower { position, velocity: 0.0 };
+        Self { x: still(at.x), y: still(at.y), sx: still(scale.x), sy: still(scale.y) }
+    }
+
+    fn step(&self, to: &Slid, spring: Spring, dt: f32) -> Self {
+        Self { x: spring.step(self.x, to.x.position, dt), y: spring.step(self.y, to.y.position, dt), sx: spring.step(self.sx, to.sx.position, dt), sy: spring.step(self.sy, to.sy.position, dt) }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Gone {
+    slide: crate::out::Slide,
+    slid: Slid,
+    along: (Option<(Key, f32)>, Option<(Key, f32)>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
+    slides: HashMap<Key, (Slid, crate::out::Slide)>,
+    gone: Vec<Gone>,
     lengths: HashMap<Key, Follower>,
     eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
@@ -86,7 +106,6 @@ pub struct Pose {
     seen: HashSet<Key>,
     ranks: HashMap<Key, Placing>,
     leaving: Vec<Leaving>,
-    sliding: Vec<Sliding>,
     order: HashMap<Key, f32>,
     order_age: f32,
     reordered: bool,
@@ -154,7 +173,7 @@ impl Pose {
         let cue = self.timing?;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let cues = self.ranks.values().filter_map(|p| p.cue).map(|c| if c.age >= fade && c.age < show { show - c.age } else { 0.0 });
-        let leaving = (!self.leaving.is_empty() || !self.sliding.is_empty()).then_some(0.0);
+        let leaving = (!self.leaving.is_empty() || !self.gone.is_empty()).then_some(0.0);
         let quick = (self.quick > 0.0).then_some(0.0);
         cues.chain(leaving).chain(quick).reduce(f32::min)
     }
@@ -285,9 +304,6 @@ impl Pose {
 
         let shown_before = !self.ranks.is_empty();
         let mut entering: HashMap<Key, f32> = HashMap::new();
-        if !self.glides.is_empty() && !snap && !jump && !quick {
-            entering.extend(picture.entering.iter().filter(|(key, _)| !self.glides.contains_key(key)).copied());
-        }
         if shown_before && !snap {
             for r in picture.ranked.iter().filter(|r| !self.ranks.contains_key(&r.row)) {
                 let Some(enter) = r.enter else { continue };
@@ -338,29 +354,8 @@ impl Pose {
                 posed.insert(m.key, (transform, target, m.offset));
             }
         }
-        if snap || jump || quick {
-            self.sliding.clear();
-        } else {
-            for &(key, to, offset) in &picture.leaving {
-                if !seen.contains(&key)
-                    && !self.sliding.iter().any(|s| s.key == key)
-                    && let Some(&follower) = self.glides.get(&key)
-                {
-                    self.sliding.push(Sliding { key, to, offset, follower });
-                }
-            }
-        }
         self.glides.retain(|k, _| seen.contains(k));
-        self.sliding.retain_mut(|s| {
-            if seen.contains(&s.key) {
-                return false;
-            }
-            s.follower = glide.step(s.follower, s.to, clock.dt);
-            let Some(at) = scene.transform(s.key) else { return false };
-            let alive = scene.set_transform(s.key, Transform { translate: Point::new(at.translate.x, (s.offset + s.follower.position).round()), ..at });
-            moved |= alive;
-            alive && (s.follower.position - s.to).abs() >= 1.0
-        });
+        moved |= self.slide(picture, scene, snap, glide, clock.dt);
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -383,6 +378,57 @@ impl Pose {
             scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
             scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
+        moved
+    }
+
+    fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, snap: bool, spring: Spring, dt: f32) -> bool {
+        let mut moved = false;
+        let at: HashMap<Key, Point> = picture.slides.iter().map(|s| (s.key, s.at)).collect();
+        let (back, mut gone): (Vec<Gone>, Vec<Gone>) = std::mem::take(&mut self.gone).into_iter().partition(|g| at.contains_key(&g.slide.key));
+        let back: HashMap<Key, Slid> = back.into_iter().map(|g| (g.slide.key, g.slid)).collect();
+        let mut next = HashMap::with_capacity(picture.slides.len());
+        for s in &picture.slides {
+            let target = Slid::at(s.at, crate::out::UNSCALED);
+            let fresh = s.enter.map_or(target, |(at, scale)| Slid::at(at, scale));
+            let before = self.slides.get(&s.key).map(|&(slid, _)| slid).or_else(|| back.get(&s.key).copied()).unwrap_or(fresh);
+            let now = if snap { target } else { before.step(&target, spring, dt) };
+            moved |= before != now;
+            next.insert(s.key, (now, *s));
+            slid_to(scene, s, &now);
+        }
+        let left = std::mem::replace(&mut self.slides, next);
+        let members = &picture.members;
+        let absent = |e: &Option<crate::out::Exit>| e.is_some_and(|e| !members.contains(&e.member));
+        let departed = left.iter().filter(|(key, (_, s))| !at.contains_key(key) && !members.is_empty() && s.leave.is_some_and(|l| absent(&l.x) || absent(&l.y)));
+        if snap {
+            scene.end_exits(gone.iter().map(|g| g.slide.key).chain(departed.map(|(key, _)| *key)).collect::<Vec<_>>());
+            return moved;
+        }
+        let anchor = |e: &Option<crate::out::Exit>, axis: fn(Point) -> f32| e.and_then(|e| e.along).filter(|o| at.contains_key(o)).and_then(|o| left.get(&o).map(|(_, s)| (o, axis(s.at))));
+        gone.extend(departed.filter_map(|(_, &(slid, slide))| slide.leave.map(|l| Gone { slide, slid, along: (anchor(&l.x, |p| p.x), anchor(&l.y, |p| p.y)) })));
+        let mut ended = Vec::new();
+        gone.retain_mut(|g| {
+            let Some(leave) = g.slide.leave else { return false };
+            let aim = |e: Option<crate::out::Exit>, along: Option<(Key, f32)>, own: f32, axis: fn(Point) -> f32| match e {
+                Some(e) if !members.contains(&e.member) => e.to,
+                _ => along.and_then(|(o, then)| at.get(&o).map(|&now| own + axis(now) - then)).unwrap_or(own),
+            };
+            let to = Point::new(aim(leave.x, g.along.0, g.slide.at.x, |p| p.x), aim(leave.y, g.along.1, g.slide.at.y, |p| p.y));
+            if !scene.hold_exit(g.slide.key) {
+                return false;
+            }
+            let now = g.slid.step(&Slid::at(to, crate::out::UNSCALED), spring, dt);
+            moved |= now != g.slid;
+            g.slid = now;
+            slid_to(scene, &g.slide, &now);
+            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0;
+            if arrived {
+                ended.push(g.slide.key);
+            }
+            !arrived
+        });
+        scene.end_exits(ended);
+        self.gone = gone;
         moved
     }
 
@@ -534,6 +580,11 @@ impl Pose {
         self.ranks = next;
         moved
     }
+}
+
+fn slid_to(scene: &mut Scene, s: &crate::out::Slide, now: &Slid) {
+    let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
+    scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
 }
 
 pub fn seconds(ms: u32) -> f32 {

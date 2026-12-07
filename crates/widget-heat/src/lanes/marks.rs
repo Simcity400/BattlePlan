@@ -122,6 +122,12 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
         });
     }
     out.still();
+    if let Some(d) = &l.detail {
+        out.group(Key::of(("heat-lanes", "scores")), scene_marks::Stamp::fresh(), |out| {
+            select(out, body_slot(), None);
+            crate::lanes::scores::marks(d, cx, out);
+        });
+    }
     out.group(Key::of(("heat-lanes", "playhead-rule")), l.chrome, |out| playhead(l, cx, out));
     out.group(Key::of(("heat-lanes", "over")), l.overlay, |out| over(model, l, state, cx, out));
 }
@@ -240,7 +246,9 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);
     }
     out.area(LaneTarget::Lane(p.key.clone()), p.name_band);
-    out.area(LaneTarget::Remove(p.key.clone()), p.remove);
+    if p.remove.width() > 0.0 {
+        out.area(LaneTarget::Remove(p.key.clone()), p.remove);
+    }
     out.b.rect(k("track"), p.track, &RectStyle::fill(Color::TRANSPARENT).radius(st.tile_radius).stroke(cx.hairline(), cx.ink(st.track_ground)));
     let clip = if p.lifted { None } else { Some(plot_clip(l)) };
     select(out, slot, clip);
@@ -319,6 +327,7 @@ fn over(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, o
     }
     let dragging = state.drag.as_ref().is_some_and(|d| d.moved);
     if !dragging
+        && !model.spec.0.drilled()
         && let Some(lane) = state.list.hover.as_ref().and_then(LaneTarget::lane)
         && let Some(r) = row_band(model, l, lane)
         && let Some(p) = l.placed(lane)

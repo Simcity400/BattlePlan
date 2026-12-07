@@ -1,10 +1,10 @@
 use scene_marks::{ClipId, Key, Node, Point, Rect, Role};
 use widget_core::ctx::Ctx;
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Exit, Leave, Out, Slide, UNSCALED};
 use widget_core::paint::{band, focus_ring};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{MeterLayout, MeterState, MeterTarget};
+use crate::layout::{Ids, MeterLayout, MeterState, MeterTarget};
 use crate::model::{Height, MeterModel};
 use crate::row::draw;
 
@@ -34,11 +34,11 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let x0 = (l.body.x0 + st.pad_x).min(l.body.x1);
     let x1 = (l.body.x1 - st.pad_x).max(x0);
     let divide = model.spec.0.height != Height::Compact;
+    out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
-        let slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
-        if l.arrived.contains(&p.ids.slot) {
-            out.entering(p.ids.slot, p.top - p.height);
-        }
+        let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.top - p.height), UNSCALED));
+        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }) });
+        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
             let row = p.target(l.body);
@@ -62,9 +62,6 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
             };
             out.b.node_in(node, list_key());
         });
-    }
-    for &key in &l.left {
-        out.leaving(key, l.extent, offset);
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
