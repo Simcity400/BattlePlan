@@ -717,6 +717,26 @@ fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_cou
 }
 
 #[test]
+fn war_goals_saved_before_version_11_drop_show_names_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: "default".into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let country = OptionValue::Country(Some("GER".into()));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![at("war-goals", 1, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))]), at("national-focus", 2, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))])];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":10", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
+    assert_eq!(got, [vec![("country".to_owned(), country.clone())], vec![("country".to_owned(), country.clone()), ("targetNames".to_owned(), OptionValue::Toggle(true))]], "War Goals drops Show Names, which names always show now; other widgets keep what they hold");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 11 is read as it is");
+}
+
+#[test]
 fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();
