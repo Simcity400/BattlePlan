@@ -619,7 +619,7 @@ fn stripe_ink(c: &Ctxs<'_, '_>, from: &End, part: Option<scene_marks::Color>, n:
         Tint::Own => part.unwrap_or_else(|| cx.ink(cx.styles.flow.ribbon_mark)),
         Tint::Sender => {
             let base = band_ink(c, from);
-            if n % 2 == 1 { widget_core::ctx::mix(base, cx.ink(cx.styles.time_chart.soft_tint), cx.styles.time_chart.soft_ratio) } else { base }
+            if n & 1 == 1 { widget_core::ctx::mix(base, cx.ink(cx.styles.time_chart.soft_tint), cx.styles.time_chart.soft_ratio) } else { base }
         }
     }
 }
