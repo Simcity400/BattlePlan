@@ -65,7 +65,7 @@ pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
     if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
 }
 
-fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usize) -> (Vec<Entry>, Option<Reason>) {
+fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>) -> (Vec<Entry>, Option<Reason>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
@@ -97,7 +97,7 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     let keep_with = |reserved: usize| {
         let limit = limit.saturating_sub(reserved).max(1);
         let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
-        match (m.spec.0.top, &unread) {
+        match (top, &unread) {
             (Some(top), None) => (top as usize).min(ranked.len()),
             _ => shown,
         }
@@ -117,14 +117,14 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     (entries, unsure)
 }
 
-pub fn fold(m: &FlowModel, cols: &Cols, reads: &[EntryRead], limit: usize) -> Plan {
+pub fn fold(m: &FlowModel, cols: &Cols, reads: &[EntryRead], limit: usize, top: Option<u32>) -> Plan {
     let mut unsure = Vec::new();
-    let (mut entries, why) = lane(m, cols, reads, Side::Left, limit);
+    let (mut entries, why) = lane(m, cols, reads, Side::Left, limit, top);
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, reads, Side::Centre, usize::MAX).0);
+        entries.extend(lane(m, cols, reads, Side::Centre, usize::MAX, None).0);
     }
-    let (right, why) = lane(m, cols, reads, Side::Right, limit);
+    let (right, why) = lane(m, cols, reads, Side::Right, limit, top);
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
     let mut of: HashMap<&RowKey, usize> = HashMap::new();

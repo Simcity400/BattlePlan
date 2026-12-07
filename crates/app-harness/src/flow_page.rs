@@ -3,9 +3,10 @@ use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
-use widget_core::value::{Bound, Reason};
+use widget_core::legend_at::LegendAt;
+use widget_core::value::Reason;
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value};
-use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Who};
+use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Tint, Who};
 
 use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
 
@@ -17,9 +18,12 @@ pub enum Shape {
     Volunteers,
     HoverRibbon,
     HoverNode,
+    Drilled,
+    Hidden,
+    Compressed,
 }
 
-pub const SHAPES: [Shape; 6] = [Shape::Licences, Shape::TradeMany, Shape::TradeMissing, Shape::Volunteers, Shape::HoverRibbon, Shape::HoverNode];
+pub const SHAPES: [Shape; 9] = [Shape::Licences, Shape::TradeMany, Shape::TradeMissing, Shape::Volunteers, Shape::HoverRibbon, Shape::HoverNode, Shape::Drilled, Shape::Hidden, Shape::Compressed];
 
 impl Shape {
     pub fn name(self) -> &'static str {
@@ -30,20 +34,22 @@ impl Shape {
             Shape::Volunteers => "bipartite",
             Shape::HoverRibbon => "hover_ribbon",
             Shape::HoverNode => "hover_node",
+            Shape::Drilled => "drilled",
+            Shape::Hidden => "legend_hidden",
+            Shape::Compressed => "compressed",
         }
     }
 
     pub fn size(self) -> (f32, f32) {
-        (640.0, 320.0)
+        match self {
+            Shape::Compressed => (300.0, 320.0),
+            _ => (640.0, 320.0),
+        }
     }
 }
 
 fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
-}
-
-fn hundredths(v: i64) -> Value {
-    Fixed::new(i128::from(v), 2).map_or(Value::Zero, |f| if v == 0 { Value::Zero } else { Value::known(f) })
 }
 
 fn reason(r: &str) -> Reason {
@@ -61,78 +67,132 @@ fn country(e: usize) -> Who {
 
 pub struct LicenceReply {
     pub hour: i32,
-    pub subject: usize,
-    pub from: Vec<(usize, i64)>,
-    pub to: Vec<(usize, i64)>,
+    pub pairs: Vec<(usize, usize, Vec<i64>)>,
+    pub unlinked: Vec<(usize, i64)>,
 }
 
+const DESIGNS: [&str; 3] = ["Medium Tank Mk 2", "Fighter Model 1940", "Infantry Rifle Kit"];
+
 pub fn licences(reply: &LicenceReply) -> Result<Valid<FlowModel>, Refusal> {
-    let mut b = FlowBuilder::centred(reply.hour, "Licences", Format::Integer);
-    b.headers("Licensed From", "Licensed To").others("other country", "other countries").joiner(" licenses to ").none("No production licences at this date.");
-    let centre = format!("slot:{}", reply.subject);
-    b.node(&centre, Side::Centre, country(reply.subject)).country(text(TAGS[reply.subject]));
-    for &(e, n) in &reply.from {
-        let k = format!("from:{e}");
-        b.node(&k, Side::Left, country(e)).country(text(TAGS[e]));
-        b.edge(&k, &centre, known(n));
+    let mut b = FlowBuilder::bipartite(reply.hour, "Licensed Production", Format::Integer);
+    b.headers("Licensed From", "Licensed To").unit("IC Per Day").verbs("Licensed Out", "Licensed In").tint(Tint::Sender).top(10).none("No production licences at this date.");
+    for (n, name) in DESIGNS.iter().enumerate() {
+        b.part(&format!("design:{n}"), text(name), None);
     }
-    for &(e, n) in &reply.to {
-        let k = format!("to:{e}");
-        b.node(&k, Side::Right, country(e)).country(text(TAGS[e]));
-        b.edge(&centre, &k, known(n));
+    let mut froms: Vec<usize> = reply.pairs.iter().map(|p| p.0).collect();
+    let mut tos: Vec<usize> = reply.pairs.iter().map(|p| p.1).collect();
+    froms.sort_unstable();
+    froms.dedup();
+    tos.sort_unstable();
+    tos.dedup();
+    for e in froms {
+        b.node(&format!("l:{e}"), Side::Left, country(e)).country(text(TAGS[e]));
+    }
+    for e in tos {
+        let mut node = b.node(&format!("r:{e}"), Side::Right, country(e)).country(text(TAGS[e]));
+        if e == 3 {
+            node = node.held();
+        }
+        if let Some((_, extra)) = reply.unlinked.iter().find(|u| u.0 == e) {
+            let flowed: i64 = reply.pairs.iter().filter(|p| p.1 == e).map(|p| p.2.iter().sum::<i64>()).sum();
+            node.total(known(flowed + extra)).unaccounted("Licensed Lines Matching No Licence");
+        }
+    }
+    for (from, to, designs) in &reply.pairs {
+        let mut edge = b.edge(&format!("l:{from}"), &format!("r:{to}"), known(designs.iter().sum()));
+        for (n, v) in designs.iter().enumerate() {
+            edge = edge.part(&format!("design:{n}"), if *v == 0 { Value::Zero } else { known(*v) });
+        }
     }
     b.build()
 }
 
 pub struct TradeReply {
     pub hour: i32,
-    pub subject: usize,
     pub resources: Vec<(&'static str, &'static str, u8)>,
-    pub imports: Vec<(usize, Vec<Option<i64>>, Option<i64>)>,
-    pub exports: Vec<(usize, Vec<Option<i64>>, Option<i64>)>,
+    pub pairs: Vec<(usize, usize, Vec<Option<i64>>)>,
+    pub hidden: Vec<&'static str>,
+    pub drilled: Option<usize>,
+    pub held: usize,
 }
 
 pub fn trade(reply: &TradeReply) -> Result<Valid<FlowModel>, Refusal> {
-    let mut b = FlowBuilder::centred(reply.hour, "Delivered a day", Format::Number(NumberFormat::new(2)));
-    b.headers("Imports from", "Exports to").unit("per day").others("other partner", "other partners").none("No trade at this date.");
+    let format = Format::Number(NumberFormat::new(0));
+    let unread = reason("A deal's daily delivery was not recorded at this hour");
+    let mut b = match reply.drilled {
+        Some(_) => FlowBuilder::centred(reply.hour, "Delivered", format.clone()),
+        None => FlowBuilder::bipartite(reply.hour, "Delivered", format.clone()),
+    };
+    match reply.drilled {
+        Some(_) => b.headers("Suppliers", "Customers").verbs("Supplied", "Bought"),
+        None => b.headers("Exporters", "Importers").verbs("Exported", "Imported").top(10),
+    };
+    b.unit("Units Per Day").others("Other", "Others").none("No trade at this date.").legend(LegendAt::Top, true).hidden(reply.hidden.iter().map(|h| std::sync::Arc::from(*h)).collect());
     for (key, name, ordinal) in &reply.resources {
         b.part(key, text(name), Some(Paint::Series(*ordinal)));
     }
-    let centre = format!("slot:{}", reply.subject);
-    b.node(&centre, Side::Centre, country(reply.subject));
-    let unread = reason("A deal's daily delivery was not recorded at this hour");
-    for (side, list) in [(Side::Left, &reply.imports), (Side::Right, &reply.exports)] {
-        for (i, (e, amounts, total)) in list.iter().enumerate() {
-            let k = format!("{}:{}", side.name(), i + 1);
-            let who = if i < NAMES.len() { country(*e) } else { Who::named(&format!("{} {}", NAMES[*e], i / NAMES.len() + 1)).paint(Paint::Series(*e as u8)) };
-            let n = b.node(&k, side, who).country(text(TAGS[*e]));
-            if let Some(t) = total {
-                n.total(hundredths(*t));
-            }
-            let sum: Option<i64> = amounts.iter().copied().sum();
-            let amount = match sum {
-                Some(s) => hundredths(s),
-                None => Value::NotRecorded(unread.clone()),
-            };
-            let (from, to) = if side == Side::Left { (k.clone(), centre.clone()) } else { (centre.clone(), k.clone()) };
-            let mut edge = b.edge(&from, &to, amount);
-            for ((key, _, _), a) in reply.resources.iter().zip(amounts) {
-                edge = edge.part(key, a.map_or_else(|| Value::NotRecorded(unread.clone()), hundredths));
+    let shown: Vec<bool> = reply.resources.iter().map(|(k, _, _)| !reply.hidden.contains(k)).collect();
+    let pairs: Vec<&(usize, usize, Vec<Option<i64>>)> = reply.pairs.iter().filter(|p| reply.drilled.is_none_or(|c| p.0 == c || p.1 == c)).collect();
+    let key = |side: Side, e: usize| match (side, reply.drilled) {
+        (_, Some(c)) if e == c => format!("c:{e}"),
+        (Side::Left, _) => format!("l:{e}"),
+        _ => format!("r:{e}"),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut drill = widget_core::drill::Drillable::default();
+    for p in &pairs {
+        for (side, e) in [(Side::Left, p.0), (Side::Right, p.1)] {
+            let side = if reply.drilled == Some(e) { Side::Centre } else { side };
+            let k = key(side, e);
+            if seen.insert(k.clone()) {
+                let mut n = b.node(&k, side, country(e)).country(text(TAGS[e]));
+                if e == reply.held {
+                    n = n.held();
+                }
+                let _ = n;
+                let into = widget_core::drill::Into { ids: vec![TAGS[e].into()], name: NAMES[e].into(), title: format!("{} Trade", NAMES[e]).into() };
+                if side == Side::Centre {
+                    drill.trail.push(into);
+                } else if reply.drilled.is_none() {
+                    drill.parts.push((k.into(), into));
+                }
             }
         }
+    }
+    let (mut into, mut out) = (0, 0);
+    for (from, to, amounts) in &pairs {
+        let visible: Vec<Option<i64>> = amounts.iter().zip(&shown).map(|(a, s)| if *s { *a } else { Some(0) }).collect();
+        let sum: Option<i64> = visible.iter().copied().sum();
+        let amount = sum.map_or_else(|| Value::NotRecorded(unread.clone()), known);
+        if reply.drilled == Some(*to) {
+            into += sum.unwrap_or(0);
+        }
+        if reply.drilled == Some(*from) {
+            out += sum.unwrap_or(0);
+        }
+        let (fk, tk) = (key(Side::Left, *from), key(Side::Right, *to));
+        let mut edge = b.edge(&fk, &tk, amount);
+        for ((k, _, _), a) in reply.resources.iter().zip(&visible) {
+            edge = edge.part(k, a.map_or_else(|| Value::NotRecorded(unread.clone()), |v| if v == 0 { Value::Zero } else { known(v) }));
+        }
+    }
+    b.drill(drill);
+    if reply.drilled.is_some() {
+        b.foot(known(into), known(out), format);
     }
     b.build()
 }
 
 pub struct VolunteerReply {
     pub hour: i32,
-    pub links: Vec<(usize, usize, Option<i64>)>,
-    pub hosted: Vec<(usize, Value)>,
+    pub links: Vec<(usize, usize, Option<i64>, Option<i64>)>,
 }
 
 pub fn volunteers(reply: &VolunteerReply) -> Result<Valid<FlowModel>, Refusal> {
     let mut b = FlowBuilder::bipartite(reply.hour, "Divisions", Format::Integer);
-    b.headers("Senders", "Hosts").unit("divisions").others("other country", "other countries").none("No volunteers or expeditionary forces at this date.");
+    b.headers("Senders", "Hosts").unit("Divisions").verbs("Sent", "Hosted").top(10).legend(LegendAt::Top, true).none("No volunteers or expeditionary forces at this date.");
+    b.part("volunteers", text("Volunteers"), Some(Paint::Series(0)));
+    b.part("expeditionaries", text("Expeditionary Forces"), Some(Paint::Series(1)));
     let mut senders: Vec<usize> = reply.links.iter().map(|l| l.0).collect();
     let mut hosts: Vec<usize> = reply.links.iter().map(|l| l.1).collect();
     senders.sort_unstable();
@@ -143,66 +203,73 @@ pub fn volunteers(reply: &VolunteerReply) -> Result<Valid<FlowModel>, Refusal> {
         b.node(&format!("s:{e}"), Side::Left, country(e));
     }
     for e in hosts {
-        let n = b.node(&format!("h:{e}"), Side::Right, country(e));
-        if let Some((_, v)) = reply.hosted.iter().find(|h| h.0 == e) {
-            n.total(v.clone());
-        }
+        b.node(&format!("h:{e}"), Side::Right, country(e));
     }
-    for &(s, h, n) in &reply.links {
-        b.edge(&format!("s:{s}"), &format!("h:{h}"), n.map_or_else(|| Value::NotRecorded(reason("This expeditionary force was not read at this hour.")), known));
+    let unread = || Value::NotRecorded(reason("This expeditionary force was not read at this hour."));
+    for &(s, h, v, x) in &reply.links {
+        let amount = match (v, x) {
+            (Some(v), Some(x)) => known(v + x),
+            _ => unread(),
+        };
+        b.edge(&format!("s:{s}"), &format!("h:{h}"), amount).part("volunteers", v.map_or_else(unread, known)).part("expeditionaries", x.map_or_else(unread, known));
     }
     b.build()
 }
 
 fn licence_reply(hour: i32) -> LicenceReply {
-    LicenceReply { hour, subject: 0, from: vec![(1, wave(1, hour, 4.0)), (2, wave(2, hour, 3.0)), (6, 1)], to: vec![(3, wave(3, hour, 5.0)), (4, wave(4, hour, 2.0)), (7, wave(7, hour, 2.0)), (9, 1)] }
+    LicenceReply {
+        hour,
+        pairs: vec![(1, 3, vec![wave(1, hour, 30.0), 0, wave(2, hour, 6.0)]), (1, 4, vec![0, wave(3, hour, 12.0), 0]), (2, 3, vec![wave(4, hour, 9.0), 0, 0]), (6, 7, vec![0, 0, wave(5, hour, 4.0)]), (2, 9, vec![wave(6, hour, 3.0), 0, 0])],
+        unlinked: vec![(3, 5)],
+    }
 }
 
 fn resources() -> Vec<(&'static str, &'static str, u8)> {
     vec![("oil", "Oil", 0), ("steel", "Steel", 1), ("rubber", "Rubber", 2)]
 }
 
-fn trade_reply(hour: i32, partners: usize, missing: bool) -> TradeReply {
+fn trade_reply(hour: i32, exporters: usize, missing: bool) -> TradeReply {
     let amounts = |e: usize, k: usize| -> Vec<Option<i64>> {
-        (0..3).map(|r| if missing && e == 2 && r == 1 { None } else { Some(wave(e * 3 + r, hour, (2400 / (k + 1)) as f64 * [1.0, 0.6, 0.3][r])) }).collect()
+        (0..3).map(|r| if missing && e == 2 && r == 1 { None } else { Some(wave(e * 3 + r, hour, (240 / (k + 1)) as f64 * [1.0, 0.6, 0.3][r])) }).collect()
     };
-    let imports: Vec<(usize, Vec<Option<i64>>, Option<i64>)> = (1..=partners).map(|e| {
-        let a = amounts(e % NAMES.len(), e);
-        let total = (missing && e == 1).then(|| a.iter().flatten().sum::<i64>() + 180);
-        (e % NAMES.len(), a, total)
-    }).collect();
-    let exports = (0..3).map(|k| (10 + k, amounts(10 + k, k + 1), None)).collect();
-    TradeReply { hour, subject: 0, resources: resources(), imports, exports }
+    let mut pairs = Vec::new();
+    for e in 1..=exporters {
+        let from = e % NAMES.len();
+        for to in [0, 10, 11 + e % 6] {
+            if to != from {
+                pairs.push((from, to, amounts(from, e + to % 3)));
+            }
+        }
+    }
+    TradeReply { hour, resources: resources(), pairs, hidden: Vec::new(), drilled: None, held: 3 }
 }
 
 fn volunteer_reply(hour: i32) -> VolunteerReply {
-    VolunteerReply {
-        hour,
-        links: vec![(1, 5, Some(wave(1, hour, 6.0))), (2, 5, Some(wave(2, hour, 3.0))), (2, 6, Some(wave(3, hour, 4.0))), (3, 7, None), (8, 6, Some(2))],
-        hosted: vec![(5, Value::partial(Fixed::integer(14), reason("One host's divisions were not read."), Bound::AtLeast))],
-    }
+    VolunteerReply { hour, links: vec![(1, 5, Some(wave(1, hour, 6.0)), Some(2)), (2, 5, Some(wave(2, hour, 3.0)), Some(0)), (2, 6, Some(wave(3, hour, 4.0)), Some(1)), (3, 7, None, Some(1)), (8, 6, Some(2), Some(0))] }
 }
 
 pub fn model(shape: Shape, hour: i32) -> Valid<FlowModel> {
     let built = match shape {
-        Shape::Licences | Shape::HoverNode => licences(&licence_reply(hour)),
-        Shape::TradeMany => trade(&trade_reply(hour, 26, false)),
-        Shape::TradeMissing | Shape::HoverRibbon => trade(&trade_reply(hour, 4, true)),
+        Shape::Licences => licences(&licence_reply(hour)),
+        Shape::TradeMany | Shape::Compressed => trade(&trade_reply(hour, 18, false)),
+        Shape::TradeMissing | Shape::HoverRibbon | Shape::HoverNode => trade(&trade_reply(hour, 4, true)),
         Shape::Volunteers => volunteers(&volunteer_reply(hour)),
+        Shape::Drilled => trade(&TradeReply { drilled: Some(0), ..trade_reply(hour, 8, false) }),
+        Shape::Hidden => trade(&TradeReply { hidden: vec!["steel"], ..trade_reply(hour, 6, false) }),
     };
     built.expect("scripted flows build")
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, summary, icon) = match shape {
-        Shape::Licences | Shape::HoverNode => ("Production licences", "Arvenia", widget_core::Icon::Factory),
-        Shape::TradeMany | Shape::TradeMissing | Shape::HoverRibbon => ("Trade flows", "Arvenia", widget_core::Icon::Flows),
-        Shape::Volunteers => ("Volunteers & expeditionaries", "Every country", widget_core::Icon::Flows),
+    let (title, icon) = match shape {
+        Shape::Licences => ("Production Licences", widget_core::Icon::Factory),
+        Shape::Volunteers => ("Volunteers & Expeditionaries", widget_core::Icon::Flows),
+        _ => ("Trade Flows", widget_core::Icon::Flows),
     };
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
-        summary: Some(summary.into()),
+        summary: None,
         country: None,
         views: None,
         time: Some(TimeChip::Live { playing }),
@@ -221,8 +288,8 @@ pub fn subject() -> Subject {
 
 pub fn hovered(shape: Shape) -> Option<FlowTarget> {
     match shape {
-        Shape::HoverRibbon => Some(FlowTarget::Ribbon(End::Node("left:1".into()), End::Node("slot:0".into()))),
-        Shape::HoverNode => Some(FlowTarget::Node(End::Node("to:3".into()))),
+        Shape::HoverRibbon => Some(FlowTarget::Ribbon(End::Node("l:1".into()), End::Node("r:0".into()))),
+        Shape::HoverNode => Some(FlowTarget::Node(End::Node("r:10".into()))),
         _ => None,
     }
 }
