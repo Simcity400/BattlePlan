@@ -70,7 +70,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     };
     let split = types.is_some() && options.toggle(SHOW_TYPES.name);
     let base = if split { Bind::race_with_parts(NUKES.key, Parts::Prefix(Arc::from(PART))) } else { Bind::race(NUKES.key) };
-    let mut bind = Bind { ranks: true, ..views::common::countries(base, options) };
+    let mut bind = Bind { ranks: true, summed: true, unit: NUKES.unit.map(Arc::from), ..views::common::countries(base, options) };
     let table = types.map_or_else(|| state.table.clone(), |types| with_types(&state.table, &types));
     if !split {
         bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();

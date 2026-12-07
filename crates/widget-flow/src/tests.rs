@@ -497,6 +497,15 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert_eq!(kept + folded, 40, "every sender is either shown or folded");
     let first: Vec<_> = d.layout.plan.entries.iter().take(3).map(|e| e.end.id()).collect();
     assert_eq!(first, vec!["C0000", "C0001", "C0002"], "the largest first, by the product's rule");
+    let mut topped = many(40, None);
+    topped.spec.0.top = Some(10);
+    for (w, h) in [(640.0, 220.0), (640.0, 320.0), (846.0, 360.0)] {
+        let d = draw(&kit, &topped, w, h);
+        let shown = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left && matches!(e.end, End::Node(_))).count();
+        assert!(shown <= 10, "Countries Shown caps the named senders: {shown}");
+        assert!(d.layout.extent <= d.layout.viewport + 0.5, "at {w}x{h} the nodes fit the height ({} of {}), Others taking the rest", d.layout.extent, d.layout.viewport);
+        assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left)), "and the rest fold into Others");
+    }
 }
 
 #[test]
@@ -625,20 +634,41 @@ fn a_group_is_a_bipartite_flow_with_a_country_on_both_sides() {
 }
 
 #[test]
-fn hover_on_a_ribbon_lifts_it_and_hover_on_a_node_lifts_its_ribbons() {
+fn hover_on_a_ribbon_or_a_node_lifts_it_with_its_partners_and_the_rest_recede() {
     let kit = Kit::new();
     let m = centred(known(26), known(14), known(74));
-    let alpha = |state: &FlowState, t: &FlowTarget| {
-        let d = draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 846.0, 360.0));
-        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap()
-    };
-    let rest = alpha(&FlowState::default(), &ribbon("HOL", "USA"));
+    let drawn = |state: &FlowState| draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 846.0, 360.0));
+    let alpha = |d: &Drawn, t: &FlowTarget| placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap();
+    let opacity = |d: &Drawn, t: &FlowTarget| d.scene.transform(crate::slide_key(placed(&d.layout, t).group)).unwrap().opacity;
+    let dim = kit.styles.breakdown.dim_opacity;
+    let all = [ribbon("HOL", "USA"), ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("HOL"), node("RAJ"), node("USA"), node("ENG")];
+    let calm = drawn(&FlowState::default());
+    assert!(all.iter().all(|t| opacity(&calm, t) == 1.0), "nothing recedes without a hover");
+    let rest = alpha(&calm, &ribbon("HOL", "USA"));
+
     let mut hovered = FlowState::default();
     hovered.list.hover = Some(ribbon("HOL", "USA"));
-    assert!(alpha(&hovered, &ribbon("HOL", "USA")) > rest);
-    assert_eq!(alpha(&hovered, &ribbon("RAJ", "USA")), rest, "other ribbons never dim on hover");
-    hovered.list.hover = Some(node("ENG"));
-    assert!(alpha(&hovered, &ribbon("USA", "ENG")) > rest);
+    let d = drawn(&hovered);
+    assert!(alpha(&d, &ribbon("HOL", "USA")) > rest, "the hovered ribbon lifts");
+    for t in [ribbon("HOL", "USA"), node("HOL"), node("USA")] {
+        assert_eq!(opacity(&d, &t), 1.0, "the pair and its two countries stay at full strength: {t:?}");
+    }
+    for t in [ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("RAJ"), node("ENG")] {
+        assert_eq!(opacity(&d, &t), dim, "every other ribbon and country recedes, still drawn: {t:?}");
+    }
+
+    hovered.list.hover = Some(node("USA"));
+    let d = drawn(&hovered);
+    assert!(all.iter().all(|t| opacity(&d, t) == 1.0), "the centre country keeps every one of its flows and partners");
+    hovered.list.hover = Some(node("HOL"));
+    let d = drawn(&hovered);
+    assert!(alpha(&d, &ribbon("HOL", "USA")) > rest, "a hovered country lifts its ribbons");
+    for t in [ribbon("HOL", "USA"), node("HOL"), node("USA")] {
+        assert_eq!(opacity(&d, &t), 1.0, "its ribbons and the countries at their other ends stay: {t:?}");
+    }
+    for t in [ribbon("RAJ", "USA"), ribbon("USA", "ENG"), node("RAJ"), node("ENG")] {
+        assert_eq!(opacity(&d, &t), dim, "the rest recede: {t:?}");
+    }
 }
 
 #[test]
@@ -1114,7 +1144,7 @@ fn split_preserves_unattributed_amount() {
     assert_eq!(shown_as(&d.layout, "A>B", "rest"), Some(Shown::Exact));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("20".into())), "{:?}", tip.rows);
-    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not accounted for")), "the neutral rest is keyed with a kept word");
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not Accounted For")), "the neutral rest is keyed with a kept word");
 }
 
 #[test]
@@ -1365,7 +1395,7 @@ fn hatched_sources(a_total: i64, a_flow: i64, b_flow: i64) -> Valid<FlowModel> {
 #[test]
 fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
     let kit = Kit::new();
-    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);
+    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 15), 0.75);
     let l = p.layout().unwrap();
     let off = l.offset();
     let hatch = hatches(placed(l, &node("A")));
@@ -1375,6 +1405,33 @@ fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
     let y = f32::midpoint(drawn.y0, drawn.y1.min(b.y0));
     assert!(y > drawn.y0 && y < drawn.y1 && y < b.y0, "the probe is on A's drawn hatch and above B's drawn bar: {drawn:?} {b:?}");
     assert_eq!(p.over(Point::new(drawn.centre().x, y)), Some(Target::Body(node("A"))), "the hatch drawn under the pointer is A's");
+}
+
+#[test]
+fn a_node_that_changes_rank_slides_to_its_new_place_on_the_lifted_plate_and_a_leaving_ribbon_thins_to_nothing() {
+    let kit = Kit::new();
+    let sources = |a: i64, b: i64, c: Option<i64>| {
+        let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+        x.node("A", Side::Left, Who::named("A"));
+        x.node("B", Side::Left, Who::named("B"));
+        x.node("D", Side::Right, Who::named("D"));
+        x.edge("A", "D", known(a));
+        x.edge("B", "D", known(b));
+        if let Some(c) = c {
+            x.node("C", Side::Left, Who::named("C"));
+            x.edge("C", "D", known(c));
+        }
+        x.build().unwrap().into_model()
+    };
+    let (now, next) = (sources(60, 30, Some(20)), sources(20, 70, None));
+    let d = draw_with(&kit, &now, Some(&next), &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let bar = |k: &str| bar_of(&d.layout, &node(k));
+    assert!(bar("A").from.y0 < bar("B").from.y0, "A leads at this reading");
+    assert!(bar("A").to.y0 > bar("B").to.y0, "and slides below B, which overtakes it by the next");
+    let plated = |k: &str| placed(&d.layout, &node(k)).marks.iter().any(|m| matches!(m, Mark::Plate { .. }));
+    assert!(plated("A") && plated("B"), "a label whose rank changes rides the lifted plate");
+    let leaving = band(placed(&d.layout, &ribbon("C", "D"))).1;
+    assert!(leaving.from.a1 - leaving.from.a0 > 1.0 && (leaving.to.a1 - leaving.to.a0).abs() < 1e-3, "a pair gone by the next reading thins to nothing: {leaving:?}");
 }
 
 #[test]
@@ -1395,8 +1452,9 @@ fn ribbons_and_bars_ease_on_the_shared_follower_and_each_label_follows_its_bar()
     let shapes = count(&l.links, |m| matches!(m, Mark::Band { .. })) + count(&l.nodes, |m| matches!(m, Mark::Rect { .. }));
     assert_eq!(eased.iter().filter(|e| !e.shift).count(), shapes, "every ribbon and node bar is an eased mark");
     assert_eq!(eased.iter().filter(|e| e.shift).count(), l.nodes.len(), "every node's label follows it");
+    let b_slide = crate::slide_key(placed(l, &node("B")).group);
     let scene = p.scene();
-    let content = scene.transform(crate::marks::content_key()).unwrap();
+    let content = scene.transform(b_slide).unwrap();
     let bar = bar_of(l, &node("B")).from;
     let nudge = scene.draw_list().into_iter().find(|(r, _)| r.a == bar.to_array()).expect("B's bar is drawn").1.nudge;
     let anchor = placed(l, &node("B")).marks.iter().find_map(|m| if let Mark::Follow(Some(at)) = m { Some(at.from) } else { None }).expect("B's label follows");
@@ -1405,8 +1463,93 @@ fn ribbons_and_bars_ease_on_the_shared_follower_and_each_label_follows_its_bar()
     let centre = f32::midpoint(nudge[1], nudge[3]);
     assert!(centre.abs() > 0.5 && dy.abs() > 0.5 && dy.signum() == centre.signum(), "B moved, and its label trails with its bar instead of jumping ahead: bar {nudge:?}, label {dy}");
     p.pose(&cx, &Clock { reduced: true, ..tick });
-    let dy = p.scene().transform(key).unwrap().translate.y - p.scene().transform(crate::marks::content_key()).unwrap().translate.y;
+    let dy = p.scene().transform(key).unwrap().translate.y - p.scene().transform(b_slide).unwrap().translate.y;
     assert_eq!(dy, 0.0, "reduced motion puts the label where it is recorded at once");
+}
+
+fn countries(pairs: &[(&str, &str)], drilled: Option<&str>) -> Valid<FlowModel> {
+    let mut b = if drilled.is_some() { FlowBuilder::centred(1, "Amount", Format::Integer) } else { FlowBuilder::bipartite(1, "Amount", Format::Integer) };
+    let into = |c: &str| widget_core::drill::Into { ids: vec![c.into()], name: c.into(), title: c.into() };
+    let mut drill = widget_core::Drillable::default();
+    if let Some(c) = drilled {
+        b.node(&format!("c:{c}"), Side::Centre, Who::named(c)).country(text(c));
+        drill.trail.push(into(c));
+    }
+    for (from, to) in pairs {
+        let (l, r) = (format!("l:{from}"), if drilled.is_some() { format!("c:{to}") } else { format!("r:{to}") });
+        b.node(&l, Side::Left, Who::named(from).paint(Paint::Series(1))).country(text(from));
+        if drilled.is_none() {
+            b.node(&r, Side::Right, Who::named(to).paint(Paint::Series(2))).country(text(to));
+            drill.parts.push((r.as_str().into(), into(to)));
+        }
+        b.edge(&l, &r, known(10));
+    }
+    b.drill(drill);
+    b.build().unwrap()
+}
+
+#[test]
+fn a_pair_grows_in_and_thins_away_a_hidden_part_thins_and_a_drilled_country_slides_from_its_place() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let fades = Fades { enter: cx.tokens.motion.enter.seconds(), exit: cx.tokens.motion.exit.seconds() };
+    let mut p = panel((640.0, 260.0));
+    let show = |p: &mut Panel<Flow>, m: Valid<FlowModel>, clock: &Clock| {
+        p.set_model(m, None);
+        p.rebuild(&cx, fades);
+        p.pose(&cx, clock);
+    };
+    let slid = |p: &Panel<Flow>, key: scene_marks::Key| p.scene().transform(crate::slide_key(key));
+    let group = |p: &Panel<Flow>, t: &FlowTarget| placed(p.layout().unwrap(), t).group;
+    let rests = |t: scene_marks::Transform| t.translate.x.abs() < 0.5 && (t.scale.x - 1.0).abs() < 1e-3 && (t.scale.y - 1.0).abs() < 1e-3;
+    show(&mut p, countries(&[("A", "C")], None), &Clock::still(0.0));
+    let ac = group(&p, &ribbon("l:A", "r:C"));
+    assert!(slid(&p, ac).is_some_and(rests), "a flow first shown is drawn where it is, with nothing growing in");
+
+    show(&mut p, countries(&[("A", "C"), ("B", "D")], None), &tick);
+    let bd = group(&p, &ribbon("l:B", "r:D"));
+    let grown = slid(&p, bd).expect("the new pair is drawn");
+    assert!(grown.scale.y < 0.5, "a pair that first appears grows from nothing at its place: {grown:?}");
+    assert!(slid(&p, ac).is_some_and(rests), "the pair already drawn stays");
+    for _ in 0..120 {
+        p.pose(&cx, &tick);
+    }
+    let settled = slid(&p, bd);
+    assert!(settled.is_some_and(rests), "and settles at its full width: {settled:?}");
+
+    show(&mut p, countries(&[("A", "C")], None), &tick);
+    let thinning = slid(&p, bd).expect("a pair that goes is held while it thins");
+    assert!(thinning.scale.y < 1.0, "a pair that goes thins to nothing: {thinning:?}");
+    p.pose(&cx, &Clock { reduced: true, ..tick });
+    assert!(slid(&p, bd).is_none(), "reduced motion ends it at once");
+
+    let rc = group(&p, &node("r:C"));
+    show(&mut p, countries(&[("A", "C")], Some("C")), &tick);
+    let cc = group(&p, &node("c:C"));
+    let arriving = slid(&p, cc).expect("the drilled country is drawn");
+    assert!(!rests(arriving), "the drilled country slides to the centre from where it was: {arriving:?}");
+    assert!(p.picture().eased.iter().any(|e| e.phases.is_some()), "and its bar eases from its side colour to the centre's");
+    assert!(slid(&p, group(&p, &ribbon("l:A", "c:C"))).is_some_and(|t| !rests(t)), "its supplier's band slides into place from the band it was");
+    p.pose(&cx, &Clock { reduced: true, ..tick });
+    assert!(slid(&p, cc).is_some_and(rests), "reduced motion puts it in place at once");
+
+    show(&mut p, countries(&[("A", "C")], None), &tick);
+    assert_eq!(group(&p, &node("r:C")), rc);
+    assert!(slid(&p, rc).is_some_and(|t| !rests(t)), "drilling out slides it back from the centre");
+
+    let mut parts = panel((640.0, 260.0));
+    show(&mut parts, two_links(known(60), known(40), Some((known(30), known(30)))), &Clock::still(0.0));
+    show(&mut parts, two_links(known(30), known(40), Some((known(30), Value::Zero))), &tick);
+    let l = parts.layout().unwrap();
+    let hidden = band_at(placed(l, &ribbon("A", "C")), 1).from;
+    assert!(hidden.a1 - hidden.a0 < 1e-3, "a hidden part's stripe is laid out at nothing");
+    let drawn = parts.scene().draw_list().into_iter().find(|(r, _)| r.a == [hidden.a0, hidden.a1, hidden.b0, hidden.b1]).expect("and still drawn").1.nudge;
+    assert!(drawn[1] - drawn[0] > 0.5, "so it thins to nothing instead of vanishing: {drawn:?}");
+}
+
+fn band_at(p: &crate::Placed, n: usize) -> scene_marks::Tween<scene_marks::BandEdges> {
+    p.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(*edges) } else { None }).nth(n).expect("a drawn stripe")
 }
 
 #[test]
@@ -1510,7 +1653,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
         let whole = exact.split('.').next().unwrap();
         let figure = drawn.iter().find(|s| s.starts_with(whole)).unwrap_or_else(|| panic!("{key} draws its figure: {drawn:?}"));
         assert!(!figure.contains('…') && exact.starts_with(figure.as_str()), "{key} draws a shorter exact form of {exact}, never a cut one: {drawn:?}");
-        assert_eq!(placed(l, &node(key)).sem.printed, exact, "the exact figure stays with the node for its hover and speech");
+        assert_eq!(placed(l, &node(key)).sem.printed, whole, "hover and speech say the figure at its display precision, whole from ten, never the recorded digits");
     }
 }
 

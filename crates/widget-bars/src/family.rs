@@ -80,8 +80,8 @@ impl Family for Bars {
         (BarsState { list, sort, legend_open }, intents)
     }
 
-    fn total(model: &BarsModel) -> Option<&widget_core::frame::Total> {
-        model.spec.0.total.as_ref()
+    fn total(model: &BarsModel, _: &BarsState) -> Option<widget_core::frame::Total> {
+        model.spec.0.total.clone()
     }
 
     fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {

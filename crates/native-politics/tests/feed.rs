@@ -758,7 +758,8 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
     let (when, event, flags) = (model.look(model.column("when").unwrap()), model.look(model.column("event").unwrap()), model.look(model.column("who").unwrap()));
-    assert!(!when.hideable && !event.hideable && flags.hideable, "a compact feed keeps each event's name beside its date and gives up the flags first");
+    assert!(!when.hideable && !event.hideable && flags.hideable, "a compact feed keeps each event's name beside its date and gives up the flags last");
+    assert_eq!(event.width, widget_models::table::Width::Cut, "a long name is cut to its readable width before the flags go");
 
     let quiet = DEFAULT.options([("warAndPeace".to_owned(), OptionValue::Toggle(false)), ("worldNews".to_owned(), OptionValue::Toggle(false))]).unwrap();
     let quiet = (*feed_table(&quiet, &page, &beside, 6).unwrap()).clone();
@@ -883,6 +884,67 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
     let win = row(&page, "Event window");
     assert!(matches!(&win.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_win_pic"));
     assert_eq!(words(&detail(win, "Option not offered")[column::EVENT]).as_deref(), Some("Evacuate the shore"));
+}
+
+#[test]
+fn a_country_event_whose_title_the_content_cannot_word_takes_the_title_its_window_showed() {
+    let rec = recording(1, |s, ord| {
+        let h = i32::try_from(ord).unwrap();
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("VOS", 2, 2, VOS)]);
+        snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+        snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+        empty_derived!(s);
+        snapshot::<CountryAppearanceRow>(s, TableId::CountryAppearance, &[]);
+        snapshot::<PoliticalPartyRow>(s, TableId::PoliticalParties, &[]);
+        let window = |sequence: u64, actor: u32, title: &[u8]| FeedEventRow {
+            presentation: Recorded::Value(Some(EventPresentation {
+                instance: 7,
+                event_kind: 0,
+                event_id: 1,
+                actor,
+                kind: WindowKind::Normal,
+                shown: Some(true),
+                rebuild: false,
+                native_hour: Some(h),
+                token: Recorded::Value(b"synth_film".to_vec()),
+                title: Recorded::Value(title.to_vec()),
+                description: Recorded::NotRecorded,
+                picture: Recorded::Value(None),
+                option_count: 1,
+                options: Recorded::Value(Vec::new()),
+            })),
+            ..native(sequence, h, FeedEventRow::WINDOW_PRESENTED, actor, NONE)
+        };
+        let events = if ord == 1 {
+            vec![
+                token(native(1, h, feed::code::SCRIPT_EVENT, 2, NONE), "synth_film"),
+                window(2, 2, b"Front of Steel"),
+                token(native(3, h, feed::code::SCRIPT_EVENT, 0, NONE), "synth_film"),
+            ]
+        } else {
+            Vec::new()
+        };
+        snapshot::<EventFeedHistoryRow>(s, TableId::EventFeedHistory, &[]);
+        snapshot(s, TableId::FeedEvents, &events);
+    });
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 2)],
+        span: Span::new(0, 2).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let page = baked.page(1, all());
+    let options = DEFAULT.options(std::iter::empty()).unwrap();
+    let model = (*feed_table(&options, &page, &Beside::NONE, 1).unwrap()).clone();
+    let titles: Vec<String> = (0..model.len())
+        .filter(|&r| model.rows().info(r).parent.is_none())
+        .map(|r| widget_models::table::exact_text(&model, r, model.column("event").unwrap()))
+        .collect();
+    assert!(titles.iter().any(|t| t.contains("Front of Steel")), "the event the game wrote from a scripted name reads as its window showed it: {titles:?}");
+    assert_eq!(titles.iter().filter(|t| t.contains("synth_film")).count(), 1, "another country's event, with no window of its own, keeps its key: {titles:?}");
 }
 
 #[test]

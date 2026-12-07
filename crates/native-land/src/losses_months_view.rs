@@ -24,7 +24,7 @@ pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: None, nothing: "No manpower lost at this date.", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No manpower lost at this date.", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
@@ -75,10 +75,10 @@ const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
-    ("combat", equipment("Lost in combat", "Nothing lost in combat at this date.")),
-    ("attrition", equipment("Lost to attrition", "Nothing lost to attrition at this date.")),
+    ("combat", equipment("Lost In Combat", "Nothing lost in combat at this date.")),
+    ("attrition", equipment("Lost To Attrition", "Nothing lost to attrition at this date.")),
     ("recovered", equipment("Recovered", "Nothing recovered at this date.")),
-    ("enemy", equipment("Enemy losses dealt", "No enemy losses dealt at this date.")),
+    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

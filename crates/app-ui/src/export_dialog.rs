@@ -163,6 +163,10 @@ pub fn progress_text(progress: &Progress) -> (&'static str, String) {
     (phase, format!("{} of {} frames", grouped(u64::from(progress.frame)), grouped(u64::from(progress.frames))))
 }
 
+pub fn fraction(progress: &Progress) -> Option<f32> {
+    (progress.phase == Phase::Rendering && progress.frames > 0).then(|| (f64::from(progress.frame) / f64::from(progress.frames)).clamp(0.0, 1.0) as f32)
+}
+
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
         Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", (f64::from(progress.frame) * 100.0 / f64::from(progress.frames)).floor()),
@@ -880,11 +884,12 @@ mod tests {
         let placement = page.layouts.iter().find(|layout| layout.id == page.current).and_then(|layout| layout.placements.first()).expect("a widget on the page");
         let widget = Job { target: Target::Widget(page.id.clone(), placement.id), ..job.clone() };
         let shown = crumbs(&pages, &widget);
-        assert_eq!(shown[0], page.label);
+        assert_eq!(shown.len(), 1, "{shown:?}: a widget's crumb goes from Export straight to its title");
         assert!(!shown.contains(&page.id.0), "{shown:?} names the raw id");
+        assert!(file_name(&pages, &widget).starts_with(&format!("{} - ", page.label)));
         let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
         let drilled = Job { framed: app_state::export::Framed { drill: Some(drill), ..widget.framed.clone() }, ..widget };
-        assert_eq!(crumbs(&pages, &drilled), vec![page.label.clone(), "Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
+        assert_eq!(crumbs(&pages, &drilled), vec!["Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
         assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));
         assert_eq!(crumbs(&pages, &Job { target: Target::Map, ..job }), vec![crate::catalogue::MAP_TITLE.to_owned()]);
     }

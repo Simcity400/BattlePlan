@@ -151,7 +151,7 @@ fn spending_reply(hour: i32, total_missing: bool) -> PowerSpendingReply {
     let d = |k: usize, base: f64| wave(k, hour, base);
     let (a, b2, c) = (d(1, 90.0), d(2, 60.0), d(3, 40.0));
     let items = vec![
-        SpendItem { key: "daily".into(), name: "Daily costs".into(), ordinal: 3, amount: Some(d(0, 320.0)), children: Vec::new() },
+        SpendItem { key: "daily".into(), name: "Daily Costs".into(), ordinal: 3, amount: Some(d(0, 320.0)), children: Vec::new() },
         SpendItem { key: "decisions".into(), name: "Decisions".into(), ordinal: 0, amount: Some(a + b2 + c), children: vec![("plan".into(), "War plans".into(), 0, a), ("trade".into(), "Trade deals".into(), 1, b2), ("ports".into(), "Port works".into(), 2, c)] },
         SpendItem { key: "advisors".into(), name: "Advisors".into(), ordinal: 1, amount: Some(d(4, 140.0)), children: Vec::new() },
         SpendItem { key: "focus".into(), name: "National focus".into(), ordinal: 2, amount: Some(d(5, 210.0)), children: Vec::new() },

@@ -48,7 +48,7 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
     let table_view = ViewRef { kind: "table".into(), view: "ranks".into() };
     let catalogue = Catalogue {
         views: vec![
-            ViewEntry {
+            ViewEntry { totals: None,
                 view: card_view.clone(),
                 title: "Summary".into(),
                 category: "Overview".into(),
@@ -58,7 +58,7 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
                 times: vec![TimeKind::Follow],
                 map: false,
             },
-            ViewEntry {
+            ViewEntry { totals: None,
                 view: table_view.clone(),
                 title: "Ranks".into(),
                 category: "Overview".into(),

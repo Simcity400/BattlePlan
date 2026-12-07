@@ -18,11 +18,12 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
   of column definitions does;
 - the `label` and `title` argument of each call to a `const fn` the same file declares, as a
   helper that builds a column or an option does;
-- the `find` field of a `Choices` literal and every `commit_label` field;
-- in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the
-  label argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
-  buttons, picker entries, search fields, the head of a catalogue card's match
-  line, a table's counted end note) and of every `.unit(...)`;
+- the `find` field of a `Choices` literal, the `title` of an `EmptyState`, the search label and
+  placeholder of a `PickerConfig`, and every `commit_label` field;
+- in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
+  argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
+  buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
+  of a catalogue card's match line, a table's counted end note) and of every `.unit(...)`;
 - in the crates of TABLES (the app's settings, map gear and menus), every label table: each
   string at the one `&str` place of a `const` typed as a list of tuples, such as
   `&[(Switch, &str)]` or `&[(&str, &[Item])]`, and of a tuple-list field of a struct literal
@@ -53,6 +54,8 @@ FIELDS = {
     "View": ("title", "label"),
     "StaticPreset": ("title",),
     "Choices": ("find",),
+    "EmptyState": ("title",),
+    "PickerConfig": ("search_label", "search_placeholder"),
 }
 ANY_FIELDS = frozenset(("commit_label",))
 CALLS = {
@@ -68,11 +71,14 @@ CALLS = {
     (".", "search"): (2, 3),
     (".", "button_as"): (4,),
     (None, "matched_line"): (0,),
+    ("MenuItem", "new"): (0,),
+    (".", "field"): (3,),
+    (".", "field_with"): (3,),
 }
 PENDING = {}
 TABLES = frozenset(("app-ui",))
 NAMED = frozenset(("label", "title"))
-SITE = re.compile(r"&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(")
+SITE = re.compile(r"&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")

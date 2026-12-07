@@ -40,18 +40,26 @@ pub fn crumbs(pages: &Pages, job: &Job) -> Vec<String> {
     match &job.target {
         Target::Map => vec![crate::catalogue::MAP_TITLE.to_owned()],
         Target::Page(page) => vec![page_label(pages, page)],
-        Target::Widget(page, id) => {
-            let placement = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id));
-            let title = placement.map_or_else(
-                || MISSING.to_owned(),
-                |placement| placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone()),
-            );
-            vec![page_label(pages, page), job.framed.drill.as_ref().map_or(title, |drill| drill.title.clone())]
-        }
+        Target::Widget(page, id) => vec![widget_title(pages, page, *id, job)],
     }
 }
 
+fn widget_title(pages: &Pages, page: &app_state::layout::PageId, id: app_state::layout::PlacementId, job: &Job) -> String {
+    if let Some(drill) = &job.framed.drill {
+        return drill.title.clone();
+    }
+    let placement = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == id));
+    placement.map_or_else(
+        || MISSING.to_owned(),
+        |placement| placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone()),
+    )
+}
+
 pub fn file_name(pages: &Pages, job: &Job) -> String {
-    let stem: String = crumbs(pages, job).join(" - ").chars().filter(|ch| !r#"<>:"/\|?*"#.contains(*ch)).collect();
+    let named = match &job.target {
+        Target::Widget(page, id) => vec![page_label(pages, page), widget_title(pages, page, *id, job)],
+        _ => crumbs(pages, job),
+    };
+    let stem: String = named.join(" - ").chars().filter(|ch| !r#"<>:"/\|?*"#.contains(*ch)).collect();
     format!("{}.{}", stem.trim(), job.config.output.extension())
 }

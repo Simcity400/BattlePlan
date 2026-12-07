@@ -63,6 +63,7 @@ pub enum SurfaceLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopoverAlign {
     Start,
+    Centre,
     End,
 }
 
@@ -247,6 +248,7 @@ pub struct MenuItem<'a> {
     pub disabled: bool,
     pub reserve_icon_slot: bool,
     pub confirm: Option<Confirmation<'a>>,
+    pub ruled: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -260,7 +262,13 @@ impl<'a> MenuItem<'a> {
             disabled: false,
             reserve_icon_slot: true,
             confirm: None,
+            ruled: false,
         }
+    }
+
+    pub fn ruled(mut self) -> Self {
+        self.ruled = true;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -564,6 +572,7 @@ pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewpo
     } else {
         match align {
             PopoverAlign::Start => anchor.rect.left(),
+            PopoverAlign::Centre => anchor.rect.center().x - f32::midpoint(size.x, 0.0),
             PopoverAlign::End => anchor.rect.right() - size.x,
         }
     };
@@ -782,7 +791,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
         let mut first_response = None;
         let mut restore_response = None;
         for (index, item) in items.iter().enumerate() {
-            if item.danger && index > 0 && !items[index - 1].danger {
+            if index > 0 && (item.ruled || (item.danger && !items[index - 1].danger)) {
                 m.separator();
             }
             let response = m.item_as(id.with(("row", index)), item);
@@ -1165,6 +1174,76 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     });
     if prev_h.is_none_or(|was| (was - measured).abs() > 1.0) && measured > 0.0 {
         ctx.data_mut(|data| data.insert_temp(height_key, measured));
+        ctx.request_repaint();
+    }
+    pressed
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyPress {
+    Primary,
+    Secondary,
+}
+
+pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState<'_>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
+    let c = &kit.c;
+    let ctx = ui.ctx().clone();
+    let now = ctx.input(|input| input.time);
+    let frame_nr = ctx.cumulative_frame_nr();
+    let rise_key = id.with("empty rise");
+    let started_at = match ctx.data(|data| data.get_temp::<(f64, u64)>(rise_key)) {
+        Some((started, last)) if last.saturating_add(1) >= frame_nr => started,
+        _ => now,
+    };
+    ctx.data_mut(|data| data.insert_temp(rise_key, (started_at, frame_nr)));
+    let motion = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
+    let elapsed = (now - started_at).max(0.0) as f32;
+    let (opacity, offset_y) = if kit.reduced || motion.seconds() <= 0.0 || elapsed >= motion.seconds() {
+        (1.0, 0.0)
+    } else {
+        ctx.request_repaint();
+        let eased = motion.progress(elapsed);
+        (eased, c.empty_rise_offset * (1.0 - eased))
+    };
+    let area = ui.max_rect();
+    let height_key = id.with("empty height");
+    let held = ctx.data(|data| data.get_temp::<f32>(height_key)).unwrap_or(0.0);
+    let top = f32::midpoint((area.height() - held).max(0.0), 0.0);
+    let mut pressed = None;
+    let mut used = 0.0;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt(id), |ui| {
+        ui.multiply_opacity(opacity);
+        ui.add_space(top + offset_y);
+        let inner = ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (disc, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
+            let fill = if state.error { kit.faded(c.error_band, c.notice_opacity) } else { kit.ink(c.button_hover_band) };
+            let ink = if state.error { kit.ink(c.negative_ink) } else { kit.ink(c.quiet_ink) };
+            ui.painter().circle_filled(disc.center(), f32::midpoint(disc.width(), 0.0), fill);
+            icons::paint(ui.painter(), egui::Rect::from_center_size(disc.center(), Vec2::splat(c.empty_icon_size)), state.icon, ink);
+            ui.add_space(c.settings_row_pad_y);
+            ui.add(egui::Label::new(kit.text(state.title, c.empty_title_font, c.overlay_ink)).wrap());
+            let button = |ui: &mut Ui, kind: Kind, (icon, label): (Option<Icon>, &str)| match icon {
+                Some(icon) => button_with_icon(ui, kit, kind, Size::Regular, icon, label),
+                None => button(ui, kit, kind, Size::Regular, label),
+            };
+            if let Some(action) = state.action {
+                ui.add_space(c.settings_row_pad_x);
+                if button(ui, Kind::Primary, action).clicked() {
+                    pressed = Some(EmptyPress::Primary);
+                }
+            }
+            if let Some(action) = secondary {
+                ui.add_space(c.popover_gap);
+                if button(ui, Kind::Secondary, action).clicked() {
+                    pressed = Some(EmptyPress::Secondary);
+                }
+            }
+        });
+        used = inner.response.rect.height();
+    });
+    if (held - used).abs() > 1.0 && used > 0.0 {
+        ctx.data_mut(|data| data.insert_temp(height_key, used));
         ctx.request_repaint();
     }
     pressed
