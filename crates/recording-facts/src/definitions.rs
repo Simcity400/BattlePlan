@@ -241,7 +241,6 @@ pub struct Decoded {
     continuous_focuses: Loaded<Focuses>,
     sprites: Loaded<SpriteSet>,
     equipment: Loaded<Arc<Equipment>>,
-    reworks: Loaded<Vec<bool>>,
     sub_units: Loaded<SubUnits>,
     sub_unit_needs: Loaded<SubUnitNeeds>,
     naval_orders: Loaded<BTreeMap<String, u32>>,
@@ -1172,10 +1171,9 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
-    pub fn equipment_reworkable(&self, from: &dyn Holder, token: &str) -> Result<Option<bool>, String> {
-        let equipment = self.equipment(from)?;
-        let reworks = loaded(&self.reworks, || Ok(equipment.reworkable_all()))?;
-        Ok(equipment.get(token).and_then(|at| reworks.get(at).copied()))
+    pub fn equipment_reworkable(&self, from: &dyn Holder, token: &str, target: dataset::definitions::ReworkTarget) -> Result<Option<bool>, String> {
+        let db = self.equipment(from)?;
+        scoped(from, || db.reworkable(token, target))
     }
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
@@ -1637,8 +1635,8 @@ mod source {
             self.decoded.equipment_category(&*self.content, token)
         }
 
-        fn equipment_reworkable(&self, token: &str) -> Result<Option<bool>, String> {
-            self.decoded.equipment_reworkable(&*self.content, token)
+        fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, token, target)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
