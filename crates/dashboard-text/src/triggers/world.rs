@@ -2707,7 +2707,7 @@ impl<'a> World<'a> {
         kind: u8,
         id: u32,
         name: &[u8],
-    ) -> Result<Option<(i16, i32)>, Failure> {
+    ) -> Result<Option<(i16, i32, i16)>, Failure> {
         super::inputs::query_resolved(
             || super::inputs::Key::World(Query::Flag(kind, id, name.to_vec())),
             || self.flag_unrecorded(kind, id, name),
@@ -2719,14 +2719,14 @@ impl<'a> World<'a> {
         kind: u8,
         id: u32,
         name: &[u8],
-    ) -> Result<Option<(i16, i32)>, Failure> {
-        const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour"]);
+    ) -> Result<Option<(i16, i32, i16)>, Failure> {
+        const VALUE: u64 = mask::<replay_data::rows::ScriptFlagRow>(&["value", "set_hour", "remaining_days"]);
         let Some(token) = self.token_of(name)? else {
             return Ok(None);
         };
         let flags = table::<tables::ScriptFlags>(self.frame, VALUE)?;
         let key = (u128::from(kind) << 64) | (u128::from(id) << 32) | u128::from(token);
-        Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour)))
+        Ok(keyed::<tables::ScriptFlags>(&flags, key)?.map(|row| (row.value, row.set_hour, row.remaining_days)))
     }
 
     pub(super) fn has_country_modifier(

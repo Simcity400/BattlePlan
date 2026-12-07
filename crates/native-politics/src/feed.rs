@@ -540,6 +540,16 @@ impl Context<'_> {
     }
 }
 
+pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
+    match key.list() {
+        [_, said] => match said.list() {
+            [NameKey::Code(words::EVENT), token] => optional_of(token).flatten().is_some_and(|token| feed_logs::event_hidden(&facts.definitions, token)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [date, said] = key?.list() else { return None };
     let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
@@ -1036,6 +1046,7 @@ pub struct Feed {
     out: LogOut,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    show_hidden: bool,
     tenures: Arc<Tenures>,
     holders: HolderHistory,
     rescan: bool,
@@ -1135,6 +1146,7 @@ impl Feed {
             out: LogOut::new(&FEED_LOG),
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
+            show_hidden: facts.show_hidden,
             tenures: Arc::clone(&facts.tenures),
             holders: HolderHistory::default(),
             rescan: false,
@@ -1851,11 +1863,11 @@ impl Feed {
     }
 
     fn hidden(&self, events: &In<'_>, at: u32, kind: u8) -> bool {
-        if !matches!(kind, code::SCRIPT_EVENT | code::NEWS_EVENT | code::EVENT_OPTION) {
+        if self.show_hidden || !matches!(kind, code::SCRIPT_EVENT | code::NEWS_EVENT | code::EVENT_OPTION) {
             return false;
         }
         let Some(token) = events.text(self.feed.token, at).and_then(utf8) else { return false };
-        matches!(self.definitions.event(token), Ok(Some(event)) if event.hidden)
+        feed_logs::event_hidden(&self.definitions, token)
     }
 
     fn strike_rows(&mut self, strikes: &In<'_>, tokens: &In<'_>, now: i32, born: &mut Vec<BornEntry>) {

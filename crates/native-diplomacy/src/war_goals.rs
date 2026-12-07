@@ -60,6 +60,7 @@ const WARS: usize = 5;
 const COUNTRIES: usize = 6;
 const TOKENS: usize = 7;
 const STATES: usize = 8;
+const LINKS: usize = 9;
 
 const GOAL_FIELDS: [&str; 5] = ["handle", "actor", "recipient", "goal_type", "expires"];
 const JUSTIFICATION_FIELDS: [&str; 9] = ["actor", "recipient", "goal_type", "total_cost_raw", "daily_cost_raw", "progress_raw", "start", "end", "pay_upfront"];
@@ -76,6 +77,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Countries, columns: &["political_power_raw"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
         Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
+        fold::LINKS,
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -219,6 +221,7 @@ struct Hourly<'a> {
     countries: In<'a>,
     tokens: In<'a>,
     states: In<'a>,
+    links: In<'a>,
 }
 
 impl Hourly<'_> {
@@ -227,7 +230,7 @@ impl Hourly<'_> {
     }
 
     fn slot(&self, id: u32) -> Option<u32> {
-        self.slots(id).next()
+        self.holders.country_of(&self.links, id)
     }
 
     fn country_name(&self, id: u32) -> TextValue {
@@ -414,7 +417,7 @@ impl Fold for WarGoals {
     fn hour(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let holding = holders.holding();
-        let inputs: Vec<In<'_>> = (GOALS..=STATES).map(|i| at.input(i)).collect();
+        let inputs: Vec<In<'_>> = (GOALS..=LINKS).map(|i| at.input(i)).collect();
         if let Some(why) = holding.refused() {
             self.refuse(why.to_owned());
             return;
@@ -447,6 +450,7 @@ impl Fold for WarGoals {
             countries: inputs[COUNTRIES - GOALS],
             tokens: inputs[TOKENS - GOALS],
             states: inputs[STATES - GOALS],
+            links: inputs[LINKS - GOALS],
         };
         let fields = self.fields;
         let mut next: BTreeSet<Key> = BTreeSet::new();
@@ -573,7 +577,7 @@ pub(crate) mod tests {
     use crate::test_support::capture_states;
     use dataset::testing::{holder, snapshot};
     use dataset::{Facts, Identities, Identity};
-    use replay_data::rows::{CountryRow, LexicalTokenRow, StateRow, TagNameRow, WarOwnedRelationRow, WargoalTargetRow};
+    use replay_data::rows::{CountryLinkRow, CountryRow, LexicalTokenRow, StateRow, TagNameRow, WarOwnedRelationRow, WargoalTargetRow};
 
     pub const EXPIRY: i32 = 43_830_000;
 
@@ -620,9 +624,11 @@ pub(crate) mod tests {
                     CountryWargoalRow { country: 100, ordinal: 0, handle: 900, actor: 100, recipient: 101, goal_type: 7, name_token: 0, expires: EXPIRY },
                     CountryWargoalRow { country: 100, ordinal: 1, handle: 901, actor: 100, recipient: 102, goal_type: 8, name_token: 0, expires: 0 },
                     CountryWargoalRow { country: 555, ordinal: 0, handle: 902, actor: 555, recipient: 100, goal_type: 7, name_token: 0, expires: 0 },
+                    CountryWargoalRow { country: 100, ordinal: 2, handle: 903, actor: 100, recipient: 345, goal_type: 7, name_token: 0, expires: 0 },
                 ];
                 snapshot(s, TableId::CountryWargoals, &goals);
             }
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 345, canonical_slot: 3 }]);
             let target = |kind, goal, ordinal, value| WargoalTargetRow { country: 100, kind, goal, ordinal, value };
             snapshot(s, TableId::WargoalTargets, &[target(0, 0, 0, 11), target(0, 0, 1, 12), target(0, 0, 2, 13), target(1, 1, 0, 103), target(3, 0, 0, 900)]);
             let justification = WargoalJustificationRow {
@@ -666,6 +672,7 @@ pub(crate) mod tests {
         assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));
         assert_eq!(shown(first, "KQA#0/goal/1", NAME).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
         assert_eq!(shown(first, "KQA#0/goal/0", TARGET).as_deref(), Some("Bexmark"));
+        assert_eq!(shown(first, "KQA#0/goal/2", TARGET).as_deref(), Some("Dovrin Isles"), "a target named by an earlier object of a country the game re-created is the country its link resolves to");
         assert_eq!(shown(first, "KQA#0/goal/1", PLACE).as_deref(), Some("Liberate Dovrin Isles"), "liberated countries are named");
         assert_eq!(number(first, "KQA#0/goal/1", AT_WAR), Some(1), "a live war relation owned by the actor against the target");
         assert_eq!(number(first, "KQA#0/goal/1", AVAILABLE), Some(0));

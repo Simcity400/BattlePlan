@@ -630,10 +630,11 @@ fn width_columns(wide: bool) -> Vec<Column> {
 proptest::proptest! {
     #[test]
     fn single_cells_write_what_whole_rows_write_and_every_delta_rebuilds_its_state(edits in edits()) {
-        let (mut cells, mut rows) = (crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)));
+        let (mut cells, mut rows, mut direct) = (crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)));
         let mut model: std::collections::BTreeMap<u32, (RowKey, Vec<Cell>)> = std::collections::BTreeMap::new();
         let mut wide = false;
         let (mut hour_state, mut day_state) = (cells.shown().clone(), cells.shown().clone());
+        let mut summary = crate::Changed::default();
         for edit in edits {
             match edit {
                 Edit::Row { id, tag, value } => {
@@ -642,6 +643,7 @@ proptest::proptest! {
                     let key = RowKey::new(format!("{}#{id}", ["AAA", "BBB"][usize::from(tag)]));
                     cells.set(id, key.clone(), row.clone());
                     rows.set(id, key.clone(), row.clone());
+                    direct.set(id, key.clone(), row.clone());
                     model.insert(id, (key, row));
                 }
                 Edit::Cell { id, value, far } => {
@@ -651,39 +653,50 @@ proptest::proptest! {
                         row[column] = known(i64::from(value));
                         cells.set_cell(id, column, known(i64::from(value)));
                         rows.set(id, key.clone(), row.clone());
+                        direct.set_cell(id, column, known(i64::from(value)));
                     }
                 }
                 Edit::Remove(id) => {
                     cells.remove(id);
                     rows.remove(id);
+                    direct.remove(id);
                     model.remove(&id);
                 }
                 Edit::Clear => {
                     cells.clear();
                     rows.clear();
+                    direct.clear();
                     model.clear();
                 }
                 Edit::Refuse(on) => {
                     let why: Option<Arc<str>> = on.then(|| Arc::from("refused"));
                     cells.refuse(why.clone());
-                    rows.refuse(why);
+                    rows.refuse(why.clone());
+                    direct.refuse(why);
                 }
                 Edit::Reset(to) => {
                     wide = to;
                     cells.reset(width_columns(wide));
                     rows.reset(width_columns(wide));
+                    direct.reset(width_columns(wide));
                     for (&id, (key, row)) in &mut model {
                         row.resize(width_columns(wide).len(), known(i64::from(id)));
                         cells.set(id, key.clone(), row.clone());
                         rows.set(id, key.clone(), row.clone());
+                        direct.set(id, key.clone(), row.clone());
                     }
                 }
                 Edit::Take => {
                     let (mut a, mut b) = (Vec::new(), Vec::new());
                     let changed = cells.take(&mut a);
+                    let direct_changed = direct.take_changed(&mut summary);
                     proptest::prop_assert_eq!((changed, &a), (rows.take(&mut b), &b), "an hour of single cells writes what whole rows write");
+                    proptest::prop_assert_eq!(direct_changed, changed, "take_changed reports the same change flag as take");
+                    proptest::prop_assert_eq!(direct.shown(), cells.shown(), "take_changed leaves the same shown state as take");
                     proptest::prop_assert_eq!(changed, hour_state != *cells.shown());
                     if changed {
+                        let decoded = crate::changed(&a, cells.shown().table.columns().len()).unwrap();
+                        proptest::prop_assert_eq!(&summary, &decoded, "take_changed matches decoding the delta bytes");
                         proptest::prop_assert_eq!(&applied(&hour_state, &a), cells.shown(), "the hour's delta rebuilds the hour");
                     }
                     hour_state = cells.shown().clone();
@@ -692,6 +705,7 @@ proptest::proptest! {
                     for shown in [&mut cells, &mut rows] {
                         shown.take(&mut Vec::new());
                     }
+                    direct.take_changed(&mut summary);
                     hour_state = cells.shown().clone();
                     let (mut a, mut b) = (Vec::new(), Vec::new());
                     let changed = cells.take_day(&mut a);
@@ -706,6 +720,7 @@ proptest::proptest! {
         }
         proptest::prop_assert_eq!(cells.fault(), None);
         proptest::prop_assert_eq!(rows.fault(), None);
+        proptest::prop_assert_eq!(direct.fault(), None);
     }
 }
 
@@ -843,14 +858,19 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
             return;
         }
         let aaa = if hour < 2 { 7 } else { 3 };
-        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10)]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10), holder("D01", 3, 9, 9)]);
     });
     let mut identities = Identities::default();
     identities.known(0, 6);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.vacant("D01", 0);
+    identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
+    identities.vacant("D01", 2);
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
-    assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per holding slot, keyed TAG#slot");
+    assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per slot holding a country, keyed TAG#slot; a dynamic slot the game has not given a country is no row");
+    assert_eq!(text(cell(&states[1], "D01#9", "name")), Some("Delta Republic"), "the dynamic slot is a row while the game's country holds it");
+    assert!(!keys(&states[2]).contains(&"D01#9"), "and no row once the slot is vacant again");
     assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_core::model::Paint::Series(4)), Some("AAA")));
     assert!(matches!(cell(&states[0], "BBB#1", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "BBB"), "a name the recording does not hold is the tag with the reason: {:?}", cell(&states[0], "BBB#1", "name"));
     assert_eq!(keys(&states[2]), ["AAA#3", "BBB#1"], "a holder change re-keys the row to the new slot");
@@ -1164,7 +1184,7 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
             synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
             return;
         }
-        let mut rows = vec![holder("AAA", 1, if hour < 2 { 7 } else { 3 }, 70)];
+        let mut rows = vec![holder("AAA", 1, if hour < 2 { 7 } else { 3 }, 70), holder("D01", 4, 9, 9)];
         if hour < 2 {
             rows.push(holder("BBB", 2, 3, 20));
         } else {
@@ -1175,18 +1195,22 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     let stretches = [(0, 0, 7)];
     let tenures = crate::tenures::Tenures::read(&held, &stretches);
     let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
-    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
+    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("D01", 9, 0, 4), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7), ("D01", 9, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
     let mut identities = Identities::default();
     identities.known(0, 7);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.vacant("D01", 0);
+    identities.push("D01", 3, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
     let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 8, &[]);
-    assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"]);
-    assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2"], "an ended stretch stays listed beside the new ones");
+    assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"], "a dynamic slot the game has not given a country is no stretch");
+    assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2", "D01#9@0"], "an ended stretch stays listed beside the new ones");
+    let first = |state: &State, key: &str| cell(state, key, "first").value().and_then(Value::measured).map(Fixed::trunc);
+    assert_eq!(first(&states[3], "D01#9@0"), Some(3), "the dynamic country's stretch begins when the game created it, not when its slot was kept");
     let last = |state: &State, key: &str| cell(state, key, "last").value().and_then(Value::measured).map(Fixed::trunc);
     assert_eq!((last(&states[3], "AAA#7@0"), last(&states[3], "AAA#3@2")), (Some(1), None), "an ended stretch has its last hour, a held one none");
     assert_eq!(text(cell(&states[3], "AAA#7@0", "name")), Some("Alpha"));
-    assert_eq!(keys(&states[7]).len(), 6, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
+    assert_eq!(keys(&states[7]).len(), 8, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
     assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);

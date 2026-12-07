@@ -1311,6 +1311,7 @@ impl Shell {
             self.drain([AppEvent::Visible(true)].into());
         }
         self.replies();
+        crate::native::show_hidden(self.app.settings().value().show_hidden);
         self.follow_rewritten();
         self.dashboard.offer();
         let rested = self.rested();
@@ -4497,7 +4498,8 @@ impl Shell {
                 }
                 IntentAction::Rows(option, keys) => {
                     if let Some(placement) = placement {
-                        let value = app_state::layout::OptionValue::Rows(keys.iter().map(|key| key.to_string()).collect());
+                        let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+                        let value = if option == views::common::COUNTRIES.name { app_state::layout::OptionValue::Countries(keys) } else { app_state::layout::OptionValue::Rows(keys) };
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_owned(), value))));
                     }
                 }

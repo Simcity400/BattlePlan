@@ -72,7 +72,7 @@ fn shares(hour: &Hour<'_>) -> HashMap<u64, Option<i64>> {
     for (exit, (target, attackers)) in targets {
         let dealt: i128 = attackers.iter().map(|&(_, strength)| i128::from(strength)).sum();
         let split = exits.get(&exit.0).filter(|exit| exit.division == target).and_then(|exit| match (exit.losses, exit.pool) {
-            (Some(losses), Some(pool)) if losses >= 0 && pool > 0 && dealt <= i128::from(pool) => Some((i128::from(losses), i128::from(pool))),
+            (Some(losses), Some(pool)) if losses >= 0 && pool > 0 => Some((i128::from(losses), dealt.max(i128::from(pool)))),
             _ => None,
         });
         for (attacker, strength) in attackers {

@@ -508,3 +508,192 @@ mod arrange_tests {
         assert_eq!(arrange(&by_hand, &picked, defaults()), ["4", "2", "9"], "a pick shows exactly the picked regions; one removed keeps the others' order");
     }
 }
+
+pub const SCORE_DECIMALS: u8 = 5;
+const ONE_SIDE: &str = "The recording holds only one side's score at this hour.";
+const SCORE_BOUND: &str = "The recording holds only a lower bound for this score.";
+
+pub type Pair = (Option<Value>, Option<Value>);
+
+fn score_of(raw: i64) -> Value {
+    Fixed::from_i64(raw, SCORE_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)
+}
+
+pub fn score_held(held: &Held) -> Option<Value> {
+    match held {
+        Held::Value(v) => Some(score_of(*v)),
+        Held::AtLeast(v, why) => Some(Fixed::from_i64(*v, SCORE_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(if why.trim().is_empty() { SCORE_BOUND } else { why }), Bound::AtLeast))),
+        Held::Missing(why) => Some(Value::NotRecorded(reason(why))),
+        Held::Dark(_) | Held::Absent => None,
+    }
+}
+
+pub fn score_bucket(bucket: &Bucket) -> Option<Value> {
+    let sum = &bucket.sum;
+    if let Some(why) = mixed(bucket) {
+        return Some(match score_of(sum.last) {
+            Value::Known(n) => Value::partial(n.get(), reason(&why), Bound::Partial),
+            other => other,
+        });
+    }
+    if sum.has_value() {
+        return Some(score_of(sum.last));
+    }
+    if sum.flags & flag::MISSING == 0 {
+        return None;
+    }
+    let why = match &bucket.reason {
+        _ if sum.varied() => VARIES,
+        Some(why) => why,
+        None => UNREASONED,
+    };
+    Some(Value::NotRecorded(reason(why)))
+}
+
+pub fn paired((friendly, enemy): Pair) -> Option<(Value, Value)> {
+    let one = || Value::NotRecorded(reason(ONE_SIDE));
+    match (friendly, enemy) {
+        (None, None) => None,
+        (f, e) => Some((f.unwrap_or_else(one), e.unwrap_or_else(one))),
+    }
+}
+
+#[derive(Default)]
+pub struct Scores {
+    runs: Vec<(i32, Option<i32>, (Value, Value))>,
+    open: Option<(i32, (Value, Value))>,
+}
+
+impl Scores {
+    pub fn at(&mut self, start: i32, pair: Option<(Value, Value)>) {
+        if self.open.as_ref().map(|(_, p)| p) == pair.as_ref() {
+            return;
+        }
+        if let Some((from, p)) = self.open.take().filter(|(from, _)| *from < start) {
+            self.runs.push((from, Some(start - 1), p));
+        }
+        self.open = pair.map(|p| (start, p));
+    }
+
+    pub fn end(&mut self, last: i32) -> Vec<(i32, Option<i32>, (Value, Value))> {
+        if let Some((from, p)) = self.open.take() {
+            self.runs.push((from, None, p));
+        }
+        let mut runs = std::mem::take(&mut self.runs);
+        runs.retain(|(from, _, _)| *from <= last);
+        for run in &mut runs {
+            run.1 = run.1.filter(|e| *e < last);
+        }
+        runs
+    }
+}
+
+pub fn put_scores(b: &mut LanesBuilder, scores: Vec<(i32, String, Option<i32>, (Value, Value))>) {
+    let mut scores = scores;
+    scores.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    for (start, lane, end, (friendly, enemy)) in scores {
+        b.score(&lane, start, end, friendly, enemy);
+    }
+}
+
+enum OpenScore {
+    Held(RowKey, widget_heat::Score),
+    Added(usize),
+}
+
+pub struct ScoreSteps {
+    open: HashMap<RowKey, (OpenScore, Pair)>,
+    appended: Vec<Option<Row<widget_heat::Score>>>,
+    closed: Vec<(RowKey, u32, widget_heat::Score)>,
+}
+
+impl ScoreSteps {
+    pub fn of(model: &LanesModel) -> ScoreSteps {
+        let mut open = HashMap::new();
+        for row in model.scores.rows() {
+            if let Some(score) = row.cells.first() {
+                match score.end {
+                    None => open.insert(score.lane.clone(), (OpenScore::Held(row.key.clone(), score.clone()), (Some(score.friendly.clone()), Some(score.enemy.clone())))),
+                    Some(_) => open.remove(&score.lane),
+                };
+            }
+        }
+        ScoreSteps { open, appended: Vec::new(), closed: Vec::new() }
+    }
+
+    pub fn set(&mut self, lane: &RowKey, at: i32, measure: dataset::sided::Measure, value: Option<Value>) {
+        use dataset::sided::Measure;
+        let (was, mut pair) = match self.open.remove(lane) {
+            Some((open, pair)) => (Some(open), pair),
+            None => (None, (None, None)),
+        };
+        match measure {
+            Measure::Friendly => pair.0 = value,
+            Measure::Enemy => pair.1 = value,
+            Measure::Main => {}
+        }
+        let now = paired(pair.clone());
+        match was {
+            Some(OpenScore::Added(i)) if self.appended[i].as_ref().and_then(|r| r.cells.first()).is_some_and(|s| s.start == at) => {
+                match now {
+                    Some((friendly, enemy)) => {
+                        if let Some(row) = self.appended[i].as_mut()
+                            && let Some(score) = row.cells.make_mut().first_mut()
+                        {
+                            score.friendly = friendly;
+                            score.enemy = enemy;
+                        }
+                        self.open.insert(lane.clone(), (OpenScore::Added(i), pair));
+                    }
+                    None => self.appended[i] = None,
+                }
+                return;
+            }
+            Some(OpenScore::Added(i)) => {
+                let same = self.appended[i].as_ref().and_then(|r| r.cells.first()).is_some_and(|s| now.as_ref().is_some_and(|(f, e)| s.friendly == *f && s.enemy == *e));
+                if same {
+                    self.open.insert(lane.clone(), (OpenScore::Added(i), pair));
+                    return;
+                }
+                if let Some(score) = self.appended[i].as_mut().and_then(|row| row.cells.make_mut().first_mut()) {
+                    score.end = Some(at - 1);
+                }
+            }
+            Some(OpenScore::Held(key, score)) => {
+                if now.as_ref().is_some_and(|(f, e)| score.friendly == *f && score.enemy == *e) {
+                    self.open.insert(lane.clone(), (OpenScore::Held(key, score), pair));
+                    return;
+                }
+                self.closed.push((key, 0, widget_heat::Score { end: Some(at - 1), ..score }));
+            }
+            None => {}
+        }
+        if let Some((friendly, enemy)) = now {
+            self.open.insert(lane.clone(), (OpenScore::Added(self.appended.len()), pair));
+            let score = widget_heat::Score { lane: lane.clone(), start: at, end: None, friendly, enemy };
+            self.appended.push(Some(Row::new(widget_heat::Run::key(lane, at), vec![score])));
+        }
+    }
+
+    pub fn delta(self) -> LogDelta<widget_heat::Score> {
+        LogDelta { cells: self.closed, appended: self.appended.into_iter().flatten().collect(), ..LogDelta::default() }
+    }
+}
+
+pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, String)>, String> {
+    let Some(drill) = options.drill() else { return Ok(None) };
+    let label = drill.label.as_deref().map(str::to_owned).or_else(|| drill.path.last().map(|id| id.to_string())).unwrap_or_default();
+    match drill.path.first().map(|id| id.parse::<u32>()) {
+        Some(Ok(region)) => Ok(Some((region, drill.root > 0, label))),
+        _ => Err(not_found(&label)),
+    }
+}
+
+pub fn not_found(label: &str) -> String {
+    format!("This recording has no {label}.")
+}
+
+pub fn region_into(region: u32, name: &widget_core::TextValue, title: &str) -> widget_core::drill::Into {
+    let name = name.text().map_or_else(|| format!("Region {region}"), |t| t.as_str().to_owned());
+    widget_core::drill::Into { ids: vec![Arc::from(region.to_string())], title: Arc::from(format!("{name} {title}")), name: Arc::from(name) }
+}

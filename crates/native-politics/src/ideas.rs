@@ -991,6 +991,7 @@ pub struct IdeaTable {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     scripted: Arc<Scripted>,
+    show_hidden: bool,
     shown_names: Shown<NameRowKey>,
     shown_held: Shown<(u32, u32)>,
     book: Book,
@@ -1161,6 +1162,26 @@ fn keyed_look(facts: &Facts, key: &NameKey, asked: i32) -> Option<(TextValue, Lo
     }
 }
 
+fn category_hidden(definitions: &Definitions, token: &str, seat: Option<&str>) -> bool {
+    let slot = match seat {
+        Some(seat) => Some(seat.to_owned()),
+        None => definitions.idea(token).ok().flatten().map(|idea| idea.slot),
+    };
+    slot.is_some_and(|slot| matches!(definitions.idea_category_info(&slot), Ok(Some(category)) if category.hidden))
+}
+
+pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
+    let [NameKey::Code(LOOK_ROW), NameKey::Spelling(token), seat, ..] = key.list() else { return false };
+    let seat = match seat {
+        NameKey::List(parts) => match parts.first() {
+            Some(NameKey::Spelling(slot)) => Some(slot.as_ref()),
+            _ => return false,
+        },
+        _ => None,
+    };
+    category_hidden(&facts.definitions, token, seat)
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (name, look) = keyed_look(facts, key?, asked)?;
     Some(Named::Cells(vec![
@@ -1192,6 +1213,7 @@ impl IdeaTable {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             scripted: Arc::clone(&facts.scripted),
+            show_hidden: facts.show_hidden,
             shown_names: Shown::new(columns(&NAMES)),
             shown_held: Shown::new(columns(&ACTIVE)),
             book: Book::new(),
@@ -1474,6 +1496,9 @@ impl IdeaTable {
                         let idea = idea_of(&token);
                         let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
                         let read = aux_read(seat_ref, Some(aux));
+                        if !self.show_hidden && category_hidden(&self.definitions, &token, seat_ref.map(|seat| seat.slot)) {
+                            continue;
+                        }
                         let look = look_of(self.naming(hour), &token, seat_ref.map(|seat| seat.slot), &read, Some(&ctx));
                         let name_key = look_key(&token, seat_ref.map(|seat| seat.slot), &read, Some(&ctx), self.shared.contains(&idea), None);
                         let opening = self.opening;

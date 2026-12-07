@@ -55,6 +55,7 @@ fn settings_saved_before_themes_held_their_style_read_with_the_dark_theme_chosen
     let read = serde_json::from_str::<Stored<Settings>>(old).unwrap().0;
     assert_eq!(read.appearance.theme, "theme-1", "the dark scheme's theme is the one theme now");
     assert_eq!((read.appearance.chart_motion, read.typography.size, read.typography.word_wrap), (crate::settings::ChartMotion::Snappy, 18, false));
+    assert!(!read.show_hidden, "settings saved before hidden game content could be shown keep it hidden");
     let dusk = &read.themes[0];
     assert_eq!((dusk.dark.accent.as_str(), dusk.dark.contrast, *dusk.style.clone()), ("#ff8800", crate::look::REFERENCE_CONTRAST, crate::settings::ThemeStyle::default()), "an older theme reads with the reference contrast and style");
     assert!(dusk.dark.colours.is_empty() && dusk.light.series.is_empty());

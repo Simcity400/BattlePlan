@@ -12,7 +12,7 @@ use replay_data::rows::{DockyardRepairRateRow, TableId};
 use widget_core::model::{CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Value};
 
-use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, NOT_RECORDED, design_part};
+use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, LINKS, NOT_RECORDED, design_part};
 use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};
 
 const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
@@ -166,7 +166,8 @@ impl Repairs {
                 _ => {}
             }
         }
-        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id)).map(|(&id, _)| id).collect();
+        let holding = at.holders().holding();
+        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id) && holding.slots_of_id(**id).next().is_some()).map(|(&id, _)| id).collect();
         for id in unrecorded {
             if let Some(held) = self.held.get_mut(&id) {
                 held.gap = Some(NOT_RECORDED.to_owned());
@@ -205,11 +206,15 @@ impl Repairs {
         let holders = at.holders();
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
+        let links = at.input(LINKS);
         let mut by_slot: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut unplaced = BTreeSet::new();
         for &id in self.held.keys() {
-            let slots: Vec<u32> = holders.holding().slots_of_id(id).filter(|&slot| holders.country(slot).is_some()).collect();
+            let mut slots: Vec<u32> = holders.holding().slots_of_id(id).filter(|&slot| holders.country(slot).is_some()).collect();
             if slots.is_empty() {
+                slots.extend(holders.country_of(&links, id));
+            }
+            if slots.is_empty() && !holders.placeholder(id) {
                 unplaced.insert(id);
             }
             for slot in slots {

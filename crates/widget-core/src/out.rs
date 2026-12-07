@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -45,6 +45,40 @@ pub struct Moving {
     pub glide: bool,
     pub axis: Option<(AxisKey, f32)>,
     pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub key: Key,
+    pub at: Point,
+    pub offset: Point,
+    pub enter: Option<(Point, Point)>,
+    pub leave: Option<Leave>,
+    pub lift: Option<Key>,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leave {
+    pub x: Option<Exit>,
+    pub y: Option<Exit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exit {
+    pub member: Key,
+    pub to: f32,
+    pub along: Option<Key>,
+}
+
+pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
+
+impl Slide {
+    pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
+        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
+        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), leave: None, lift: None, opacity: 1.0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -213,6 +247,7 @@ pub struct Wants {
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
+    pub slides: Vec<Slide>,
     pub lengths: Vec<Length>,
     pub eased: Vec<Eased>,
     pub ticks: Vec<Ticks>,
@@ -226,6 +261,7 @@ pub struct Picture<T> {
     pub painted: Vec<Vec<(Key, f32)>>,
     pub wants: Wants,
     pub hour: Option<i32>,
+    pub members: HashSet<Key>,
 }
 
 pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Vec<usize> {
@@ -246,6 +282,7 @@ impl<T> Default for Picture<T> {
         Self {
             targets: HashMap::new(),
             moving: Vec::new(),
+            slides: Vec::new(),
             lengths: Vec::new(),
             eased: Vec::new(),
             ticks: Vec::new(),
@@ -258,6 +295,7 @@ impl<T> Default for Picture<T> {
             layers: HashMap::new(),
             painted: Vec::new(),
             wants: Wants::default(),
+            members: HashSet::new(),
             hour: None,
         }
     }
@@ -272,6 +310,7 @@ impl<T: Clone> Picture<T> {
 #[derive(Clone, Debug)]
 enum Declaration {
     Moving(Moving),
+    Slide(Slide),
     Length(Length),
     Eased(Eased),
     Ticks(Ticks),
@@ -291,6 +330,7 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Slide(s) => self.slides.push(Slide { opacity: s.opacity * dim, ..s }),
             Declaration::Length(l) => self.lengths.push(l),
             Declaration::Eased(e) => self.eased.push(e),
             Declaration::Ticks(t) => self.ticks.push(Ticks { opacity: t.opacity * dim, ..t }),
@@ -320,6 +360,7 @@ impl<T> Picture<T> {
     fn mark(&self) -> Mark {
         Mark {
             moving: self.moving.len(),
+            slides: self.slides.len(),
             lengths: self.lengths.len(),
             eased: self.eased.len(),
             ticks: self.ticks.len(),
@@ -336,6 +377,7 @@ impl<T> Picture<T> {
 
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
+        self.slides.truncate(mark.slides);
         self.lengths.truncate(mark.lengths);
         self.eased.truncate(mark.eased);
         self.ticks.truncate(mark.ticks);
@@ -377,6 +419,7 @@ impl<T> Picture<T> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mark {
     moving: usize,
+    slides: usize,
     lengths: usize,
     eased: usize,
     ticks: usize,
@@ -458,6 +501,7 @@ impl<T: Hash + Clone> Out<T> {
         self.b.clear();
         let p = &mut self.picture;
         p.moving.clear();
+        p.slides.clear();
         p.lengths.clear();
         p.eased.clear();
         p.ticks.clear();
@@ -471,6 +515,7 @@ impl<T: Hash + Clone> Out<T> {
         p.layers.clear();
         p.painted.clear();
         p.wants.art.clear();
+        p.members.clear();
         p.wants.wake_ms = None;
         self.body = None;
         self.dim = 1.0;
@@ -635,6 +680,21 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(moving.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn slide(&mut self, slide: Slide) -> SlotId {
+        self.record(Declaration::Slide(slide));
+        let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: UNSCALED, opacity: slide.opacity * self.dim };
+        if let Some(plate) = slide.lift {
+            self.b.slot(plate, transform.with_opacity(0.0));
+        }
+        let slot = self.b.slot(slide.key, transform);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {
+        self.picture.members.extend(members);
     }
 
     pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {

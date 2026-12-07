@@ -286,6 +286,21 @@ fn an_exiting_row_fades_through_its_slot_and_keeps_its_place_until_gone() {
     assert!(p.records.is_empty() && p.order.len() <= 1, "{p:?}");
     assert_eq!(shown.draw_list().len(), 2);
     assert!(scene.is_settled());
+
+    let mut c = SceneBuilder::new();
+    row(&mut c, 0, 0.0);
+    scene.reconcile(c.finish(), Fades { enter: 0.2, exit: 0.2 });
+    scene.advance(0.1);
+    assert!(scene.hold_exit(Key::of(("row", 2))) && !scene.hold_exit(Key::of(("row", 0))), "only an exiting slot can be held");
+    scene.set_transform(Key::of(("row", 2)), Transform::translate(0.0, 90.0));
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list()[1].1.opacity, 1.0, "a held exit stays whole past its fade while its owner moves it");
+    assert_eq!(shown.draw_list()[1].1.translate, [0.0, 90.0]);
+    scene.end_exits([Key::of(("row", 2))]);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list().len(), 1, "and goes at once when its owner ends it");
+    assert!(scene.transform(Key::of(("row", 2))).is_none() && scene.is_settled());
 }
 
 #[test]

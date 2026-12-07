@@ -6,6 +6,7 @@ use dataset::chart_read::{self, Edge, Source};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::level::{self, LEVELS, bucket_start, level_span};
 use dataset::rows::count;
+use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -17,7 +18,7 @@ use native_air::superiority_sides::{self, SUPERIORITY_SIDES};
 use native_air::superiority_timeline::{self, TIMELINE};
 use replay_data::rows::{AirRegionWingRow, CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
 use timeline::Span;
-use views::{Base, Beside, Gain, OptionValue, Population, Side, Slice, Window};
+use views::{Base, Beside, Drilled, Gain, OptionValue, Population, Side, Slice, Window};
 use widget_bars::col;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
@@ -140,7 +141,7 @@ fn known(s: &str) -> Cell {
 }
 
 #[test]
-fn superiority_dataset_v2_records_scores_share_series_refusals_and_gaps() {
+fn superiority_dataset_v3_records_scores_share_series_refusals_and_gaps() {
     let campaign = campaign();
     let reg = Registration::Chain(&superiority::DATASET);
     let instance = SUPERIORITY.instance(SUPERIORITY.defaults());
@@ -186,6 +187,20 @@ fn superiority_dataset_v2_records_scores_share_series_refusals_and_gaps() {
     assert!(matches!(s.dark(4), Some(ReadDark::Gap(_))));
     assert_eq!(s.at(5, row_id(4, 7)), ReadHeld::Value(8_333));
 
+    let scored = |slot: u32, region: u32, measure: Measure| sided::key(slot, region, measure).unwrap();
+    assert_eq!(SUPERIORITY.version, 3, "the series holds both scores beside the share");
+    assert_eq!(scored(4, 7, Measure::Main), row_id(4, 7), "the share keeps its key");
+    assert_eq!(s.at(0, scored(4, 7, Measure::Friendly)), ReadHeld::Value(300_000), "each side's score is held in hundred-thousandths");
+    assert_eq!(s.at(0, scored(4, 7, Measure::Enemy)), ReadHeld::Value(100_000));
+    assert_eq!(s.at(0, scored(5, 7, Measure::Friendly)), ReadHeld::Value(100_000));
+    assert!(matches!(s.at(0, scored(4, 12, Measure::Friendly)), ReadHeld::Missing(why) if why.contains(NEGATIVE_SCORE)), "a negative score is not recorded by name");
+    assert_eq!(s.at(0, scored(4, 12, Measure::Enemy)), ReadHeld::Value(100_000), "the other side's score stands");
+    assert_eq!(s.at(0, scored(4, 9, Measure::Friendly)), ReadHeld::Absent, "an idle region holds no score");
+    assert_eq!(s.at(1, scored(4, 7, Measure::Enemy)), ReadHeld::Value(200_000));
+    assert_eq!(s.at(1, scored(4, 8, Measure::Friendly)), ReadHeld::Absent, "a region gone idle drops its scores with its share");
+    assert!(matches!(s.at(1, scored(4, 12, Measure::Friendly)), ReadHeld::Missing(why) if why.contains(SHARED_SLOT)));
+    assert!(matches!(s.at(1, scored(4, 12, Measure::Enemy)), ReadHeld::Missing(why) if why.contains(SHARED_SLOT)));
+    assert_eq!(s.at(5, scored(4, 7, Measure::Friendly)), ReadHeld::Value(250_000));
 }
 
 fn holder_row(number: u32, slot: u32, id: u32, tag: &str) -> TagHolderRow {
@@ -589,15 +604,26 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
             return;
         }
         out.lit();
+        let sk = |slot: u32, measure: Measure| sided::key(slot, 7, measure).unwrap();
+        let scores = |out: &mut SeriesOut, slot: u32, friendly: i64, enemy: i64| {
+            out.set(sk(slot, Measure::Friendly), Reading::Value(friendly));
+            out.set(sk(slot, Measure::Enemy), Reading::Value(enemy));
+        };
         if h < 32 {
             out.set(k_slot7_r7, Reading::Value(7_500));
             out.set(k_slot3_r7, Reading::Value(2_000));
+            scores(out, 7, 300_000, 100_000);
+            scores(out, 3, 200_000, 800_000);
         } else if h < 70 {
             out.set(k_slot7_r7, Reading::Value(1_000));
             out.set(k_slot3_r7, Reading::Value(6_250));
+            scores(out, 7, 100_000, 900_000);
+            scores(out, 3, 625_000, 375_000);
         } else {
             out.set(k_slot7_r7, Reading::Value(1_000));
             out.set(k_slot3_r7, Reading::Value(8_100));
+            scores(out, 7, 100_000, 900_000);
+            scores(out, 3, 810_000, 190_000);
         }
         out.set(k_slot5_r9, Reading::Value(9_000));
         if h >= 72 {
@@ -645,11 +671,33 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
         "after moving to slot 3 at hour 32, KQA reads slot 3's 62.50%, not KQC's slot 7 10.00%"
     );
 
+    let score_at = |model: &widget_heat::LanesModel, hour: i32| {
+        model.scores.rows().filter_map(|r| r.cells.first()).find(|s| s.lane == RowKey::from("7") && s.start <= hour && s.end.is_none_or(|e| e >= hour)).map(|s| (s.friendly.clone(), s.enemy.clone()))
+    };
+    let score = |raw: i64| Value::known(Fixed::from_i64(raw, 5).unwrap());
+    assert_eq!(score_at(&model_68, 10), Some((score(300_000), score(100_000))), "each lane holds both sides' scores of the slot the country held then");
+    assert_eq!(score_at(&model_68, 40), Some((score(625_000), score(375_000))));
+    assert_eq!(model_68.spec.0.scores.as_deref(), Some(superiority_timeline::AIR_SCORE));
+    let part = model_68.spec.0.drill.as_ref().and_then(|d| d.part("7")).expect("a region lane drills");
+    assert_eq!((&*part.title, &*part.name, part.ids.as_slice()), ("High Ridge Air Superiority", "High Ridge", &[Arc::from("7")][..]));
+    let into = |path: &[&str], root: usize, label: Option<&str>| opts.drilled(Some(Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root, label: label.map(Arc::from) }));
+    let drilled = into(&["7"], 0, None);
+    let mut drilled_68 = superiority_timeline::project(&drilled, &played.slice(68), &beside, 68).unwrap();
+    assert_eq!(drilled_68.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"], "a drilled region shows only itself");
+    assert!(drilled_68.spec.0.drilled() && drilled_68.spec.0.drill.as_ref().is_some_and(|d| d.trail[0].title.as_ref() == "High Ridge Air Superiority"), "its header names the region");
+    assert_eq!(drilled_68.lanes.cell(0, name_col), &known(superiority_timeline::FRIENDLY_SHARE), "so its lane names what it shows");
+    assert_eq!(drilled_68.scores, model_68.scores, "with the region's own scores");
+    let rooted = superiority_timeline::project(&into(&["99"], 1, Some("Nowhere Sound")), &played.slice(68), &beside, 68);
+    assert_eq!(rooted.err().as_deref(), Some("This recording has no Nowhere Sound."), "a widget rooted at a region the recording lacks says so by name");
+
     let mut stepped = model_68;
     let step_gains = played.extend(&mut source, 71);
+    superiority_timeline::step(&drilled, &played.slice(71), &beside, &mut drilled_68, &step_gains, 71).unwrap();
+    assert_eq!(*drilled_68, *superiority_timeline::project(&drilled, &played.slice(71), &beside, 71).unwrap(), "a drilled region steps like a fresh projection");
     superiority_timeline::step(&opts, &played.slice(71), &beside, &mut stepped, &step_gains, 71).unwrap();
     let fresh_71 = superiority_timeline::project(&opts, &played.slice(71), &beside, 71).unwrap();
     assert_eq!(*stepped, *fresh_71, "fast-path step equals fresh projection");
+    assert_eq!(score_at(&stepped, 71), Some((score(810_000), score(190_000))), "a step appends the scores that changed");
     assert_eq!(tile_at(&fresh_71, 71), Some(Tile::Level(Value::known(Fixed::from_i64(8_100, 2).unwrap()))));
 
     let enter_gains = played.extend(&mut source, 73);

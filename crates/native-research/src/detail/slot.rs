@@ -8,7 +8,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, St
 use game_model::research::{
     AppliedBonus, AppliedBonusInput, EstimateSource, GRANT_INVENTORY_INDEX, GrantInventory, GrantKind, GrantRestriction, ModifierBreakdown,
     ModifierComponent, ModifierInputRow, ModifierKind, ModifierSource, ResearchGrant, SlotDetail, SlotModifierInput, TextState, assemble_grants,
-    attribute_applied_bonuses, base_cost, compute_modifiers, days_left_at, parse_slot_subject, progress_percent_thousandths,
+    attribute_applied_bonuses, base_cost, compute_modifiers, parse_slot_subject, progress_percent_thousandths,
     rate_at_hour, remaining_estimate, saved_research_credit,
 };
 use replay_data::rows::{ResearchAssignmentRow, ResearchCoverageRow, TableId};
@@ -1500,7 +1500,6 @@ pub fn read_slot_detail(state: &State, subject: &str, hour: i32) -> Result<SlotD
     let ahead_days = int_cell(&cells[c_ahead_days]);
     let floored = int_cell(&cells[c_floored]).is_some_and(|v| v != 0);
     let remaining_days = int_cell(&cells[c_rem_days]).and_then(|v| u32::try_from(v).ok());
-    let days_left_at_hour = remaining_days.map(|rem| days_left_at(rem, read_hour, hour));
     let estimate_raw = fixed_scaled(&cells[c_est_raw], 5);
     let rounding_raw = fixed_scaled(&cells[c_round_raw], 5);
     let estimate_source = opt_text_str(&cells[c_est_src]).and_then(|s| EstimateSource::parse(&s));
@@ -1702,7 +1701,6 @@ pub fn read_slot_detail(state: &State, subject: &str, hour: i32) -> Result<SlotD
         ahead_days,
         floored,
         remaining_days,
-        days_left_at_hour,
         estimate_raw,
         rounding_raw,
         estimate_source,
@@ -1933,7 +1931,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn slot_details_records_full_modifiers_applied_bonuses_grants_and_countdown() {
+    fn slot_details_records_full_modifiers_applied_bonuses_grants_and_days_left() {
         let campaign = full_slot_detail_campaign();
         let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
@@ -1946,8 +1944,7 @@ pub(crate) mod tests {
         assert_eq!(detail.progress_percent_thousandths, Some(40_000));
         assert_eq!(detail.saved_credit_raw, Some(120_000));
         assert_eq!(detail.estimate_source, Some(EstimateSource::Modifiers));
-        assert_eq!(detail.remaining_days, Some(1));
-        assert_eq!(detail.days_left_at_hour, Some(0));
+        assert_eq!(detail.remaining_days, Some(1), "a read the collector carried unchanged past a day still stands, so its days left have not moved");
 
         let mods = detail.modifiers.unwrap();
         assert_eq!(mods.total_bonus_raw, 90_000);
@@ -1983,7 +1980,6 @@ pub(crate) mod tests {
         assert!(detail.assignment_missing.as_deref().is_some_and(|m| m.contains("Research assignments")));
         assert_eq!(detail.rate_raw, None);
         assert_eq!(detail.remaining_days, None);
-        assert_eq!(detail.days_left_at_hour, None);
         assert!(detail.estimate_missing.as_deref().is_some_and(|m| m.contains("modifiers")));
         assert!(detail.modifiers.unwrap_err().contains("not recorded"));
         assert!(detail.applied_bonuses.unwrap_err().contains("not recorded"));

@@ -42,8 +42,8 @@ pub const NEW_ONLY: &str = "New Production Only";
 pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
 pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
 pub const DRILL_PATH: &str = "@path";
-pub const NOTHING_CONVERTS: &str = "Nothing Here Is Converted";
-pub const NOTHING_REFITS: &str = "Nothing Here Is Refit";
+pub const NOTHING_CONVERTS: &str = "Nothing Here Can Be Converted";
+pub const NOTHING_REFITS: &str = "Nothing Here Can Be Refit";
 pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
 pub const IC_WITH_REFITS: &str = "IC With Refits Only";
 pub const SPLIT_CATEGORY: &str = "Not By Category For This Type";
@@ -87,13 +87,14 @@ pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&s
     let typed = ids.iter().any(|id| id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN));
     let converted = ids.iter().any(|id| id.strip_prefix(produced_tree::PURPOSE).is_some_and(|p| p != produced_tree::NEW));
     let designs = ids.iter().any(|id| id.starts_with(produced_tree::PURPOSE));
-    match (option, choice) {
-        ("count", Some(UNITS)) if !typed => Some(w.one_type),
-        ("count", Some(UNITS)) if converted => Some(w.new_only),
-        ("period", Some(p)) if p != TOTAL && !typed => Some(w.one_type),
-        ("period", Some(p)) if p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
-        ("period", Some(p)) if p != TOTAL && (chosen("count").as_deref() == Some(UNITS) || chosen(w.purpose.name).as_deref() == Some("off")) => Some(w.series_only),
-        ("split", None) if designs => Some(ALWAYS_BY_DESIGN),
+    let (count, period, split) = (option == w.count.name, option == PERIOD.name, option == SPLIT.name);
+    match choice {
+        Some(UNITS) if count && !typed => Some(w.one_type),
+        Some(UNITS) if count && converted => Some(w.new_only),
+        Some(p) if period && p != TOTAL && !typed => Some(w.one_type),
+        Some(p) if period && p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
+        Some(p) if period && p != TOTAL && (chosen(w.count.name).as_deref() == Some(UNITS) || chosen(w.purpose.name).as_deref() == Some("off")) => Some(w.series_only),
+        None if split && designs => Some(ALWAYS_BY_DESIGN),
         _ => None,
     }
 }
