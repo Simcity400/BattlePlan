@@ -468,18 +468,18 @@ class Gen:
         self.w("use crate::colour::{Colour, Srgb8};")
         self.w("use crate::gate::{GateDesign, Ground, Pairing, PairingInk as Ink};")
         self.w("use crate::library::{BackdropStyle, BuiltInTheme, Corners, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};")
-        self.w("use crate::glass::{Bevel, Ellipse, FaceDesign, FrostDesign, HoverDesign, LensDesign, LensSpecular, Refraction, ShadowLayer, VeilDesign};")
+        self.w("use crate::glass::{Bevel, Ellipse, FaceDesign, FrostDesign, HoverDesign, LensDesign, LensSpecular, Refraction, ShadowInk, ShadowLayer, ShadowSpec, VeilDesign};")
         self.w("use crate::motion::{CubicBezier, Easing, Motion};")
         self.w("use crate::palette::RampKind;")
         self.w("use crate::scale::{ByDensity, Density, Scale};")
         self.w("use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};")
-        self.w("use crate::type_scale::TypeStyle;")
+        self.w("use crate::type_scale::{TypeSpec, TypeStyle};")
         self.w()
         self.colours()
         self.palettes()
         self.gate()
         self.type_scale()
-        self.simple("SpaceRole", "Space", "space", "space-", size)
+        self.simple("SpaceRole", "Space", "space", "space-", size, mapped=True)
         self.grid()
         self.control_density()
         self.simple("RadiusRole", "Radii", "radius", "radius-", lambda v, where: size(v, where, zero=True), mapped=True, scaled=False)
@@ -772,7 +772,6 @@ class Gen:
         bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
         self.w("#[cfg(test)]")
         self.w(f"pub(crate) const RENDERER_LIGHTS: usize = {RENDERER_LIGHTS};")
-        self.w("#[cfg(test)]")
         self.w(f"pub(crate) const RENDERER_RAMP_STOPS: usize = {RENDERER_RAMP_STOPS};")
         self.w()
         self.w("pub(crate) const GATE: GateDesign = GateDesign {")
@@ -808,18 +807,24 @@ class Gen:
         fields = self.table_struct("TypeScale", "TypeRole", roles, names, "TypeStyle")
         self.w()
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+        self.w("        let d = crate::live::get().map_or(&TYPE_SPECS, |live| &live.type_specs);")
         self.w("        Self {")
-        for e, n in zip(entries, fields):
+        for i, n in enumerate(fields):
+            self.w(f"            {n}: d[{i}].at(scale),")
+        self.w("        }")
+        self.w("    }")
+        self.w("}")
+        self.w()
+        self.w(f"pub(crate) const TYPE_SPECS: [TypeSpec; {len(entries)}] = [")
+        for e in entries:
             where = f"type.{e['role']}"
             if e["size"] < floor:
                 fail(f"{where}: {e['size']} is below the {floor} px floor")
             tracking = e["tracking"]
             em = 0 if tracking == "0" else decimal(strip_suffix(tracking, "em", where), where)
             tabular = "true" if e["tabular"] else "false"
-            self.w(f"            {n}: TypeStyle::new({size(e['size'], where)}, {size(e['line'], where)}, {whole(e['weight'], where, 'u16')}, {real(em, where)}, {tabular}, scale),")
-        self.w("        }")
-        self.w("    }")
-        self.w("}")
+            self.w(f"    TypeSpec {{ size: {size(e['size'], where)}, line: {size(e['line'], where)}, weight: {whole(e['weight'], where, 'u16')}, tracking: {real(em, where)}, tabular: {tabular} }},")
+        self.w("];")
         self.w()
 
     def simple(self, enum, struct, key, prefix, number=real, mapped=False, scaled=True):
@@ -833,14 +838,18 @@ class Gen:
             self.w("}")
             self.w()
             return
+        const = key.upper()
         self.w()
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+        self.w(f"        let d = crate::live::get().map_or(&{const}, |live| &live.{key});")
         self.w("        Self {")
-        for value, n in zip(values, fields):
-            self.w(f"            {n}: scale.px({value}),")
+        for n in fields:
+            self.w(f"            {n}: scale.px(d.{n}),")
         self.w("        }")
         self.w("    }")
         self.w("}")
+        self.w()
+        self.w(f"pub(crate) const {const}: {struct} = {struct} {{ {', '.join(f'{n}: {v}' for n, v in zip(fields, values))} }};")
         self.w()
 
     def grid(self):
@@ -881,19 +890,20 @@ class Gen:
         roles = [e["role"] for e in entries]
         names = [strip_prefix(r, "stroke-", "stroke") for r in roles]
         self.role_enum("StrokeRole", roles, names)
-        fields = self.table_struct("Strokes", "StrokeRole", roles, names, "f32")
+        fields = self.table_struct("Strokes", "StrokeRole", roles, names, "f32", mapped=True)
         self.w()
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+        self.w("        let d = crate::live::get().map_or(&STROKE, |live| &live.stroke);")
         self.w("        Self {")
         for e, n in zip(entries, fields):
-            value = size(e["value"], "stroke." + e["role"], zero=True)
-            if e["device"]:
-                self.w(f"            {n}: scale.device({value}),")
-            else:
-                self.w(f"            {n}: scale.px({value}),")
+            self.w(f"            {n}: scale.{'device' if e['device'] else 'px'}(d.{n}),")
         self.w("        }")
         self.w("    }")
         self.w("}")
+        self.w()
+        values = ", ".join(f"{n}: {size(e['value'], 'stroke.' + e['role'], zero=True)}" for e, n in zip(entries, fields))
+        self.w(f"pub(crate) const STROKE: Strokes = Strokes {{ {values} }};")
+        self.w(f"pub(crate) const STROKE_DEVICE: [bool; {len(entries)}] = [{', '.join('true' if e['device'] else 'false' for e in entries)}];")
         self.w()
 
     def focus_ring(self):
@@ -942,10 +952,10 @@ class Gen:
                         if ref[2] is not None:
                             fail(f"{where}: {m[5]!r}: a shadow names a colour role, not a ramp step")
                         role = self.role("ColourRole", ref[1], where)
-                        colour = f"colour.get({role})" if ref[3] is None else f"colour.get({role}).with_alpha({bounded(ref[3], where, 0, 1)})"
+                        colour = f"ShadowInk::Role {{ role: {role}, alpha: {'None' if ref[3] is None else 'Some(' + bounded(ref[3], where, 0, 1) + ')'} }}"
                     else:
                         channels, alpha = rgb(m[5], where)
-                        colour = f"Colour::new({srgb8(channels)}, {real(alpha, where)})"
+                        colour = f"ShadowInk::Literal(Colour::new({srgb8(channels)}, {real(alpha, where)}))"
                     parsed.append((real(m[1], where), real(m[2], where), size(m[3], where, zero=True), real(m[4] or 0, where), colour))
                 layers[(e["role"], mode)] = parsed
         counts = {len(v) for v in layers.values()}
@@ -957,16 +967,22 @@ class Gen:
         fields = self.table_struct("Elevations", "ElevationRole", roles, names, "[ShadowLayer; SHADOW_LAYERS]")
         self.w()
         self.w("    pub(crate) fn at(mode: Mode, scale: Scale, colour: &ColourRoles) -> Self {")
-        self.w("        match mode {")
-        for mode in MODES:
-            self.w(f"            Mode::{pascal(mode)} => Self {{")
-            for r, f in zip(roles, fields):
-                items = ", ".join(f"ShadowLayer::new({x}, {y}, {b}, {sp}, {c}, scale)" for x, y, b, sp, c in layers[(r, mode)])
-                self.w(f"                {f}: [{items}],")
-            self.w("            },")
+        self.w("        let d = &crate::live::get().map_or(&ELEVATIONS, |live| &live.elevations)[mode.index()];")
+        self.w("        Self {")
+        for i, f in enumerate(fields):
+            self.w(f"            {f}: d[{i}].map(|layer| layer.at(scale, colour)),")
         self.w("        }")
         self.w("    }")
         self.w("}")
+        self.w()
+        self.w(f"pub(crate) const ELEVATIONS: [[[ShadowSpec; SHADOW_LAYERS]; {len(roles)}]; 2] = [")
+        for mode in MODES:
+            self.w("    [")
+            for r in roles:
+                items = ", ".join(f"ShadowSpec {{ x: {x}, y: {y}, blur: {b}, spread: {sp}, ink: {c} }}" for x, y, b, sp, c in layers[(r, mode)])
+                self.w(f"        [{items}],")
+            self.w("    ],")
+        self.w("];")
         self.w()
 
     def glass(self):
@@ -1369,6 +1385,37 @@ class Gen:
             return "f32", f"scale.px({text})" if scaled else text
         fail(f"{where}: the schema kind {kind!r} is unknown")
 
+    def applied(self, owner, key):
+        kind = self.kind_of(owner, key)
+        base, _, sub = kind.partition(":") if isinstance(kind, str) else ("", "", "")
+        if base in ("size", "size0"):
+            return "scale.px({} * CONTROL_DENSITY_SCALE)" if sub == "control" else "scale.px({})"
+        return "{}.at(scale)" if base == "density" else "{}"
+
+    def reading(self, owner, key, ty, variants):
+        kind = self.kind_of(owner, key)
+        k = json.dumps(key)
+        if kind == "panel-tint":
+            return "r.panel_tint()?"
+        if isinstance(kind, dict):
+            if "list" in kind:
+                return f"t.list({k})?"
+            pairs = ", ".join(f"({json.dumps(v)}, {ty}::{pascal(v)})" for v in variants)
+            return f"t.keyword({k}, &[{pairs}])?"
+        base = kind.partition(":")[0]
+        if base == "colour":
+            return f"t.colour({k})?"
+        if base == "ramp":
+            return f"t.keyword({k}, &[(\"sequential\", RampKind::Sequential), (\"diverging\", RampKind::Diverging)])?"
+        if base in ROLE_KINDS:
+            enum = ROLE_KINDS[base]
+            return f"t.role({k}, &{enum}::ALL, {enum}::name)?"
+        if base == "density":
+            return f"t.density({k})?"
+        if base in ("ms", "count"):
+            return f"t.whole({k})?"
+        return f"t.real({k})?"
+
     def keyword_enums(self, fields):
         for _, ty, _, variants in fields:
             if variants:
@@ -1397,12 +1444,28 @@ class Gen:
             self.w("}")
             self.w()
             self.keyword_enums(fields)
+            raw = self.fields(family, table, declared[family], family, scaled=False)
+            keys = list(declared[family])
             self.w(f"impl {struct} {{")
-            self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+            self.w(f"    pub(crate) const DESIGN: Self = Self {{")
+            for name, _, expr, _ in raw:
+                self.w(f"        {name}: {expr},")
+            self.w("    };")
+            self.w()
+            self.w("    fn at(d: &Self, scale: Scale) -> Self {")
             self.w("        Self {")
-            for name, _, expr, _ in fields:
-                self.w(f"            {name}: {expr},")
+            for key, (name, _, _, _) in zip(keys, fields):
+                self.w(f"            {name}: {self.applied(family, key).format('d.' + name)},")
             self.w("        }")
+            self.w("    }")
+            self.w()
+            authored = [k for k in keys if self.kind_of(family, k) != "panel-tint"]
+            self.w("    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {")
+            self.w(f"        let t = r.family({json.dumps(family)}, &[{', '.join(json.dumps(k) for k in authored)}])?;")
+            self.w("        Ok(Self {")
+            for key, (name, ty, _, variants) in zip(keys, fields):
+                self.w(f"            {name}: {self.reading(family, key, ty, variants)},")
+            self.w("        })")
             self.w("    }")
             self.w("}")
             self.w()
@@ -1425,11 +1488,25 @@ class Gen:
                 if key.endswith("Radius") and is_number(value) and f"{family}.{key}" not in self.schema["cornered"]["fields"] and f"{family}.{key}" not in self.schema["cornered"]["shapes"]:
                     fail(f"{family}.{key}: a radius written as a size names the radius role it follows in schema cornered")
         self.w("impl FamilyStyles {")
+        self.w("    pub(crate) const DESIGN: Self = Self {")
+        for family, struct in structs:
+            self.w(f"        {snake(family)}: {struct}::DESIGN,")
+        self.w("    };")
+        self.w()
         self.w("    pub fn at(scale: Scale) -> Self {")
+        self.w("        let d = crate::live::get().map_or(&Self::DESIGN, |live| &live.families);")
         self.w("        Self {")
         for family, struct in structs:
-            self.w(f"            {snake(family)}: {struct}::at(scale),")
+            self.w(f"            {snake(family)}: {struct}::at(&d.{snake(family)}, scale),")
         self.w("        }")
+        self.w("    }")
+        self.w()
+        self.w("    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {")
+        self.w(f"        r.families(&[{', '.join(json.dumps(f) for f, _ in structs)}])?;")
+        self.w("        Ok(Self {")
+        for family, struct in structs:
+            self.w(f"            {snake(family)}: {struct}::read(r)?,")
+        self.w("        })")
         self.w("    }")
         self.w()
         self.w("    pub fn cornered(self, by: impl Fn(RadiusRole) -> f32) -> Self {")
