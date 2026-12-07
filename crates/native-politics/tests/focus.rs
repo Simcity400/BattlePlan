@@ -312,6 +312,34 @@ fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
 }
 
 #[test]
+fn a_focus_whose_progress_stands_still_through_a_day_gains_nothing_a_day() {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        let progress = if ord < 3 { 400_000 } else { 500_000 };
+        snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress, paused: 0, completed_count: 0 }]);
+        snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
+    });
+    let camp = Campaign { recording: rec, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() }, witnessed: BTreeMap::new() };
+    let by_hour = states(&camp);
+    assert_eq!(number(cell(&by_hour[&3], "KRR#0/current", focus::GAIN_AT)), Some(1), "the step seen is the daily gain");
+    assert_eq!(number(cell(&by_hour[&26], "KRR#0/current", focus::GAIN_AT)), Some(1), "a gain stands until the next daily step");
+    let still = rec_still();
+    assert_eq!(why(cell(&still[&23], "KRR#0/current", focus::GAIN_AT)).as_deref(), Some(focus::NO_GAIN), "no daily step seen yet");
+    assert_eq!(number(cell(&still[&24], "KRR#0/current", focus::GAIN_AT)), Some(0), "progress that stood still through a whole day gained nothing that day: {:?}", cell(&still[&24], "KRR#0/current", focus::GAIN_AT));
+}
+
+fn rec_still() -> BTreeMap<i32, State> {
+    let rec = recording(1, |s, _| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: 400_000, paused: 0, completed_count: 0 }]);
+        snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
+    });
+    states(&Campaign { recording: rec, stretches: vec![(0, 0, 30)], span: Span::new(0, 30).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() }, witnessed: BTreeMap::new() })
+}
+
+#[test]
 fn politics_focus_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = FOCUS.instance(FOCUS.defaults());
