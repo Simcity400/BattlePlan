@@ -1220,7 +1220,7 @@ impl Lab {
         if let (Some(join), Some(file)) = (join.filter(|join| join.carried), committed.as_ref()) {
             let read = (join.hour - 1).min(file.run_dir(join.parent).expect("the parent").through);
             let parent = crate::back::Replayer::open(file, join.parent).map_err(io::Error::other)?;
-            RecordedForms::inherit(dataset, &mut opened, (file, &parent), &join, read, hour).map_err(io::Error::other)?;
+            RecordedForms::inherit_non_series(dataset, &mut opened, (file, &parent), &join, read, hour).map_err(io::Error::other)?;
         }
 
         for (step, entries) in hours.iter().enumerate() {
