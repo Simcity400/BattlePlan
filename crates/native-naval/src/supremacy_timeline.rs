@@ -28,6 +28,7 @@ const FRIENDLY: &str = "Friendly";
 const CONTESTED: &str = "Contested";
 const ENEMY: &str = "Enemy";
 pub const DOMINANCE: &str = "Dominance";
+pub const CONTROL_LANE: &str = "Control";
 const UNNAMED_REGION: u32 = 0;
 
 const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }, ViewRead { dataset: &SEA_REGIONS, params: &[] }];
@@ -413,7 +414,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let key = region.to_string();
         let label = name_of(region).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         parts.push((Arc::from(key.as_str()), views::lanes::region_into(region, &label, TIMELINE.title)));
-        b.lane(&key, LaneHead::new(label));
+        b.lane(&key, if drilled.is_some() { LaneHead::named(CONTROL_LANE) } else { LaneHead::new(label) });
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
         }

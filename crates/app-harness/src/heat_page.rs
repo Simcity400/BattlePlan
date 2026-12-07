@@ -412,8 +412,8 @@ fn subject() -> Subject {
 }
 
 pub enum HeatPanel {
-    Matrix(Box<Panel<HeatMatrix>>, Option<Valid<MatrixModel>>),
-    Lanes(Box<Panel<HeatLanes>>, Option<Valid<LanesModel>>),
+    Matrix(Box<Panel<HeatMatrix>>, Option<Box<Valid<MatrixModel>>>),
+    Lanes(Box<Panel<HeatLanes>>, Option<Box<Valid<LanesModel>>>),
 }
 
 pub struct HeatLive {
@@ -449,7 +449,7 @@ impl HeatLive {
                         Some(mut h) => {
                             let d = h.diff(&next);
                             h.apply(&d).expect("a diff applies to the model it was taken from");
-                            h
+                            *h
                         }
                         None => next,
                     };
@@ -459,7 +459,7 @@ impl HeatLive {
                 }
                 let rebuilt = p.rebuild(cx, fades);
                 if let Some(r) = p.recycle() {
-                    *held = Some(r);
+                    *held = Some(Box::new(r));
                 }
                 p.pose(cx, clock);
                 (p.patch(), rebuilt)
@@ -471,7 +471,7 @@ impl HeatLive {
                         Some(mut h) => {
                             let d = h.diff(&next);
                             h.apply(&d).expect("a diff applies to the model it was taken from");
-                            h
+                            *h
                         }
                         None => next,
                     };
@@ -481,7 +481,7 @@ impl HeatLive {
                 }
                 let rebuilt = p.rebuild(cx, fades);
                 if let Some(r) = p.recycle() {
-                    *held = Some(r);
+                    *held = Some(Box::new(r));
                 }
                 p.pose(cx, clock);
                 (p.patch(), rebuilt)
