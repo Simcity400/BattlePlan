@@ -447,7 +447,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let row_min = if tiny { st.row_min_tiny } else { st.row_min };
     let cw = clamp((fits(grid_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
     let ch = clamp(cw, row_min, st.row_height.max(row_min));
-    let column_flag = (flags && cw - st.cell_gap >= st.flag_min_width).then(|| {
+    let column_flag = (sums.flags() && cw - st.cell_gap >= st.flag_min_width).then(|| {
         let w = (cw - st.cell_gap - st.cell_gap).min(st.flag_w);
         (w, w * st.flag_h / st.flag_w.max(1.0))
     });

@@ -855,7 +855,7 @@ fn column_heads_are_flags_only_and_name_their_country_in_the_hover_card() {
     b.column("UNK", Head::named("Target not known").short("?"));
     b.row("GER", head("Germany", 2).short("GER")).cell("AFG", Entry::value(known(12)));
     let m = b.build().unwrap();
-    for w in [900.0, 400.0, 260.0] {
+    for w in [900.0, 400.0, 260.0, 180.0] {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 320.0));
         for c in d.layout.columns.iter().filter(|c| &*c.key != "UNK") {
             assert!(c.art.is_some() && c.code.is_none(), "at {w}: {} is its flag alone", c.key);
@@ -1112,4 +1112,19 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     assert_eq!(look(l, "B"), CellLook::Empty, "a hidden band's cells draw empty");
     assert!(matches!(look(l, "C"), CellLook::Track), "other bands stay");
     assert!(l.legend.entries.iter().any(|e| e.label == "Broken" && e.hidden), "the key stays, marked hidden");
+}
+
+#[test]
+fn hovering_a_cell_lights_its_row_and_column_and_gives_its_card() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = four();
+    let mut p = panel_of(model.clone(), (900.0, 420.0), &cx);
+    let cell = p.layout().unwrap().cell_rect(&model, &RowKey::from("GER#1"), "SOV#3").unwrap();
+    let at = Point::new(f32::midpoint(cell.x0, cell.x1), f32::midpoint(cell.y0, cell.y1));
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.hover, Some(MatrixTarget::Cell(RowKey::from("GER#1"), Arc::from("SOV#3"))), "the pointer is over the cell");
+    let tip = p.tooltip().expect("the hovered cell has a card");
+    assert_eq!(tip.title, "GER#1 \u{2192} SOV#3");
 }

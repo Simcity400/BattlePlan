@@ -96,11 +96,11 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
         let stamp = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            ([r.x0, r.y0, r.x1, r.y1, c.heads.x0, c.heads.y0, c.heads.x1, c.heads.y1].map(f32::to_bits), ink.0).hash(&mut h);
+            ([r.x0, r.y0, r.x1, r.y1, c.rows.x0, c.rows.y0, c.rows.x1, c.rows.y1].map(f32::to_bits), ink.0).hash(&mut h);
             scene_marks::Stamp::of(h.finish())
         };
         out.group(Key::of(("heat-matrix", "add-group")), stamp, |out| {
-            enter(out, "heads", c.heads);
+            enter(out, "heads", c.rows);
             out.b.text(Key::of(("heat-matrix", "add")), Point::new(g.body.x0, baseline(*top, g.ch, text)), text, ink);
             out.area(MatrixTarget::Add, r);
             out.b.node_in(Node::new(Key::of(("heat-matrix", "add-node")), Role::Button, r).name(ADD.to_owned()), table_key());
