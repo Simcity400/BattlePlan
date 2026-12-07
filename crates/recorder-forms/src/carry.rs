@@ -1,30 +1,38 @@
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hasher};
 
 use recording_format::scan::{column_at, spans_at};
 use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, Standing, TableId};
 use recording_writer::FormTables;
+
+use crate::chain::FastHash;
 
 pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
 pub const NOT_CARRIED: &str = "This session's value is its own: the session that came before it was not known for certain when it began";
 
 fn digest(record: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    record.hash(&mut hasher);
-    hasher.finish()
+    let mut hasher = FastHash.build_hasher();
+    hasher.write_usize(record.len());
+    hasher.write(record);
+    let mut h = hasher.finish();
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
 }
 
 pub(crate) struct CarryWriter {
     table: u32,
-    held: HashMap<u128, u64>,
-    held_valid: bool,
+    held: HashMap<u128, u64, FastHash>,
     blind: bool,
+    scratch_bytes: Vec<u8>,
+    scratch_entries: Vec<(u128, Option<(usize, usize)>)>,
 }
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, held: HashMap::new(), held_valid: true, blind: false }
+        CarryWriter { table, held: HashMap::with_hasher(FastHash), blind: false, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
     }
 
     pub(crate) fn table(&self) -> u32 {
@@ -46,63 +54,73 @@ impl CarryWriter {
         };
         records.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
-        let mut now: HashMap<u128, u64> = HashMap::with_capacity(records.len());
+        let mut now: HashMap<u128, u64, FastHash> = HashMap::with_capacity_and_hasher(records.len(), FastHash);
         for (key, record) in &records {
             let sum = digest(record);
             now.insert(*key, sum);
-            if !self.held_valid || self.held.get(key) != Some(&sum) {
+            if self.held.get(key) != Some(&sum) {
                 let ordinal = table.born(*key);
                 table.set(ordinal, RECORD, FileCell::bytes(record));
             }
         }
-        if self.held_valid {
-            for key in self.held.keys().filter(|key| !now.contains_key(key)) {
-                if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
-                    table.died(ordinal);
-                }
-            }
-        } else {
-            for ordinal in 0..table.keys() as u32 {
-                if table.is_alive(ordinal)
-                    && let Some(key) = table.key(ordinal)
-                    && !now.contains_key(&key)
-                {
-                    table.died(ordinal);
-                }
+        for key in self.held.keys().filter(|key| !now.contains_key(key)) {
+            if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
+                table.died(ordinal);
             }
         }
         self.held = now;
-        self.held_valid = true;
     }
 
-    pub(crate) fn changed(&mut self, tables: &mut FormTables<'_>, mut changed: Vec<(u128, Option<Vec<u8>>)>) {
-        if changed.is_empty() {
-            return;
+    pub(crate) fn apply_changed(&mut self, tables: &mut FormTables<'_>, feed: impl FnOnce(&mut dyn FnMut(u128, Option<&[u8]>)) -> bool) -> bool {
+        self.scratch_bytes.clear();
+        self.scratch_entries.clear();
+        let bytes = &mut self.scratch_bytes;
+        let entries = &mut self.scratch_entries;
+        let mut put = |key: u128, record: Option<&[u8]>| {
+            let span = record.map(|record| {
+                let start = bytes.len();
+                bytes.extend_from_slice(record);
+                (start, bytes.len())
+            });
+            entries.push((key, span));
+        };
+        if !feed(&mut put) {
+            self.scratch_bytes.clear();
+            self.scratch_entries.clear();
+            return false;
         }
-        if self.held_valid {
-            self.held.clear();
-            self.held_valid = false;
-        }
-        changed.sort_unstable_by_key(|&(key, _)| key);
+        self.scratch_entries.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
-        for (key, record) in changed {
-            match record {
-                Some(record) => {
+        for &(key, span) in &self.scratch_entries {
+            match span {
+                Some((start, end)) => {
+                    let record = &self.scratch_bytes[start..end];
+                    self.held.insert(key, digest(record));
                     let ordinal = table.born(key);
-                    table.set(ordinal, RECORD, FileCell::bytes(&record));
+                    table.set(ordinal, RECORD, FileCell::bytes(record));
                 }
                 None => {
+                    self.held.remove(&key);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                     }
                 }
             }
         }
+        true
     }
 
     pub(crate) fn resume(&mut self, records: Option<&[(u128, Vec<u8>)]>) {
-        self.held = records.map(|records| records.iter().map(|(key, record)| (*key, digest(record))).collect()).unwrap_or_default();
-        self.held_valid = true;
+        self.held = match records {
+            Some(records) => {
+                let mut held = HashMap::with_capacity_and_hasher(records.len(), FastHash);
+                for (key, record) in records {
+                    held.insert(*key, digest(record));
+                }
+                held
+            }
+            None => HashMap::with_hasher(FastHash),
+        };
         self.blind = records.is_none();
     }
 

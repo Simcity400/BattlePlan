@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -53,7 +53,21 @@ pub struct Slide {
     pub at: Point,
     pub offset: Point,
     pub enter: Option<(Point, Point)>,
+    pub leave: Option<Leave>,
     pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leave {
+    pub x: Option<Exit>,
+    pub y: Option<Exit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exit {
+    pub member: Key,
+    pub to: f32,
+    pub along: Option<Key>,
 }
 
 pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
@@ -62,7 +76,7 @@ impl Slide {
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
         let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
         let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), opacity: 1.0 }
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), leave: None, opacity: 1.0 }
     }
 }
 
@@ -226,6 +240,7 @@ pub struct Picture<T> {
     pub painted: Vec<Vec<(Key, f32)>>,
     pub wants: Wants,
     pub hour: Option<i32>,
+    pub members: HashSet<Key>,
 }
 
 pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Vec<usize> {
@@ -259,6 +274,7 @@ impl<T> Default for Picture<T> {
             layers: HashMap::new(),
             painted: Vec::new(),
             wants: Wants::default(),
+            members: HashSet::new(),
             hour: None,
         }
     }
@@ -478,6 +494,7 @@ impl<T: Hash + Clone> Out<T> {
         p.layers.clear();
         p.painted.clear();
         p.wants.art.clear();
+        p.members.clear();
         p.wants.wake_ms = None;
         self.body = None;
         self.dim = 1.0;
@@ -650,6 +667,10 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {
+        self.picture.members.extend(members);
     }
 
     pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {
