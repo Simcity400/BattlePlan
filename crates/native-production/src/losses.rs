@@ -21,7 +21,7 @@ use crate::design_costs::{self, DesignCosts, priced};
 use crate::organisations::{known_text, spell_token, stirred};
 use crate::tree::{self, Id, Part, Tree};
 
-pub use crate::design_costs::NEVER_BUILT;
+pub use crate::design_costs::NO_COST;
 
 pub const SOURCE: ParamSpec = ParamSpec {
     name: "source",
@@ -38,7 +38,7 @@ const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipme
 pub const IC: ColumnSpec = ColumnSpec::new(
     "ic",
     CellKind::Value,
-    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. Five decimals. A design with no New Production recorded, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
+    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. A design with neither, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
 )
 .label("IC")
 .decimals(5)
@@ -51,7 +51,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 3,
+    version: 4,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -59,7 +59,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -70,13 +70,14 @@ const COVERAGE: usize = EXTRA_DEFS + 2;
 const SHIPS: usize = EXTRA_DEFS + 3;
 const PRODUCTION: usize = EXTRA_DEFS + 4;
 const PRODUCTION_COVERAGE: usize = EXTRA_DEFS + 5;
+const BUILD_COSTS: usize = EXTRA_DEFS + 6;
 
 const EXTRA_DEF_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
 const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
 const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
 const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
 
-const INPUTS: [Input; 20] = [
+const INPUTS: [Input; 21] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -97,6 +98,7 @@ const INPUTS: [Input; 20] = [
     Input { table: TableId::ShipLosses, columns: &SHIP_FIELDS, keyed: false },
     design_costs::TOTALS,
     design_costs::COVERAGE,
+    design_costs::STATS,
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -1392,7 +1394,7 @@ impl Fold for Losses {
             self.mirror_ships();
         }
         self.ingest_coverage(at, &mut dirty);
-        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE);
+        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE, BUILD_COSTS);
         dirty.all |= cost_changes.all;
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
@@ -1513,7 +1515,8 @@ impl Fold for Losses {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let banks = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2, COST_BANK, COST_BANK + 1, COST_BANK + 2];
+        let costs: Vec<u8> = (COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        let banks = [&[LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2][..], &costs[..]].concat();
         handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
