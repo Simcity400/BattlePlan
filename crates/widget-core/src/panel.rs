@@ -627,6 +627,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn held_options(&self) -> Vec<crate::hold::HeldOption> {
+        self.model.as_deref().map(|model| F::held_options(model, &self.state)).unwrap_or_default()
+    }
+
     pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
         let drill = self.drill()?;
         Some((F::root_of(self.model.as_deref(), &self.state), drill.title(&self.frame.title)))

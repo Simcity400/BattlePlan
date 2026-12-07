@@ -398,7 +398,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), spot.drilled.as_ref(), &folded(spot, placement), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), spot.drilled.as_ref(), &spot.held_options, &folded(spot, placement), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -661,10 +661,14 @@ fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 pub(crate) fn setting_row<R>(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+    labelled_row(m, label, false, add)
+}
+
+fn labelled_row<R>(m: &mut Menu<'_>, label: &str, held: bool, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_row_gap) };
     m.boxed(style, |m| {
-        m.label(label, TypeRole::Body, c.overlay_ink, false);
+        m.label(label, TypeRole::Body, c.overlay_ink, held);
         add(m)
     })
 }
@@ -719,7 +723,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, drilled: Option<&(Vec<String>, String)>, folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, drilled: Option<&(Vec<String>, String)>, held: &[widget_core::HeldOption], folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -742,7 +746,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         m.caption(SHOW);
     }
     for option in show {
-        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
+        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options, held_why(held, &option.name)) {
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
@@ -752,7 +756,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     for option in data {
         let next = match option.kind {
             OptionKind::Row { unset } | OptionKind::Rows { unset } => rows_option(m, placement, option, unset, chooser),
-            _ => option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options),
+            _ => option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options, held_why(held, &option.name)),
         };
         if let Some(value) = next {
             acts.push(set(Change::Option(option.name.clone(), value)));
@@ -763,7 +767,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             crate::table_menu::columns(m, menu, acts, set);
             crate::table_menu::table(m, menu, acts, set, |m, acts| {
                 for option in &chart {
-                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
+                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options, held_why(held, &option.name)) {
                         acts.push(set(Change::Option(option.name.clone(), value)));
                     }
                 }
@@ -775,7 +779,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
                 m.caption(CHART);
             }
             for option in chart {
-                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
+                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options, held_why(held, &option.name)) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
             }
@@ -942,7 +946,11 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     .flatten()
 }
 
-pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>) -> Option<OptionValue> {
+fn held_why<'a>(held: &'a [widget_core::HeldOption], option: &str) -> Option<&'a str> {
+    held.iter().find(|held| &*held.option == option).map(|held| &*held.why)
+}
+
+pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>, held: Option<&str>) -> Option<OptionValue> {
     match &option.kind {
         OptionKind::Choice { choices, default } => {
             let labelled = crate::catalogue::labelled(view, &option.name);
@@ -951,10 +959,10 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 Some(OptionValue::Choice(c)) => Some(c.clone()),
                 _ => None,
             };
-            let greyed: Vec<Option<&'static str>> = shown.iter().map(|(name, _)| views::greyed(&view.kind, &option.name, Some(name), &lookup)).collect();
+            let greyed: Vec<Option<&str>> = shown.iter().map(|(name, _)| held.or_else(|| views::greyed(&view.kind, &option.name, Some(name), &lookup))).collect();
             choice_option(m, &option.label, &shown, default, value, &greyed)
         }
-        OptionKind::Toggle { default } => toggle_option(m, &option.label, *default, value),
+        OptionKind::Toggle { default } => toggle_option(m, &option.label, *default, value, held),
         OptionKind::Count { min, max, default } => {
             m.caption(&option.label);
             count_option(m, &option.label, *min, *max, *default, value)
@@ -1057,14 +1065,22 @@ fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
     labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
 
-fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>) -> Option<OptionValue> {
+fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>) -> Option<OptionValue> {
     let mut on = match value {
         Some(OptionValue::Toggle(on)) => *on,
         _ => default,
     };
     let id = Id::new(("toggle option", label));
-    setting_row(m, label, |m| m.switch(id, &mut on, label)).changed().then_some(OptionValue::Toggle(on))
+    let Some(why) = held else {
+        return setting_row(m, label, |m| m.switch(id, &mut on, label)).changed().then_some(OptionValue::Toggle(on));
+    };
+    let c = m.kit.c;
+    let response = labelled_row(m, label, true, |m| m.switch_held(id, on, label));
+    m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+    padded(m, |m| m.text(why, TypeRole::Label, c.overlay_quiet_ink));
+    None
 }
+
 
 fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Option<u32>, value: Option<&OptionValue>) -> Option<OptionValue> {
     let c = m.kit.c;
@@ -1957,6 +1973,7 @@ pub(crate) mod tests {
             title: "Factories".to_owned(),
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             drilled: None,
+            held_options: Vec::new(),
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),
