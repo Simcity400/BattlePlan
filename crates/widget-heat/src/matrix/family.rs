@@ -66,7 +66,7 @@ fn tag_of(model: &MatrixModel, key: &RowKey) -> Arc<str> {
 
 fn pressed(input: &Input<MatrixTarget>, model: &MatrixModel, layout: &MatrixLayout) -> Option<Dragging> {
     let Input::Press { at, over: Some(hit), button: Button::Primary } = input else { return None };
-    if model.rows.len() < 2 {
+    if model.rows.rows().get(1).is_none() {
         return None;
     }
     let (key, across, rect) = match &hit.target {
