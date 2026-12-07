@@ -365,7 +365,9 @@ impl Doctrine {
             return;
         }
         let Some(country) = holders.country(slot) else {
-            self.unplaced_slots.insert(slot);
+            if slot != dataset::fold::ZERO_COUNTRY && !holders.vacant(slot) {
+                self.unplaced_slots.insert(slot);
+            }
             return;
         };
         self.unplaced_slots.remove(&slot);
@@ -1013,6 +1015,33 @@ pub(crate) mod tests {
             span: Span::new(0, 35).unwrap(),
             witnessed: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn doctrine_folders_of_the_zero_country_or_a_vacant_dynamic_slot_are_never_unplaced() {
+        let rec = recording(2, |s, _| {
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"D06".to_vec() }]);
+            snapshot(s, TableId::TagHolders, &[holder("KQB", 2, 1, 101), holder("D06", 3, 2, 2)]);
+            snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zz_land_manual".to_vec() }]);
+            snapshot(
+                s,
+                TableId::DoctrineFolders,
+                &[
+                    DoctrineFolderRow { slot: 0, ordinal: 0, folder: 10, grand_doctrine: None, completed_subdoctrines: Vec::new() },
+                    DoctrineFolderRow { slot: 1, ordinal: 0, folder: 10, grand_doctrine: None, completed_subdoctrines: Vec::new() },
+                    DoctrineFolderRow { slot: 2, ordinal: 0, folder: 10, grand_doctrine: None, completed_subdoctrines: Vec::new() },
+                ],
+            );
+            snapshot::<DoctrineTrackRow>(s, TableId::DoctrineTracks, &[]);
+        });
+        let mut identities = dataset::Identities::default();
+        identities.known(0, 1);
+        identities.vacant("D06", 0);
+        let mut campaign = Campaign { recording: rec, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), ..doctrine_campaign() };
+        campaign.facts.identities = Arc::new(identities);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
+        assert_eq!((states[&1].population.unplaced, states[&1].population.refused.as_ref()), (0, None), "slot 0 is the game's zero country and slot 2 a dynamic slot the game has not given a country, so their folders are no reading to place");
+        assert!(states[&1].table.position(&RowKey::from("KQB#1/f/0")).is_some(), "the held country's folder is listed");
     }
 
     #[test]

@@ -63,6 +63,7 @@ pub static LOSSES: Descriptor = Descriptor {
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
+const LINKS: usize = FIRST + designs::LINKS;
 const LEXICAL: usize = FIRST + 1;
 const EXTRA_DEFS: usize = FIRST + designs::INPUTS.len();
 const TOTALS: usize = EXTRA_DEFS + 1;
@@ -1078,7 +1079,8 @@ impl Losses {
     fn build(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32) {
         let holders = at.holders();
         let country = holders.country(slot);
-        let placed = |id: u32| country.is_some() && holders.holding().ids_of_slot(slot).any(|held_id| held_id == id);
+        let links = at.input(LINKS);
+        let placed = |id: u32| country.is_some() && (holders.holding().ids_of_slot(slot).any(|held_id| held_id == id) || holders.country_of(&links, id) == Some(slot));
         let within = (slot, 0)..=(slot, u32::MAX);
         let stale: Vec<Pair> = self.unplaced.range(within.clone()).copied().collect();
         for pair in stale {
@@ -1094,7 +1096,7 @@ impl Losses {
         for &(_, id) in self.totals.range(within).map(|(pair, _)| pair).chain(&banked) {
             if placed(id) {
                 ids.insert(id);
-            } else {
+            } else if !holders.placeholder(id) {
                 self.unplaced.insert((slot, id));
             }
         }

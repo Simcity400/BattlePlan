@@ -589,7 +589,7 @@ impl LeaderCareerFold {
         let Some(leader) = self.leaders.get(&handle).copied() else {
             return self.drop_rows(handle);
         };
-        if leader.kind != KIND_ARMY && leader.kind != KIND_NAVY {
+        if leader.kind != KIND_ARMY && leader.kind != KIND_NAVY || leader.owner == fold::ZERO_COUNTRY {
             return self.drop_rows(handle);
         }
         let holding = held.holding();
