@@ -2801,13 +2801,13 @@ fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
 }
 
 #[test]
-fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
+fn a_held_bucket_whose_extremes_print_alike_shows_one_figure_and_no_extra_digits() {
     let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
     let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
     let (a, z) = (exact_text(&tip_row_at(&kit, &m, H1936 + 50)), exact_text(&tip_row_at(&kit, &m, H1936 + 51)));
-    assert_ne!(a, z, "the hourly readings differ in their exact rows");
+    assert_eq!(a, z, "at the measure's one decimal the two hours print alike");
     let held = tip_row_at(&kit, &m, H1936 + 5);
-    assert_eq!(held.exact, Some(format!("{a} – {z}")), "a held bucket's exact row says both recorded extremes exactly: {held:?}");
+    assert!(held.exact.is_none() && matches!(&held.value, TipValue::Figure(t) if *t == a), "so the held bucket says that one figure and adds no recorded digits: {held:?}");
 }
 
 #[test]

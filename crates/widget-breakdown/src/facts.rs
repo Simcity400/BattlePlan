@@ -14,7 +14,7 @@ pub const SHARE_OF: &str = "Share Of";
 pub fn name_of(t: &TextValue) -> Formatted {
     let f = format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() });
     match t {
-        TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => Formatted { drawn: NOT_RECORDED.to_owned(), ..f },
+        TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => Formatted { drawn: NOT_RECORDED.to_owned(), unabbreviated: NOT_RECORDED.to_owned(), ..f },
         _ => f,
     }
 }

@@ -470,7 +470,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                     None => {}
                 }
             }
-            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
+            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
             (name, None, spoken, figure)
         }
         End::Node(k) => {

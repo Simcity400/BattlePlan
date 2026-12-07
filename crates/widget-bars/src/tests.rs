@@ -338,7 +338,7 @@ fn a_balance_bar_is_green_above_zero_and_red_below_with_net_in_and_out_heads() {
 }
 
 #[test]
-fn both_sides_of_a_two_sided_tooltip_keep_exact_partial_values_and_reasons() {
+fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extra_digits() {
     let kit = Kit::new();
     let mut b = BarsBuilder::butterfly(7, "Left", "Right", Format::Decimal1);
     let l = Value::partial(Fixed::new(172_468, 4).unwrap(), reason("Left coverage missing"), Bound::Partial);
@@ -352,14 +352,12 @@ fn both_sides_of_a_two_sided_tooltip_keep_exact_partial_values_and_reasons() {
     assert_eq!(
         got,
         vec![
-            (TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into() }, Some("17.2468".into())),
-            (TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into() }, Some("31.8642".into())),
+            (TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into() }, None),
+            (TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into() }, None),
         ],
-        "each side prints as the widget does and keeps its exact value"
+        "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
-    let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
-    assert_eq!(lines[1], (widget_core::tooltip::EXACT_VALUE.to_owned(), TipValue::Figure("17.2468".into())), "each exact row sits under its own side: {lines:?}");
-    assert_eq!(lines[3], (widget_core::tooltip::EXACT_VALUE.to_owned(), TipValue::Figure("31.8642".into())), "{lines:?}");
+    assert_eq!(tip.lines().len(), tip.rows.len(), "so the card has one line a side");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
@@ -663,14 +661,14 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_greys_the_una
 }
 
 #[test]
-fn tooltips_keep_the_exact_digits_and_the_typed_partial_state() {
+fn tooltips_keep_the_typed_partial_state_without_extra_digits() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Decimal1);
     b.row("r", who("Region", 1), Value::partial(Fixed::new(29237, 2).unwrap(), reason("1 state unread"), Bound::Partial));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
-    assert!(tip.rows.iter().any(|r| r.exact.as_deref() == Some("292.37") && matches!(r.value, TipValue::Partial { .. })), "a partial figure keeps its exact digits and its typed state: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.exact.is_none() && matches!(&r.value, TipValue::Partial { figure, .. } if figure == "292.3")), "a partial figure keeps its typed state at the measure's decimals: {:?}", tip.rows);
     let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
     b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
@@ -1419,14 +1417,14 @@ fn the_unread_rest_follows_the_segments_between_readings() {
 }
 
 #[test]
-fn a_share_tooltip_prints_the_exact_share() {
+fn a_share_tooltip_prints_the_share_in_the_widgets_digits() {
     let kit = Kit::new();
     let m = shares_of(known(8), known(1), known(7));
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
     assert!(matches!(&alpha.value, TipValue::Figure(e) if !e.contains("12.5")), "the row prints the share in the widget's digits: {:?}", alpha.value);
-    assert!(alpha.exact.as_deref().is_some_and(|e| e.contains("12.5")), "and its exact row keeps the exact share: {alpha:?}");
+    assert_eq!(alpha.exact, None, "and adds no line of further digits: {alpha:?}");
 
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &two_parts());
     b.status("Control");
@@ -3100,7 +3098,7 @@ fn a_drill_whose_parts_are_not_named_under_the_part_still_widens_from_it_and_clo
     let purposes = model(&[("new", 70), ("conv", 30)], &[]);
     let designs = model(&[("d1", 40), ("d2", 30)], &[&["new"]]);
     let top = Bars::layout(&purposes, None, &state, body, &cx);
-    let opened = Bars::relayout(&designs, None, &state, body, &cx, widget_core::Previous { model: &purposes, next: None, state: &state, body, layout: top.clone() });
+    let opened = Bars::relayout(&designs, None, &state, body, &cx, widget_core::Previous { model: &purposes, next: None, state: &state, body, layout: top });
     assert!(from(&opened, "part:d1").is_some_and(|d: Drill| !d.out), "a design widens out of the purpose it was drilled from: {:?}", from(&opened, "part:d1"));
     let back = Bars::relayout(&purposes, None, &state, body, &cx, widget_core::Previous { model: &designs, next: None, state: &state, body, layout: opened });
     assert!(from(&back, "part:new").is_some_and(|d: Drill| d.out), "and the purpose closes back over its designs");
