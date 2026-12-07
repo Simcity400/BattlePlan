@@ -98,7 +98,7 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
         let limit = limit.saturating_sub(reserved).max(1);
         let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
         match (top, &unread) {
-            (Some(top), None) => (top as usize).min(ranked.len()),
+            (Some(top), None) => (top as usize).min(shown),
             _ => shown,
         }
     };
