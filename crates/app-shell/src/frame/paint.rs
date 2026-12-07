@@ -84,6 +84,10 @@ impl Painter<'_> {
         Rect::new(r.x0 * self.s, r.y0 * self.s, r.x1 * self.s, r.y1 * self.s)
     }
 
+    fn divider(&self, b: &mut scene_marks::SceneBuilder, key: Key, r: Rect) {
+        b.rect(key, crate::style::divider(self.r(r), self.cx.hairline()), &RectStyle::fill(self.colour(self.c.shell_rule)));
+    }
+
     fn colour(&self, role: ColourRole) -> Color {
         self.cx.ink(role)
     }
@@ -95,6 +99,8 @@ impl Painter<'_> {
             Ink::Faint => self.colour(self.c.shell_faint_ink),
             Ink::Tint => self.cx.tokens.lens.face(LensFaceRole::Tint).ink.into(),
             Ink::Danger => self.colour(self.c.negative_ink),
+            Ink::Notice(crate::components::Severity::Warning) => self.colour(self.c.warning_mark),
+            Ink::Notice(crate::components::Severity::Error) => self.colour(self.c.negative_ink),
         }
     }
 
@@ -275,7 +281,7 @@ impl Painter<'_> {
                 }
                 widget_core::art::art(out, key, r, art, radius, self.cx);
             }
-            Kind::Rule => out.b.rect(key, self.r(placed.rect), &RectStyle::fill(self.colour(self.c.shell_rule))),
+            Kind::Rule => self.divider(&mut out.b, key, placed.rect),
             Kind::Pill { .. } => {
                 let tinted = owner.is_some_and(|(_, skin, _)| skin.glass == Some(Face::Tint));
                 let fill = self.colour(if tinted { self.c.shell_pill_current_ground } else { self.c.shell_pill_ground });
@@ -387,8 +393,10 @@ impl Painter<'_> {
         }
         match plane {
             Plane::Bar => {
-                if let Some(rule) = self.laid.rule {
-                    out.b.rect(Key::of("main-rule"), self.r(rule), &RectStyle::fill(self.colour(self.c.shell_rule)));
+                for (name, rule) in [("main-rule", self.laid.rule), ("side-edge", self.laid.edge)] {
+                    if let Some(rule) = rule {
+                        self.divider(&mut out.b, Key::of(name), rule);
+                    }
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
                     self.track(&mut out, timeline, rect);

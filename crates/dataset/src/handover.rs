@@ -144,6 +144,7 @@ struct KeptTold<K, V> {
 pub struct Kept<K, V> {
     map: BTreeMap<K, (u64, V)>,
     fresh: BTreeSet<K>,
+    gone: BTreeMap<K, u64>,
     next: u64,
     told: Option<KeptTold<K, V>>,
 }
@@ -156,7 +157,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Default for Kept<K, V> {
 
 impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     pub fn new() -> Self {
-        Self { map: BTreeMap::new(), fresh: BTreeSet::new(), next: 1, told: None }
+        Self { map: BTreeMap::new(), fresh: BTreeSet::new(), gone: BTreeMap::new(), next: 1, told: None }
     }
 
     fn touch(&mut self, key: K) {
@@ -189,13 +190,23 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
+    fn born(&mut self, key: K) -> u64 {
+        match self.gone.remove(&key) {
+            Some(handle) => handle,
+            None => {
+                self.fresh.insert(key);
+                0
+            }
+        }
+    }
+
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.touch(key);
         match self.map.get_mut(&key) {
             Some((_, held)) => Some(std::mem::replace(held, value)),
             None => {
-                self.map.insert(key, (0, value));
-                self.fresh.insert(key);
+                let handle = self.born(key);
+                self.map.insert(key, (handle, value));
                 None
             }
         }
@@ -211,15 +222,11 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
 
     pub fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
         self.touch(key);
-        let fresh = &mut self.fresh;
-        &mut self
-            .map
-            .entry(key)
-            .or_insert_with(|| {
-                fresh.insert(key);
-                (0, value())
-            })
-            .1
+        if !self.map.contains_key(&key) {
+            let handle = self.born(key);
+            self.map.insert(key, (handle, value()));
+        }
+        &mut self.map.get_mut(&key).expect("held").1
     }
 
     pub fn remove(&mut self, key: &K) -> Option<V> {
@@ -228,7 +235,11 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         }
         self.touch(*key);
         self.fresh.remove(key);
-        self.map.remove(key).map(|(_, value)| value)
+        let (handle, value) = self.map.remove(key)?;
+        if handle != 0 {
+            self.gone.insert(*key, handle);
+        }
+        Some(value)
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
@@ -246,6 +257,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     }
 
     pub fn settle(&mut self) {
+        self.gone.clear();
         for key in std::mem::take(&mut self.fresh) {
             if let Some((handle, _)) = self.map.get_mut(&key)
                 && *handle == 0
@@ -299,6 +311,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             return Err(format!("the handed-over map gives out handles up to {next}, and holds a later one"));
         }
         self.map = map;
+        self.gone.clear();
         self.next = next;
         self.told = None;
         Ok(())

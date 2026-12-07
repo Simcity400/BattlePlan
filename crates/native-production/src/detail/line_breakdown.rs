@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown, State};
 use game_model::production_detail::{
     CountryModifiersInput, LineBreakdownInputs, LineModifiersInput, LineRunInput, ModifierNode, ModifierTree, decode_country_modifiers, decode_line_modifiers, encode_country_modifiers,
     encode_line_modifiers,
@@ -85,7 +85,7 @@ pub static QUERY: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(LineBreakdownFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
+    open: |_, facts| fold::lent(LineBreakdownFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, QUERY.inputs),
 };
 
 const NO_MIO: &str = "No MIO assigned";
@@ -167,6 +167,8 @@ impl Fields {
 pub struct LineBreakdownFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
+    hour: i32,
     designs: Designs,
     fields: Fields,
     org_cols: OrgColumns,
@@ -175,8 +177,10 @@ pub struct LineBreakdownFold {
 }
 
 impl LineBreakdownFold {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
+            scripted,
+            hour: 0,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -304,6 +308,7 @@ impl LineBreakdownFold {
                 lookup_organisation(
                     &self.names,
                     &self.definitions,
+                    (&self.scripted, self.hour),
                     holders,
                     &links,
                     self.fields.link,
@@ -363,6 +368,7 @@ impl LineBreakdownFold {
 
 impl Fold for LineBreakdownFold {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);

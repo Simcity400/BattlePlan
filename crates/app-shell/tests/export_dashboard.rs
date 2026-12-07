@@ -130,7 +130,7 @@ fn frame(index: u64, hour: i32, fraction: f64, participants: Vec<PlannedParticip
 struct Stub;
 
 fn none(what: &str) -> Result<Image, Unavailable> {
-    Err(Unavailable { reason: format!("no {what} in this test") })
+    Err(Unavailable::new(format!("no {what} in this test")))
 }
 
 impl Loader for Stub {

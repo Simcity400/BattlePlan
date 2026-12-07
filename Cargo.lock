@@ -12575,6 +12575,10 @@ dependencies = [
 [[package]]
 name = "scene-style"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "test-unify",
+]
 
 [[package]]
 name = "scene-text"
