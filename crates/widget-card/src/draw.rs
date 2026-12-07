@@ -139,7 +139,8 @@ impl Pen<'_, '_> {
     fn words(&mut self, (x, width, cy): (f32, f32, f32), f: &Formatted, (font, ink): (TypeRole, Color), field: Field, right: bool) -> (f32, f32) {
         let st = &self.cx.styles.card;
         let ink = if f.look.is_missing() { self.ink(st.missing_ink) } else { ink };
-        let width = width.max(0.0);
+        let dot = partial_reserve(f, self.cx);
+        let width = (width - dot).max(0.0);
         let shaped = self.cx.fit_whole(&f.drawn, font, width);
         if shaped.glyphs.is_empty() {
             return (x, x);
@@ -147,8 +148,19 @@ impl Pen<'_, '_> {
         let total = shaped.width;
         let x0 = if right { x + width - total } else { x };
         self.text(x0, cy, shaped, ink);
+        self.partial_dot(f, x0 + total, cy);
         self.shows(field, Shown::of(f.look));
-        (x0, x0 + total)
+        (x0, x0 + total + dot)
+    }
+
+    fn partial_dot(&mut self, f: &Formatted, end: f32, cy: f32) {
+        if partial_reserve(f, self.cx) <= 0.0 {
+            return;
+        }
+        let st = &self.cx.styles.card;
+        let d = st.partial_dot;
+        let rect = Rect::from_size((end + st.partial_dot_gap).round(), (cy - f32::midpoint(d, 0.0)).round(), d, d);
+        self.marks.push(Mark::Fill { rect, radius: f32::midpoint(d, 0.0), ink: self.ink(st.partial_mark) });
     }
 
     fn figure(&mut self, slot: Rect, f: &Formatted, style: (TypeRole, Color), field: Field, right: bool) -> (f32, f32) {
@@ -473,12 +485,17 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false }
 }
 
+fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 }
+}
+
 pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
     if title.look.is_missing() || !title.drawn.contains(' ') {
         return None;
     }
-    let avail = width.max(0.0);
+    let avail = (width - partial_reserve(title, cx)).max(0.0);
     if avail <= 0.0 || cx.text.width(&title.drawn, &cx.ty(font)) <= avail {
         return None;
     }
@@ -506,7 +523,7 @@ pub fn lead_title_lines(title: &Formatted, geo: &Geo, cx: &Ctx<'_>) -> Vec<Shape
     let st = &cx.styles.card;
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let figure = cx.text.width(crate::facts::LEAD_PROBE, &cx.ty(st.lead_figure_font));
-    let width = (geo.x1 - geo.x0 - art - st.lead_gap - st.lead_gap - figure).max(0.0);
+    let width = (geo.x1 - geo.x0 - art - st.lead_gap - st.lead_gap - figure - partial_reserve(title, cx)).max(0.0);
     if title.look.is_missing() {
         return vec![cx.fit_whole(&title.drawn, st.lead_font, width)];
     }
@@ -561,8 +578,13 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
     let sub = i.sub.filter(|_| geo.subs);
     let block = n * title_lh + if sub.is_some() { sub_lh } else { 0.0 };
     let y0 = mid - f32::midpoint(block, 0.0);
+    let last = lines.len().saturating_sub(1);
     for (k, line) in lines.into_iter().enumerate() {
-        pen.text(x, y0 + f32::midpoint(title_lh, 0.0) + k as f32 * title_lh, line, cx.ink(if title.look.is_missing() { st.missing_ink } else { st.title_ink }));
+        let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * title_lh;
+        if k == last {
+            pen.partial_dot(&title, x + line.width, cy);
+        }
+        pen.text(x, cy, line, cx.ink(if title.look.is_missing() { st.missing_ink } else { st.title_ink }));
     }
     pen.shows(Field::Title, Shown::of(title.look));
     if let Some(s) = sub {
@@ -683,8 +705,12 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
         let titles_h = n as f32 * title_lh + n.saturating_sub(1) as f32 * st.wrap_line_gap;
         let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
         let y0 = mid - f32::midpoint(block_h, 0.0);
+        let last = n - 1;
         for (k, line) in lines.into_iter().enumerate() {
             let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * (title_lh + st.wrap_line_gap);
+            if k == last {
+                pen.partial_dot(&title_fmt, x + line.width, cy);
+            }
             pen.text(x, cy, line, ink);
         }
         pen.shows(Field::Title, Shown::of(title_fmt.look));

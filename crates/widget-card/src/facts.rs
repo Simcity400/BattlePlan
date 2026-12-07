@@ -431,7 +431,7 @@ impl ItemFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         let name = text_of(self.title, "Name");
-        if name.look.is_missing() {
+        if name.look.is_missing() || name.reason.is_some() {
             rows.push(TipRow::of("Name", &name));
         }
         if let Some(d) = self.date {
