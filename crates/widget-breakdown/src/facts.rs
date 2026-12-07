@@ -10,7 +10,18 @@ pub const SHARE_OF_TOTAL: &str = "Share Of Total";
 pub const SHARE_OF: &str = "Share Of";
 
 pub fn name_of(t: &TextValue) -> Formatted {
-    format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
+    let f = format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() });
+    match t {
+        TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => Formatted { drawn: NOT_RECORDED.to_owned(), ..f },
+        _ => f,
+    }
+}
+
+pub fn unnamed(t: &TextValue) -> Option<&str> {
+    match t {
+        TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => Some(reason.as_str()),
+        _ => None,
+    }
 }
 
 pub fn share_text(share: f64) -> String {

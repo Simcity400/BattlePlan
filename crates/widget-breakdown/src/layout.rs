@@ -731,7 +731,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             && c.size >= Size::Medium
         {
             let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
-            let text = format!("{} {label}", f.drawn);
+            let text = if f.look.is_missing() { format!("{label} {}", facts::NOT_RECORDED) } else { format!("{} {label}", f.drawn) };
             let t = cx.shape(&text, st.share_font, None);
             let ux = amount_x1 - value_w - st.units_gap - t.width;
             if ux > x + st.name_min {
@@ -744,7 +744,8 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
         let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));
-        let name_ink = if s.sub { ink.secondary } else { ink.primary };
+        let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
+        let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;
         marks.push(text_mark(key("name", p), x, 0.0, h, t, name_ink));
         if partial {
