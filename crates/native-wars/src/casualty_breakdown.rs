@@ -1348,7 +1348,6 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
     let (Some(owner_col), Some(part_col), Some(parent_col), Some(name_col), Some(value_col)) = (t.column(OWNER.key), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(VALUE)) else {
         return HashMap::new();
     };
-    let labels = read_war_labels(beside).unwrap_or_default();
     let mut wars: HashMap<(String, String), usize> = HashMap::new();
     let mut children: HashMap<(String, String), Vec<ChildEntry>> = HashMap::new();
     for row in 0..t.len() {
@@ -1368,13 +1367,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
     for ((owner, war), mut kids) in children {
         let Some(&row) = wars.get(&(owner.clone(), war.clone())) else { continue };
         kids.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
-        let name = if war.starts_with('~') {
-            t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
-        } else if war.starts_with(OWN_PREFIX) {
-            enemies_name(&kids, OWN_UNNAMED)
-        } else {
-            labels.get(&war).cloned().unwrap_or_else(|| enemies_name(&kids, NO_WAR_LABEL))
-        };
+        let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
         let name = named_text(&name, &war);
         for kid in kids {
             out.entry((kid.key, owner.clone())).or_default().push((war.clone(), name.clone(), kid.value));

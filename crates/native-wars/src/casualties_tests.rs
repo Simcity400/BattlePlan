@@ -621,27 +621,22 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
     };
     let breakdown = table_of(&crate::casualty_breakdown::COLUMNS, vec![
         row(&b, None, None, "B", 200),
-        row(&b, Some(named), None, "", 120),
+        row(&b, Some(named), None, "Spanish Civil War", 120),
         row(&b, Some(&a), Some(named), "Alpha", 120),
-        row(&b, Some(own), None, "", 80),
+        row(&b, Some(own), None, "War With Alpha", 80),
         row(&b, Some(&a), Some(own), "Alpha", 80),
         row(&a, None, None, "A", 100),
-        row(&a, Some(named), None, "", 100),
+        row(&a, Some(named), None, "Spanish Civil War", 100),
         row(&a, Some(&b), Some(named), "Beta", 100),
     ]);
-    let mut label_cells = vec![Cell::Empty; crate::war_history::WAR_LABELS.columns.len()];
-    label_cells[0] = text_cell(crate::war_history::WAR_ROW);
-    label_cells[1] = text_cell(named);
-    label_cells[2] = text_cell("Spanish Civil War");
-    let labels = table_of(crate::war_history::WAR_LABELS.columns, vec![(format!("w:{named}"), label_cells)]);
-    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown)), Side::Read(Arc::new(labels))];
+    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown))];
     let beside = views::Beside::new(view.beside(), &sides);
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
     let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside, 10).unwrap();
     let at = |r: &str| model.rows.position(&RowKey::from(r)).unwrap();
     let parts = model.rows.get(at(&a), model.rows.column("parts").unwrap()).unwrap().parts();
     let wars = parts.iter().find(|(c, _)| **c == *b).map(|(_, p)| p.iter().map(|p| (p.name.text().unwrap().as_str().to_owned(), p.value.clone())).collect::<Vec<_>>());
-    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first; a war the game does not name takes its enemies' name");
+    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first, by the names the breakdown gives them");
     let tips = widget_heat::cell_tips(&model, at(&b), &a);
     assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_core::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
     assert!(model.rows.get(at(&b), model.rows.column("parts").unwrap()).unwrap().parts().is_empty());
