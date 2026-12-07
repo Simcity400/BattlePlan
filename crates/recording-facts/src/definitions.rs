@@ -482,12 +482,15 @@ impl Decoded {
         })
     }
 
-    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+    fn bound_text(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
         }
-        let localisation = from.localisation()?;
-        let text = content_reader_politics::faction_templates::bound_name(bound, localisation, |name| token_of(name))?;
+        content_reader_politics::faction_templates::bound_name(bound, from.localisation()?, |name| token_of(name))
+    }
+
+    pub fn bound(&self, from: &dyn Holder, bound: &BoundLocalization, token_of: &mut TokenOf<'_>) -> Result<String, String> {
+        let text = self.bound_text(from, bound, token_of)?;
         if let Some(open) = text.find('[') {
             let end = text[open..].find(']').map_or(text.len(), |at| open + at + 1);
             return Err(format!("the name holds the scripted expression {:?}, which the game evaluates for the faction and the country viewing it at the hour", &text[open..end]));
@@ -952,7 +955,13 @@ impl Decoded {
         let goals = self.goals(from)?;
         let Some(definition) = goals.get(goal)? else { return Ok(None) };
         let name = self.bound(from, &definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
-        let description = self.bound(from, &definition.description, token_of).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let raw = self.bound_text(from, &definition.description, token_of).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let description_scripted = raw.as_ref().is_ok_and(|text| content_reader_localisation::localisation::scripted(text, content_reader_localisation::localisation::View::Scripted, false).is_err());
+        let description = match raw {
+            Ok(text) if description_scripted => Ok(Some(text)),
+            Ok(text) => content_reader_localisation::localisation::plain_text(&text).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: the text holds {why}")),
+            Err(why) => Err(why),
+        };
         let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
         let term_name = term.as_deref().and_then(|category| {
             let key = category.to_ascii_uppercase();
@@ -960,7 +969,7 @@ impl Decoded {
             localisation.get(&key)?;
             content_reader_localisation::localisation::localised(localisation, &key, content_reader_localisation::localisation::View::Plain).ok().filter(|name| !name.is_empty())
         });
-        Ok(Some(FactionGoalDetails { name, description, term, term_name }))
+        Ok(Some(FactionGoalDetails { name, description, description_scripted, term, term_name }))
     }
 
     pub fn faction_goal_icon(&self, from: &dyn Holder, goal: &str) -> Result<Option<String>, String> {
