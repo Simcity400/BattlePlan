@@ -23,7 +23,9 @@ pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won
 pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
 pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
-pub const COLUMNS: [ColumnSpec; 9] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL, WON, FOUGHT, COMPONENTS_SUM];
+pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
+
+pub const COLUMNS: [ColumnSpec; 10] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL, WON, FOUGHT, COMPONENTS_SUM, CHARACTER];
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
@@ -149,6 +151,7 @@ struct Remembered {
     won: Value,
     fought: Value,
     components_sum: Value,
+    character: u32,
 }
 
 impl Remembered {
@@ -163,6 +166,7 @@ impl Remembered {
             Cell::Value(self.won.clone()),
             Cell::Value(self.fought.clone()),
             Cell::Value(self.components_sum.clone()),
+            Cell::Value(integer(i64::from(self.character))),
         ]
     }
 }
@@ -181,6 +185,7 @@ fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.won.encode(w);
     row.fought.encode(w);
     row.components_sum.encode(w);
+    w.u64(u64::from(row.character));
 }
 
 fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
@@ -194,6 +199,7 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
         won: Value::decode(r)?,
         fought: Value::decode(r)?,
         components_sum: Value::decode(r)?,
+        character: u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?,
     })
 }
 
@@ -368,7 +374,7 @@ impl LeaderChoices {
         let [fought, won, _] = battle_counts(&self.bank, &at.input(5), self.battles, handle);
         let skill = leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer);
         let comp = integer(components_sum(leader.components.map(|v| i32::try_from(v).unwrap_or(0))));
-        let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp };
+        let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp, character: leader.character };
         let changed = self.remembered.get(&handle) != Some(&next);
         self.keyed.set(&row, NameKey::List(vec![name_key, art_key]));
         if changed || force_write {
