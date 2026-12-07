@@ -17,6 +17,29 @@ pub enum Work {
         workers: Dispatch,
     },
     Technology(governance::TechnologyPart),
+    Focus(governance::FocusPart),
+    DelayedCensus(governance::DelayedCensusPart),
+    CountryIntel {
+        part: Box<intel::CountryIntelPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    NetworkAux {
+        part: Box<intel::NetworkAuxPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    ProductionRestChunk(production::ProductionRestChunk),
+    ConstructionRestPart {
+        part: construction::ConstructionRestPart,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    RaidTempWeights {
+        part: Box<crate::extended::resource_map::TempWeightsPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    RaidRegional {
+        part: Box<crate::extended::resource_map::RegionalPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
     Projects {
         part: projects::ProjectPart,
         game_state: usize,
@@ -29,6 +52,10 @@ pub enum Work {
     },
     TemplateWalk(collector_division_templates::extended::division_templates::WalkPart),
     NaviesBegin(Box<super::NaviesBeginPart>),
+    OrdinaryMapAux(Box<super::OrdinaryMapAuxPart>),
+    OrdinaryMapExtra(Box<super::OrdinaryMapExtraPart>),
+    SupplyTrainsNodesAux(Box<super::SupplyTrainsNodesAuxPart>),
+    SupplyTrainsTrains(Box<super::SupplyTrainsTrainsPart>),
     SpeedTermsEntries {
         part: Box<division_presentation::SpeedTermsEntriesWork>,
         countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
@@ -37,18 +64,105 @@ pub enum Work {
         part: Box<division_presentation::SpeedTermsAuxWork>,
         countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     },
+    MovementLand {
+        part: Box<division_presentation::MovementLandWork>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+        inputs: Option<
+            engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>,
+        >,
+    },
+    MovementDigIn {
+        part: Box<division_presentation::MovementDigInWork>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+        inputs: Option<
+            engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>,
+        >,
+    },
+    IndustrialOrganisations {
+        part: collector_production_daily::industrial_organisations::MioPart,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    FuelDemand {
+        part: collector_economy::fuel_demand::FuelWork,
+        game_state: usize,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    DivisionEquipment {
+        part: Box<crate::division_detail::DivisionEquipmentPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    Research {
+        part: governance::ResearchChunk,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    CountryIntelShard {
+        part: intel::CountryIntelShard,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    ScriptFlags {
+        part: Box<intel::ScriptFlagsPart>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    AirBasesShard {
+        part: Box<air::AirBasesShard>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    RelationsShard {
+        part: intel::RelationsShard,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    SlowLaneA {
+        part: Box<crate::extended::SlowLaneA>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    SlowLaneB {
+        part: Box<crate::extended::SlowLaneB>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    SlowLaneC {
+        part: Box<crate::extended::SlowLaneC>,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    BuildingRefreshShard {
+        part: construction::BuildingRefreshShard,
+        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    },
+    OccupationShard(Box<acquisition_states::OccupationShard>),
+    AdvisorDefShard(Box<characters::AdvisorDefShard>),
+    AdvisorModShard(Box<characters::AdvisorModShard>),
+    RoleCensusShard(characters::RoleCensusShard),
 }
 impl Work {
     pub(super) fn role(&self) -> Role {
         match self {
-            Self::Technology(_) => Role::Governance,
+            Self::Technology(_) | Self::Focus(_) | Self::DelayedCensus(_) => Role::Governance,
+            Self::CountryIntel { .. }
+            | Self::CountryIntelShard { .. }
+            | Self::ScriptFlags { .. }
+            | Self::NetworkAux { .. } => Role::IntelResidual,
+            Self::AirBasesShard { .. } => Role::AirBases,
+            Self::ProductionRestChunk(_) | Self::ConstructionRestPart { .. } => Role::World,
+            Self::RaidTempWeights { .. } | Self::RaidRegional { .. } => Role::RaidState,
             Self::Projects { .. } => Role::GatedProjects,
             Self::Stability { .. } => Role::Stability,
             Self::TemplateWalk(_) => Role::Templates,
             Self::NaviesBegin(_) => Role::OrdinaryNavies,
+            Self::OrdinaryMapAux(_) | Self::OrdinaryMapExtra(_) => Role::OrdinaryMap,
+            Self::SupplyTrainsNodesAux(_) | Self::SupplyTrainsTrains(_) => Role::SupplyTrains,
             Self::SpeedTermsEntries { .. } | Self::SpeedTermsAux { .. } => {
                 Role::PresentationSpeedTerms
             }
+            Self::MovementLand { .. } | Self::MovementDigIn { .. } => Role::PresentationMovement,
+            Self::IndustrialOrganisations { .. } => Role::IndustrialOrganisations,
+            Self::FuelDemand { .. } => Role::FuelDemand,
+            Self::DivisionEquipment { .. } => Role::Divisions,
+            Self::Research { .. } => Role::Research,
+            Self::RelationsShard { .. } => Role::Relations,
+            Self::SlowLaneA { .. } | Self::SlowLaneB { .. } | Self::SlowLaneC { .. } => Role::Slow,
+            Self::BuildingRefreshShard { .. } => Role::Buildings,
+            Self::OccupationShard(_) => Role::States,
+            Self::AdvisorDefShard(_) | Self::AdvisorModShard(_) => Role::AdvisorRoles,
+            Self::RoleCensusShard(_) => Role::Characters,
             _ => Role::Variants,
         }
     }
@@ -66,6 +180,29 @@ impl Work {
                 part.capture(&mut |parts| workers.setup(parts, memory, base));
             }
             Self::Technology(part) => part.capture(memory, base),
+            Self::Focus(part) => part.capture(memory, base),
+            Self::DelayedCensus(part) => part.capture(memory),
+            Self::CountryIntel { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::NetworkAux { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::ProductionRestChunk(part) => part.capture(memory),
+            Self::ConstructionRestPart { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::RaidTempWeights { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached);
+            }
+            Self::RaidRegional { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached);
+            }
             Self::Projects {
                 part,
                 game_state,
@@ -92,6 +229,10 @@ impl Work {
                 &collector_division_templates::template_changes::Observer,
             ),
             Self::NaviesBegin(part) => part.capture(memory, base),
+            Self::OrdinaryMapAux(part) => part.capture(memory, base),
+            Self::OrdinaryMapExtra(part) => part.capture(memory, base),
+            Self::SupplyTrainsNodesAux(part) => part.capture(memory),
+            Self::SupplyTrainsTrains(part) => part.capture(memory),
             Self::SpeedTermsEntries { part, countries } => {
                 let cached = countries.roster_view(memory);
                 part.capture(&cached, base);
@@ -99,6 +240,90 @@ impl Work {
             Self::SpeedTermsAux { part, countries } => {
                 let cached = countries.roster_view(memory);
                 part.capture(&cached, base);
+            }
+            Self::MovementLand {
+                part,
+                countries,
+                inputs,
+            } => {
+                let cached = countries.roster_view(memory);
+                let rows = inputs.as_deref().map_or(&[][..], |inputs| inputs.seeds());
+                let len = part.outcome.len().min(rows.len());
+                part.capture(&cached, base, &rows[..len]);
+            }
+            Self::MovementDigIn {
+                part,
+                countries,
+                inputs,
+            } => {
+                let cached = countries.roster_view(memory);
+                let rows = inputs.as_deref().map_or(&[][..], |inputs| inputs.seeds());
+                let len = part.len.min(rows.len());
+                part.capture(&cached, base, &rows[..len]);
+            }
+            Self::IndustrialOrganisations { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base);
+            }
+            Self::FuelDemand {
+                part,
+                game_state,
+                countries,
+            } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base, *game_state);
+            }
+            Self::DivisionEquipment { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::Research { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base);
+            }
+            Self::CountryIntelShard { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::ScriptFlags { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::AirBasesShard { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::RelationsShard { part, countries } => {
+                let cached = countries.view(memory);
+                part.capture(&cached);
+            }
+            Self::SlowLaneA { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base);
+            }
+            Self::SlowLaneB { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base);
+            }
+            Self::SlowLaneC { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached, base);
+            }
+            Self::BuildingRefreshShard { part, countries } => {
+                let cached = countries.roster_view(memory);
+                part.capture(&cached);
+            }
+            Self::OccupationShard(part) => {
+                part.capture(memory);
+            }
+            Self::AdvisorDefShard(part) => {
+                part.capture(memory);
+            }
+            Self::AdvisorModShard(part) => {
+                part.capture(memory);
+            }
+            Self::RoleCensusShard(part) => {
+                part.capture(memory);
             }
         }
     }
@@ -125,7 +350,7 @@ impl Dispatch {
             executor: self.executor.clone(),
             calibration: self.calibration.clone(),
             workers: self.workers,
-            priority: 2,
+            priority: self.priority,
             ..Default::default()
         }
     }
@@ -168,10 +393,11 @@ impl Dispatch {
             };
             let mut request = Some(Job::VariantPart(Request { base, part: work }));
             // SAFETY: this parent drains the storage child before returning its live lease.
-            match unsafe { executor.submit_with_priority(&mut request, 2, true, true) } {
+            match unsafe { executor.submit_with_priority(&mut request, self.priority, true, true) } {
                 Ok(ticket) => {
                     pending.tickets.push(Some(ticket));
                     run();
+                    executor.run_unclaimed_child(ticket);
                     let mut completed = None;
                     executor.finish_worker_into(pending.tickets[0].take().unwrap(), &mut completed);
                     if let Some(completed) = completed {
@@ -357,10 +583,96 @@ impl Dispatch {
         run();
         (Some(first), Some(second))
     }
+    pub(super) fn beside_many(
+        &self,
+        parts: Vec<Work>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+        wait: collector_workers::hour_stages::Part,
+        run: &mut dyn FnMut(),
+    ) -> Option<Vec<Work>> {
+        let lanes = self.lanes();
+        if let Some(executor) = self.executor.upgrade().filter(|_| lanes > 1 && !parts.is_empty())
+            && let Some(calibration) = self.calibration.as_deref()
+            && let Some(_fanout) = Fanout::enter(&calibration.cold_parents, lanes)
+        {
+            let count = parts.len();
+            let mut pending = Children {
+                executor: &executor,
+                calibration,
+                tickets: engine_allocation::vec(count).ok()?,
+            };
+            let mut slots: Vec<Option<Work>> = Vec::with_capacity(count);
+            let mut ticket_indices: Vec<usize> = Vec::with_capacity(count);
+            for _ in 0..count {
+                slots.push(None);
+            }
+            let mut locals: Vec<(usize, Work)> = Vec::new();
+            for (index, work) in parts.into_iter().enumerate() {
+                let role = work.role();
+                let mut request = Some(Job::VariantPart(Request { base, part: work }));
+                // SAFETY: this parent drains every submitted child before returning its live lease.
+                let submitted = unsafe {
+                    executor.submit_with_priority(&mut request, self.priority, true, true)
+                };
+                note_dispatch(&pending.calibration.roles[role as usize], submitted.is_ok());
+                match submitted {
+                    Ok(ticket) => {
+                        pending.tickets.push(Some(ticket));
+                        ticket_indices.push(index);
+                    }
+                    Err(_) => {
+                        let Some(Job::VariantPart(request)) = request else {
+                            unreachable!()
+                        };
+                        locals.push((index, request.part));
+                    }
+                }
+            }
+            for (index, mut work) in locals {
+                work.capture(memory, base);
+                slots[index] = Some(work);
+            }
+            run();
+            let waited = collector_primitives::clock::qpc();
+            for ticket in pending.tickets.iter().flatten() {
+                executor.run_unclaimed_child(*ticket);
+            }
+            let mut ok = true;
+            for i in 0..pending.tickets.len() {
+                let mut completed = None;
+                executor.finish_worker_into(pending.tickets[i].take().unwrap(), &mut completed);
+                let Some(completed) = completed else {
+                    ok = false;
+                    continue;
+                };
+                account_completion(pending.calibration, &completed);
+                match (completed.report, completed.request) {
+                    (Ok(Report::VariantPart), Job::VariantPart(request)) => {
+                        slots[ticket_indices[i]] = Some(request.part);
+                    }
+                    _ => ok = false,
+                }
+            }
+            collector_workers::hour_stages::record_part(
+                wait,
+                waited,
+                collector_primitives::clock::qpc(),
+            );
+            if !ok {
+                return None;
+            }
+            return slots.into_iter().collect();
+        }
+        let mut parts = parts;
+        for part in &mut parts {
+            part.capture(memory, base);
+        }
+        run();
+        Some(parts)
+    }
     pub fn lanes(&self) -> usize {
-        self.workers
-            .min(crate::capture_point::beside_readers())
-            .max(1)
+        self.workers.max(1)
     }
     #[cfg(test)]
     pub fn priority(&self) -> u8 {
@@ -421,6 +733,102 @@ impl Dispatch {
         }))
         .map_err(|_| "technology worker result allocation failed")
     }
+    pub(super) fn focuses(
+        &self,
+        parts: Vec<governance::FocusPart>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+    ) -> Result<Vec<governance::FocusPart>, &'static str> {
+        let parts = engine_allocation::collect_vec(parts.into_iter().map(Work::Focus))
+            .map_err(|_| "focus worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::Focus(part) = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "focus worker result allocation failed")
+    }
+    pub(super) fn delayed_census(
+        &self,
+        parts: Vec<governance::DelayedCensusPart>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+    ) -> Result<Vec<governance::DelayedCensusPart>, &'static str> {
+        let parts = engine_allocation::collect_vec(parts.into_iter().map(Work::DelayedCensus))
+            .map_err(|_| "delayed census worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::DelayedCensus(part) = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "delayed census worker result allocation failed")
+    }
+    pub(super) fn research(
+        &self,
+        parts: Vec<governance::ResearchChunk>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    ) -> Result<Vec<governance::ResearchChunk>, &'static str> {
+        let parts = engine_allocation::collect_vec(parts.into_iter().map(|part| Work::Research {
+            part,
+            countries: engine_allocation::SharedBox::clone(countries),
+        }))
+        .map_err(|_| "research worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::Research { part, .. } = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "research worker result allocation failed")
+    }
+    pub(super) fn production_rest(
+        &self,
+        parts: Vec<production::ProductionRestChunk>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+    ) -> Result<Vec<production::ProductionRestChunk>, &'static str> {
+        let parts =
+            engine_allocation::collect_vec(parts.into_iter().map(Work::ProductionRestChunk))
+                .map_err(|_| "production rest worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::ProductionRestChunk(part) = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "production rest worker result allocation failed")
+    }
+    pub(super) fn construction_rest(
+        &self,
+        parts: Vec<construction::ConstructionRestPart>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    ) -> Result<Vec<construction::ConstructionRestPart>, &'static str> {
+        let parts = engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            Work::ConstructionRestPart {
+                part,
+                countries: engine_allocation::SharedBox::clone(countries),
+            }
+        }))
+        .map_err(|_| "construction rest worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::ConstructionRestPart { part, .. } = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "construction rest worker result allocation failed")
+    }
     pub(super) fn projects(
         &self,
         parts: Vec<projects::ProjectPart>,
@@ -467,6 +875,30 @@ impl Dispatch {
         }))
         .map_err(|_| "stability worker result allocation failed")
     }
+    pub(super) fn fuel_demand(
+        &self,
+        parts: Vec<collector_economy::fuel_demand::FuelWork>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+        game_state: usize,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    ) -> Result<Vec<collector_economy::fuel_demand::FuelWork>, &'static str> {
+        let parts =
+            engine_allocation::collect_vec(parts.into_iter().map(|part| Work::FuelDemand {
+                part,
+                game_state,
+                countries: engine_allocation::SharedBox::clone(countries),
+            }))
+            .map_err(|_| "fuel demand worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::FuelDemand { part, .. } = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "fuel demand worker result allocation failed")
+    }
     pub(crate) fn template_walk(
         &self,
         parts: Vec<collector_division_templates::extended::division_templates::WalkPart>,
@@ -506,6 +938,29 @@ impl Dispatch {
             part
         }))
         .map_err(|_| "variant snapshot worker result allocation failed")
+    }
+    pub(super) fn industrial_organisations(
+        &self,
+        parts: Vec<collector_production_daily::industrial_organisations::MioPart>,
+        memory: &impl engine_native_memory::Memory,
+        base: usize,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+    ) -> Result<Vec<collector_production_daily::industrial_organisations::MioPart>, &'static str> {
+        let parts = engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            Work::IndustrialOrganisations {
+                part,
+                countries: engine_allocation::SharedBox::clone(countries),
+            }
+        }))
+        .map_err(|_| "industrial organisations worker allocation failed")?;
+        let parts = self.acquire_work(parts, memory, base)?;
+        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            let Work::IndustrialOrganisations { part, .. } = part else {
+                unreachable!()
+            };
+            part
+        }))
+        .map_err(|_| "industrial organisations worker result allocation failed")
     }
     pub(super) fn setup(
         &self,

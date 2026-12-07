@@ -460,6 +460,19 @@ fn elapsed_ns(begin: std::time::Instant) -> u64 {
 pub fn needs_full() -> bool {
     enabled() && RECOVERY_READ.load(Ordering::Acquire)
 }
+pub fn census_certified(changes: &Captured) -> bool {
+    enabled()
+        && !needs_baseline()
+        && !needs_full()
+        && !pending()
+        && active() == 0
+        && matches!(changes.outcome, Outcome::Rows { .. })
+        && changes.context().is_some()
+        && changes.templates().is_some()
+        && changes.fog().is_some()
+        && changes.liveness.admitted
+        && changes.dictionary().is_some()
+}
 pub(super) fn needs_baseline() -> bool {
     !SAVED_BASELINE.load(Ordering::Acquire)
         || !SOURCE_BASELINE.load(Ordering::Acquire)
@@ -1837,6 +1850,8 @@ fn drain_speculating(
                 .filter(|event| event.removed)
                 .map(|event| event.pointer),
         );
+        removed.sort_unstable();
+        removed.dedup();
         {
             let mut profile = drain_profile_mut();
             profile.designs = repairs.watches.len() as u32;

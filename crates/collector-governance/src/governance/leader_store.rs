@@ -22,6 +22,7 @@ struct Held {
     rows: Vec<LeaderRow>,
     parties: Vec<(usize, Certified)>,
     characters: Vec<(usize, Certified)>,
+    ideology: Option<Certified>,
 }
 
 impl Held {
@@ -30,6 +31,7 @@ impl Held {
         self.rows.clear();
         self.parties.clear();
         self.characters.clear();
+        self.ideology = None;
     }
 
     fn find(&self, parties: &Parties) -> Option<usize> {
@@ -136,6 +138,7 @@ impl<'a> LeaderReuse<'a> {
         }
         std::mem::swap(&mut store.current, &mut store.previous);
         store.current.clear();
+        store.current.ideology = changes.ideology();
         store.counts = Counts::default();
         store.planned = 0;
         store.parties = 0;
@@ -173,6 +176,9 @@ impl<'a> LeaderReuse<'a> {
 
     fn current(&self, index: usize) -> bool {
         let previous = &self.store.previous;
+        if previous.ideology.is_none() || previous.ideology != self.changes.ideology() {
+            return false;
+        }
         let entry = &previous.entries[index];
         previous.parties[entry.party_certificates.clone()]
             .iter()

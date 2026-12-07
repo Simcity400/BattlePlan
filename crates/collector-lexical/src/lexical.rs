@@ -766,6 +766,102 @@ fn copy_token_text(
     true
 }
 
+const HEAP_BATCH: usize = 32;
+const HEAP_BATCH_MAX_LEN: usize = 4096;
+
+#[derive(Clone, Copy, Default)]
+struct PendingHeap {
+    token_index: usize,
+    header_address: usize,
+    source: usize,
+    len: usize,
+}
+
+fn flush_heap_batch(
+    job: &mut LexicalJob,
+    memory: &impl Memory,
+    batch: &mut [PendingHeap; HEAP_BATCH],
+    count: &mut usize,
+) -> bool {
+    let n = *count;
+    *count = 0;
+    if n == 0 {
+        return true;
+    }
+    let mut total_bytes = 0usize;
+    let mut all_valid = !job.overflowed;
+    for entry in &batch[..n] {
+        let Some(copy_len) = entry.len.checked_add(1) else {
+            all_valid = false;
+            break;
+        };
+        if entry.source == 0
+            || entry.source.checked_add(copy_len).is_none()
+            || !crate::raw::is_canonical_range(entry.source, copy_len)
+        {
+            all_valid = false;
+            break;
+        }
+        let Some(next_total) = total_bytes.checked_add(copy_len) else {
+            all_valid = false;
+            break;
+        };
+        total_bytes = next_total;
+    }
+    let base_len = job.bytes.len();
+    if all_valid
+        && base_len
+            .checked_add(total_bytes)
+            .is_some_and(|end| end <= u32::MAX as usize)
+        && engine_allocation::reserve(&mut job.bytes, total_bytes).is_ok()
+    {
+        job.bytes.resize(base_len + total_bytes, 0);
+        let mut addresses = [0usize; HEAP_BATCH];
+        let mut lengths = [0usize; HEAP_BATCH];
+        for i in 0..n {
+            addresses[i] = batch[i].source;
+            lengths[i] = batch[i].len + 1;
+        }
+        let mut rest = &mut job.bytes[base_len..];
+        let mut destinations: [&mut [u8]; HEAP_BATCH] = std::array::from_fn(|i| {
+            let len = lengths[i];
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(len);
+            rest = tail;
+            head
+        });
+        let completed = memory.copy_scattered_prefetched(addresses, &mut destinations);
+        if completed == HEAP_BATCH {
+            let mut offset = base_len;
+            for entry in &batch[..n] {
+                let packet = &mut job.tokens[entry.token_index];
+                packet.terminator = Observation::Copied((offset + entry.len) as u32);
+                job.spans += 1;
+                job.raw_bytes += 1;
+                if entry.len != 0 {
+                    packet.payload = Observation::Copied(offset as u32);
+                    job.spans += 1;
+                    job.raw_bytes += entry.len as u64;
+                }
+                offset += entry.len + 1;
+            }
+            job.update_charge();
+            return true;
+        }
+        job.bytes.truncate(base_len);
+    }
+    for (pos, entry) in batch[..n].iter().enumerate() {
+        let mut packet = job.tokens[entry.token_index];
+        let complete = copy_token_text(job, memory, &mut packet, entry.header_address);
+        job.tokens[entry.token_index] = packet;
+        if !complete || job.overflowed {
+            job.tokens.truncate(entry.token_index + 1);
+            let _ = pos;
+            return false;
+        }
+    }
+    true
+}
+
 fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
     let _reads = read_accounting::table(TableId::LexicalTokens);
     job.clear();
@@ -783,6 +879,8 @@ fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
         return;
     }
     job.update_charge();
+    let mut heap_batch = [PendingHeap::default(); HEAP_BATCH];
+    let mut heap_count = 0usize;
     let mut first = 0;
     while first < total {
         let count = (total - first).min(TABLE_CHUNK / TOKEN_NAME_STRIDE);
@@ -796,13 +894,79 @@ fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
         }
         for index in 0..count {
             let header_address = address + index * TOKEN_NAME_STRIDE;
-            let header = match bulk {
-                Observation::Copied(start) => {
-                    Observation::Copied(start + (index * TOKEN_NAME_STRIDE) as u32)
+            if let Observation::Copied(chunk_start) = bulk {
+                let header_start = chunk_start + (index * TOKEN_NAME_STRIDE) as u32;
+                let header_obs = Observation::Copied(header_start);
+                let Some(header) = job.header(header_obs) else {
+                    if !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count) {
+                        return;
+                    }
+                    job.tokens.push(TokenPacket {
+                        header: header_obs,
+                        ..Default::default()
+                    });
+                    return;
+                };
+                let Ok(text) = cpdx_lexer::TokenText::from_header(header_address, header) else {
+                    if !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count) {
+                        return;
+                    }
+                    job.tokens.push(TokenPacket {
+                        header: header_obs,
+                        ..Default::default()
+                    });
+                    return;
+                };
+                let inline = u64::from_le_bytes(header[24..].try_into().unwrap())
+                    == engine_native_memory::msvc_string::INLINE_CAPACITY;
+                if inline {
+                    job.spans += 1;
+                    job.raw_bytes += 1;
+                    job.tokens.push(TokenPacket {
+                        header: header_obs,
+                        terminator: Observation::Copied(header_start + text.len() as u32),
+                        payload: Observation::Missing,
+                    });
+                    continue;
                 }
-                Observation::Failed => job.take(memory, header_address, 32),
-                Observation::Missing => unreachable!(),
-            };
+                if text.len() <= HEAP_BATCH_MAX_LEN {
+                    let token_index = job.tokens.len();
+                    job.tokens.push(TokenPacket {
+                        header: header_obs,
+                        ..Default::default()
+                    });
+                    heap_batch[heap_count] = PendingHeap {
+                        token_index,
+                        header_address,
+                        source: text.source(),
+                        len: text.len(),
+                    };
+                    heap_count += 1;
+                    if heap_count == HEAP_BATCH
+                        && !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count)
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                if !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count) {
+                    return;
+                }
+                let mut packet = TokenPacket {
+                    header: header_obs,
+                    ..Default::default()
+                };
+                let complete = copy_token_text(job, memory, &mut packet, header_address);
+                job.tokens.push(packet);
+                if !complete || job.overflowed {
+                    return;
+                }
+                continue;
+            }
+            if !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count) {
+                return;
+            }
+            let header = job.take(memory, header_address, 32);
             let mut packet = TokenPacket {
                 header,
                 ..Default::default()
@@ -812,6 +976,9 @@ fn copy_pass(memory: &impl Memory, base: usize, job: &mut LexicalJob) {
             if !complete || job.overflowed {
                 return;
             }
+        }
+        if !flush_heap_batch(job, memory, &mut heap_batch, &mut heap_count) {
+            return;
         }
         first += count;
     }

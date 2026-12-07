@@ -214,6 +214,7 @@ fn collect_typed(memory: &impl Memory, _capacity: &Capacities) -> Split {
     let mut equipment_outcome = Outcome::Rows { len: 0 };
     let mut cumulative = Vec::new();
     let mut cumulative_outcome = Outcome::Rows { len: 0 };
+    let mut variants = super::VariantMemo::new();
     for (pointer, _, row) in &collected {
         let source = super::WingSource {
             pointer: *pointer,
@@ -226,6 +227,7 @@ fn collect_typed(memory: &impl Memory, _capacity: &Capacities) -> Split {
                 &source,
                 engine_native_memory::walk::Buffer::GrowingFrom(&mut equipment, equipment_outcome.len()),
                 0,
+                &mut variants,
             )
             .0;
             equipment_outcome = super::append(equipment_outcome, next);

@@ -152,6 +152,7 @@ impl Store {
         base: usize,
         pointer: usize,
         row: &engine_native_air::cair_wing::Row,
+        observed_raid_raw: Option<u64>,
         observed_raid_pointer: Option<usize>,
         observed_raid_token: Option<(u64, u64)>,
     ) -> u32 {
@@ -176,6 +177,7 @@ impl Store {
             base,
             pointer,
             row,
+            observed_raid_raw,
             observed_raid_pointer,
             observed_raid_token,
         ) {

@@ -79,6 +79,8 @@ pub struct NamingPart {
     cached: Arena<u8>,
     groups: GroupKeys,
     keeps: Vec<Keep>,
+    template_cache: Vec<(u64, u32, Option<Span>)>,
+    template_cache_gen: u32,
     lookups: usize,
     failed: bool,
 }
@@ -99,6 +101,8 @@ impl NamingPart {
             cached: Arena::new(0),
             groups,
             keeps: Vec::new(),
+            template_cache: Vec::new(),
+            template_cache_gen: 0,
             lookups: 0,
             failed: true,
         }
@@ -118,6 +122,7 @@ impl NamingPart {
             + self.cached.allocated_bytes()
             + self.groups.allocated_bytes()
             + self.keeps.capacity() * size_of::<Keep>()
+            + self.template_cache.capacity() * size_of::<(u64, u32, Option<Span>)>()
     }
 
     pub(super) fn arm(&mut self, range: std::ops::Range<usize>) {
@@ -199,7 +204,21 @@ impl NamingPart {
         let mut shift = 0_isize;
         let mut batch = cname_group_member::MemberBatch::default();
         let mut held_indices = [None; 64];
-        let mut template_cache: [(u64, Option<Span>); 512] = [(0, None); 512];
+        if self.template_cache.is_empty()
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve_exact(&mut self.template_cache, 256)
+            })
+            .is_ok()
+        {
+            self.template_cache.resize(256, (0, 0, None));
+        }
+        self.template_cache_gen = self.template_cache_gen.wrapping_add(1);
+        if self.template_cache_gen == 0 {
+            self.template_cache.fill((0, 0, None));
+            self.template_cache_gen = 1;
+        }
+        let cache_gen = self.template_cache_gen;
+        let cache_ready = self.template_cache.len() == 256;
         for (local, (seed, row)) in seeds.iter().zip(&mut self.rows).enumerate() {
             let index = first + local;
             if local.is_multiple_of(64) {
@@ -217,7 +236,8 @@ impl NamingPart {
                                 .find_held_name(&mut shift, index + slot, pending.division)
                                 .filter(|&at| {
                                     store.held_name_record(at).member == pointer
-                                        && carry.touched.binary_search(&pointer).is_err()
+                                        && (carry.touched.is_empty()
+                                            || carry.touched.binary_search(&pointer).is_err())
                                 })
                         }
                         _ => None,
@@ -291,9 +311,13 @@ impl NamingPart {
                     }
                 } else {
                     let tpl = cached_inputs.template;
-                    let cache_slot = (((tpl >> 4) ^ (tpl >> 13)) as usize) & 511;
-                    let resolved = if tpl != 0 && template_cache[cache_slot].0 == tpl {
-                        Ok(Some(template_cache[cache_slot].1))
+                    let cache_slot = (((tpl >> 4) ^ (tpl >> 13)) as usize) & 255;
+                    let resolved = if cache_ready
+                        && tpl != 0
+                        && self.template_cache[cache_slot].1 == cache_gen
+                        && self.template_cache[cache_slot].0 == tpl
+                    {
+                        Ok(Some(self.template_cache[cache_slot].2))
                     } else {
                         let res = cname_group_member::template_group_growing(
                             memory,
@@ -304,8 +328,8 @@ impl NamingPart {
                             &mut self.names.len,
                             &mut self.names.required,
                         );
-                        if let Ok(Some(span)) = res && tpl != 0 {
-                            template_cache[cache_slot] = (tpl, span);
+                        if cache_ready && let Ok(Some(span)) = res && tpl != 0 {
+                            self.template_cache[cache_slot] = (tpl, cache_gen, span);
                         }
                         res
                     };

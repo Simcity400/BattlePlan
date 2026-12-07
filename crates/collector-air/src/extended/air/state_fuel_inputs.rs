@@ -31,7 +31,7 @@ impl Packet {
     }
 }
 #[derive(Debug)]
-struct Container {
+pub(super) struct Container {
     pointer: usize,
     country: u32,
     slot: u32,
@@ -55,6 +55,19 @@ pub struct Store {
 impl Store {
     pub fn clear(&mut self) {
         self.bases.clear();
+    }
+
+    pub(super) fn install_precomputed(
+        &mut self,
+        handle: u64,
+        segment: u64,
+        containers: Result<Vec<Container>, &'static str>,
+    ) {
+        if engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.bases, 1))
+            .is_ok()
+        {
+            self.bases.insert(handle, Base { segment, containers });
+        }
     }
     pub fn bytes(&self) -> usize {
         self.bases.capacity() * std::mem::size_of::<(u64, Base)>()
@@ -99,8 +112,18 @@ impl Store {
                 .get(&segment.handle)
                 .is_none_or(|base| base.segment != segment.id)
         });
-        if changed {
+        let needs_snapshot = changed
+            && segments.iter().any(|segment| {
+                segment.carried_raw.is_none()
+                    && self
+                        .bases
+                        .get(&segment.handle)
+                        .is_none_or(|base| base.segment != segment.id)
+            });
+        if needs_snapshot {
             prepare_snapshot(log, &mut self.index, &mut self.index_scratch)?;
+        } else {
+            self.index.clear();
         }
         let recorded = SnapshotMemory {
             log,
@@ -125,6 +148,7 @@ impl Store {
         engine_allocation::reserve_set(&mut self.visited, segments.len())
             .map_err(|_| "state air-base metadata storage unavailable")?;
         self.fuel_pointers.clear();
+        let mut pool_database = cair_base::PoolDatabase::default();
         for segment in segments {
             self.visited.insert(segment.handle);
             let changed = self
@@ -142,6 +166,7 @@ impl Store {
                             segment,
                             countries.as_ref().expect("changed base demands countries"),
                             &mut self.resolved,
+                            &mut pool_database,
                         )
                     }
                     None => read_membership(
@@ -151,6 +176,7 @@ impl Store {
                         segment,
                         countries.as_ref().expect("changed base demands countries"),
                         &mut self.resolved,
+                        &mut pool_database,
                     ),
                 };
                 engine_allocation::reserve_map(&mut self.bases, 1)
@@ -466,6 +492,31 @@ impl<M: Memory> Memory for MetadataMemory<'_, '_, M> {
             self.live.copy(address, destination)
         }
     }
+
+    fn authenticated_countries(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<engine_native_memory::country_identity::AuthenticatedRoster<'_>> {
+        self.live.authenticated_countries(base, game_state)
+    }
+
+    fn authenticated_reserved_country(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<Result<engine_native_memory::country_identity::Country, &'static str>> {
+        self.live.authenticated_reserved_country(base, game_state)
+    }
+
+    fn authenticated_reserved_country_observation(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<engine_native_memory::country_identity::ReservedCountryObservation> {
+        self.live
+            .authenticated_reserved_country_observation(base, game_state)
+    }
 }
 fn field<T: engine_native_memory::memory::Raw>(
     memory: &impl Memory,
@@ -490,6 +541,7 @@ fn read_membership<M: Memory>(
     segment: &HeldSegment,
     countries: &ccountry::Reader<'_, M>,
     resolved: &mut [cair_base::ResolvedLink],
+    pool_database: &mut cair_base::PoolDatabase,
 ) -> Result<Vec<Container>, &'static str> {
     let dense = array(recorded, segment.pointer, cair_base::REGISTERED_CONTAINERS)?;
     let indexed = array(recorded, segment.pointer, cair_base::COUNTRY_CONTAINERS)?;
@@ -538,6 +590,7 @@ fn read_membership<M: Memory>(
             },
             countries,
             resolved,
+            pool_database,
         );
         result.push(Container {
             pointer,
@@ -559,6 +612,7 @@ fn read_pools<M: Memory>(
     registration: CarrierIndexedCertificate,
     countries: &ccountry::Reader<'_, M>,
     resolved: &mut [cair_base::ResolvedLink],
+    pool_database: &mut cair_base::PoolDatabase,
 ) -> Result<Vec<CarrierPool>, &'static str> {
     let pools = array(recorded, registration.pointer, container::POOLS)?;
     let mut result = engine_allocation::vec(pools.count as usize)
@@ -577,7 +631,7 @@ fn read_pools<M: Memory>(
             return Err("state air-base pool identity mismatch");
         }
         let members = array(recorded, pointer, cair_wing_pool::WINGS)?;
-        let pool = cair_base::state_pool_inputs(
+        let pool = cair_base::state_pool_inputs_with_database(
             metadata,
             image,
             registration,
@@ -586,6 +640,7 @@ fn read_pools<M: Memory>(
             consumed,
             countries,
             resolved,
+            pool_database,
         )?;
         consumed = consumed
             .checked_add(pool.wings_len as usize)
@@ -593,6 +648,46 @@ fn read_pools<M: Memory>(
         result.push(pool);
     }
     Ok(result)
+}
+
+struct EmptyMemory;
+impl Memory for EmptyMemory {
+    fn copy(&self, _address: usize, destination: &mut [u8]) -> bool {
+        destination.is_empty()
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shard precomputation reads carried raw membership beside live memory, image, country reader, and per-shard scratch"
+)]
+pub(super) fn read_carried_membership<M: Memory>(
+    raw: &super::registration_store::CarriedRaw,
+    live: &M,
+    image: usize,
+    handle: u64,
+    pointer: usize,
+    countries: &ccountry::Reader<'_, M>,
+    resolved: &mut [cair_base::ResolvedLink],
+    pool_database: &mut cair_base::PoolDatabase,
+) -> Result<Vec<Container>, &'static str> {
+    let empty = EmptyMemory;
+    let carried_recorded = raw.memory(&empty);
+    let segment = HeldSegment {
+        handle,
+        pointer,
+        id: 0,
+        carried_raw: None,
+    };
+    read_membership(
+        &carried_recorded,
+        live,
+        image,
+        &segment,
+        countries,
+        resolved,
+        pool_database,
+    )
 }
 
 pub fn capture(job: &mut AirBasesJob, memory: &impl Memory, image: usize) {
@@ -627,9 +722,9 @@ pub fn capture(job: &mut AirBasesJob, memory: &impl Memory, image: usize) {
     store.refresh_allocated_bytes();
 }
 
-struct Counted<'a, M> {
-    memory: &'a M,
-    bytes: Cell<u64>,
+pub(super) struct Counted<'a, M> {
+    pub(super) memory: &'a M,
+    pub(super) bytes: Cell<u64>,
 }
 impl<M: Memory> Memory for Counted<'_, M> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
@@ -670,6 +765,31 @@ impl<M: Memory> Memory for Counted<'_, M> {
                 .saturating_add(layout.completed_bytes(completed) as u64),
         );
         completed
+    }
+
+    fn authenticated_countries(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<engine_native_memory::country_identity::AuthenticatedRoster<'_>> {
+        self.memory.authenticated_countries(base, game_state)
+    }
+
+    fn authenticated_reserved_country(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<Result<engine_native_memory::country_identity::Country, &'static str>> {
+        self.memory.authenticated_reserved_country(base, game_state)
+    }
+
+    fn authenticated_reserved_country_observation(
+        &self,
+        base: usize,
+        game_state: usize,
+    ) -> Option<engine_native_memory::country_identity::ReservedCountryObservation> {
+        self.memory
+            .authenticated_reserved_country_observation(base, game_state)
     }
 }
 

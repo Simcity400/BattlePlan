@@ -80,8 +80,8 @@ impl UnitInputs {
     }
 }
 
-pub const MAX_PARTS: usize = 6;
-const PART_ENTRIES: usize = 350;
+pub const MAX_PARTS: usize = 12;
+const PART_ENTRIES: usize = 180;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct JoinCapacity {

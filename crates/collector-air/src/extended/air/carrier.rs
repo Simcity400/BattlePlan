@@ -35,6 +35,12 @@ pub struct Bases {
     state_cache_pass: u64,
 }
 
+impl Default for Bases {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl Bases {
     pub fn new(rows: usize) -> Self {
         Self {
@@ -391,6 +397,12 @@ pub struct Registrations {
     demand: CarrierDemand,
 }
 
+impl Default for Registrations {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl Registrations {
     pub fn new(rows: usize) -> Self {
         Self {
@@ -678,6 +690,12 @@ pub struct Scratch {
     pub aces: Vec<CarrierAceSlot>,
     pub forecasts: Vec<CarrierForecastSlot>,
 }
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scratch {
     pub fn new() -> Self {
         Self {

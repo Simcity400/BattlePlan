@@ -442,21 +442,20 @@ fn cold_and_later_capture_grows_air_text_and_weather_from_original_headers() {
         memory.weather_reads.set(0);
         captured.capture(&memory, 0, STATE, hour);
         assert_eq!(captured.reason, None);
-        let weather_rows = provinces as usize * 24;
         assert_eq!(captured.lengths[0], COUNT);
         assert_eq!(captured.lengths[4], COUNT * (first_sites as usize + 1));
         assert_eq!(captured.lengths[5], captured.lengths[4] * wings as usize);
-        assert_eq!(captured.lengths[6], weather_rows);
+        assert_eq!(captured.lengths[6], 0);
         assert_eq!(captured.lengths[7], 1);
         assert_eq!(captured.lengths[8], captured.lengths[5] * name_len);
         assert_eq!(
             memory.weather_reads.get(),
-            weather_rows,
-            "one raw context per supplying boundary"
+            provinces as usize,
+            "one raw context read per province across all 24 slots"
         );
-        let raw_rate = native::wing_rate(
+        let raw_rate = native::wing_rate_with_context(
             captured.wings[0].inputs.as_ref().unwrap(),
-            &captured.weather[..weather_rows],
+            Some(&captured.contexts[0].sums),
         )
         .unwrap();
         let owned = captured.owned().unwrap();

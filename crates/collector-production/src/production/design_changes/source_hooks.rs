@@ -219,15 +219,24 @@ pub(super) fn materialize(
     let mut log = std::mem::replace(&mut batch.log, RawLog::new(0, 0));
     log.clear();
     let copied = (|| {
+        let mut countries_cache: Option<engine_native::ccountry::Reader<'_, _>> = None;
         for event in &mut batch.events {
             let start = log.spans.len();
             match event.kind {
                 Kind::Source => direct(&mut log, memory, base, event.pointer)?,
                 Kind::Provider(owner) => {
-                    let state = engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)
-                        .and_then(|at| engine_native_memory::read::<u64>(memory, at))
-                        .ok_or("design provider world unreadable")? as usize;
-                    let countries = engine_native::ccountry::Reader::new(memory, base, state)?;
+                    let countries = match countries_cache.as_ref() {
+                        Some(countries) => countries,
+                        None => {
+                            let state =
+                                engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)
+                                    .and_then(|at| engine_native_memory::read::<u64>(memory, at))
+                                    .ok_or("design provider world unreadable")?
+                                    as usize;
+                            let reader = engine_native::ccountry::Reader::new(memory, base, state)?;
+                            countries_cache.insert(reader)
+                        }
+                    };
                     let country = countries.resolve(owner)?;
                     if engine_native::cproduction_status::manager(memory, base, country)?
                         != event.pointer

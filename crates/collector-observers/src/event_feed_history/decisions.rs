@@ -1109,29 +1109,6 @@ impl Store {
             fact(memory, owner, change, Some(slot.id)),
         )
     }
-    pub(crate) fn decision_random<M: Memory>(
-        &mut self,
-        world: &World<'_, M>,
-        memory: &M,
-        base: usize,
-        generation: u64,
-        country: usize,
-        definition: usize,
-        target: u32,
-        count: Option<i32>,
-    ) -> Result<(), &'static str> {
-        let owner = world.country_object(country)?;
-        self.decision_random_resolved(
-            memory,
-            base,
-            generation,
-            owner,
-            || world.hour(),
-            definition,
-            target,
-            count,
-        )
-    }
     pub(crate) fn decision_random_resolved<M: Memory>(
         &mut self,
         memory: &M,
@@ -1220,16 +1197,19 @@ impl Store {
                     as usize;
                 let mut change = DecisionChange::new(Operation::Store, container);
                 change.ordinal = ordinal;
-                self.decision_selected(
+                self.decision_selected_source_resolved(
                     &world,
                     memory,
                     base,
                     generation,
                     country.pointer,
+                    identity,
+                    || Ok(hour),
                     pointer,
                     change,
                     true,
                     (None, None),
+                    None,
                 )?;
             }
             if native::array(memory, status, container)? != array {
@@ -1261,12 +1241,12 @@ impl Store {
                 at + engine_decisions::cdecision_status::RANDOM_ITEM_SEED,
             )
             .ok_or("decision random count unreadable")?;
-            self.decision_random(
-                &world,
+            self.decision_random_resolved(
                 memory,
                 base,
                 generation,
-                country.pointer,
+                identity,
+                || Ok(hour),
                 definition,
                 target,
                 Some(count),
@@ -1280,7 +1260,16 @@ impl Store {
         {
             return Err("decision random baseline changed during acquisition");
         }
-        self.decision_roster_baseline(&world, memory, base, generation, country.pointer, status)?;
+        self.decision_roster_baseline(
+            &world,
+            memory,
+            base,
+            generation,
+            country.pointer,
+            identity,
+            hour,
+            status,
+        )?;
         Self::certifies(cut)?;
         self.script_known(
             memory,
@@ -1426,6 +1415,10 @@ impl Store {
         }
         self.script_known(memory, base, generation, hour, value)
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "roster baseline threads pre-resolved country identity and hour across candidate and ignored token loops"
+    )]
     fn decision_roster_baseline<M: Memory>(
         &mut self,
         world: &World<'_, M>,
@@ -1433,6 +1426,8 @@ impl Store {
         base: usize,
         generation: u64,
         country: usize,
+        identity: CountryIdentity,
+        hour: i32,
         status: usize,
     ) -> Result<(), &'static str> {
         for (kind, offset) in native::CANDIDATE_HEADERS.into_iter().enumerate() {
@@ -1442,39 +1437,72 @@ impl Store {
                 native::CANDIDATE_STRIDE,
             )
             .ok_or("decision candidate baseline header unreadable")?;
-            for ordinal in 0..array.count {
-                let at = array
+            const CANDIDATE_CHUNK: usize = 64;
+            let mut chunk_buf = [0_u8; CANDIDATE_CHUNK * native::CANDIDATE_STRIDE];
+            let mut ordinal = 0_u32;
+            while ordinal < array.count {
+                let count = ((array.count - ordinal) as usize).min(CANDIDATE_CHUNK);
+                let chunk_at = array
                     .element(ordinal, native::CANDIDATE_STRIDE)
                     .ok_or("decision candidate baseline ordinal differs")?;
-                let definition =
-                    engine_native_memory::read::<u64>(memory, at + native::CANDIDATE_DEFINITION)
+                let bulk = memory.copy(chunk_at, &mut chunk_buf[..count * native::CANDIDATE_STRIDE]);
+                for index in 0..count {
+                    let (definition, target, root) = if bulk {
+                        let rec = &chunk_buf
+                            [index * native::CANDIDATE_STRIDE..(index + 1) * native::CANDIDATE_STRIDE];
+                        let target = u32::from_le_bytes(rec[0..4].try_into().unwrap());
+                        let root = u32::from_le_bytes(
+                            rec[native::CANDIDATE_ROOT..native::CANDIDATE_ROOT + 4]
+                                .try_into()
+                                .unwrap(),
+                        );
+                        let definition = u64::from_le_bytes(
+                            rec[native::CANDIDATE_DEFINITION..native::CANDIDATE_DEFINITION + 8]
+                                .try_into()
+                                .unwrap(),
+                        ) as usize;
+                        (definition, target, root)
+                    } else {
+                        let at = array
+                            .element(ordinal + index as u32, native::CANDIDATE_STRIDE)
+                            .ok_or("decision candidate baseline ordinal differs")?;
+                        let definition = engine_native_memory::read::<u64>(
+                            memory,
+                            at + native::CANDIDATE_DEFINITION,
+                        )
                         .ok_or("decision candidate definition unreadable")?
-                        as usize;
-                let target = engine_native_memory::read::<u32>(memory, at)
-                    .ok_or("decision candidate target unreadable")?;
-                let root = engine_native_memory::read::<u32>(memory, at + native::CANDIDATE_ROOT)
-                    .ok_or("decision candidate root unreadable")?;
-                world.country(root)?;
-                let token = engine_native_memory::msvc_string::Descriptor::read(
-                    memory,
-                    definition + engine_decisions::cdecision::TOKEN,
-                )?;
-                self.decision_key(
-                    world,
-                    memory,
-                    base,
-                    generation,
-                    country,
-                    DecisionChange {
-                        operation: Operation::Candidate,
-                        container: kind as u8,
-                        flags: 0,
-                        ordinal: target,
-                        political_power: None,
-                    },
-                    token,
-                    Some(root),
-                )?;
+                            as usize;
+                        let target = engine_native_memory::read::<u32>(memory, at)
+                            .ok_or("decision candidate target unreadable")?;
+                        let root =
+                            engine_native_memory::read::<u32>(memory, at + native::CANDIDATE_ROOT)
+                                .ok_or("decision candidate root unreadable")?;
+                        (definition, target, root)
+                    };
+                    world.country(root)?;
+                    let token = engine_native_memory::msvc_string::Descriptor::read(
+                        memory,
+                        definition + engine_decisions::cdecision::TOKEN,
+                    )?;
+                    self.decision_key_resolved(
+                        world,
+                        memory,
+                        base,
+                        generation,
+                        identity,
+                        hour,
+                        DecisionChange {
+                            operation: Operation::Candidate,
+                            container: kind as u8,
+                            flags: 0,
+                            ordinal: target,
+                            political_power: None,
+                        },
+                        token,
+                        Some(root),
+                    )?;
+                }
+                ordinal += count as u32;
             }
             if engine_native_memory::cpdx_array::Array::read(
                 memory,
@@ -1492,12 +1520,13 @@ impl Store {
             let at = ignored
                 .element(ordinal, 40)
                 .ok_or("decision ignored-token ordinal differs")?;
-            self.decision_key(
+            self.decision_key_resolved(
                 world,
                 memory,
                 base,
                 generation,
-                country,
+                identity,
+                hour,
                 DecisionChange {
                     operation: Operation::Ignore,
                     container: 0,
