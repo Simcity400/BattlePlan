@@ -1767,7 +1767,7 @@ fn pairs_state() -> State {
     State::new(t)
 }
 
-const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook { value: "shipped", parts: Some("part:"), names: &dataset::countries::COUNTRIES, label: "Shipped", headers: ("Exporter", "Importer"), unread: "The recording holds no figure for this route" };
+const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook { value: "shipped", parts: Some("part:"), names: &dataset::countries::COUNTRIES, label: "Shipped", headers: ("Exporter", "Importer"), unread: "The recording holds no figure for this route", unit: None };
 
 #[test]
 fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_never_draws_a_negative_or_missing_figure() {
