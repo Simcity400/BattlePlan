@@ -109,6 +109,10 @@ fn names() -> Names {
 }
 
 fn campaign() -> Campaign {
+    campaign_of(false)
+}
+
+fn campaign_of(loaded: bool) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -134,7 +138,7 @@ fn campaign() -> Campaign {
             links.to_vec()
         }
     };
-    let recording = recording(1, |synthetic, h| {
+    let write = |synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, run: u32| {
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::TagHolders, &holders_at(h));
         snapshot(synthetic, TableId::CountryLinks, &links_at(h));
@@ -266,7 +270,7 @@ fn campaign() -> Campaign {
                 ..Default::default()
             },
         ];
-        if h != 4 {
+        if h != 4 || loaded {
             snapshot(synthetic, TableId::ProductionLines, &line_rows);
         }
         let out_rows = [
@@ -288,10 +292,22 @@ fn campaign() -> Campaign {
             },
             ProductionLineOutputRow { line: LINE_ZERO_COST, ordinal: 0, country: KQB, variant: NO_TOKEN_VAR, mio: 0, units: 10, since_hour: BASE_HOUR, observed_since_creation: true, ended: false, exact: false, ..Default::default() },
         ];
-        if h != 5 {
+        let reloaded = [
+            ProductionLineOutputRow { line: LINE_A, ordinal: 0, country: KQA, variant: CARBINE, mio: FOUNDRY, units: 20, since_hour: game_model::calendar::HOUR_EPOCH + 24 * 20, observed_since_creation: false, ended: false, exact: true, ..Default::default() },
+            ProductionLineOutputRow { line: LINE_B, ordinal: 0, country: KQA, variant: CANNON, mio: 0, units: 5, since_hour: game_model::calendar::HOUR_EPOCH + 24 * 20, observed_since_creation: false, ended: false, exact: true, ..Default::default() },
+        ];
+        if run == 1 {
+            snapshot(synthetic, TableId::ProductionLineOutput, &reloaded);
+        } else if h != 5 || loaded {
             snapshot(synthetic, TableId::ProductionLineOutput, &out_rows);
         }
-    });
+    };
+    if loaded {
+        let recording = dataset::testing::recording_runs(&[(0, 3), (3, 3)], |synthetic, run, ordinal| write(synthetic, 3 * run + ordinal, run));
+        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
+        return Campaign { recording, stretches: vec![(0, 0, 2), (1, 3, 5)], span: Span::new(0, 5).unwrap(), facts, witnessed: BTreeMap::new() };
+    }
+    let recording = recording(1, |synthetic, h| write(synthetic, h, 0));
     let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 24, 27)], span: Span::new(0, 27).unwrap(), facts, witnessed: BTreeMap::new() }
 }
@@ -373,6 +389,24 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
     assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(15)))));
     assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Max Factories", &widget_table::TipFigure::Value(Value::known(Fixed::from(20)), widget_core::Format::Integer))], "the assignable maximum is a hover fact");
+}
+
+#[test]
+fn a_production_lines_output_carries_across_a_load() {
+    let by_hour = states(&campaign_of(true), &lines::DATASET);
+    let row_a = format!("KQA#0/{LINE_A}");
+    let row_b = format!("KQA#0/{LINE_B}");
+    assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
+    assert_eq!(
+        cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
+        &Cell::Value(Value::known(Fixed::from(470))),
+        "the recorder counts a line's output again from zero after a load, and the line's units so far are carried on"
+    );
+    assert!(
+        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(85) && reason.as_str().starts_with("Counted since") && reason.as_str().contains("-11;")),
+        "a line first seen before the recording keeps its first count date across the load: {:?}",
+        cell(&by_hour[&5], &row_b, lines::PRODUCED.key)
+    );
 }
 
 #[test]

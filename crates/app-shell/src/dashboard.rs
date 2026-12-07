@@ -160,6 +160,7 @@ struct Inputs {
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
+    lanes: Vec<Option<usize>>,
 }
 
 pub struct Shown<'a> {
@@ -535,6 +536,11 @@ impl Dashboard {
             && inputs.compared == shown.compared
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
+            && inputs.lanes == self.lane_counts(shown.placements)
+    }
+
+    fn lane_counts(&self, placements: &[Placement]) -> Vec<Option<usize>> {
+        placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
 
     pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
@@ -546,6 +552,7 @@ impl Dashboard {
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
+            lanes: self.lane_counts(shown.placements),
         });
     }
 
@@ -893,6 +900,16 @@ impl Dashboard {
 
     pub fn drilled(&self, at: usize) -> Option<(Vec<String>, String)> {
         self.hosted(at)?.drilled()
+    }
+
+    pub fn held(&self, at: usize) -> Vec<std::sync::Arc<str>> {
+        self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
+    }
+
+    pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        let panel = self.hosted(at)?.panel().downcast_ref::<Panel<views::lanes::HeatLanes>>()?;
+        Some(panel.model()?.lanes.len())
     }
 
     pub fn table_menu(&self, at: usize) -> Option<widget_table::Menu> {
