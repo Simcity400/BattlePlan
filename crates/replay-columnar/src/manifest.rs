@@ -68,6 +68,14 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionRef<'a> {
+    pub table: usize,
+    pub bytes: u64,
+    pub columns: &'a [u64],
+    pub ops: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     pub table: usize,
@@ -91,6 +99,15 @@ pub struct Manifest<'a> {
     pub sections: Vec<Section>,
 }
 
+pub struct ManifestHeader {
+    pub branch: u64,
+    pub hour: i32,
+    pub flags: u8,
+    pub total_ns: u64,
+    pub pool_bytes: u64,
+    pub dropped_frames: u64,
+}
+
 fn put_sample(writer: &mut Writer, hour: Option<i32>) -> io::Result<()> {
     writer.varint(hour.map_or(0, |hour| zigzag(hour) + 1))
 }
@@ -112,77 +129,122 @@ fn unzigzag(value: u64) -> io::Result<i32> {
 }
 
 impl Manifest<'_> {
-    pub fn write(&self, columns: &[usize]) -> io::Result<Vec<u8>> {
+    pub fn write_parts<'a>(
+        header: ManifestHeader,
+        appends: impl ExactSizeIterator<Item = &'a [u8]>,
+        statuses: &[Status],
+        read: &[u64],
+        samples: &[(usize, Option<i32>)],
+        sections: &[SectionRef<'_>],
+        columns: &[usize],
+    ) -> io::Result<Vec<u8>> {
         let tables = columns.len();
-        if self.statuses.len() != tables || self.read.len() != tables.div_ceil(64) {
+        if statuses.len() != tables || read.len() != tables.div_ceil(64) {
             return Err(invalid("Manifest disagrees with the schema's tables"));
         }
-        if self.flags & !FLAGS != 0 {
-            return Err(invalid(format!("Manifest flags {:#x}", self.flags)));
+        if header.flags & !FLAGS != 0 {
+            return Err(invalid(format!("Manifest flags {:#x}", header.flags)));
         }
         if tables % 64 != 0
-            && self
-                .read
+            && read
                 .last()
                 .is_some_and(|&last| last >> (tables % 64) != 0)
         {
             return Err(invalid("Manifest read bits pass the schema's tables"));
         }
-        if (self.flags & SAMPLES != 0) == self.samples.is_empty()
-            || self.samples.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-            || self
-                .samples
+        if (header.flags & SAMPLES != 0) == samples.is_empty()
+            || samples.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || samples
                 .last()
                 .is_some_and(|&(table, _)| table >= tables)
         {
             return Err(invalid("Manifest samples disagree with its flag or tables"));
         }
         let mut writer = Writer::new();
-        writer.varint(self.branch)?;
-        writer.varint(zigzag(self.hour))?;
-        writer.u8(self.flags)?;
-        writer.varint(self.total_ns)?;
-        writer.varint(self.pool_bytes)?;
-        writer.varint(self.dropped_frames)?;
-        writer.varint(self.appends.len() as u64)?;
-        for append in &self.appends {
+        writer.varint(header.branch)?;
+        writer.varint(zigzag(header.hour))?;
+        writer.u8(header.flags)?;
+        writer.varint(header.total_ns)?;
+        writer.varint(header.pool_bytes)?;
+        writer.varint(header.dropped_frames)?;
+        writer.varint(appends.len() as u64)?;
+        for append in appends {
             writer.varint(append.len() as u64)?;
             writer.raw(append)?;
         }
-        for &status in &self.statuses {
+        for &status in statuses {
             status.write(&mut writer)?;
         }
-        writer.values(&self.read)?;
-        if !self.samples.is_empty() {
-            writer.varint(self.samples.len() as u64)?;
-            for &(table, hour) in &self.samples {
+        writer.values(read)?;
+        if !samples.is_empty() {
+            writer.varint(samples.len() as u64)?;
+            for &(table, hour) in samples {
                 writer.varint(table as u64)?;
                 put_sample(&mut writer, hour)?;
             }
         }
-        let mut present = engine_allocation::filled(tables.div_ceil(64), 0u64)?;
-        for pair in self.sections.windows(2) {
+        let words = tables.div_ceil(64);
+        let mut stack_present = [0u64; 16];
+        let mut heap_present = if words > stack_present.len() {
+            engine_allocation::filled(words, 0u64)?
+        } else {
+            Vec::new()
+        };
+        let present = if words <= stack_present.len() {
+            &mut stack_present[..words]
+        } else {
+            &mut heap_present[..words]
+        };
+        for pair in sections.windows(2) {
             if pair[0].table >= pair[1].table {
                 return Err(invalid("Manifest sections are not in table order"));
             }
         }
-        for section in &self.sections {
+        for section in sections {
             if section.table >= tables
                 || section.columns.len() != columns[section.table].div_ceil(64)
-                || !within_columns(&section.columns, columns[section.table])
+                || !within_columns(section.columns, columns[section.table])
                 || section.ops & !OPS != 0
             {
                 return Err(invalid("Manifest section disagrees with its table"));
             }
             present[section.table / 64] |= 1 << (section.table % 64);
         }
-        writer.values(&present)?;
-        for section in &self.sections {
+        writer.values(present)?;
+        for section in sections {
             writer.varint(section.bytes)?;
-            writer.values(&section.columns)?;
+            writer.values(section.columns)?;
             writer.u8(section.ops)?;
         }
         Ok(writer.into_bytes())
+    }
+
+    pub fn write(&self, columns: &[usize]) -> io::Result<Vec<u8>> {
+        let mut refs = engine_allocation::vec(self.sections.len())?;
+        for section in &self.sections {
+            refs.push(SectionRef {
+                table: section.table,
+                bytes: section.bytes,
+                columns: &section.columns,
+                ops: section.ops,
+            });
+        }
+        Self::write_parts(
+            ManifestHeader {
+                branch: self.branch,
+                hour: self.hour,
+                flags: self.flags,
+                total_ns: self.total_ns,
+                pool_bytes: self.pool_bytes,
+                dropped_frames: self.dropped_frames,
+            },
+            self.appends.iter().copied(),
+            &self.statuses,
+            &self.read,
+            &self.samples,
+            &refs,
+            columns,
+        )
     }
 }
 

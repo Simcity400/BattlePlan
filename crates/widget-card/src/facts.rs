@@ -10,7 +10,7 @@ use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fact, Format, Formatted, Look, TextValue, Value};
 use widget_meter::MeterModel;
 
-use crate::model::{CardSpec, FLAG_KEY, Hero, RowKind, StateMark, col, then_key};
+use crate::model::{CardSpec, FLAG_KEY, Hero, HeroLook, ItemLook, RowKind, StateMark, col, profile, then_key, tip};
 
 pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
 pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
@@ -19,6 +19,8 @@ pub const EARLIER: &str = "Earlier reading";
 pub const CHANGE: &str = "Change";
 pub const MORE: &str = "more";
 const PICTURE: &str = "Picture";
+pub const SUB_JOIN: &str = " \u{00b7} ";
+pub const LEAD_PROBE: &str = "100%";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -51,6 +53,8 @@ pub struct Cols {
     pub gutter: Option<usize>,
     pub none: Option<usize>,
     pub detail: Option<usize>,
+    pub look: Option<usize>,
+    pub tip: Option<usize>,
     pub items: Vec<usize>,
 }
 
@@ -77,6 +81,8 @@ impl Cols {
             gutter: c(col::GUTTER),
             none: c(col::NONE),
             detail: c(col::DETAIL),
+            look: c(col::LOOK),
+            tip: c(col::TIP),
             items: items.into_iter().map(|(_, i)| i).collect(),
         }
     }
@@ -89,6 +95,10 @@ pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
 
 pub fn kind(t: &Table, cols: &Cols, row: usize) -> RowKind {
     cell(t, row, cols.kind).int().and_then(RowKind::of).unwrap_or(RowKind::Section)
+}
+
+pub fn look(t: &Table, cols: &Cols, row: usize) -> ItemLook {
+    cell(t, row, cols.look).int().and_then(ItemLook::of).unwrap_or_default()
 }
 
 fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue> {
@@ -147,9 +157,38 @@ pub fn change_of(now: &Value, then: &Value) -> Value {
 pub struct HeroFacts<'a> {
     pub key: &'a str,
     pub label: &'a str,
+    pub look: HeroLook,
+    pub art: Option<&'a Art>,
+    pub numeral: Option<&'a Art>,
     pub value: Fact<'a>,
     pub then: Option<Fact<'a>>,
     pub change: Option<Change>,
+}
+
+pub struct ProfileFacts<'a> {
+    pub art: Option<&'a Art>,
+    pub name: &'a TextValue,
+    pub sub: Option<&'a TextValue>,
+    pub sub_art: Option<&'a Art>,
+    pub state: Option<(StateMark, &'a TextValue)>,
+    pub line: Option<&'a TextValue>,
+    pub meter: Option<&'a widget_core::model::RowKey>,
+}
+
+pub fn profile_of(head: &Scalars) -> Option<ProfileFacts<'_>> {
+    let name = head.get(profile::NAME).text()?;
+    let state = head.get(profile::STATE_MARK).int().and_then(StateMark::of).zip(head.get(profile::STATE).text());
+    Some(ProfileFacts { art: head.get(profile::ART).art(), name, sub: head.get(profile::SUB).text(), sub_art: head.get(profile::SUB_ART).art(), state, line: head.get(profile::LINE).text(), meter: head.get(profile::METER).key() })
+}
+
+impl ProfileFacts<'_> {
+    pub fn speech(&self) -> String {
+        let mut said = vec![text_of(self.name, "Name").spoken];
+        said.extend(self.sub.map(|s| text_of(s, "Detail").spoken));
+        said.extend(self.state.map(|(_, s)| text_of(s, "State").spoken));
+        said.extend(self.line.map(|l| text_of(l, "Detail").spoken));
+        join(said)
+    }
 }
 
 fn reading(head: &Scalars, key: &str) -> Cow<'static, Value> {
@@ -170,7 +209,7 @@ pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts
         }
         _ => None,
     };
-    HeroFacts { key: &h.key, label: &h.label, value, then, change }
+    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), numeral: h.numeral.as_ref(), value, then, change }
 }
 
 fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {
@@ -194,7 +233,21 @@ impl HeroFacts<'_> {
         said
     }
 
+    pub fn title(&self) -> String {
+        match self.look {
+            HeroLook::Figure => self.label.to_owned(),
+            HeroLook::Skill | HeroLook::Badge => format!("{} {}", self.label, self.value.text().drawn),
+        }
+    }
+
     pub fn tip_rows(&self) -> Vec<TipRow> {
+        if self.look != HeroLook::Figure {
+            let mut rows = Vec::new();
+            if self.value.text().look.is_missing() {
+                rows.push(TipRow::of(self.label, self.value.text()));
+            }
+            return rows;
+        }
         let mut rows = vec![TipRow::of(self.label, self.value.text())];
         if let Some(t) = &self.then {
             rows.push(TipRow::of(t.label, t.text()));
@@ -217,7 +270,7 @@ impl DateFact<'_> {
         match self {
             DateFact::Hour(h) => {
                 let day = format_day(*h);
-                Formatted { look: Look::Figure, drawn: day.clone(), exact: day.clone(), spoken: day, reason: None }
+                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day, reason: None }
             }
             DateFact::Missing(t) => text_of(t, "Date"),
         }
@@ -243,6 +296,8 @@ pub struct ItemFacts<'a> {
     pub figure: Option<(&'a TextValue, &'a TextValue)>,
     pub state: Option<(StateMark, &'a TextValue)>,
     pub detail: Option<&'a Text>,
+    pub look: ItemLook,
+    pub tip: Option<&'a TextValue>,
     pub unshown: Vec<(&'static str, Arc<str>)>,
 }
 
@@ -307,6 +362,8 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
                 figure,
                 state,
                 detail: text_at(t, i, cols.detail).and_then(TextValue::text),
+                look: look(t, cols, i),
+                tip: text_at(t, i, cols.tip),
                 unshown: Vec::new(),
             }))
         }
@@ -374,14 +431,11 @@ impl ItemFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         let name = text_of(self.title, "Name");
-        if name.look.is_missing() {
+        if name.look.is_missing() || name.reason.is_some() {
             rows.push(TipRow::of("Name", &name));
         }
         if let Some(d) = self.date {
             rows.push(TipRow::of("Date", &d.text()));
-        }
-        if let Some(s) = self.sub {
-            rows.push(TipRow::new("Detail", shown_text(s, "Detail")));
         }
         if let Some(p) = self.place {
             rows.push(TipRow::new("Place", shown_text(p, "Place")));
@@ -398,6 +452,35 @@ impl ItemFacts<'_> {
         }
         rows
     }
+}
+
+pub fn tip_rows(tips: &Table, target: &str) -> Vec<TipRow> {
+    let (Some(t), Some(l), Some(v), Some(k)) = (tips.column(tip::TARGET), tips.column(tip::LABEL), tips.column(tip::VALUE), tips.column(tip::TONE)) else { return Vec::new() };
+    let prefix = format!("{target}/");
+    tips.rows()
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| r.key.as_str().starts_with(&prefix) && tips.cell(*i, t).text().and_then(words) == Some(target))
+        .map(|(i, _)| {
+            let label = tips.cell(i, l).text().map(|tv| text_of(tv, "Label").drawn).unwrap_or_default();
+            let value = tips.cell(i, v).text().map_or(TipValue::Text(String::new()), |tv| shown_text(tv, &label));
+            let tone = tips.cell(i, k).int().and_then(|n| usize::try_from(n).ok()).and_then(|n| tip::TONES.get(n)).copied().unwrap_or_default();
+            TipRow::new(label, value).tone(tone)
+        })
+        .collect()
+}
+
+pub fn tip_rows_of(model: &crate::model::CardModel, target: &str) -> Vec<(String, String)> {
+    tip_rows(&model.tips, target)
+        .into_iter()
+        .map(|row| {
+            let value = match row.value {
+                TipValue::Figure(text) | TipValue::Text(text) => text,
+                other => format!("{other:?}"),
+            };
+            (row.label, value)
+        })
+        .collect()
 }
 
 pub fn shown_text(t: &TextValue, label: &str) -> TipValue {

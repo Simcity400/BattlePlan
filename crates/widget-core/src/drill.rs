@@ -30,6 +30,7 @@ pub struct Drillable {
     pub parts: Vec<(Arc<str>, Into)>,
     pub share: Option<Arc<str>>,
     pub held: Vec<crate::hold::HeldOption>,
+    pub moved: Option<Arc<str>>,
 }
 
 impl Drillable {
@@ -54,12 +55,33 @@ impl Codec for Drillable {
             w.str(&held.option);
             w.str(&held.why);
         });
+        w.opt(&self.moved, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let trail = r.list(Into::decode)?;
         let parts = r.list(|r| Ok((r.str()?, Into::decode(r)?)))?;
-        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(|r| Ok(crate::hold::HeldOption { option: r.str()?, why: r.str()? }))? })
+        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(|r| Ok(crate::hold::HeldOption { option: r.str()?, why: r.str()? }))?, moved: r.opt(Reader::str)? })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Kept {
+    pub opened: Vec<Arc<str>>,
+    pub colours: Vec<(Arc<str>, u8)>,
+}
+
+impl Kept {
+    pub fn is_empty(&self) -> bool {
+        self.opened.is_empty() && self.colours.is_empty()
+    }
+
+    pub fn colour(&self, id: &str) -> Option<u8> {
+        self.colours.iter().find(|(k, _)| &**k == id).map(|(_, c)| *c)
+    }
+
+    pub fn was_open(&self, id: &str) -> bool {
+        self.opened.iter().any(|k| &**k == id)
     }
 }
 
@@ -68,6 +90,7 @@ pub struct Drilling {
     pub root: Vec<Arc<str>>,
     pub label: Option<Arc<str>>,
     pub steps: Vec<Into>,
+    pub kept: Kept,
 }
 
 impl Drilling {
@@ -81,9 +104,11 @@ impl Drilling {
 
     pub fn drill(&mut self, into: Into) {
         self.steps.push(into);
+        self.kept = Kept::default();
     }
 
     pub fn back(&mut self) -> bool {
+        self.kept = Kept::default();
         self.steps.pop().is_some()
     }
 
@@ -94,12 +119,15 @@ impl Drilling {
             ids <= reached
         });
         let n = kept.count();
+        if n < self.steps.len() {
+            self.kept = Kept::default();
+        }
         self.steps.truncate(n);
     }
 
     pub fn rooted(root: &[String]) -> Drilling {
         let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(Arc::from);
-        Drilling { root: root.iter().filter(|t| !t.starts_with(LABEL)).map(|t| Arc::from(t.as_str())).collect(), label, steps: Vec::new() }
+        Drilling { root: root.iter().filter(|t| !t.starts_with(LABEL)).map(|t| Arc::from(t.as_str())).collect(), label, steps: Vec::new(), kept: Kept::default() }
     }
 
     pub fn root_of(&self, shown: Option<&Drillable>) -> Vec<String> {

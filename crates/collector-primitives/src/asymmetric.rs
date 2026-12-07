@@ -1,7 +1,7 @@
 use std::{
     cell::Cell,
     sync::atomic::{
-        AtomicBool, AtomicU8, AtomicU64, AtomicUsize,
+        AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{AcqRel, Acquire, Relaxed, SeqCst},
         compiler_fence,
     },
@@ -13,7 +13,7 @@ unsafe extern "system" {
 }
 
 const THREAD_SLOTS: usize = 128;
-const SLOT_DEPTH: usize = 8;
+const SLOT_DEPTH: usize = 16;
 const OVERFLOW_SENTINEL: usize = THREAD_SLOTS;
 const QUIESCENCE_OFF: u8 = 0;
 const QUIESCENCE_ARMING: u8 = 1;
@@ -22,12 +22,14 @@ const BROKEN_WORDS: usize = 4;
 
 #[repr(align(64))]
 struct ThreadSlot {
+    active_mask: AtomicU32,
     active: [AtomicUsize; SLOT_DEPTH],
 }
 
 impl ThreadSlot {
     const fn new() -> Self {
         Self {
+            active_mask: AtomicU32::new(0),
             active: [const { AtomicUsize::new(0) }; SLOT_DEPTH],
         }
     }
@@ -100,24 +102,26 @@ pub fn enter_slot(tag: usize) -> Option<(u8, u8)> {
     if slot_idx >= THREAD_SLOTS {
         return None;
     }
-    let active = &SLOTS[slot_idx].active;
-    if active[0].load(Relaxed) == 0 {
-        active[0].store(tag, Relaxed);
+    let slot = &SLOTS[slot_idx];
+    let mask = slot.active_mask.load(Relaxed);
+    if mask == 0 {
+        slot.active[0].store(tag, Relaxed);
+        slot.active_mask.store(1, Relaxed);
         compiler_fence(SeqCst);
         if QUIESCENCE.load(Relaxed) != QUIESCENCE_OFF {
             mark_tag_broken(tag);
         }
         return Some((slot_idx as u8, 0));
     }
-    for entry in 1..SLOT_DEPTH {
-        if active[entry].load(Relaxed) == 0 {
-            active[entry].store(tag, Relaxed);
-            compiler_fence(SeqCst);
-            if QUIESCENCE.load(Relaxed) != QUIESCENCE_OFF {
-                mark_tag_broken(tag);
-            }
-            return Some((slot_idx as u8, entry as u8));
+    let entry = (!mask).trailing_zeros() as usize;
+    if entry < SLOT_DEPTH {
+        slot.active[entry].store(tag, Relaxed);
+        slot.active_mask.store(mask | (1_u32 << entry), Relaxed);
+        compiler_fence(SeqCst);
+        if QUIESCENCE.load(Relaxed) != QUIESCENCE_OFF {
+            mark_tag_broken(tag);
         }
+        return Some((slot_idx as u8, entry as u8));
     }
     None
 }
@@ -125,7 +129,11 @@ pub fn enter_slot(tag: usize) -> Option<(u8, u8)> {
 #[inline(always)]
 pub fn leave_slot(slot_idx: u8, entry_idx: u8) {
     compiler_fence(SeqCst);
-    SLOTS[slot_idx as usize].active[entry_idx as usize].store(0, Relaxed);
+    let slot = &SLOTS[slot_idx as usize];
+    slot.active[entry_idx as usize].store(0, Relaxed);
+    let mask = slot.active_mask.load(Relaxed);
+    slot.active_mask
+        .store(mask & !(1_u32 << entry_idx), Relaxed);
 }
 
 #[inline(always)]
@@ -134,12 +142,12 @@ pub fn current_thread_has(tag: usize) -> bool {
     if slot_idx >= THREAD_SLOTS {
         return false;
     }
-    let active = &SLOTS[slot_idx].active;
-    if active[0].load(Relaxed) == tag {
-        return true;
-    }
-    for entry in 1..SLOT_DEPTH {
-        if active[entry].load(Relaxed) == tag {
+    let slot = &SLOTS[slot_idx];
+    let mut mask = slot.active_mask.load(Relaxed);
+    while mask != 0 {
+        let entry = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        if slot.active[entry].load(Relaxed) == tag {
             return true;
         }
     }
@@ -153,8 +161,11 @@ pub fn any_active(tag: usize) -> bool {
     }
     let count = CLAIMED.load(Acquire);
     for slot in &SLOTS[..count] {
-        for entry in &slot.active {
-            if entry.load(SeqCst) == tag {
+        let mut mask = slot.active_mask.load(SeqCst);
+        while mask != 0 {
+            let entry = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if slot.active[entry].load(SeqCst) == tag {
                 return true;
             }
         }
@@ -170,8 +181,11 @@ pub fn count_active(tag: usize) -> usize {
     let count = CLAIMED.load(Acquire);
     let mut total = 0usize;
     for slot in &SLOTS[..count] {
-        for entry in &slot.active {
-            if entry.load(SeqCst) == tag {
+        let mut mask = slot.active_mask.load(SeqCst);
+        while mask != 0 {
+            let entry = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if slot.active[entry].load(SeqCst) == tag {
                 total += 1;
             }
         }
@@ -200,8 +214,11 @@ pub fn begin_capture_quiescence(_all_other_hooks_quiet: impl FnMut() -> bool) ->
     unsafe { FlushProcessWriteBuffers() };
     let count = CLAIMED.load(Acquire);
     for slot in &SLOTS[..count] {
-        for entry in &slot.active {
-            let tag = entry.load(SeqCst);
+        let mut mask = slot.active_mask.load(SeqCst);
+        while mask != 0 {
+            let entry = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let tag = slot.active[entry].load(SeqCst);
             if tag != 0 {
                 mark_tag_broken(tag);
             }
@@ -279,6 +296,7 @@ impl FlightGate {
             return FlightGuard {
                 gate: self,
                 slot: Some((slot_idx, entry_idx)),
+                _not_send: core::marker::PhantomData,
             };
         }
         self.enter_slow(mark_dirty)
@@ -294,6 +312,7 @@ impl FlightGate {
         FlightGuard {
             gate: self,
             slot: None,
+            _not_send: core::marker::PhantomData,
         }
     }
 
@@ -433,6 +452,7 @@ impl FlightGate {
 pub struct FlightGuard<'a> {
     gate: &'a FlightGate,
     slot: Option<(u8, u8)>,
+    _not_send: core::marker::PhantomData<*mut ()>,
 }
 
 impl FlightGuard<'_> {
@@ -452,7 +472,11 @@ impl FlightGuard<'_> {
                     .min(!RETAIN_BIT);
                 Some(RETAIN_BIT | count)
             });
-            SLOTS[slot_idx as usize].active[entry_idx as usize].store(0, SeqCst);
+            let slot = &SLOTS[slot_idx as usize];
+            slot.active[entry_idx as usize].store(0, SeqCst);
+            let mask = slot.active_mask.load(Relaxed);
+            slot.active_mask
+                .store(mask & !(1_u32 << entry_idx), SeqCst);
         } else {
             self.gate.overflow.fetch_or(RETAIN_BIT, SeqCst);
         }

@@ -101,6 +101,9 @@ pub trait RowCodec: Default + Clone + Eq {
     fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self>;
     fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self>;
     fn has_display_steps(&self) -> bool;
+    fn has_recorded_fields(&self) -> bool {
+        true
+    }
     fn round_to_display(&mut self);
 }
 
@@ -213,7 +216,6 @@ pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
     for row in rows {
         #[cfg(any(test, feature = "test-support"))]
         VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
-        measurement::count(Counter::ValidatedRows, 1);
         let key = row.key();
         check_native_key(key, T::KEY_BITS)?;
         row.check_key_fields()?;
@@ -224,6 +226,7 @@ pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
         }
         previous = Some(key);
     }
+    measurement::count(Counter::ValidatedRows, rows.len());
     Ok(())
 }
 pub fn encode_typed<T: RowCodec>(rows: &[T], output: &mut Vec<u8>) -> io::Result<()> {
@@ -648,6 +651,7 @@ pub fn merge_changes<T: RowCodec>(
 pub trait NativeValue: Sized {
     const HAS_STEPS: bool = false;
     const RESTORED: bool = false;
+    const CAN_BE_NOT_RECORDED: bool = false;
     fn restored_tombstone(&self) -> bool {
         false
     }
@@ -676,6 +680,7 @@ impl<T: NativeValue> NativeValue for Recorded<T> {
         }
     }
     const HAS_STEPS: bool = T::HAS_STEPS;
+    const CAN_BE_NOT_RECORDED: bool = true;
     fn restored_tombstone(&self) -> bool {
         T::RESTORED && matches!(self, Self::NotRecorded)
     }
@@ -750,6 +755,9 @@ pub fn read_stepped_field<T: NativeValue>(
         Some(step) if crate::display::stepped_format(input.format) => value.from_units(step),
         _ => Ok(value),
     }
+}
+pub fn native_can_be_not_recorded<T: NativeValue>(_value: &T) -> bool {
+    T::CAN_BE_NOT_RECORDED
 }
 pub fn round_native_field<T: NativeValue>(value: &mut T, step: Option<Step>) {
     match step {
@@ -1096,6 +1104,9 @@ macro_rules! typed_codec {
             fn key(&self) -> u128 { self.key() }
             fn has_display_steps(&self) -> bool {
                 [$(native_has_steps(&self.$($field)+, $crate::display_step!($($step)?))),+].contains(&true)
+            }
+            fn has_recorded_fields(&self) -> bool {
+                [$(native_can_be_not_recorded(&self.$($field)+)),+].contains(&true)
             }
             fn round_to_display(&mut self) {
                 $(round_native_field(&mut self.$($field)+, $crate::display_step!($($step)?));)+

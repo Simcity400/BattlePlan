@@ -98,7 +98,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(SPLIT.name), crate::chart::HIDDEN],
     choose: None,
     program: Program::Bars(race),
 };
@@ -111,7 +111,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]],
+    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1], crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: None,
     program: Program::Bars(mix),
 };

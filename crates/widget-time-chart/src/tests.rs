@@ -310,9 +310,13 @@ fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
 const PART_LEFT: i32 = H1936 + 20 * 24;
 
 fn parted(split: bool) -> TimeChartModel {
+    parted_hiding(split, &[])
+}
+
+fn parted_hiding(split: bool, hidden: &[&str]) -> TimeChartModel {
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
-    b.step().unit("Factories").split(split);
+    b.step().unit("Factories").split(split).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
     for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
         let total: i64 = parts.iter().sum();
         let left = if tag == "GER" { total - parts[1] } else { total };
@@ -529,18 +533,105 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a < before_tick), "and the pan carries on from where it was pressed: {:?} after {before_tick}", s.zoom);
 }
 
+fn released(t: ChartTarget) -> Input<ChartTarget> {
+    Input::Release { at: Point::new(0.0, 0.0), over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary }
+}
+
 #[test]
-fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
+fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
     let kit = Kit::new();
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
-    let rel = |t| Input::Release { at: Point::new(0.0, 0.0), over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
-    let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
+    let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
     assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }]);
-    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Legend(RowKey::from("ENG"))), &kit.cx());
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Label(RowKey::from("ENG"))), &kit.cx());
     assert_eq!(s.focus, Some(RowKey::from("ENG")));
     let dimmed = draw(&kit, &m, None, &s, 800.0, 260.0);
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
+}
+
+#[test]
+fn a_legend_entry_hides_its_series_from_the_plot_and_stays_in_the_legend_dimmed() {
+    let kit = Kit::new();
+    let model = |hidden: &[&str]| {
+        let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer);
+        b.legend(true).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+        for (i, k) in ["A", "B"].iter().enumerate() {
+            b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10)), (H1936 + 100, known(20))]);
+        }
+        b.build().unwrap().into_model()
+    };
+    let all = model(&[]);
+    let d = draw(&kit, &all, None, &ChartState::default(), 800.0, 300.0);
+    let (_, intents) = TimeChart::reduce(&all, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("A"))), &kit.cx());
+    assert_eq!(intents, [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("A")] }], "hiding saves the series' key");
+    let hidden = model(&["A"]);
+    assert!(!hidden.has_line(&RowKey::from("A")), "the hidden series leaves the plotted data, so the stack and axis are what is left");
+    let d = draw(&kit, &hidden, None, &ChartState::default(), 800.0, 300.0);
+    let (_, entries, _) = d.layout.legend.clone().expect("the legend stays");
+    assert!(entries.iter().any(|e| e.label == "Line A" && e.hidden), "its entry stays in place, dimmed: {entries:?}");
+    assert!(d.layout.line(&RowKey::from("A")).is_none());
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed == Some(false) && n.name == "Line A"), "and it is a toggle that reads as off");
+    let (_, intents) = TimeChart::reduce(&hidden, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("B"))), &kit.cx());
+    assert!(intents.is_empty(), "the last series shown cannot be hidden");
+}
+
+#[test]
+fn a_hidden_line_or_layer_fades_out_over_the_exit_motion_and_back_in_over_the_enter_motion_and_a_cut_snaps() {
+    use widget_core::Clock;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    for stacked in [false, true] {
+        let model = |hidden: &[&str]| {
+            let mut b = if stacked { TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer) } else { TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer) };
+            b.legend(true).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+            for (i, k) in ["A", "B"].iter().enumerate() {
+                b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + 10 * i as i64)), (H1936 + 100, known(20 + 10 * i as i64))]);
+            }
+            widget_core::model::Valid::new(b.build().unwrap().into_model()).unwrap()
+        };
+        let m = &kit.tokens.motion;
+        let fades = Fades { enter: m.enter.seconds(), exit: m.exit.seconds() };
+        let mut panel = chart_panel((800.0, 300.0));
+        panel.set_model(model(&[]), None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(1.0));
+        let rgb = panel.layout().unwrap().line(&RowKey::from("A")).unwrap().colour.0 & 0x00ff_ffff;
+        let a = |panel: &widget_core::Panel<TimeChart>| panel.scene().draw_list().into_iter().filter(|(r, _)| r.color & 0x00ff_ffff == rgb).map(|(_, s)| s.opacity).reduce(f32::min);
+        assert_eq!(a(&panel), Some(1.0), "A is drawn, stacked {stacked}");
+        panel.set_model(model(&["A"]), None);
+        panel.rebuild(&cx, fades);
+        panel.pose(&cx, &Clock { dt: fades.exit * 0.5, ..Clock::still(1.0) });
+        assert!(a(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "half way through the exit motion hidden A is fading where it was, stacked {stacked}: {:?}", a(&panel));
+        panel.pose(&cx, &Clock { dt: fades.exit, ..Clock::still(1.0) });
+        assert_eq!(a(&panel), None, "then it is gone, stacked {stacked}");
+        panel.set_model(model(&[]), None);
+        panel.rebuild(&cx, fades);
+        panel.pose(&cx, &Clock { dt: fades.enter * 0.5, ..Clock::still(1.0) });
+        assert!(a(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "shown again it fades in, stacked {stacked}: {:?}", a(&panel));
+        panel.pose(&cx, &Clock { dt: fades.enter, ..Clock::still(1.0) });
+        assert_eq!(a(&panel), Some(1.0));
+        panel.set_model(model(&["A"]), None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(1.0));
+        assert_eq!(a(&panel), None, "a cut, as under reduced motion, takes it at once, stacked {stacked}");
+    }
+
+    let m = &kit.tokens.motion;
+    let fades = Fades { enter: m.enter.seconds(), exit: m.exit.seconds() };
+    let mut panel = chart_panel((800.0, 320.0));
+    panel.set_model(widget_core::model::Valid::new(parted_hiding(true, &[])).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(1.0));
+    let rgb = panel.layout().unwrap().panels.as_ref().unwrap().layers[0].colour.0 & 0x00ff_ffff;
+    let military = |panel: &widget_core::Panel<TimeChart>| panel.scene().draw_list().into_iter().filter(|(r, _)| r.color & 0x00ff_ffff == rgb).map(|(_, s)| s.opacity).reduce(f32::min);
+    assert_eq!(military(&panel), Some(1.0));
+    panel.set_model(widget_core::model::Valid::new(parted_hiding(true, &["Military"])).unwrap(), None);
+    panel.rebuild(&cx, fades);
+    panel.pose(&cx, &Clock { dt: fades.exit * 0.5, ..Clock::still(1.0) });
+    assert!(military(&panel).is_some_and(|o| o > 0.0 && o < 1.0), "a part hidden from split panels fades out of every panel: {:?}", military(&panel));
+    panel.pose(&cx, &Clock { dt: fades.exit, ..Clock::still(1.0) });
+    assert_eq!(military(&panel), None);
 }
 
 fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
@@ -2521,8 +2612,8 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     let rel = Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
     let d = draw(&kit, &m, None, &s, body.width(), body.height());
-    let after = d.layout.legend.as_ref().unwrap().2.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
-    assert_ne!(after, first, "the overflow entry shows the next entries");
+    let shown = d.layout.legend.as_ref().unwrap().2.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+    assert!(first.is_some() && shown == 40, "the overflow entry opens the legend to every series: {shown}");
 }
 
 
@@ -2710,13 +2801,13 @@ fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
 }
 
 #[test]
-fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
+fn a_held_bucket_whose_extremes_print_alike_shows_one_figure_and_no_extra_digits() {
     let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
     let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
     let (a, z) = (exact_text(&tip_row_at(&kit, &m, H1936 + 50)), exact_text(&tip_row_at(&kit, &m, H1936 + 51)));
-    assert_ne!(a, z, "the hourly readings differ in their exact rows");
+    assert_eq!(a, z, "at the measure's one decimal the two hours print alike");
     let held = tip_row_at(&kit, &m, H1936 + 5);
-    assert_eq!(held.exact, Some(format!("{a} – {z}")), "a held bucket's exact row says both recorded extremes exactly: {held:?}");
+    assert!(held.exact.is_none() && matches!(&held.value, TipValue::Figure(t) if *t == a), "so the held bucket says that one figure and adds no recorded digits: {held:?}");
 }
 
 #[test]

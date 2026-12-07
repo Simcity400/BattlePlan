@@ -79,13 +79,14 @@ pub struct Kind {
     pub category: Category,
     pub key: Arc<str>,
     pub name: TextValue,
-    pub reworks: Option<bool>,
+    pub reworks: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Design {
     pub variant: u64,
     pub name: TextValue,
+    pub art: Option<Art>,
     pub country: usize,
     pub kind: usize,
 }
@@ -149,6 +150,7 @@ impl Produced {
         let (name, type_name, type_key, flags, payload) = (column(dataset::NAME.key)?, column(TYPE_NAME.key)?, column(TYPE_KEY.key)?, column(FLAGS.key)?, column(PAYLOAD.key)?);
         let (category, category_art, category_key) = (column(categories::CATEGORY.key)?, column(categories::CATEGORY_ART.key)?, column(categories::CATEGORY_KEY.key)?);
         let reworks = t.column(REWORKS.key);
+        let design_art = t.column(dataset::ART.key);
         let mut out = Produced { countries: Vec::new(), kinds: Vec::new(), designs: Vec::new(), leaves: Vec::new(), uncategorised: false, category_names: HashMap::new() };
         let mut country_at: HashMap<&str, usize> = HashMap::new();
         let mut kind_at: HashMap<(Category, Arc<str>), usize> = HashMap::new();
@@ -186,14 +188,16 @@ impl Produced {
             let key: Arc<str> = Arc::from(text(t.cell(row, type_key)).unwrap_or(""));
             let can = reworks.and_then(|c| t.cell(row, c).value()).and_then(Value::measured).map(|v| !v.is_zero());
             let kind = *kind_at.entry((cat, Arc::clone(&key))).or_insert_with(|| {
-                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE), reworks: None });
+                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE), reworks: false });
                 out.kinds.len() - 1
             });
-            if let Some(can) = can {
-                out.kinds[kind].reworks = Some(out.kinds[kind].reworks.unwrap_or(false) || can);
-            }
+            out.kinds[kind].reworks |= can != Some(false);
             let design = out.designs.len();
-            out.designs.push(Design { variant, name: text_value(t.cell(row, name), NO_NAME), country, kind });
+            let art = design_art.and_then(|c| match t.cell(row, c) {
+                Cell::Art(a) => Some(a.clone()),
+                _ => None,
+            });
+            out.designs.push(Design { variant, name: text_value(t.cell(row, name), NO_NAME), art, country, kind });
             let rows = text(t.cell(row, payload)).map_or(Ok(Vec::new()), decode_design_rows)?;
             let c = &out.countries[country];
             for line in rows {
@@ -297,6 +301,7 @@ pub struct Level {
     pub parts: Vec<Part>,
     pub rows: Vec<(usize, Figures)>,
     pub opened: Option<usize>,
+    pub opened_id: Option<Arc<str>>,
 }
 
 fn qualified(v: Value, missed: bool) -> Value {
@@ -444,6 +449,7 @@ pub fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
 }
 
 pub const GROWS: f64 = 2.0 / 3.0;
+pub const CLOSES: f64 = 0.62;
 pub const PALETTE: usize = 7;
 
 impl Scope<'_> {
@@ -453,8 +459,13 @@ impl Scope<'_> {
 
     pub fn reworks(&self, node: &Node) -> bool {
         let p = self.produced;
-        let converted = p.leaves.iter().any(|l| l.purpose == Purpose::Conversions && p.holds(node, self.counting.factory, l) && self.in_scope(p.designs[l.design].country));
-        converted || p.kinds.iter().enumerate().any(|(k, kind)| kind.reworks == Some(true) && self.covers(node, k))
+        let converted = p.leaves.iter().any(|leaf| {
+            leaf.purpose == Purpose::Conversions
+                && p.holds(node, self.counting.factory, leaf)
+                && self.in_scope(p.designs[leaf.design].country)
+                && [&leaf.ic, &leaf.units].iter().any(|value| value.measured().is_some_and(|n| !n.is_zero()))
+        });
+        converted || p.designs.iter().any(|d| p.kinds[d.kind].reworks && self.in_scope(d.country) && self.covers(node, d.kind))
     }
 
     fn covers(&self, node: &Node, kind: usize) -> bool {
@@ -498,12 +509,13 @@ impl Scope<'_> {
             *sizes.entry(child).or_default() += size;
         }
         let mut children: Vec<(Node, i128)> = order.into_iter().map(|n| (n.clone(), sizes[&n])).collect();
-        if let Node::Kind(k) = node
-            && self.counting.conversions
-            && p.kinds[*k].reworks == Some(true)
-            && !children.iter().any(|(n, _)| matches!(n, Node::Purpose(_, Purpose::Conversions)))
-        {
-            children.push((Node::Purpose(*k, Purpose::Conversions), 0));
+        if let Node::Kind(k) = node && self.counting.conversions {
+            let conversions = Node::Purpose(*k, Purpose::Conversions);
+            if !self.reworks(node) {
+                children.retain(|(child, _)| *child != conversions);
+            } else if !sizes.contains_key(&conversions) {
+                children.push((conversions, 0));
+            }
         }
         match node {
             Node::Top => children.sort_by_key(|(n, _)| match n {
@@ -531,7 +543,7 @@ impl Scope<'_> {
         out
     }
 
-    pub fn level(&self, nodes: &[Node]) -> Level {
+    pub fn level(&self, nodes: &[Node], kept: &widget_core::drill::Kept) -> Level {
         let p = self.produced;
         let node = nodes.last().cloned().unwrap_or(Node::Top);
         let factory = p.factory_of(&node).unwrap_or(self.counting.factory);
@@ -549,7 +561,10 @@ impl Scope<'_> {
         };
         let free = PALETTE.saturating_sub(top.len().saturating_sub(1));
         let opened = top.iter().position(|n| {
-            whole > 0 && (size(n) as f64) / (whole as f64) >= GROWS && free >= 2 && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
+            let share = if whole > 0 { (size(n) as f64) / (whole as f64) } else { 0.0 };
+            let id = || path_id(p, &[nodes, std::slice::from_ref(n)].concat());
+            let grown = share >= GROWS || share >= CLOSES && kept.was_open(&id());
+            whole > 0 && grown && free >= 2 && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
         });
         let mut parts = Vec::new();
         let mut cells: Vec<Node> = Vec::new();
@@ -566,7 +581,8 @@ impl Scope<'_> {
             }
         }
         let rows = self.tally(&node, &cells, &rows);
-        Level { node, parts, rows, opened }
+        let opened_id = opened.map(|at| path_id(p, &[nodes, std::slice::from_ref(&top[at])].concat()));
+        Level { node, parts, rows, opened, opened_id }
     }
 
     fn part(&self, nodes: &[Node], through: Option<&Node>, n: &Node, factory: Factory, group: Option<Arc<str>>) -> Part {
@@ -676,7 +692,7 @@ impl Scope<'_> {
                     id: Arc::from(format!("{DESIGN}{}", p.designs[d].variant)),
                     steps: Vec::new(),
                     name: p.designs[d].name.clone(),
-                    art: None,
+                    art: p.designs[d].art.clone(),
                     title: None,
                     group: None,
                     owner: Some(country),
@@ -706,7 +722,7 @@ impl Scope<'_> {
         for (_, f) in &mut out {
             f.parts.resize(width, Value::Zero);
         }
-        Level { node, parts, rows: out, opened: None }
+        Level { node, parts, rows: out, opened: None, opened_id: None }
     }
 }
 

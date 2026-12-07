@@ -1331,9 +1331,15 @@ impl FormedRead {
                 continue;
             }
             if let Some(lookup) = lookup.as_ref().filter(|_| named.iter().any(Option::is_some)) {
+                if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
+                    continue;
+                }
                 lookup.into_row(&key, &named, &mut held);
             }
             if let Some((naming, filled)) = &filled {
+                if filled.holds_no_country(naming, key.as_str(), &held, self.hour, &facts.identities) {
+                    continue;
+                }
                 filled.fill(naming, key.as_str(), name_key.as_ref(), &mut held, self.hour, facts, shared);
             }
             rows_out.push((key, held));

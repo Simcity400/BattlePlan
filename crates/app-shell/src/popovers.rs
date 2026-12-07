@@ -561,8 +561,10 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
     use crate::components::picker::{self, PickerAction, PickerConfig, PickerEntry};
     let Some((spec, many)) = crate::catalogue::header_rows(&placement.view) else { return };
     let Some(choices) = spec.kind.choices() else { return };
+    let multi = matches!(spec.kind, views::OptionKind::Rows(_));
     let chosen: Vec<&str> = match placement.options.get(spec.name) {
         Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
         _ => Vec::new(),
     };
     let (listed, error) = match chooser.listed(placement.id, spec.name) {
@@ -570,12 +572,15 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
         Some(Err(why)) => (&[][..], Some(why.as_str())),
         None => (&[][..], Some(NOT_READ_YET)),
     };
+    let follow = (!multi && choices.unset.follows()).then(|| automatic(&placement.view, spec.name).map_or_else(|| unset_summary(app_state::layout::Unset::Follow, spec.label), str::to_owned));
     let every = choices.every.map_or(spec.label, |(every, _)| every);
     let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
     let rows: Vec<(&views::choices::Listed, &str)> = listed.iter().zip(labels.iter().map(AsRef::as_ref)).collect();
     let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
     if choices.every.is_some() {
         entries.push(picker::unset_entry(every, Icon::Layers, chosen.is_empty()));
+    } else if let Some(follow) = follow.as_deref() {
+        entries.push(picker::unset_entry(follow, Icon::Globe, chosen.is_empty()));
     }
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
         entries.push(row_entry(row, label, chosen.contains(&row.key.as_str())));
@@ -590,7 +595,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
             search_label: choices.find,
             search_placeholder: choices.find,
             max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
-            multi: true,
+            multi,
             loading: false,
             error,
             empty_message: NOTHING_TO_CHOOSE,
@@ -603,7 +608,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
         &entries,
     );
     if let Some(action) = action.filter(|action| !matches!(action, PickerAction::Retry)) {
-        acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, true, &chosen, OptionValue::Row, OptionValue::Rows))));
+        acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows))));
     }
 }
 
@@ -655,6 +660,11 @@ pub const PERCENT: &str = "%";
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
     !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != views::matrix::ORDER.name && option.name != widget_core::legend_toggle::OPTION && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+}
+
+fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
+    chart.sort_by_key(|option| option.name != views::chart::LEGEND.name);
+    chart
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
@@ -788,7 +798,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
                 m.separator();
                 m.caption(CHART);
             }
-            for option in chart {
+            for option in legend_first(chart) {
                 if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen, held_why(held, &option.name)) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
@@ -1007,7 +1017,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
-        OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
+        OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } | OptionKind::Keys => None,
     }
 }
 

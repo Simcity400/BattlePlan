@@ -125,6 +125,9 @@ impl<T: SharedRow> RowCodec for Arc<T> {
     fn has_display_steps(&self) -> bool {
         false
     }
+    fn has_recorded_fields(&self) -> bool {
+        self.as_ref().has_recorded_fields()
+    }
     fn round_to_display(&mut self) {}
 }
 impl<T: SharedRow + Row> Row for Arc<T> {

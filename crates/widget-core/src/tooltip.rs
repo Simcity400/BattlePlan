@@ -27,16 +27,9 @@ pub enum TipValue {
     Text(String),
 }
 
-fn rational(exact: &str) -> bool {
-    let unsigned = exact.trim_start_matches(['+', crate::format::MINUS]);
-    let (top, rest) = unsigned.split_once('/').unwrap_or(("", ""));
-    let bottom = rest.trim_end_matches(|c: char| !c.is_ascii_digit());
-    !top.is_empty() && !bottom.is_empty() && top.bytes().all(|b| b.is_ascii_digit()) && bottom.bytes().all(|b| b.is_ascii_digit())
-}
-
 pub fn exact_of(formatted: &Formatted) -> Option<&str> {
     let figure = matches!(formatted.look, Look::Figure | Look::Zero);
-    (figure && formatted.exact != formatted.drawn && !rational(&formatted.exact)).then_some(formatted.exact.as_str())
+    (figure && formatted.unabbreviated != formatted.drawn).then_some(formatted.unabbreviated.as_str())
 }
 
 impl TipValue {
@@ -115,6 +108,7 @@ impl TipRow {
 pub struct Tooltip {
     pub title: String,
     pub art: Option<Art>,
+    pub sub: Option<String>,
     pub hour: Option<i32>,
     pub pinned: bool,
     pub rows: Vec<TipRow>,
@@ -124,11 +118,15 @@ pub struct Tooltip {
 
 impl Tooltip {
     pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
-        Self { title: title.into(), art: None, hour, pinned: false, rows, note: None, anchor }
+        Self { title: title.into(), art: None, sub: None, hour, pinned: false, rows, note: None, anchor }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
         Self { art, ..self }
+    }
+
+    pub fn sub(self, sub: Option<String>) -> Self {
+        Self { sub, ..self }
     }
 
     pub fn note(self, note: Option<String>) -> Self {
@@ -159,22 +157,20 @@ mod tests {
     use scene_marks::Rect;
 
     #[test]
-    fn a_figure_prints_as_its_widget_does_and_keeps_an_exact_row_only_where_the_two_differ() {
-        let share = |part: i128, whole: i128| Share::of(&Value::known(Fixed::integer(part)), &Value::known(Fixed::integer(whole)));
-        let eighth = share(1, 8);
-        let row = TipRow::of("Alpha", eighth.text());
-        assert_eq!((row.value, row.exact.as_deref()), (TipValue::Figure(eighth.text().drawn.clone()), Some("12.5%")), "an eighth prints in the widget's digits and keeps 12.5% exactly");
-        let third = share(1, 3);
-        assert!(third.text().exact.contains('/'), "a third has no finite decimal: {}", third.text().exact);
-        assert_eq!(TipRow::of("Beta", third.text()).exact, None, "so it has no exact row; speech and the copy keep the ratio");
-        let precise = crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1);
-        let row = TipRow::of("Gamma", &precise).unit(Some("PP"));
-        assert_eq!((row.value, row.exact.as_deref()), (TipValue::Figure("17.2 PP".into()), Some("17.2468 PP")), "a rounded figure keeps every recorded digit in its exact row");
-        let whole = crate::fact::printed(&Value::known(Fixed::integer(52)), &crate::Format::Integer);
-        assert_eq!(TipRow::of("Delta", &whole).exact, None, "a figure printed exactly claims no exact row");
-        let tip = Tooltip::new("t", None, vec![TipRow::of("Gamma", &precise), TipRow::of("Delta", &whole)], Rect::new(0.0, 0.0, 1.0, 1.0));
+    fn an_abbreviated_figure_adds_its_full_figure_at_the_measures_precision_and_a_full_figure_adds_nothing() {
+        let compact = |value: Fixed, format: &crate::Format| crate::format::format_value(&Value::known(value), format, &crate::format::FormatOptions { compact: true, ..Default::default() }).unwrap();
+        let ic = Fixed::new(63_206_882_317, 5).unwrap();
+        let short = TipRow::of("IC", &compact(ic, &crate::Format::Integer)).unit(Some("IC"));
+        assert_eq!((short.value.clone(), short.exact.as_deref()), (TipValue::Figure("632K IC".into()), Some("632,068 IC")), "632K adds the full figure in whole IC, never the recorded decimals");
+        let full = TipRow::of("IC", &crate::fact::printed(&Value::known(ic), &crate::Format::Integer)).unit(Some("IC"));
+        assert_eq!((full.value.clone(), full.exact.clone()), (TipValue::Figure("632,068 IC".into()), None), "a figure printed in full adds nothing");
+        let tenths = TipRow::of("Gap", &crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1));
+        assert_eq!((tenths.value, tenths.exact), (TipValue::Figure("17.2".into()), None), "a figure at the measure's own decimals adds no further digits");
+        let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
+        assert_eq!(TipRow::of("Alpha", eighth.text()).exact, None, "nor does a share");
+        let tip = Tooltip::new("t", None, vec![short, full], Rect::new(0.0, 0.0, 1.0, 1.0));
         let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
-        assert_eq!(lines, [("Gamma".to_owned(), TipValue::Figure("17.2".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("17.2468".into())), ("Delta".to_owned(), TipValue::Figure("52".into()))], "the exact row sits under its own row");
+        assert_eq!(lines, [("IC".to_owned(), TipValue::Figure("632K IC".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("632,068 IC".into())), ("IC".to_owned(), TipValue::Figure("632,068 IC".into()))], "the full figure sits under its own row");
     }
 
     #[test]

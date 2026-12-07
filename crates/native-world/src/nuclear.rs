@@ -45,7 +45,7 @@ pub const SERIES: CountrySeries = CountrySeries {
 pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
 
 pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show Weapon Types", kind: OptionKind::Toggle { default: true } };
-const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES];
+const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SHOW_TYPES.name), views::chart::HIDDEN];
 const NO_TYPES: &str = "The weapon types of this stockpile were not recorded at this hour";
 
 fn with_types(totals: &Table, types: &State) -> Table {

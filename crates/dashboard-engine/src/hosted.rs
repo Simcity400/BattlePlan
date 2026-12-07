@@ -65,6 +65,10 @@ pub trait Projection: 'static {
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String>;
 
+    fn retuned(&mut self, view: &'static View, options: &Options) {
+        let _ = (view, options);
+    }
+
     fn stamps(&self) -> bool {
         false
     }
@@ -469,6 +473,10 @@ fn projected(built: &BuiltProgram, options: &Options, state: &State, population:
 impl Projection for BuiltProgram {
     type Family = Bars;
 
+    fn retuned(&mut self, view: &'static View, options: &Options) {
+        *self = BuiltProgram::of(view, options);
+    }
+
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
         let state = table(content)?;
         projected(self, options, state, &dataset::rows::population(state), beside, hour)
@@ -506,11 +514,12 @@ pub struct Presentation {
     pub exported: Option<widget_core::Exported>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
+    pub folded: Vec<String>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
     }
 }
 
@@ -531,9 +540,15 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn retune(&mut self, options: views::Options);
+
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
+    fn folded(&self) -> Option<Vec<String>>;
+
     fn held(&self) -> Vec<widget_core::HeldOption>;
+
+    fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;
 
@@ -961,7 +976,7 @@ where
     fn sync_drill(&mut self) {
         let drilling = self.panel.drilling();
         let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
-        let options = self.placement.options.drilled(Some(drilled));
+        let options = self.placement.options.drilled(Some(drilled)).remembering(&drilling.kept);
         if options == self.options {
             return;
         }
@@ -1343,6 +1358,12 @@ where
         }
     }
 
+    fn retune(&mut self, options: views::Options) {
+        self.projection.retuned(self.placement.view, &options);
+        self.placement.options = options;
+        self.sync_drill();
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             if presentation.table != self.presentation.table
@@ -1351,6 +1372,20 @@ where
             {
                 let state = table.state().with_saved(saved);
                 table.set_state(state);
+            }
+            if presentation.folded != self.presentation.folded {
+                if let Some(card) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_card::Card>>()
+                    && card.state().saved() != presentation.folded
+                {
+                    let state = card.state().with_saved(&presentation.folded);
+                    card.set_state(state);
+                }
+                if let Some(meter) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_meter::Meters>>()
+                    && meter.state().saved() != presentation.folded
+                {
+                    let state = meter.state().with_saved(&presentation.folded);
+                    meter.set_state(state);
+                }
             }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             if presentation.root != self.presentation.root {
@@ -1365,6 +1400,11 @@ where
         }
     }
 
+    fn folded(&self) -> Option<Vec<String>> {
+        let any = &self.panel as &dyn Any;
+        any.downcast_ref::<Panel<widget_card::Card>>().map(|card| card.state().saved()).or_else(|| any.downcast_ref::<Panel<widget_meter::Meters>>().map(|meter| meter.state().saved()))
+    }
+
     fn drilled(&self) -> Option<(Vec<String>, String)> {
         self.panel.drilled_root()
     }
@@ -1375,6 +1415,10 @@ where
 
     fn held(&self) -> Vec<widget_core::HeldOption> {
         self.panel.held_options()
+    }
+
+    fn moved(&self) -> Option<&str> {
+        self.panel.belongs_to()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {
@@ -1592,6 +1636,10 @@ where
         let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut || clock.reset, ..clock };
         self.posed = pose.fraction;
         self.work.posed += u64::from(self.panel.pose(cx, &pose));
+        self.panel.set_jump_hours(cx.tokens.followers.rank_cue.jump_hour_count);
+        if self.panel.take_kept_moved() {
+            self.sync_drill();
+        }
         restamped
     }
 

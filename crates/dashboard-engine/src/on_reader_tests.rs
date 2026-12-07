@@ -429,10 +429,12 @@ struct Unfilled {
 const CONTENT_ONLY: &str = "a list read only from the recording's content definitions, which the generated campaign does not record";
 const NEVER_LIT: &str = "a series the generated campaign leaves dark at every hour, so it is never charted either (NEVER_CHARTED)";
 
-const NEVER_FILLED: [Unfilled; 5] = [
+const NEVER_FILLED: [Unfilled; 7] = [
     Unfilled { dataset: "politics.idea-categories", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.folders", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
+    Unfilled { dataset: "land.leader-trait-values", reason: CONTENT_ONLY },
+    Unfilled { dataset: "land.leader-skill-values", reason: CONTENT_ONLY },
     Unfilled { dataset: "production.spending-months?scope=air", reason: NEVER_LIT },
     Unfilled { dataset: "production.spending-months?scope=land", reason: NEVER_LIT },
 ];

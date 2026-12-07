@@ -63,6 +63,7 @@ pub struct Reader<'a, M: Memory> {
     base: usize,
     registry: ScopedResolver,
     answers: Buffer<'a, ReferenceAnswer>,
+    answers_dirty: bool,
     pub reference_required: usize,
 }
 
@@ -164,16 +165,17 @@ impl<'a, M: Memory> Collector<'a, M> {
 
 impl<'a, M: Memory> Reader<'a, M> {
     pub fn new(memory: &'a M, base: usize, answers: &'a mut Vec<ReferenceAnswer>) -> Self {
+        answers.fill(ReferenceAnswer::default());
         Self::new_buffer(memory, base, Buffer::Growing(answers))
     }
 
-    fn new_buffer(memory: &'a M, base: usize, mut answers: Buffer<'a, ReferenceAnswer>) -> Self {
-        answers.fill(ReferenceAnswer::default());
+    fn new_buffer(memory: &'a M, base: usize, answers: Buffer<'a, ReferenceAnswer>) -> Self {
         Self {
             memory,
             base,
             registry: ScopedResolver::new(base),
             answers,
+            answers_dirty: false,
             reference_required: 0,
         }
     }
@@ -222,6 +224,7 @@ impl<'a, M: Memory> Reader<'a, M> {
             if entry.resolution.is_none() {
                 entry.handle = handle;
                 entry.resolution = Some(self.registry.resolve(self.memory, handle));
+                self.answers_dirty = true;
                 return Ok(index);
             }
             if entry.handle == handle {
@@ -366,7 +369,9 @@ impl<'a, M: Memory> Reader<'a, M> {
 
 impl<M: Memory> Drop for Reader<'_, M> {
     fn drop(&mut self) {
-        self.answers.fill(ReferenceAnswer::default());
+        if self.answers_dirty {
+            self.answers.fill(ReferenceAnswer::default());
+        }
     }
 }
 

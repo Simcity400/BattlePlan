@@ -120,6 +120,10 @@ impl<'u> Menu<'u> {
         self.add(Style { size: Size { width: auto(), height: length(height) }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
     }
 
+    pub fn space_x(&mut self, width: f32) {
+        self.add(Style { size: Size { width: length(width), height: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
+    }
+
     pub fn filler(&mut self) {
         self.add(grow(Style::default()), Kind::Box);
     }

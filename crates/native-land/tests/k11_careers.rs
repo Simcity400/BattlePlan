@@ -14,7 +14,7 @@ use game_model::leader_career::{
     COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY,
     LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
 };
-use native_land::career_views::{DOSSIER, TIMELINE};
+use native_land::career_views::{self, DOSSIER, TIMELINE};
 use native_land::generals::LAND;
 use native_land::leader_career::{
     self, DATE_HOUR, DATE_KIND, LEADER_CAREER, MAX_SKILL, REQUIRED, SERVICE_BEFORE, SERVICE_SINCE, SERVICE_UNKNOWN,
@@ -173,6 +173,7 @@ fn make_leader(id: u32, owner: u32, kind: u8, category: i32, character: u32, ski
         skill_level: skill,
         components: [4, 3, 2, 1],
         experience: exp,
+        visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)),
         ..Default::default()
     }
 }
@@ -197,7 +198,8 @@ fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
         let three = make_leader(3, COUNTRY, KIND_NAVY, 2, 12, 7, 25_000_000);
         let four = make_leader(4, COUNTRY + 1, KIND_ARMY, 1, 13, 6, 12_000_000);
 
-        let mut rows = vec![one, three];
+        let unowned = make_leader(5, 0, KIND_ARMY, 1, 13, 4, 1_000_000);
+        let mut rows = vec![one, three, unowned];
         if (10..35).contains(&h) {
             rows.push(two);
         }
@@ -455,6 +457,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed after a gap");
     assert_eq!(cell_of(&states[&20], &two, "character").value().and_then(Value::measured), Some(widget_core::Fixed::integer(11)), "a commander links to its character by id, not by name");
 
+    assert!(states[&20].table.position(&RowKey::from(handle(5).to_string().as_str())).is_none(), "a commander the game's zero country owns is no country's commander and is not listed");
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
 
@@ -486,6 +489,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), "name").text().and_then(TextValue::text).map(|t| t.as_str()), Some("Beta Grasp"));
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
     assert!(states[&20].table.position(&RowKey::from(format!("{one}/x/1").as_str())).is_none(), "factor rows (list=1) are not emitted as training rows");
+    assert!(states[&20].table.rows().iter().all(|row| !row.key.as_str().starts_with(&handle(5).to_string())), "a commander the game's zero country owns is no country's commander and is not listed");
     let art = |key: &str| match cell_of(&states[&20], key, "art") {
         Cell::Art(art) => art.clone(),
         other => panic!("{key} holds no art: {other:?}"),
@@ -532,39 +536,40 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let camp = career_campaign(70);
     let choice_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
     let career_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let country_states = dataset_fixtures::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let names_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
 
     let Program::Stamped(views::Stamped::Card(dossier_prog)) = DOSSIER.program else { panic!("dossier is a card") };
     let run_dossier = |h: i32, given: Vec<(String, OptionValue)>| {
-        let sides = [Side::Read(Arc::new(choice_states[&h].clone()))];
+        let unread = || Side::Without(Arc::from("not read in this test"));
+        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), unread(), unread(), unread(), Side::Read(Arc::new(country_states[&h].clone()))];
         let beside = Beside::new(DOSSIER.beside(), &sides);
         let opts = DOSSIER.options(given).unwrap();
         dossier_prog(&opts, &career_states[&h], &career_states[&h].population, &beside, h)
     };
 
     let d25 = run_dossier(25, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
-    let leader_row = d25.rows.position(&RowKey::from("leader")).unwrap();
-    assert_eq!(d25.rows.cell(leader_row, d25.rows.column(card_col::TITLE).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"));
-    assert_eq!(
-        d25.rows.cell(leader_row, d25.rows.column(card_col::ART).unwrap()),
-        &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD"))
-    );
-    assert!(d25.rows.position(&RowKey::from("record")).is_some());
-    assert!(d25.rows.position(&RowKey::from("service")).is_some());
-    assert!(d25.rows.position(&RowKey::from("experience")).is_some());
-    assert!(d25.rows.position(&RowKey::from("traits")).is_some());
-    assert!(d25.rows.position(&RowKey::from(format!("training:{one}/x/0").as_str())).is_some());
+    let head = |key: &str| d25.head.get(key).clone();
+    assert_eq!(head(widget_card::profile::NAME).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"), "the profile head names the commander");
+    assert_eq!(head(widget_card::profile::ART), Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")), "beside the portrait");
+    assert_eq!(head(widget_card::profile::LINE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("10 Battles \u{b7} 7 Won \u{b7} 2 Lost"), "under the skills, the battles fought, won and lost");
+    let looks: Vec<(&str, widget_card::HeroLook)> = d25.spec.0.heroes.iter().map(|h| (&*h.label, h.look)).collect();
+    assert_eq!(looks, [("Skill", widget_card::HeroLook::Badge), ("Attack", widget_card::HeroLook::Skill), ("Defense", widget_card::HeroLook::Skill), ("Planning", widget_card::HeroLook::Skill), ("Logistics", widget_card::HeroLook::Skill)], "the skill badge, then the four skills");
+    assert_eq!(d25.head.get(widget_card::profile::METER), &Cell::Key(RowKey::from(widget_card::profile::METER_KEY)), "experience is the profile head's meter, beside the stats");
+    assert!(d25.meters.rows.position(&RowKey::from(widget_card::profile::METER_KEY)).is_some());
+    let keys: Vec<&str> = d25.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    let traits = keys.iter().position(|k| *k == career_views::TRAITS_SECTION).expect("a Traits section");
+    let training = keys.iter().position(|k| *k == career_views::TRAINING_SECTION).expect("a Trait Experience section");
+    assert!(traits < training, "Traits before Trait Experience: {keys:?}");
     let words = |t: &widget_core::model::Table, row: &str, col: &str| t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!(words(&d25.rows, "leader", card_col::FIGURE).as_deref(), Some("7 won \u{b7} 2 lost \u{b7} 78% \u{b7} 1 unresolved"), "the header reads the battles fought without a result beside the won and lost");
-    assert_eq!(words(&d25.meters.rows, "record", widget_meter::col::NAME).as_deref(), Some("7 won \u{b7} 2 lost"), "the record names both outcomes");
-    let held = words(&d25.rows, "traits", &format!("{}0", card_col::ITEM)).unwrap();
-    assert!(held.contains("Alpha Knack") && held.contains("\u{b7} before "), "a trait held before its date says so: {held}");
-    let service = words(&d25.rows, "service", &format!("{}0", card_col::ITEM)).unwrap();
-    assert!(service.starts_with("Serving before "), "a service start only known as a lower bound says before, never since: {service}");
+    let held = keys[traits + 1];
+    assert_eq!(d25.rows.cell(traits + 1, d25.rows.column(card_col::LOOK).unwrap()), &Cell::Int(widget_card::ItemLook::Tile.code()), "a held trait is a tile");
+    assert!(words(&d25.rows, held, card_col::SUB).is_some_and(|said| said.starts_with("Held By ") || said.starts_with("Gained ")), "a trait's hover card says when it was gained, or held by");
+    assert!(d25.rows.position(&RowKey::from(format!("{one}/x/0").as_str())).is_some(), "each trait in training is its own meter row");
 
     let admiral_dossier = run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from(three.as_str()))))]).unwrap();
     let hero_labels: Vec<&str> = admiral_dossier.spec.0.heroes.iter().map(|h| &*h.label).collect();
-    assert_eq!(hero_labels, ["Attack", "Defense", "Maneuvering", "Coordination"]);
+    assert_eq!(hero_labels, ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"], "an admiral's badge, then the navy's four skills");
 
     assert_eq!(
         run_dossier(40, vec![("leader".into(), OptionValue::Row(Some(Arc::from(two.as_str()))))]).unwrap_err(),
@@ -572,7 +577,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     );
     assert_eq!(
         run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from("999999"))))]).unwrap_err(),
-        "Leader 999999 is not in this recording at this hour, so this view draws nothing"
+        "Commander 999999 is not in this recording at this hour, so this view draws nothing"
     );
 
     let Program::Timeline(tl_prog) = TIMELINE.program else { panic!("timeline is a timeline") };

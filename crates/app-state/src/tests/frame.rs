@@ -52,9 +52,9 @@ fn a_reset_can_be_undone_for_six_seconds_of_ticks() {
     let mut frames = Frames::new(place(0));
     let before = placement(1, 150);
     let reset = frames.step(FramesEvent::Reset { current: before.clone(), default: placement(1, 100) }).effects();
-    assert_eq!(reset, [FramesEffect::Change(PlacementId(1), Change::Settings(placement(1, 100)))]);
+    assert_eq!(reset, [FramesEffect::Change(PlacementId(1), Change::Settings(Box::new(placement(1, 100))))]);
     frames.step(FramesEvent::Tick(UNDO_SECONDS - 0.5));
-    assert_eq!(frames.step(FramesEvent::Undo).effects(), [FramesEffect::Change(PlacementId(1), Change::Settings(before.clone()))]);
+    assert_eq!(frames.step(FramesEvent::Undo).effects(), [FramesEffect::Change(PlacementId(1), Change::Settings(Box::new(before.clone())))]);
     frames.step(FramesEvent::Reset { current: before, default: placement(1, 100) });
     frames.step(FramesEvent::Tick(UNDO_SECONDS));
     assert_eq!(frames.step(FramesEvent::Undo), Outcome::Ignored(Ignored::NotNow), "the undo lapses with its six seconds");

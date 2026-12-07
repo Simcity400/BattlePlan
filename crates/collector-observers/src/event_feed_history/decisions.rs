@@ -1,7 +1,153 @@
 #![expect(clippy::too_many_arguments, reason = "decision hooks forward every native operand beside the occurrence")]
 use super::*;
+use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) static POWER_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+const POWER_RING_CAP: usize = 4096;
+const POWER_RING_MASK: usize = POWER_RING_CAP - 1;
+
+#[derive(Clone, Copy, Default)]
+struct PowerUpdate {
+    generation: u64,
+    pointer: usize,
+    reference: u32,
+    before: i64,
+    after: i64,
+    epoch: u64,
+}
+
+struct PowerSlot {
+    seq: AtomicU64,
+    data: UnsafeCell<PowerUpdate>,
+}
+
+unsafe impl Sync for PowerSlot {}
+
+struct PowerRing {
+    head: AtomicU64,
+    tail: AtomicU64,
+    slots: [PowerSlot; POWER_RING_CAP],
+}
+
+impl PowerRing {
+    const fn new() -> Self {
+        let mut slots = [const {
+            PowerSlot {
+                seq: AtomicU64::new(0),
+                data: UnsafeCell::new(PowerUpdate {
+                    generation: 0,
+                    pointer: 0,
+                    reference: 0,
+                    before: 0,
+                    after: 0,
+                    epoch: 0,
+                }),
+            }
+        }; POWER_RING_CAP];
+        let mut i = 0;
+        while i < POWER_RING_CAP {
+            slots[i].seq = AtomicU64::new(i as u64);
+            i += 1;
+        }
+        Self {
+            head: AtomicU64::new(0),
+            tail: AtomicU64::new(0),
+            slots,
+        }
+    }
+
+    #[inline]
+    fn push(&self, item: PowerUpdate) -> bool {
+        loop {
+            let pos = self.tail.load(Ordering::Relaxed);
+            let slot = &self.slots[(pos as usize) & POWER_RING_MASK];
+            let seq = slot.seq.load(Ordering::Acquire);
+            let diff = seq.wrapping_sub(pos) as i64;
+            if diff == 0 {
+                if self
+                    .tail
+                    .compare_exchange_weak(pos, pos.wrapping_add(1), Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    unsafe {
+                        *slot.data.get() = item;
+                    }
+                    slot.seq.store(pos.wrapping_add(1), Ordering::Release);
+                    return true;
+                }
+            } else if diff < 0 {
+                return false;
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    #[inline]
+    fn pending_approx(&self) -> u64 {
+        self.tail
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.head.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn drain(&self, mut apply: impl FnMut(PowerUpdate)) {
+        let mut pos = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if pos == tail {
+            return;
+        }
+        while pos != tail {
+            let slot = &self.slots[(pos as usize) & POWER_RING_MASK];
+            let mut spins = 0_u32;
+            while slot.seq.load(Ordering::Acquire) != pos.wrapping_add(1) {
+                if spins < 64 {
+                    spins += 1;
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            let item = unsafe { *slot.data.get() };
+            slot.seq
+                .store(pos.wrapping_add(POWER_RING_CAP as u64), Ordering::Release);
+            pos = pos.wrapping_add(1);
+            apply(item);
+        }
+        self.head.store(pos, Ordering::Relaxed);
+    }
+}
+
+static POWER_RING: PowerRing = PowerRing::new();
+
+#[inline]
+pub(crate) fn enqueue_power_update(
+    generation: u64,
+    pointer: usize,
+    reference: u32,
+    before: i64,
+    after: i64,
+    epoch: u64,
+) -> bool {
+    POWER_RING.push(PowerUpdate {
+        generation,
+        pointer,
+        reference,
+        before,
+        after,
+        epoch,
+    })
+}
+
+#[inline]
+pub(crate) fn power_updates_pending() -> u64 {
+    POWER_RING.pending_approx()
+}
+
+pub(crate) fn discard_power_updates() {
+    POWER_RING.drain(|_| {});
+}
 use engine_decisions::decision_runtime as native;
 use engine_events::event_feed_sites::{CountryIdentity, provenance::World};
 use replay_data::event_feed_rows::{
@@ -155,6 +301,7 @@ impl Index {
         self.generation == Some(generation) && !self.invalidated
     }
     pub fn reset(&mut self, generation: u64) {
+        self.drain_power_updates();
         let world = self.generation != Some(generation);
         if world || self.invalidated {
             self.slots.fill(Slot::default());
@@ -177,6 +324,7 @@ impl Index {
             .is_ok_and(|at| self.is_certified(&self.owners[at]))
     }
     pub(super) fn census(&mut self, country: engine_native_memory::country_identity::Country) {
+        self.drain_power_updates();
         let Ok(at) = Self::locate(&self.owners, country.pointer, |owner| owner.pointer) else {
             return;
         };
@@ -358,6 +506,7 @@ impl Index {
         Some(old)
     }
     fn mark(&mut self, pointer: usize, identity: CountryIdentity) -> Result<bool, &'static str> {
+        self.drain_power_updates();
         let revoked = self.revoked;
         let owner = self.owner(pointer, identity)?;
         owner.power = None;
@@ -385,6 +534,20 @@ impl Index {
                 .ok_or("decision certificate chain missing")?;
         }
         Ok(())
+    }
+    pub fn drain_power_updates(&mut self) {
+        POWER_RING.drain(|item| {
+            if self.matches(item.generation) {
+                self.power_update(
+                    item.pointer,
+                    item.reference,
+                    0,
+                    item.before,
+                    item.after,
+                    item.epoch,
+                );
+            }
+        });
     }
     pub fn power_update(
         &mut self,
@@ -422,6 +585,7 @@ impl Index {
         base: usize,
         pointer: usize,
     ) -> Result<(), &'static str> {
+        self.drain_power_updates();
         let at = Self::locate(&self.owners, pointer, |s| s.pointer)
             .map_err(|_| "political balance has no demanded decision owner")?;
         let epoch = POWER_EPOCH.load(Ordering::Acquire);
@@ -534,6 +698,7 @@ impl Store {
             return Ok(());
         }
         if change.operation == Operation::Rebuild {
+            self.decisions.drain_power_updates();
             change.political_power = self
                 .decisions
                 .power(country, POWER_EPOCH.load(Ordering::Acquire));

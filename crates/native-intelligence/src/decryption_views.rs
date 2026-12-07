@@ -31,7 +31,7 @@ pub const ROLE: OptionSpec = OptionSpec {
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
 const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: None }, ..views::common::TOP };
-const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::matrix::HIDDEN];
+const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
@@ -128,8 +128,8 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
         && let Some(days) = bonus_days.measured()
     {
         let n = days.trunc();
-        let word = if n == 1 { "day" } else { "days" };
-        if let Ok(text) = Text::new(format!("{n} bonus {word}")) {
+        let word = if n == 1 { "Day" } else { "Days" };
+        if let Ok(text) = Text::new(format!("{n} Bonus {word}")) {
             return Some(TextValue::Known(text));
         }
     }

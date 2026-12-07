@@ -1498,8 +1498,10 @@ fn render_sprite_frame_png(
         .map_err(|error| invalid(format!("sprite {}: {error}", sprite.name)))
 }
 
+mod glyphs;
 mod shield;
 mod sprite;
+pub use glyphs::glyph_image;
 pub use shield::MaskedShield;
 
 fn native_frame(

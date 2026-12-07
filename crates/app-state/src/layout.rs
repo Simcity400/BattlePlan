@@ -165,6 +165,8 @@ pub struct Placement {
     pub table: Box<crate::table::TableChoices>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub root: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +202,7 @@ pub enum OptionKind {
     Countries,
     Row { unset: Unset },
     Rows { unset: Unset },
+    Keys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +224,7 @@ pub struct When {
 pub enum Is {
     Choices(Vec<String>),
     Toggle(bool),
+    OffOrHidden,
 }
 
 impl When {
@@ -228,6 +232,7 @@ impl When {
         match (&self.is, value) {
             (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
             (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
+            (Is::OffOrHidden, OptionValue::Toggle(on)) => !on,
             _ => false,
         }
     }
@@ -289,7 +294,8 @@ pub enum Change {
     Map(crate::map::MapToggles),
     MapChoice(crate::map_settings::MapChange),
     Table(crate::table::TableChoices),
-    Settings(Placement),
+    Folded(Vec<String>),
+    Settings(Box<Placement>),
 }
 
 pub const NEW_PAGE: &str = "New Page";
@@ -340,7 +346,7 @@ impl OptionKind {
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
-            OptionKind::Rows { .. } => OptionValue::Rows(Vec::new()),
+            OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
         }
     }
 
@@ -355,7 +361,7 @@ impl OptionKind {
             (OptionKind::Country, OptionValue::NoCountry) => true,
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
-            (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
     }
@@ -421,6 +427,7 @@ impl Catalogue {
             reads: Reads::Shown,
             map: crate::map::MapToggles::default(),
             table: Box::default(),
+            folded: Vec::new(),
         })
     }
 
@@ -456,7 +463,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (by_shown, value))| (!by_shown && when.is == Is::OffOrHidden) || when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }
@@ -607,12 +614,14 @@ impl Catalogue {
                 }
                 next.table = Box::new(table);
             }
+            Change::Folded(folded) => next.folded = folded,
             Change::Settings(settings) => {
+                let settings = *settings;
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
                     if changed != next {
@@ -783,6 +792,13 @@ impl PagesDocument {
 }
 
 impl PagesDocument {
+    fn cards(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|p| p.view.kind == "war-goals") {
+            placement.options.remove("targetNames");
+        }
+    }
+
     fn produced(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
@@ -807,7 +823,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 11;
+    const VERSION: u32 = 12;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -822,6 +838,9 @@ impl Document for PagesDocument {
         }
         if from < 11 {
             self.matrices();
+        }
+        if from < 12 {
+            self.cards();
         }
         self
     }

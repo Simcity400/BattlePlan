@@ -51,7 +51,8 @@ const SHIP_POOL: usize = 1;
 const SHIP_POOL_ITEMS: usize = 2;
 const SHIP_SUBUNIT: usize = 3;
 
-const POOL_ENTRIES: usize = WIDTH / equipment_entry::STRIDE;
+const POOL_ENTRIES: usize = 8;
+const POOL_BYTES: usize = POOL_ENTRIES * equipment_entry::STRIDE;
 
 const VARIANT: [(usize, usize); 8] = [
     (0, 16),
@@ -120,6 +121,11 @@ pub enum Lookup<'a> {
 
 pub trait Served {
     fn lookup(&self, address: usize, len: usize) -> Lookup<'_>;
+
+    #[inline]
+    fn bounds(&self) -> Option<(usize, usize)> {
+        None
+    }
 }
 
 pub struct GatheredObject<const N: usize> {
@@ -156,6 +162,17 @@ impl<const N: usize> GatheredObject<N> {
 impl<const N: usize> Served for GatheredObject<N> {
     fn lookup(&self, address: usize, len: usize) -> Lookup<'_> {
         self.object.lookup(&self.fields, address, len)
+    }
+
+    #[inline]
+    fn bounds(&self) -> Option<(usize, usize)> {
+        if self.object.pointer == 0 || N == 0 {
+            return Some((0, 0));
+        }
+        let lo = self.object.pointer.checked_add(self.fields[0].0)?;
+        let last = self.fields[N - 1];
+        let hi = self.object.pointer.checked_add(last.0)?.checked_add(last.1)?;
+        Some((lo, hi))
     }
 }
 
@@ -253,7 +270,7 @@ impl<const N: usize> Object<N> {
 struct Heap {
     spans: [(usize, usize); 2],
     completed: usize,
-    pool: [u8; WIDTH],
+    pool: [u8; POOL_BYTES],
     sprite: [u8; SPRITE_BYTES],
 }
 
@@ -261,7 +278,7 @@ impl Heap {
     const NONE: Self = Self {
         spans: [(0, 0); 2],
         completed: 0,
-        pool: [0; WIDTH],
+        pool: [0; POOL_BYTES],
         sprite: [0; SPRITE_BYTES],
     };
 
@@ -948,14 +965,50 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
                 .and_then(|pointer| pointer.checked_add(field.source_offset))
                 .filter(|&address| address.checked_add(field.len).is_some())
         };
-        let gathered = (0..sources.len()).any(|row| {
-            layout.fields().iter().any(|field| {
-                field.len != 0
-                    && address(row, field).is_some_and(|address| {
-                        !matches!(self.fields.lookup(address, field.len), Lookup::Source)
+        let gathered = if let Some((lo, hi)) = self.fields.bounds() {
+            if lo == hi {
+                false
+            } else {
+                let mut min_off = usize::MAX;
+                let mut max_end = 0usize;
+                for field in layout.fields() {
+                    if field.len != 0 {
+                        min_off = min_off.min(field.source_offset);
+                        max_end = max_end.max(field.source_offset.saturating_add(field.len));
+                    }
+                }
+                min_off < max_end
+                    && (0..sources.len()).any(|row| {
+                        sources
+                            .pointer(row)
+                            .filter(|&pointer| pointer != 0)
+                            .is_some_and(|pointer| {
+                                let row_lo = pointer.saturating_add(min_off);
+                                let row_hi = pointer.saturating_add(max_end);
+                                row_lo < hi
+                                    && row_hi > lo
+                                    && layout.fields().iter().any(|field| {
+                                        field.len != 0
+                                            && address(row, field).is_some_and(|address| {
+                                                !matches!(
+                                                    self.fields.lookup(address, field.len),
+                                                    Lookup::Source
+                                                )
+                                            })
+                                    })
+                            })
                     })
+            }
+        } else {
+            (0..sources.len()).any(|row| {
+                layout.fields().iter().any(|field| {
+                    field.len != 0
+                        && address(row, field).is_some_and(|address| {
+                            !matches!(self.fields.lookup(address, field.len), Lookup::Source)
+                        })
+                })
             })
-        });
+        };
         if !gathered {
             return self.source.copy_records(sources, layout, destination);
         }
@@ -1021,10 +1074,192 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
     }
 }
 
+const SWITCHED_BATCH_MAX: usize = 64;
+
+struct SwitchedBatch<const N: usize> {
+    fields: [(usize, usize); N],
+    record_fields: [engine_native_memory::memory::RecordField; N],
+    stride: usize,
+    pointers: [usize; SWITCHED_BATCH_MAX],
+    count: usize,
+    total_copied: usize,
+    buf: Vec<u8>,
+    active: Option<(usize, usize)>,
+}
+
+impl<const N: usize> SwitchedBatch<N> {
+    fn new(fields: [(usize, usize); N]) -> Self {
+        let mut stride = 0usize;
+        let record_fields = std::array::from_fn(|i| {
+            let (source_offset, len) = fields[i];
+            let destination_offset = stride;
+            stride += len;
+            engine_native_memory::memory::RecordField {
+                source_offset,
+                destination_offset,
+                len,
+            }
+        });
+        Self {
+            fields,
+            record_fields,
+            stride,
+            pointers: [0; SWITCHED_BATCH_MAX],
+            count: 0,
+            total_copied: 0,
+            buf: Vec::new(),
+            active: None,
+        }
+    }
+
+    fn gather(&mut self, source: &impl Memory, pointers: &[usize]) -> bool {
+        self.count = 0;
+        self.total_copied = 0;
+        self.active = None;
+        if N == 0 || pointers.is_empty() || pointers.len() > SWITCHED_BATCH_MAX {
+            return false;
+        }
+        if pointers.contains(&0) {
+            return false;
+        }
+        let needed = pointers.len().saturating_mul(self.stride);
+        if self.buf.len() < needed {
+            let extra = needed - self.buf.len();
+            if self.buf.try_reserve(extra).is_err() {
+                return false;
+            }
+            self.buf.resize(needed, 0);
+        }
+        let Some(layout) = RecordLayout::new(&self.record_fields, self.stride) else {
+            return false;
+        };
+        let copied = source.copy_records(
+            RecordSources::Pointers(pointers),
+            &layout,
+            &mut self.buf[..needed],
+        );
+        self.pointers[..pointers.len()].copy_from_slice(pointers);
+        self.count = pointers.len();
+        self.total_copied = copied;
+        true
+    }
+
+    fn select(&mut self, pointer: usize) -> bool {
+        if self.count == 0 || pointer == 0 {
+            self.active = None;
+            return false;
+        }
+        let next_hint = self.active.map_or(0, |(row, _)| row + 1);
+        let row = if next_hint < self.count && self.pointers[next_hint] == pointer {
+            next_hint
+        } else if let Some(row) = self.pointers[..self.count].iter().position(|&p| p == pointer) {
+            row
+        } else {
+            self.active = None;
+            return false;
+        };
+        let complete_rows = self.total_copied / N;
+        let completed = match row.cmp(&complete_rows) {
+            Ordering::Less => N,
+            Ordering::Equal => self.total_copied % N,
+            Ordering::Greater => {
+                self.active = None;
+                return false;
+            }
+        };
+        self.active = Some((row, completed));
+        true
+    }
+}
+
+impl<const N: usize> Served for SwitchedBatch<N> {
+    fn lookup(&self, address: usize, len: usize) -> Lookup<'_> {
+        let Some((row, completed)) = self.active else {
+            return Lookup::Source;
+        };
+        let pointer = self.pointers[row];
+        if pointer == 0 || len == 0 {
+            return Lookup::Source;
+        }
+        let Some(offset) = address.checked_sub(pointer) else {
+            return Lookup::Source;
+        };
+        let Some(end) = offset.checked_add(len) else {
+            return Lookup::Source;
+        };
+        if self
+            .fields
+            .last()
+            .is_none_or(|&(start, width)| offset >= start + width)
+        {
+            return Lookup::Source;
+        }
+        let Some(index) = self
+            .fields
+            .partition_point(|&(start, _)| start <= offset)
+            .checked_sub(1)
+        else {
+            return Lookup::Source;
+        };
+        let (start, width) = self.fields[index];
+        if end > start + width {
+            return Lookup::Source;
+        }
+        match index.cmp(&completed) {
+            Ordering::Less => {
+                let base = row * self.stride + self.record_fields[index].destination_offset;
+                Lookup::Served(&self.buf[base + (offset - start)..base + (end - start)])
+            }
+            Ordering::Equal if offset == start && len == width => Lookup::Failed,
+            _ => Lookup::Source,
+        }
+    }
+
+    #[inline]
+    fn bounds(&self) -> Option<(usize, usize)> {
+        let Some((row, _)) = self.active else {
+            return Some((0, 0));
+        };
+        let pointer = self.pointers[row];
+        if pointer == 0 || N == 0 {
+            return Some((0, 0));
+        }
+        let lo = pointer.checked_add(self.fields[0].0)?;
+        let last = self.fields[N - 1];
+        let hi = pointer.checked_add(last.0)?.checked_add(last.1)?;
+        Some((lo, hi))
+    }
+}
+
+struct SwitchedState<const N: usize> {
+    current: GatheredObject<N>,
+    batch: SwitchedBatch<N>,
+}
+
+impl<const N: usize> Served for SwitchedState<N> {
+    #[inline]
+    fn lookup(&self, address: usize, len: usize) -> Lookup<'_> {
+        if self.batch.active.is_some() {
+            self.batch.lookup(address, len)
+        } else {
+            self.current.lookup(address, len)
+        }
+    }
+
+    #[inline]
+    fn bounds(&self) -> Option<(usize, usize)> {
+        if self.batch.active.is_some() {
+            self.batch.bounds()
+        } else {
+            self.current.bounds()
+        }
+    }
+}
+
 pub struct SwitchedObject<'a, M, const N: usize> {
     source: &'a M,
     fields: [(usize, usize); N],
-    current: std::cell::RefCell<GatheredObject<N>>,
+    state: std::cell::RefCell<SwitchedState<N>>,
 }
 
 impl<'a, M: Memory, const N: usize> SwitchedObject<'a, M, N> {
@@ -1032,32 +1267,43 @@ impl<'a, M: Memory, const N: usize> SwitchedObject<'a, M, N> {
         Self {
             source,
             fields,
-            current: std::cell::RefCell::new(GatheredObject::gather(source, 0, fields)),
+            state: std::cell::RefCell::new(SwitchedState {
+                current: GatheredObject::gather(source, 0, fields),
+                batch: SwitchedBatch::new(fields),
+            }),
         }
     }
 
+    pub fn select_batch(&self, pointers: &[usize]) -> bool {
+        self.state.borrow_mut().batch.gather(self.source, pointers)
+    }
+
     pub fn select(&self, pointer: usize) {
-        *self.current.borrow_mut() = GatheredObject::gather(self.source, pointer, self.fields);
+        let mut state = self.state.borrow_mut();
+        if !state.batch.select(pointer) {
+            state.current = GatheredObject::gather(self.source, pointer, self.fields);
+        }
     }
 
     pub fn complete(&self) -> bool {
-        self.current.borrow().object.completed >= N
+        let state = self.state.borrow();
+        if let Some((_, completed)) = state.batch.active {
+            completed >= N
+        } else {
+            state.current.object.completed >= N
+        }
     }
 }
 
 impl<M: Memory, const N: usize> Memory for SwitchedObject<'_, M, N> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        self.current
-            .borrow()
-            .memory(self.source)
-            .copy(address, destination)
+        let state = self.state.borrow();
+        GatheredMemory::new(self.source, &*state).copy(address, destination)
     }
 
     fn read_scalar<T: Raw>(&self, address: usize) -> Option<T> {
-        self.current
-            .borrow()
-            .memory(self.source)
-            .read_scalar(address)
+        let state = self.state.borrow();
+        GatheredMemory::new(self.source, &*state).read_scalar(address)
     }
 
     fn prefetch(&self, address: usize, len: usize) {
@@ -1069,10 +1315,8 @@ impl<M: Memory, const N: usize> Memory for SwitchedObject<'_, M, N> {
         addresses: [usize; K],
         destinations: &mut [&mut [u8]; K],
     ) -> usize {
-        self.current
-            .borrow()
-            .memory(self.source)
-            .copy_scattered(addresses, destinations)
+        let state = self.state.borrow();
+        GatheredMemory::new(self.source, &*state).copy_scattered(addresses, destinations)
     }
 
     fn copy_scattered_prefetched<const K: usize>(
@@ -1080,10 +1324,8 @@ impl<M: Memory, const N: usize> Memory for SwitchedObject<'_, M, N> {
         addresses: [usize; K],
         destinations: &mut [&mut [u8]; K],
     ) -> usize {
-        self.current
-            .borrow()
-            .memory(self.source)
-            .copy_scattered_prefetched(addresses, destinations)
+        let state = self.state.borrow();
+        GatheredMemory::new(self.source, &*state).copy_scattered_prefetched(addresses, destinations)
     }
 
     fn copy_records(
@@ -1092,10 +1334,8 @@ impl<M: Memory, const N: usize> Memory for SwitchedObject<'_, M, N> {
         layout: &RecordLayout<'_>,
         destination: &mut [u8],
     ) -> usize {
-        self.current
-            .borrow()
-            .memory(self.source)
-            .copy_records(sources, layout, destination)
+        let state = self.state.borrow();
+        GatheredMemory::new(self.source, &*state).copy_records(sources, layout, destination)
     }
 
     fn authenticated_countries(

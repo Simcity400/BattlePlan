@@ -130,6 +130,9 @@ impl WorldTensionStream {
 
     fn set_contribution(&mut self, agg: &In<'_>, row: u32, key: u128) {
         let slot = u64::from(key as u32);
+        if slot == WORLD_SLOT {
+            return;
+        }
         let value = agg.number(self.agg_total, row);
         let reading = match value {
             Some(v) => Reading::Value(v),
@@ -197,7 +200,7 @@ impl Stream for WorldTensionStream {
         let mut changed = lit_or_whole;
         if lit_or_whole {
             let listed = agg.rows();
-            let present: BTreeSet<u64> = listed.iter().map(|&(_, k)| u64::from(k as u32)).collect();
+            let present: BTreeSet<u64> = listed.iter().map(|&(_, k)| u64::from(k as u32)).filter(|&slot| slot != WORLD_SLOT).collect();
             let gone: Vec<u64> = self.contributions.keys().copied().filter(|slot| !present.contains(slot)).collect();
             for slot in gone {
                 self.remove(slot);
@@ -207,7 +210,7 @@ impl Stream for WorldTensionStream {
             }
         } else {
             if agg.resumed {
-                self.contributions = agg.rows().into_iter().map(|(row, key)| (u64::from(key as u32), agg.number(self.agg_total, row))).collect();
+                self.contributions = agg.rows().into_iter().map(|(row, key)| (u64::from(key as u32), agg.number(self.agg_total, row))).filter(|&(slot, _)| slot != WORLD_SLOT).collect();
             }
             for &(_, key) in agg.deleted() {
                 self.remove(u64::from(key as u32));
@@ -272,7 +275,7 @@ pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: P
 pub const UNIT: &str = "World Tension";
 const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
 pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
@@ -578,9 +581,9 @@ mod tests {
     fn campaign() -> Campaign {
         let recording = recording(1, |synthetic, h| {
             let holders = if h < 12 {
-                vec![holder("K00", 0, 0, 100), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
+                vec![holder("K00", 0, 4, 100), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
             } else {
-                vec![holder("K03", 3, 0, 103), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
+                vec![holder("K03", 3, 4, 103), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
             };
             snapshot(synthetic, TableId::TagHolders, &holders);
             snapshot(synthetic, TableId::TagNames, &[
@@ -593,7 +596,8 @@ mod tests {
                 return;
             }
             let mut aggs = vec![
-                ThreatCountryAggregateRow { country_slot: 0, total_raw: 1_500_000 + i64::from(h) * 50_000 },
+                ThreatCountryAggregateRow { country_slot: 0, total_raw: 0 },
+                ThreatCountryAggregateRow { country_slot: 4, total_raw: 1_500_000 + i64::from(h) * 50_000 },
                 ThreatCountryAggregateRow { country_slot: 1, total_raw: -350_000 },
             ];
             if h < 10 {
@@ -628,24 +632,25 @@ mod tests {
         let series = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance());
 
         assert_eq!(series.dark(0), None);
-        assert_eq!(series.at(0, part_key(0, PART_CONTRIBUTION)), Held::Value(1_500_000));
+        assert_eq!(series.at(0, part_key(4, PART_CONTRIBUTION)), Held::Value(1_500_000));
         assert_eq!(series.at(0, part_key(1, PART_CONTRIBUTION)), Held::Value(-350_000));
         assert_eq!(series.at(0, part_key(2, PART_CONTRIBUTION)), Held::Value(0));
         assert_eq!(series.at(0, part_key(WORLD_SLOT, PART_TOTAL)), Held::Value(1_150_000));
-        assert_eq!(series.at(0, part_key(0, PART_SHARE)), Held::Value(1_500_000), "uncapped tension: shares equal contributions");
+        assert_eq!((series.at(0, part_key(0, PART_CONTRIBUTION)), series.at(0, part_key(0, PART_SHARE))), (Held::Absent, Held::Absent), "slot 0 is the game's zero country, never a country: its row is no contribution, and slot 0 holds only the world's total");
+        assert_eq!(series.at(0, part_key(4, PART_SHARE)), Held::Value(1_500_000), "uncapped tension: shares equal contributions");
 
         assert_eq!(series.at(2, part_key(WORLD_SLOT, PART_TOTAL)), Held::Value(575_000));
-        assert_eq!(series.at(2, part_key(0, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
+        assert_eq!(series.at(2, part_key(4, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
         assert_eq!(series.at(2, part_key(1, PART_SHARE)), Held::Value(-161_000));
         assert_eq!(series.at(2, part_key(2, PART_SHARE)), Held::Value(0));
-        assert!(matches!(series.at(3, part_key(0, PART_SHARE)), Held::Missing(why) if why.contains("Threat totals not recorded")), "{:?}", series.at(3, part_key(0, PART_SHARE)));
-        assert_eq!(series.at(3, part_key(0, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
+        assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("Threat totals not recorded")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
+        assert_eq!(series.at(3, part_key(4, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
         assert!(matches!(series.at(4, part_key(1, PART_SHARE)), Held::Missing(why) if why.as_ref() == SUM_UNKNOWN));
-        assert!(matches!(series.at(5, part_key(0, PART_SHARE)), Held::Missing(why) if why.contains("World tension not recorded")));
-        assert_eq!(series.at(8, part_key(0, PART_SHARE)), Held::Value(1_900_000), "shares come back once every input is recorded");
+        assert!(matches!(series.at(5, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert_eq!(series.at(8, part_key(4, PART_SHARE)), Held::Value(1_900_000), "shares come back once every input is recorded");
 
         assert_eq!(series.dark(5), None, "missing WorldTension does not blind country contributions");
-        assert_eq!(series.at(5, part_key(0, PART_CONTRIBUTION)), Held::Value(1_750_000));
+        assert_eq!(series.at(5, part_key(4, PART_CONTRIBUTION)), Held::Value(1_750_000));
         assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.contains("World tension not recorded")));
 
         assert!(matches!(series.at(6, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.as_ref() == OVERFLOW));

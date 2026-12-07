@@ -740,6 +740,7 @@ pub(crate) struct GatedProjectsRequest {
     pub force_full: bool,
     pub captured: projects::Captured,
     pub(crate) fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
+    pub(crate) project_runtime: Option<Box<projects::ProjectRuntimeStore>>,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
     pub recorded: bool,
     pub ticks: [u64; projects::N],
@@ -773,6 +774,7 @@ impl GatedRequest {
                 .project_fingerprints
                 .take()
                 .expect("projects store present"),
+            project_runtime: None,
             countries: self.countries.clone(),
             recorded: self.packs.projects_recorded,
             ticks: [0; projects::N],
@@ -862,20 +864,38 @@ impl GatedProjectsRequest {
             let mut acquire = |parts| {
                 workers.projects(parts, memory, base, game_state, countries.clone())
             };
-            self.ticks = self.captured.acquire_selected_partitioned(
-                memory,
-                roster,
-                base,
-                game_state,
-                hour,
-                force_full,
-                &mut self.fingerprints,
-                changes,
-                projects::ProjectDispatch {
-                    lanes: workers.lanes(),
-                    acquire: &mut acquire,
-                },
-            );
+            self.ticks = if let Some(shared_runtime) = self.project_runtime.as_deref_mut() {
+                self.captured.acquire_selected_partitioned_shared(
+                    memory,
+                    roster,
+                    base,
+                    game_state,
+                    hour,
+                    force_full,
+                    &mut self.fingerprints,
+                    shared_runtime,
+                    changes,
+                    projects::ProjectDispatch {
+                        lanes: workers.lanes(),
+                        acquire: &mut acquire,
+                    },
+                )
+            } else {
+                self.captured.acquire_selected_partitioned(
+                    memory,
+                    roster,
+                    base,
+                    game_state,
+                    hour,
+                    force_full,
+                    &mut self.fingerprints,
+                    changes,
+                    projects::ProjectDispatch {
+                        lanes: workers.lanes(),
+                        acquire: &mut acquire,
+                    },
+                )
+            };
             if let Some(mut rest) = local_rest.take() {
                 rest.capture(roster, base);
                 let rest = self.captured.restore_rest(rest);
@@ -2817,7 +2837,7 @@ impl Pool {
     /// Only the owner of the live acquisition schedule may switch its worker policy for the current
     /// capture placement.
     pub(crate) unsafe fn beside_pace(&self, regulars: usize, game: Option<u32>) {
-        self.executor.beside_pace(regulars, game);
+        self.executor.beside_pace_confined(regulars, game);
     }
     pub fn allocated_bytes(&self) -> usize {
         self.executor

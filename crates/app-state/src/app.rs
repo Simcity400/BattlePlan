@@ -385,6 +385,13 @@ impl App {
         &self.pages
     }
 
+    pub fn set_grid(&mut self, grid: GridMetrics) {
+        if self.grid != grid {
+            self.grid = grid;
+            self.changes.count += 1;
+        }
+    }
+
     pub fn set_recording_presets(&mut self, presets: Vec<crate::layout::PresetEntry>) {
         self.changes.count += u64::from(self.pages.set_recording_presets(presets));
     }
@@ -1261,10 +1268,10 @@ impl App {
             if times.is_empty() || times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign }
         });
         let base = match change {
-            Change::Settings(next) => next,
+            Change::Settings(next) => *next,
             _ => current.clone(),
         };
-        Change::Settings(crate::layout::Placement { reads, time: carried, ..base })
+        Change::Settings(Box::new(crate::layout::Placement { reads, time: carried, ..base }))
     }
 
     fn assign(&mut self, id: PlacementId, path: PathBuf) -> Outcome<AppEffect> {

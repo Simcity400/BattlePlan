@@ -96,6 +96,25 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     }
 }
 
+fn scored(hour: i32, drilled: bool) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+    b.scored("Air Score");
+    b.lane("10", LaneHead::named("English Channel"));
+    b.run("10", s, Some(s + 47), level(known(70)));
+    b.score("10", s, Some(s + 47), known(3_896), known(1_200));
+    b.score("10", s + 72, if hour > 119 { Some(s + 119) } else { None }, known(400), unread());
+    if hour > 119 {
+        b.score("10", s + 120, None, known(900), known(0));
+    }
+    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority") };
+    match drilled {
+        true => b.drill(widget_core::Drillable { trail: vec![channel], ..widget_core::Drillable::default() }).ships(known(0), known(452)),
+        false => b.drill(widget_core::Drillable { parts: vec![(Arc::from("10"), channel)], ..widget_core::Drillable::default() }),
+    };
+    b.build().unwrap()
+}
+
 #[test]
 fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     let a = convoy(119);
@@ -108,6 +127,17 @@ fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
     assert_eq!(m, b);
     assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b);
+    for drilled in [false, true] {
+        let (a, b) = (scored(119, drilled), scored(140, drilled));
+        let d = a.diff(&b);
+        assert!(d.scores.reset.is_none() && d.spec.is_none(), "advancing the hour appends scores and closes the open one");
+        assert_eq!((d.scores.appended.len(), d.scores.cells.len()), (1, 1));
+        let mut m = a;
+        m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
+        assert_eq!(m, b);
+        assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b, "scores, ships and the drill survive the codec");
+        assert_eq!(b.spec.0.drilled(), drilled);
+    }
 }
 
 #[test]
@@ -145,6 +175,18 @@ fn the_builder_refuses_runs_a_lane_cannot_draw_by_name() {
     b.category(Category::new("x", "X", Some(Paint::Role(scene_style::ColourRole::Accent))));
     assert_eq!(rule(b), crate::scale::ROLE_PAINT);
     assert_eq!(rule(LanesBuilder::new(s - 1, window(), Scale::sequential(Format::Integer))), crate::lanes::model::WINDOW);
+    let mut b = base();
+    b.score("a", s, None, known(1), known(2));
+    assert_eq!(rule(b), crate::lanes::model::UNSCORED, "scores name their unit");
+    let mut b = base();
+    b.scored("Air Score").score("a", s, Some(s + 50), known(1), known(2)).score("a", s + 40, None, known(3), known(4));
+    assert_eq!(rule(b), crate::lanes::model::OVERLAP, "one lane holds one score at an hour");
+    let mut b = base();
+    b.scored("Air Score").score("zz", s, None, known(1), known(2));
+    assert_eq!(rule(b), crate::lanes::model::UNKNOWN_LANE);
+    let mut b = base();
+    b.scored(" ");
+    assert_eq!(rule(b), crate::lanes::model::UNSCORED);
 }
 
 #[test]
@@ -1142,4 +1184,207 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
     assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
+}
+
+#[test]
+fn more_opens_the_legend_to_every_category_each_one_hideable_and_fewer_folds_it_back() {
+    use widget_core::{Button, Hit, Input};
+    use widget_core::legend_toggle::MORE_ID;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let names: Vec<String> = (0..24).map(|i| format!("Weather Kind {i}")).collect();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+    for (i, n) in names.iter().enumerate() {
+        b.category(Category::new(&format!("c{i}"), n, Some(Paint::Series(u8::try_from(i % 8).unwrap()))));
+    }
+    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Category("c0".into()));
+    let m = b.build().unwrap();
+    let at = |state: &LanesState| draw::<HeatLanes>(&kit, &m, None, state, body(420.0, 260.0));
+    let press = |state: &LanesState, id: &str| {
+        let d = at(state);
+        let (rect, ..) = d.layout.legend_marks.hits.iter().find(|(_, h, _)| &**h == id).cloned().expect("the entry is a target");
+        let hit = Some(Hit { target: LaneTarget::Legend(Arc::from(id)), rect, local: Point::new(0.0, 0.0) });
+        let (st, _) = HeatLanes::reduce(&m, &d.layout, state, &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+        HeatLanes::reduce(&m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx)
+    };
+    let shut = at(&LanesState::default());
+    let ids = |d: &crate::kit_tests::Drawn<HeatLanes>| d.layout.legend_marks.hits.iter().map(|(_, h, _)| h.clone()).collect::<Vec<Arc<str>>>();
+    assert!(ids(&shut).iter().any(|h| &**h == MORE_ID) && ids(&shut).len() < names.len(), "a full legend folds behind +N More");
+    let (open, intents) = press(&LanesState::default(), MORE_ID);
+    assert!(open.legend_open && intents.is_empty(), "More opens the legend and changes no option");
+    let opened = at(&open);
+    assert!((0..names.len()).all(|i| ids(&opened).iter().any(|h| **h == *format!("c{i}"))), "every category is in the opened legend, each one a toggle");
+    assert!(opened.scene.semantics().iter().any(|n| n.role == Role::Button && n.name == widget_core::paint::FEWER), "and Fewer folds it");
+    let (shut_again, _) = press(&open, MORE_ID);
+    assert!(!shut_again.legend_open, "Fewer folds it back");
+}
+
+#[test]
+fn a_lane_that_becomes_active_slides_in_at_the_top_on_the_lifted_plate_and_reduced_motion_snaps() {
+    use widget_core::Clock;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let model = |lanes: &[&str]| {
+        let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+        for k in lanes {
+            b.lane(k, LaneHead::named(&format!("Region {k}"))).run(k, s, None, level(known(5)));
+        }
+        b.build().unwrap()
+    };
+    let frame = widget_core::FrameContent { title: "Lanes".into(), ..widget_core::FrameContent::default() };
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let run = |reduced: bool| {
+        let mut p = Panel::<HeatLanes>::new(frame.clone(), subject.clone(), (640.0, 260.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(model(&["2", "3"]), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        p.set_model(model(&["1", "2", "3"]), None);
+        p.rebuild(&cx, Fades::NONE);
+        let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced, reset: false };
+        p.pose(&cx, &tick);
+        let l = p.layout().unwrap();
+        let rest = l.geo.rows_top + l.placed(&RowKey::from("1")).unwrap().top - l.scroll;
+        let at = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1")).unwrap().translate.y;
+        let lifted = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1").child("plate")).map_or(0.0, |t| t.opacity);
+        let first = at(&p);
+        let mut plate = lifted(&p);
+        for _ in 0..40 {
+            p.pose(&cx, &tick);
+            plate = plate.max(lifted(&p));
+        }
+        (first, rest, plate)
+    };
+    let (y, rest, plate) = run(false);
+    assert!(y < rest - 1.0, "the new lane starts above its place and slides down into it: {y} against {rest}");
+    assert_eq!(plate, 1.0, "it slides over the lanes it passes on the lifted plate");
+    let (y, rest, _) = run(true);
+    assert!((y - rest).abs() < 1.0, "reduced motion puts it in place at once");
+}
+
+#[test]
+fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and_ships() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let top = scored(140, false);
+    let d = draw::<HeatLanes>(&kit, &top, None, &LanesState::default(), body(640.0, 260.0));
+    assert!(d.layout.detail.is_none(), "the top level draws no detail");
+    let rect = d.layout.lane_rect(&top, &RowKey::from("10")).unwrap();
+    let hit = Some(Hit { target: LaneTarget::Lane(RowKey::from("10")), rect, local: Point::new(0.0, 0.0) });
+    let mut state = LanesState::default();
+    let mut drilled = Vec::new();
+    for input in [Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, Input::Release { at: rect.centre(), over: hit, button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&top, &d.layout, &state, &input, &cx);
+        state = next;
+        drilled.extend(intents);
+    }
+    assert!(matches!(&drilled[..], [Intent::Drill(into)] if &*into.title == "English Channel Air Superiority" && into.ids == [Arc::from("10")]), "a click on a lane drills into its region: {drilled:?}");
+    let hover = (s + 10, d.layout.geo.x(s + 10));
+    let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
+    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+
+    let m = scored(140, true);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    let detail = d.layout.detail.as_ref().expect("a drilled region draws its scores");
+    assert_eq!(detail.peak.as_ref().map(|(.., said)| said.as_str()), Some("Peak 3,896"), "one scale for both sides, named by its peak");
+    assert!(detail.columns.iter().all(|c| c.friendly.to.y1 == detail.mid && c.enemy.to.y0 == detail.mid), "friendly rises and enemy falls from one line");
+    let tallest = detail.columns.iter().map(|c| c.friendly.to.height()).fold(0.0f32, f32::max);
+    assert!((tallest - detail.plot.height() / 2.0).abs() < 0.5, "the peak fills its half");
+    assert_eq!(detail.missing.len(), 1, "the unrecorded enemy score is hatched");
+    assert_eq!(detail.ships.as_ref().map(|(.., said)| said.clone()), Some(format!("Ships At {}: 0 Own · 452 Enemy", widget_core::date::format_day(m.hour))));
+    assert!(d.layout.add.is_none(), "a drilled region adds no region");
+    assert_eq!(d.layout.placed(&RowKey::from("10")).unwrap().remove, Rect::default(), "and cannot be removed");
+    assert_eq!(HeatLanes::drillable(&m).map(|d| d.trail.len()), Some(1));
+}
+
+fn regions(drilled: bool) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let hour = s + 140;
+    let mut b = LanesBuilder::new(hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+    b.scored("Air Score");
+    let into = |k: &str, n: &str| widget_core::drill::Into { ids: vec![Arc::from(k)], name: Arc::from(n), title: Arc::from(format!("{n} Air Superiority")) };
+    let lanes: &[(&str, &str)] = if drilled { &[("2", "Belarus")] } else { &[("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod")] };
+    for (k, n) in lanes {
+        b.lane(k, LaneHead::named(n));
+    }
+    for (k, _) in lanes {
+        b.run(k, s, None, level(known(70)));
+    }
+    for (k, _) in lanes {
+        b.score(k, s, None, known(3_000), known(900));
+    }
+    match drilled {
+        true => b.drill(widget_core::Drillable { trail: vec![into("2", "Belarus")], ..widget_core::Drillable::default() }),
+        false => b.drill(widget_core::Drillable { parts: lanes.iter().map(|(k, n)| (Arc::from(*k), into(k, n))).collect(), ..widget_core::Drillable::default() }),
+    };
+    b.build().unwrap()
+}
+
+#[test]
+fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_it_then_shrinks_back_into_it_and_reduced_motion_snaps() {
+    use scene_marks::Key;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let fades = Fades { enter: cx.tokens.motion.enter.seconds(), exit: cx.tokens.motion.exit.seconds() };
+    let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent { title: "Air Superiority".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 360.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(regions(false), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &widget_core::Clock::still(0.0));
+    let slot = |k: &str| Key::of(("heat-lanes", "slot", "lane", k));
+    let detail = Key::of(("heat-lanes", "slot", "detail"));
+    let y = |p: &Panel<HeatLanes>, k: &str| p.scene().transform(slot(k)).unwrap_or_else(|| panic!("no slot for lane {k}")).translate.y;
+    let (rest_2, rest_1, rest_3) = (y(&p, "2"), y(&p, "1"), y(&p, "3"));
+    assert!(rest_2 > rest_1, "Belarus sits below Northern France at the top level");
+
+    p.set_model(regions(true), None);
+    p.rebuild(&cx, fades);
+    let step = widget_core::Clock { dt: 0.03, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    p.pose(&cx, &step);
+    let top = p.layout().unwrap().geo.rows_top;
+    let rising = y(&p, "2");
+    assert!(rising > top + 1.0 && rising < rest_2, "the drilled region is on its way up to the top: {rising} between {top} and {rest_2}");
+    let leaving = y(&p, "1");
+    assert!(leaving > rest_1, "the other regions slide out below: {leaving} past {rest_1}");
+    assert!((y(&p, "3") - leaving - (rest_3 - rest_1)).abs() < 1.0, "together, keeping their spacing");
+    let lane = p.layout().unwrap().drill.grow.expect("a drilled lane");
+    let area = p.layout().unwrap().detail.as_ref().expect("a drilled detail").area;
+    let grown = p.scene().transform(detail).unwrap().scale;
+    assert!(grown.y < 0.9, "the detail grows down from the region's lane: {grown:?}");
+    for _ in 0..120 {
+        p.pose(&cx, &step);
+    }
+    assert!((y(&p, "2") - top).abs() < 1.0, "and settles at the top");
+    assert!((p.scene().transform(detail).unwrap().scale.y - 1.0).abs() < 1e-3, "the detail at full size");
+    assert!(p.scene().transform(slot("1")).is_none(), "the others have left the scene once out of sight below");
+
+    p.set_model(regions(false), None);
+    p.rebuild(&cx, fades);
+    p.pose(&cx, &step);
+    let returning = y(&p, "1");
+    assert!(returning > rest_1 + 1.0, "going back, the others slide in from below: {returning} below {rest_1}");
+    let shrinking = p.scene().transform(detail).expect("the detail is held while it leaves");
+    let goal = lane.height() / area.height();
+    assert!(shrinking.scale.y < 1.0 && shrinking.scale.y > goal, "while the detail shrinks back toward the lane: {} between {goal} and 1", shrinking.scale.y);
+    let mut last = shrinking;
+    for _ in 0..120 {
+        p.pose(&cx, &step);
+        if let Some(t) = p.scene().transform(detail) {
+            last = t;
+        }
+    }
+    let landed = Point::new(last.translate.x + area.x0 * last.scale.x, last.translate.y + area.y0 * last.scale.y);
+    assert!((last.scale.y * area.height() - lane.height()).abs() < 1.0 && (landed.y - lane.y0).abs() < 1.0, "into the lane's rectangle: {last:?}, its top at {} for {}", landed.y, lane.y0);
+    assert!(p.scene().transform(detail).is_none(), "and is gone once it is there");
+    assert!((y(&p, "1") - rest_1).abs() < 1.0 && (y(&p, "2") - rest_2).abs() < 1.0, "and every region settles in its place");
+
+    p.set_model(regions(true), None);
+    p.rebuild(&cx, fades);
+    p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
+    assert_eq!(y(&p, "2"), top, "reduced motion snaps");
+    assert_eq!(p.scene().transform(detail).unwrap().scale.y, 1.0);
 }

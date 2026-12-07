@@ -200,6 +200,8 @@ pub struct Counting {
     joining: bool,
     rebuilding: bool,
     told: Scalars,
+    told_last: Option<Option<Vec<u8>>>,
+    told_last_ctx: Option<Option<Vec<u8>>>,
     tally_ready: bool,
     prev_all: Option<Arc<str>>,
     contribs: HashMap<u128, (u32, u32, Contrib)>,
@@ -311,6 +313,8 @@ impl Counting {
             joining: false,
             rebuilding: false,
             told: Scalars::default(),
+            told_last: None,
+            told_last_ctx: None,
             tally_ready: false,
             prev_all: None,
             contribs: HashMap::new(),
@@ -756,20 +760,44 @@ impl Counting {
         self.carried.settle();
     }
 
-    fn export_hash<K: StateKey + Ord + Copy, V>(part: u8, map: &HashMap<K, V>, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) {
+    fn hash_blob<K: StateKey + Ord + Copy, V>(map: &HashMap<K, V>, put: impl Fn(&V, &mut Writer)) -> Option<Vec<u8>> {
         if map.is_empty() {
-            return;
+            return None;
         }
         let mut entries: Vec<(K, &V)> = map.iter().map(|(&k, v)| (k, v)).collect();
         entries.sort_unstable_by_key(|&(k, _)| k);
-        let blob = handover::bytes(|w| {
+        Some(handover::bytes(|w| {
             w.usize(entries.len());
             for (k, v) in entries {
                 k.put(w);
                 put(v, w);
             }
-        });
-        out(handover::key(part, 0), blob.as_slice());
+        }))
+    }
+
+    fn export_hash<K: StateKey + Ord + Copy, V>(part: u8, map: &HashMap<K, V>, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) {
+        if let Some(blob) = Self::hash_blob(map, put) {
+            out(handover::key(part, 0), blob.as_slice());
+        }
+    }
+
+    fn changed_hash<K: StateKey + Ord + Copy, V>(
+        part: u8,
+        map: &HashMap<K, V>,
+        told: &mut Option<Option<Vec<u8>>>,
+        out: &mut dyn FnMut(u128, Option<&[u8]>),
+        put: impl Fn(&V, &mut Writer),
+    ) -> bool {
+        let now = Self::hash_blob(map, put);
+        let Some(was) = told.as_mut() else {
+            *told = Some(now);
+            return false;
+        };
+        if was.as_ref() != now.as_ref() {
+            out(handover::key(part, 0), now.as_deref());
+            *was = now;
+        }
+        true
     }
 
     fn import_hash<K: StateKey + Eq + Hash, V>(part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<HashMap<K, V>, String> {
@@ -807,6 +835,8 @@ impl Counting {
         self.carried_all = carried_all;
         self.continued = continued;
         self.told.import();
+        self.told_last = None;
+        self.told_last_ctx = None;
         self.invalidate_tally();
         Ok(())
     }
@@ -831,8 +861,15 @@ impl Counting {
         self.carried.import(CARRIED, records, amount_of)
     }
 
-    pub fn changed(&mut self, _out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        false
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let last = Self::changed_hash(LAST, &self.last, &mut self.told_last, out, put_amount);
+        let last_ctx = Self::changed_hash(LAST_CTX, &self.last_ctx, &mut self.told_last_ctx, out, put_why);
+        let base = self.base.changed(BASE, out, put_amount);
+        let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
+        let repairs = self.repairs.changed(REPAIRS, out, put_repair);
+        let carried = self.carried.changed(CARRIED, out, put_amount);
+        scalars && last && last_ctx && base && base_ctx && repairs && carried
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

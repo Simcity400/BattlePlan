@@ -36,7 +36,7 @@ pub const INPUTS: [Input; 12] = [
 const DEFINITIONS: usize = 0;
 const LEXICAL: usize = 1;
 const APPEARANCE: usize = 2;
-const LINKS: usize = 3;
+pub const LINKS: usize = 3;
 const ICONS: usize = 4;
 
 pub const NOT_NAMED: &str = "The recording does not name this design at this hour";
@@ -269,7 +269,7 @@ impl Designs {
                 return Changed { all: true, variants: Vec::new() };
             };
             if holders_changed {
-                if holders.whole() || holders.renamed() {
+                if holders.whole() || (holders.renamed() && holders.changed().is_empty()) {
                     dirty_slots = None;
                 } else if let Some(slots) = dirty_slots.as_mut() {
                     slots.extend(holders.changed().iter().copied());

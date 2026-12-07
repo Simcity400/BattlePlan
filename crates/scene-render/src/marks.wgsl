@@ -48,6 +48,9 @@ struct Slot {
     phase: f32,
     nudge: vec4f,
     shade: f32,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
 };
 
 struct Glyph {
@@ -179,7 +182,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let slot_i = r.info_a >> 16u;
     let clip_i = r.info_b & 0xffffu;
     let w = widgets[r.info_b >> 16u];
-    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0);
+    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0, 0.0, 0.0, 0.0);
     if (slot_i < w.slot_count) {
         s = slots[w.slot_base + slot_i];
     }
@@ -201,6 +204,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     o.g1 = vec4f(0.0);
     o.g2 = r.b;
     o.c0 = unpack(r.color);
+    o.c0 = vec4f(clamp(o.c0.rgb + vec3f(s.tint_r, s.tint_g, s.tint_b), vec3f(0.0), vec3f(1.0)), o.c0.a);
     o.c1 = unpack(r.color2);
     o.info = vec4u(kind, flags, r.color, r.color2);
     let opacity = waved(s) * w.opacity;

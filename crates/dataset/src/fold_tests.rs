@@ -858,14 +858,19 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
             return;
         }
         let aaa = if hour < 2 { 7 } else { 3 };
-        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10)]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10), holder("D01", 3, 9, 9)]);
     });
     let mut identities = Identities::default();
     identities.known(0, 6);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.vacant("D01", 0);
+    identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
+    identities.vacant("D01", 2);
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
-    assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per holding slot, keyed TAG#slot");
+    assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per slot holding a country, keyed TAG#slot; a dynamic slot the game has not given a country is no row");
+    assert_eq!(text(cell(&states[1], "D01#9", "name")), Some("Delta Republic"), "the dynamic slot is a row while the game's country holds it");
+    assert!(!keys(&states[2]).contains(&"D01#9"), "and no row once the slot is vacant again");
     assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_core::model::Paint::Series(4)), Some("AAA")));
     assert!(matches!(cell(&states[0], "BBB#1", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "BBB"), "a name the recording does not hold is the tag with the reason: {:?}", cell(&states[0], "BBB#1", "name"));
     assert_eq!(keys(&states[2]), ["AAA#3", "BBB#1"], "a holder change re-keys the row to the new slot");
@@ -1179,7 +1184,7 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
             synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
             return;
         }
-        let mut rows = vec![holder("AAA", 1, if hour < 2 { 7 } else { 3 }, 70)];
+        let mut rows = vec![holder("AAA", 1, if hour < 2 { 7 } else { 3 }, 70), holder("D01", 4, 9, 9)];
         if hour < 2 {
             rows.push(holder("BBB", 2, 3, 20));
         } else {
@@ -1190,18 +1195,22 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     let stretches = [(0, 0, 7)];
     let tenures = crate::tenures::Tenures::read(&held, &stretches);
     let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
-    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
+    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("D01", 9, 0, 4), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7), ("D01", 9, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
     let mut identities = Identities::default();
     identities.known(0, 7);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.vacant("D01", 0);
+    identities.push("D01", 3, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
     let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 8, &[]);
-    assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"]);
-    assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2"], "an ended stretch stays listed beside the new ones");
+    assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"], "a dynamic slot the game has not given a country is no stretch");
+    assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2", "D01#9@0"], "an ended stretch stays listed beside the new ones");
+    let first = |state: &State, key: &str| cell(state, key, "first").value().and_then(Value::measured).map(Fixed::trunc);
+    assert_eq!(first(&states[3], "D01#9@0"), Some(3), "the dynamic country's stretch begins when the game created it, not when its slot was kept");
     let last = |state: &State, key: &str| cell(state, key, "last").value().and_then(Value::measured).map(Fixed::trunc);
     assert_eq!((last(&states[3], "AAA#7@0"), last(&states[3], "AAA#3@2")), (Some(1), None), "an ended stretch has its last hour, a held one none");
     assert_eq!(text(cell(&states[3], "AAA#7@0", "name")), Some("Alpha"));
-    assert_eq!(keys(&states[7]).len(), 6, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
+    assert_eq!(keys(&states[7]).len(), 8, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
     assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);

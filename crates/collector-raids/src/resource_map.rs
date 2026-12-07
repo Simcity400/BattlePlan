@@ -42,6 +42,8 @@ pub struct Captured {
     weights: Vec<native::RegionWeightRow>,
     pairs: Vec<(u32, u32)>,
     descriptors: Vec<cstrategic_resource::Row>,
+    descriptors_world: Option<(usize, u64)>,
+    descriptors_len: usize,
     census: Vec<(RouteKey, usize, bool)>,
     routes: Vec<native::RouteRow>,
     path: Vec<u32>,
@@ -72,6 +74,8 @@ impl Captured {
             weights: Vec::new(),
             pairs: Vec::new(),
             descriptors: Vec::new(),
+            descriptors_world: None,
+            descriptors_len: 0,
             census: Vec::new(),
             routes: Vec::new(),
             path: Vec::new(),
@@ -172,11 +176,32 @@ impl Captured {
         let begin = qpc();
         {
             let _reads = crate::read_accounting::table(TABLES[3]);
-            let descriptors = cstrategic_resource::walk_buffer(
-                memory,
-                base,
-                Buffer::Growing(&mut self.descriptors),
-            );
+            let world_key = collector_observers::world_input_changes::map_content_stable()
+                .then(collector_lifetime::world_lifetime::token)
+                .flatten()
+                .map(|tok| (base, tok));
+            let descriptors = if !force_full
+                && world_key.is_some()
+                && world_key == self.descriptors_world
+            {
+                Outcome::Rows {
+                    len: self.descriptors_len,
+                }
+            } else {
+                let walked = cstrategic_resource::walk_buffer(
+                    memory,
+                    base,
+                    Buffer::Growing(&mut self.descriptors),
+                );
+                if let Outcome::Rows { len } = walked {
+                    self.descriptors_world = world_key;
+                    self.descriptors_len = len;
+                } else {
+                    self.descriptors_world = None;
+                    self.descriptors_len = 0;
+                }
+                walked
+            };
             self.outcomes[3] = match descriptors {
                 Outcome::Rows { len } => native::walk_temporary(
                     memory,

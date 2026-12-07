@@ -7,7 +7,9 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
 
-use crate::lanes::model::{LanesModel, Run, Tile, col};
+use widget_core::model::Log;
+
+use crate::lanes::model::{LanesModel, Run, Score, Spanned, Tile, col};
 use crate::matrix::facts::name_of;
 use crate::scale::Category;
 use crate::span::{Seen, Span};
@@ -155,25 +157,41 @@ pub struct Index {
     pub last: Option<RowKey>,
 }
 
+fn indexed<T: Spanned>(log: &Log<T>, previous: Option<(&Index, &Log<T>)>) -> Index {
+    let held = previous
+        .filter(|(p, pm)| p.dropped == log.dropped() && pm.dropped() == log.dropped() && p.len == pm.len() && p.len <= log.len() && pm.rows().zip(log.rows()).all(|(a, b)| a.key == b.key))
+        .map(|(p, _)| p);
+    let mut ix = held.cloned().unwrap_or_default();
+    let from = held.map_or(0, |p| p.len);
+    for i in from..log.len() {
+        if let Some(run) = log.row_at(i).and_then(|r| r.cells.first()) {
+            ix.lanes.entry(run.lane().clone()).or_default().push(i);
+        }
+    }
+    ix.dropped = log.dropped();
+    ix.len = log.len();
+    ix.last = log.len().checked_sub(1).and_then(|i| log.row_at(i)).map(|r| r.key.clone());
+    ix
+}
+
 impl Index {
     pub fn of(m: &LanesModel, previous: Option<(&Index, &LanesModel)>) -> Index {
-        let runs = &m.runs;
-        let held = previous
-            .filter(|(p, pm)| {
-                p.dropped == runs.dropped() && pm.runs.dropped() == runs.dropped() && p.len == pm.runs.len() && p.len <= runs.len() && pm.runs.rows().zip(runs.rows()).all(|(a, b)| a.key == b.key)
-            })
-            .map(|(p, _)| p);
-        let mut ix = held.cloned().unwrap_or_default();
-        let from = held.map_or(0, |p| p.len);
-        for i in from..runs.len() {
-            if let Some(run) = runs.row_at(i).and_then(|r| r.cells.first()) {
-                ix.lanes.entry(run.lane.clone()).or_default().push(i);
-            }
-        }
-        ix.dropped = runs.dropped();
-        ix.len = runs.len();
-        ix.last = runs.len().checked_sub(1).and_then(|i| runs.row_at(i)).map(|r| r.key.clone());
-        ix
+        indexed(&m.runs, previous.map(|(p, pm)| (p, &pm.runs)))
+    }
+
+    pub fn of_scores(m: &LanesModel, previous: Option<(&Index, &LanesModel)>) -> Index {
+        indexed(&m.scores, previous.map(|(p, pm)| (p, &pm.scores)))
+    }
+
+    pub fn scores<'a>(&'a self, m: &'a LanesModel, lane: &RowKey) -> impl Iterator<Item = &'a Score> + 'a {
+        self.lanes.get(lane).into_iter().flatten().filter_map(|&i| m.scores.row_at(i).and_then(|r| r.cells.first()))
+    }
+
+    pub fn score_at<'a>(&self, m: &'a LanesModel, lane: &RowKey, hour: i32) -> Option<&'a Score> {
+        let at = self.lanes.get(lane)?;
+        let score = |i: usize| m.scores.row_at(i).and_then(|r| r.cells.first());
+        let k = at.partition_point(|&i| score(i).is_some_and(|s| s.start <= hour));
+        k.checked_sub(1).and_then(|k| score(at[k])).filter(|s| hour <= s.last(m.hour))
     }
 
     pub fn runs<'a>(&'a self, m: &'a LanesModel, lane: &RowKey) -> impl Iterator<Item = &'a Run> + 'a {

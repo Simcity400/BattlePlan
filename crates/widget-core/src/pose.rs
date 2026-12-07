@@ -31,6 +31,7 @@ pub struct Cue {
 #[derive(Clone, Debug)]
 struct Placing {
     place: u32,
+    rising: bool,
     cue: Option<Cue>,
     leave: Option<f32>,
     offset: f32,
@@ -49,19 +50,45 @@ struct Leaving {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+struct Phased {
+    from: scene_marks::Lanes,
+    phases: crate::out::Phases,
+    age: f32,
+}
+
+impl Phased {
+    fn at(&self, to: scene_marks::Lanes) -> (scene_marks::Lanes, f32, bool) {
+        let (first, second) = (self.phases.first.seconds(), self.phases.second.seconds());
+        let lerp = |a: scene_marks::Lanes, b: scene_marks::Lanes, k: f32| -> scene_marks::Lanes { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k) };
+        let tint_first = self.phases.tint_first;
+        if self.age < first {
+            let k = self.phases.first.progress(self.age);
+            return (lerp(self.from, self.phases.via, k), if tint_first { 1.0 - k } else { 1.0 }, false);
+        }
+        let k = self.phases.second.progress(self.age - first);
+        (lerp(self.phases.via, to, k), if tint_first { 0.0 } else { 1.0 - k }, self.age >= first + second)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Ease {
     to: [Follower; scene_marks::NUDGE_LANES],
     shade: Follower,
+    phased: Option<Phased>,
 }
 
 impl Ease {
     fn at(to: scene_marks::Lanes, shade: f32) -> Self {
         let rest = |position: f32| Follower { position, velocity: 0.0 };
-        Self { to: to.map(rest), shade: rest(shade) }
+        Self { to: to.map(rest), shade: rest(shade), phased: None }
     }
 
     fn nudge(&self, to: scene_marks::Lanes, shade: f32) -> Nudge {
-        Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade }
+        let tint = self.phased.map_or(scene_marks::UNTINTED, |p| {
+            let (_, k, _) = p.at(to);
+            p.phases.tint.map(|t| t * k)
+        });
+        Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade, tint }
     }
 }
 
@@ -84,10 +111,18 @@ impl Slid {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Gone {
+    slide: crate::out::Slide,
+    slid: Slid,
+    along: (Option<(Key, f32)>, Option<(Key, f32)>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
-    slides: HashMap<Key, Slid>,
+    slides: HashMap<Key, (Slid, crate::out::Slide)>,
+    gone: Vec<Gone>,
     lengths: HashMap<Key, Follower>,
     eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
@@ -103,6 +138,7 @@ pub struct Pose {
     reordered: bool,
     hour: Option<i32>,
     quick: f32,
+    glide: (f32, f32),
     timing: Option<scene_style::RankCue>,
 }
 
@@ -164,7 +200,7 @@ impl Pose {
         let cue = self.timing?;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let cues = self.ranks.values().filter_map(|p| p.cue).map(|c| if c.age >= fade && c.age < show { show - c.age } else { 0.0 });
-        let leaving = (!self.leaving.is_empty()).then_some(0.0);
+        let leaving = (!self.leaving.is_empty() || !self.gone.is_empty()).then_some(0.0);
         let quick = (self.quick > 0.0).then_some(0.0);
         cues.chain(leaving).chain(quick).reduce(f32::min)
     }
@@ -191,6 +227,13 @@ impl Pose {
         let rank = tokens.followers.rank_follower;
         let settle = (f64::from(rank.interval_count) * f64::from(clock.interval)).clamp(f64::from(seconds(rank.min_ms)), f64::from(seconds(rank.max_ms))) as f32;
         let spring = Spring::settling_in(if quick { quick_for } else { settle });
+        self.glide.1 = (self.glide.1 - clock.dt).max(0.0);
+        if let Some(asked) = picture.glide
+            && (self.glide.1 <= 0.0 || asked >= self.glide.0)
+        {
+            self.glide = (asked, asked);
+        }
+        let glide = if quick || self.glide.1 <= 0.0 { spring } else { Spring::settling_in(self.glide.0) };
         let axis_tokens = tokens.followers.axis_follower;
         let rules = AxisRules {
             settle: if quick { quick_for } else { tokens.motion.axis.seconds() },
@@ -314,7 +357,7 @@ impl Pose {
                 } else if repaint && rows.contains(&m.key) {
                     *f
                 } else {
-                    spring.step(*f, target, clock.dt)
+                    glide.step(*f, target, clock.dt)
                 };
                 moved |= before != *f;
                 seen.insert(m.key);
@@ -339,7 +382,7 @@ impl Pose {
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
-        moved |= self.slide(picture, scene, snap, spring, clock.dt);
+        moved |= self.slide(picture, scene, snap, glide, clock.dt);
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -367,19 +410,59 @@ impl Pose {
 
     fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, snap: bool, spring: Spring, dt: f32) -> bool {
         let mut moved = false;
-        let mut kept: HashSet<Key> = HashSet::with_capacity(picture.slides.len());
+        let at: HashMap<Key, Point> = picture.slides.iter().map(|s| (s.key, s.at)).collect();
+        let (back, mut gone): (Vec<Gone>, Vec<Gone>) = std::mem::take(&mut self.gone).into_iter().partition(|g| at.contains_key(&g.slide.key));
+        let back: HashMap<Key, Slid> = back.into_iter().map(|g| (g.slide.key, g.slid)).collect();
+        let mut next = HashMap::with_capacity(picture.slides.len());
         for s in &picture.slides {
             let target = Slid::at(s.at, crate::out::UNSCALED);
             let fresh = s.enter.map_or(target, |(at, scale)| Slid::at(at, scale));
-            let before = self.slides.get(&s.key).copied().unwrap_or(fresh);
+            let before = self.slides.get(&s.key).map(|&(slid, _)| slid).or_else(|| back.get(&s.key).copied()).unwrap_or(fresh);
             let now = if snap { target } else { before.step(&target, spring, dt) };
             moved |= before != now;
-            self.slides.insert(s.key, now);
-            kept.insert(s.key);
-            let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
-            scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
+            next.insert(s.key, (now, *s));
+            slid_to(scene, s, &now);
+            if let Some(plate) = s.lift {
+                let away = (now.x.position - target.x.position).abs() >= 1.0 || (now.y.position - target.y.position).abs() >= 1.0;
+                let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
+                scene.set_transform(plate, Transform { translate: at, scale: Point::new(1.0, 1.0), opacity: if away { s.opacity } else { 0.0 } });
+            }
         }
-        self.slides.retain(|k, _| kept.contains(k));
+        let left = std::mem::replace(&mut self.slides, next);
+        let members = &picture.members;
+        let absent = |e: &Option<crate::out::Exit>| e.is_some_and(|e| !members.contains(&e.member));
+        let departed = left.iter().filter(|(key, (_, s))| !at.contains_key(key) && !members.is_empty() && s.leave.is_some_and(|l| absent(&l.x) || absent(&l.y)));
+        if snap {
+            scene.end_exits(gone.iter().map(|g| g.slide.key).chain(departed.map(|(key, _)| *key)).collect::<Vec<_>>());
+            return moved;
+        }
+        let anchor = |e: &Option<crate::out::Exit>, axis: fn(Point) -> f32| e.and_then(|e| e.along).filter(|o| at.contains_key(o)).and_then(|o| left.get(&o).map(|(_, s)| (o, axis(s.at))));
+        gone.extend(departed.filter_map(|(_, &(slid, slide))| slide.leave.map(|l| Gone { slide, slid, along: (anchor(&l.x, |p| p.x), anchor(&l.y, |p| p.y)) })));
+        let mut ended = Vec::new();
+        gone.retain_mut(|g| {
+            let Some(leave) = g.slide.leave else { return false };
+            let aim = |e: Option<crate::out::Exit>, along: Option<(Key, f32)>, own: f32, axis: fn(Point) -> f32| match e {
+                Some(e) if !members.contains(&e.member) => e.to,
+                _ => along.and_then(|(o, then)| at.get(&o).map(|&now| own + axis(now) - then)).unwrap_or(own),
+            };
+            let to = Point::new(aim(leave.x, g.along.0, g.slide.at.x, |p| p.x), aim(leave.y, g.along.1, g.slide.at.y, |p| p.y));
+            if !scene.hold_exit(g.slide.key) {
+                return false;
+            }
+            let scale = leave.fit.map_or(crate::out::UNSCALED, |f| f.scale);
+            let now = g.slid.step(&Slid::at(to, scale), spring, dt);
+            moved |= now != g.slid;
+            g.slid = now;
+            slid_to(scene, &g.slide, &now);
+            let fitted = leave.fit.is_none_or(|f| f.rests(now.sx.position, now.sy.position));
+            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0 && fitted;
+            if arrived {
+                ended.push(g.slide.key);
+            }
+            !arrived
+        });
+        scene.end_exits(ended);
+        self.gone = gone;
         moved
     }
 
@@ -438,11 +521,20 @@ impl Pose {
         let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
         let mut kept = HashMap::with_capacity(picture.eased.len());
         let mut moved = false;
+        let shown = !self.eases.is_empty();
         for e in &picture.eased {
             let (to, shade) = e.at(clock.fraction);
             let before = self.eases.get(&e.key).copied();
-            let now = match before {
-                Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt) },
+            let arriving = before.is_none() && shown && !snap;
+            let from = before.or_else(|| e.enter.filter(|_| arriving).map(|enter| Ease { phased: e.phases.map(|phases| Phased { from: enter, phases, age: 0.0 }), ..Ease::at(enter, shade) }));
+            let now = match from {
+                Some(Ease { phased: Some(p), .. }) if !snap => {
+                    let p = Phased { age: p.age + clock.dt, ..p };
+                    let (lanes, _, done) = p.at(to);
+                    let rest = |position: f32| Follower { position, velocity: 0.0 };
+                    Ease { to: lanes.map(rest), shade: rest(shade), phased: (!done).then_some(p) }
+                }
+                Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt), phased: None },
                 _ => Ease::at(to, shade),
             };
             moved |= before != Some(now);
@@ -466,6 +558,7 @@ impl Pose {
         let cue = tokens.followers.rank_cue;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let mut moved = false;
+        let shown_before = !self.ranks.is_empty();
         let mut next = HashMap::with_capacity(picture.ranked.len());
         let mut lifts = Vec::with_capacity(picture.ranked.len());
         for r in &picture.ranked {
@@ -480,7 +573,10 @@ impl Pose {
                 }
             };
             let Some(&(at, target, offset)) = posed.get(&r.row) else { continue };
-            moved |= cued.is_some() || (at.translate.y - (offset + target).round()).abs() >= 1.0;
+            let away = (at.translate.y - (offset + target).round()).abs() >= 1.0;
+            let arrived = before.is_none() && r.enter.is_some() && shown_before && !snap;
+            let rising = r.lift && away && (arrived || before.as_ref().is_some_and(|p| p.rising));
+            moved |= cued.is_some() || away;
             let lit = cued.map_or(0.0, |c| cue_opacity(c.age, show, fade));
             let up = cued.is_some_and(|c| c.up);
             let shown = |opacity: f32| Transform { translate: at.translate, scale: Point::new(1.0, 1.0), opacity: at.opacity * opacity };
@@ -493,17 +589,17 @@ impl Pose {
                 None if picture.layers.is_empty() => target,
                 None => f32::INFINITY,
             };
-            lifts.push((r.plate, at, (at.translate.y, at.translate.y + r.reach, layer)));
+            lifts.push((r.plate, at, rising, (at.translate.y, at.translate.y + r.reach, layer)));
             let mut slots: Vec<(Key, Transform)> = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).collect();
             let riding: Vec<(Key, Transform)> = r.keys().filter_map(|key| Some((riders.get(&key)?, posed.get(&key)?.0))).flat_map(|(keys, t)| keys.iter().map(move |&k| (k, t))).collect();
             slots.extend(riding);
             slots.extend(marks);
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
-            next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
+            next.insert(r.row, Placing { place: r.place, rising, cue: cued, leave: r.leave, offset, follower, slots });
         }
         let spans: Vec<(f32, f32, f32)> = lifts.iter().map(|&(.., span)| span).collect();
-        for ((plate, at, _), front) in lifts.into_iter().zip(in_front(&spans, cue.lift_overlap)) {
-            if front {
+        for ((plate, at, rising, _), front) in lifts.into_iter().zip(in_front(&spans, cue.lift_overlap)) {
+            if front || rising {
                 scene.set_transform(plate, Transform { scale: Point::new(1.0, 1.0), ..at });
                 moved = true;
             }
@@ -531,6 +627,11 @@ impl Pose {
         self.ranks = next;
         moved
     }
+}
+
+fn slid_to(scene: &mut Scene, s: &crate::out::Slide, now: &Slid) {
+    let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
+    scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
 }
 
 pub fn seconds(ms: u32) -> f32 {

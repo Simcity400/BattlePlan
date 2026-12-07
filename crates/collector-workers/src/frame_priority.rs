@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW,
     GetCurrentThreadId, OpenThread, SetEvent, SetThreadPriority, SetWaitableTimer,
-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
+    THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
     THREAD_PRIORITY_NORMAL, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION,
     THREAD_SET_LIMITED_INFORMATION, TIMER_ALL_ACCESS, WaitForMultipleObjects,
 };
@@ -64,10 +64,8 @@ fn level(free: usize) -> u32 {
 }
 fn priority(level: u32) -> i32 {
     match level {
-        TICK | TICK_DECODE => THREAD_PRIORITY_LOWEST,
-        1 => THREAD_PRIORITY_BELOW_NORMAL,
-        TICK_PRESSED => THREAD_PRIORITY_NORMAL,
-        2 => THREAD_PRIORITY_ABOVE_NORMAL,
+        0 | 1 | TICK | TICK_DECODE | TICK_PRESSED => THREAD_PRIORITY_BELOW_NORMAL,
+        2 => THREAD_PRIORITY_NORMAL,
         _ => THREAD_PRIORITY_LOWEST,
     }
 }
@@ -286,7 +284,7 @@ impl Pipeline {
         if word == 0 || word == NO_PROCESSOR {
             return 0;
         }
-        let narrow = value == 0 || value == 1 || value == TICK || value == TICK_DECODE;
+        let narrow = value != 2;
         (word << 1) | u32::from(narrow)
     }
     pub fn callback(&self) -> Callback<'_> {

@@ -17,6 +17,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
+        views::OptionKind::Keys => OptionKind::Keys,
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -26,6 +27,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
             views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
             views::Is::On => Is::Toggle(true),
             views::Is::Off => Is::Toggle(false),
+            views::Is::OffOrHidden => Is::OffOrHidden,
         },
     });
     OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }
@@ -69,14 +71,21 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
     let choices = spec.kind.choices()?;
     let chosen: Vec<&str> = match options.get(spec.name) {
         Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
         _ => Vec::new(),
     };
+    let single = matches!(spec.kind, views::OptionKind::Row(_));
     Some(match chosen.as_slice() {
+        [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
         [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
+}
+
+pub fn header_replaces_country(view: &ViewRef) -> bool {
+    find(view).is_some_and(views::View::header_replaces_country)
 }
 
 pub fn unoffered(view: &ViewRef, measure: &str) -> Option<&'static str> {
@@ -697,11 +706,13 @@ mod tests {
         let areas = ["ruling-party", "supply-health", "world-tension"];
         let timelines = ["factions", "idea-timeline", "research", "spirit-history", "wars"];
         let months = ["army-losses-by-month", "dockyard-spending", "military-factory-spending"];
-        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).chain(months).collect(), "the line views, the area charts and the signed-off timelines offer the Live windows");
+        let lanes = ["air-superiority", "convoy-health", "naval-supremacy", "weather-by-region"];
+        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).chain(months).chain(lanes).collect(), "the line views, the area charts, the signed-off timelines and the heat lanes offer the Live windows");
         for entry in &lines {
             assert_eq!(entry.times, [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "{:?}: Live windows, then Whole Campaign, Up To A Date and Date Range", entry.view);
             let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();
-            assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: "start".into() }, "{:?}: a new line chart grows from the campaign start", entry.view);
+            let opens = if entry.view.kind == "weather-by-region" { "month" } else { "start" };
+            assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: opens.into() }, "{:?}: a new line chart grows from the campaign start, and Weather By Region opens on the last month", entry.view);
             assert!(!entry.options.iter().any(|option| option.name == views::chart::PLAYBACK || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
         }
         let year = std::collections::BTreeMap::from([(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::YEAR.to_owned()))]);
@@ -744,12 +755,13 @@ mod tests {
         use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
         let built = super::build();
         let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
-        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "share"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
+        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
             assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
         }
         for (kind, view) in [("army-size", "race"), ("factories", "race"), ("air-force-size", "race"), ("territory", "race"), ("casualties", "race"), ("navy-size", "race"), ("occupation-trend", "race"), ("raid-tally", "race"), ("army-size", "mix"), ("factories", "mix"), ("air-force-size", "mix"), ("navy-size", "mix"), ("naval-losses", "mix")] {
             assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: a race or a mix shows one moment, so a range or the whole campaign only ever showed its end");
         }
+        assert_eq!(times("territory", "share"), [Follow, Pin], "territory/share is a breakdown of one moment, like every breakdown");
         let races: Vec<_> = catalogue::views().filter(|view| view.ranked()).collect();
         assert!(races.len() >= 8, "the catalogue holds its races: {}", races.len());
         for race in races {

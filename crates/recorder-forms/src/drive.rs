@@ -131,13 +131,25 @@ fn declared(input: &Input) -> Vec<usize> {
     fields
 }
 
+fn field_mask_of(cols: &[usize]) -> u64 {
+    let mut mask = 0u64;
+    for &col in cols {
+        if col < 64 {
+            mask |= 1u64 << col;
+        }
+    }
+    mask
+}
+
 pub(crate) struct Driver {
     tables: Vec<(TableId, Vec<usize>, bool)>,
     maps: Vec<Vec<usize>>,
     fields: Vec<Vec<Vec<usize>>>,
+    field_masks: Vec<Vec<u64>>,
     lends: Vec<bool>,
     holder_tables: Option<[usize; 2]>,
     holder_fields: Vec<Vec<usize>>,
+    holder_field_masks: Vec<u64>,
     holders: Holders,
     identities: Arc<Identities>,
     inputs: Option<StoreInputs>,
@@ -165,8 +177,10 @@ impl Driver {
         }
         let at = |table: TableId| tables.iter().position(|(held, ..)| *held == table);
         let maps = registrations.iter().map(|registration| registration.inputs().iter().map(|input| at(input.table).unwrap_or(0)).collect()).collect();
-        let fields = registrations.iter().map(|registration| registration.inputs().iter().map(declared).collect()).collect();
-        let holder_fields = HOLDER_TABLES.iter().map(declared).collect();
+        let fields: Vec<Vec<Vec<usize>>> = registrations.iter().map(|registration| registration.inputs().iter().map(declared).collect()).collect();
+        let field_masks: Vec<Vec<u64>> = fields.iter().map(|reg| reg.iter().map(|cols| field_mask_of(cols)).collect()).collect();
+        let holder_fields: Vec<Vec<usize>> = HOLDER_TABLES.iter().map(declared).collect();
+        let holder_field_masks: Vec<u64> = holder_fields.iter().map(|cols| field_mask_of(cols)).collect();
         let declares = |registration: &Registration, holder: &Input| {
             registration.inputs().iter().any(|input| input.table == holder.table && (input.keyed || !holder.keyed) && holder.columns.iter().all(|column| input.columns.contains(column)))
         };
@@ -180,9 +194,11 @@ impl Driver {
             tables,
             maps,
             fields,
+            field_masks,
             lends,
             holder_tables,
             holder_fields,
+            holder_field_masks,
             holders: Holders::default(),
             identities: Arc::clone(&facts.identities),
             inputs: None,
@@ -258,10 +274,10 @@ impl Driver {
         }
         let inputs = &*inputs;
         if let Some(map) = self.holder_tables {
-            let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting(&self.holder_fields), resumed);
+            let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting_with_masks(&self.holder_fields, &self.holder_field_masks), resumed);
             self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
         }
-        let out = if let Some(pool) = self.pool.as_ref().filter(|_| !fresh) {
+        let out = if let Some(pool) = self.pool.as_ref().filter(|_| !fresh && !job_priority::is_background_thread()) {
             let context = job_priority::context();
             let inputs_slice = inputs.inputs();
             let before = &self.before;
@@ -274,10 +290,11 @@ impl Driver {
                             .par_iter_mut()
                             .zip(&self.maps)
                             .zip(&self.fields)
+                            .zip(&self.field_masks)
                             .zip(&self.lends)
-                            .for_each(|(((fold, map), fields), &lends)| {
+                            .for_each(|((((fold, map), fields), masks), &lends)| {
                                 job_priority::with_context(context, || {
-                                    let at = resuming(Hour::stored(hour, fresh, inputs_slice, store, map, before).projecting(fields), resumed);
+                                    let at = resuming(Hour::stored(hour, fresh, inputs_slice, store, map, before).projecting_with_masks(fields, masks), resumed);
                                     let at = if lends { at.lending(holders) } else { at };
                                     fold.hour(&at);
                                 });
@@ -287,8 +304,8 @@ impl Driver {
                 out
             })
         } else {
-            for (((fold, map), fields), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends) {
-                let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting(fields), resumed);
+            for ((((fold, map), fields), masks), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.field_masks).zip(&self.lends) {
+                let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting_with_masks(fields, masks), resumed);
                 let at = if lends { at.lending(&self.holders) } else { at };
                 fold.hour(&at);
             }

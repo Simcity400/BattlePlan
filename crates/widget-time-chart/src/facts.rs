@@ -59,14 +59,14 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
         };
         let (lo, hi) = (formatted(&Value::known(lo), model), formatted(&Value::known(hi), model));
         let span = |a: &str, z: &str| if a == z { a.to_owned() } else { format!("{a} – {z}") };
-        let (range, drawn) = (span(&lo.exact, &hi.exact), span(&lo.drawn, &hi.drawn));
+        let (range, drawn, unabbreviated) = (span(&lo.exact, &hi.exact), span(&lo.drawn, &hi.drawn), span(&lo.unabbreviated, &hi.unabbreviated));
         let qualified: Vec<&str> = [(partly || missing, PART_UNRECORDED), (!partly && absent, PART_ABSENT), (sum.is_partial(), PART_PARTIAL), (!recorded, PLOTTED)].into_iter().filter_map(|(on, t)| on.then_some(t)).collect();
         let why = (!qualified.is_empty()).then(|| qualified.join(" "));
         let reason = why.as_deref().and_then(|w| Reason::new(w).ok());
         if let Some(r) = &reason {
             widget_core::missing::met_reason(r, None);
         }
-        return Some((Formatted { look: Look::Figure, drawn, exact: range.clone(), spoken: range, reason }, lo.exact != hi.exact));
+        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason }, lo.exact != hi.exact));
     }
     let (recorded, text) = match (partly, missing, absent) {
         (true, true, _) => (true, PARTLY_MISSING),
@@ -93,7 +93,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
         Answer::Dark { first, last, kind: Darkness::Gap, reason } => {
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(first, last));
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
         Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None, false),

@@ -12,7 +12,7 @@ use replay_data::rows::{DockyardRepairRateRow, TableId};
 use widget_core::model::{CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Value};
 
-use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, NOT_RECORDED, design_part};
+use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, LINKS, NOT_RECORDED, design_part, stirred};
 use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};
 
 const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
@@ -100,6 +100,8 @@ pub struct Repairs {
     shown: Shown<Id>,
     keyed: Keyed,
     emitted: HashMap<u32, Vec<Id>>,
+    slot_ids: HashMap<u32, BTreeSet<u32>>,
+    id_slots: HashMap<u32, Vec<u32>>,
     unplaced: BTreeSet<u32>,
     refused: bool,
     rebuilding: bool,
@@ -148,6 +150,8 @@ impl Repairs {
             shown: Shown::new(tree::columns(&COLUMNS)),
             keyed: Keyed::default(),
             emitted: HashMap::new(),
+            slot_ids: HashMap::new(),
+            id_slots: HashMap::new(),
             unplaced: BTreeSet::new(),
             refused: true,
             rebuilding: false,
@@ -177,7 +181,8 @@ impl Repairs {
                 _ => {}
             }
         }
-        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id)).map(|(&id, _)| id).collect();
+        let holding = at.holders().holding();
+        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id) && holding.slots_of_id(**id).next().is_some()).map(|(&id, _)| id).collect();
         for id in unrecorded {
             if let Some(held) = self.held.get_mut(&id) {
                 held.gap = Some(NOT_RECORDED.to_owned());
@@ -229,7 +234,7 @@ impl Repairs {
             }
             return;
         };
-        let held_ids: Vec<u32> = holders.holding().ids_of_slot(slot).filter(|id| self.held.contains_key(id)).collect();
+        let held_ids: Vec<u32> = self.slot_ids.get(&slot).into_iter().flatten().copied().filter(|id| self.held.contains_key(id)).collect();
         if held_ids.is_empty() {
             if let Some(old) = old {
                 for id in old {
@@ -292,23 +297,36 @@ impl Repairs {
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
 
+    fn place_id(holders: &fold::Holders, links: &fold::In<'_>, id: u32) -> Vec<u32> {
+        let mut slots: Vec<u32> = holders.holding().slots_of_id(id).filter(|&slot| holders.country(slot).is_some()).collect();
+        if slots.is_empty() {
+            slots.extend(holders.country_of(links, id));
+        }
+        slots
+    }
+
     fn emit(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
+        let links = at.input(LINKS);
         self.emitted.clear();
+        self.slot_ids.clear();
+        self.id_slots.clear();
         self.unplaced.clear();
         let before: Vec<Id> = self.shown.ids().collect();
         let mut slots: BTreeSet<u32> = BTreeSet::new();
         for &id in self.held.keys() {
-            let mut placed = false;
-            for slot in holders.holding().slots_of_id(id) {
-                if holders.country(slot).is_some() {
-                    slots.insert(slot);
-                    placed = true;
+            let placed = Self::place_id(holders, &links, id);
+            if placed.is_empty() {
+                if !holders.placeholder(id) {
+                    self.unplaced.insert(id);
                 }
+                continue;
             }
-            if !placed {
-                self.unplaced.insert(id);
+            for &slot in &placed {
+                self.slot_ids.entry(slot).or_default().insert(id);
+                slots.insert(slot);
             }
+            self.id_slots.insert(id, placed);
         }
         for slot in slots {
             self.emit_slot(at, slot);
@@ -325,6 +343,7 @@ impl Fold for Repairs {
     fn hour(&mut self, at: &Hour<'_>) {
         let rebuilding = std::mem::take(&mut self.rebuilding);
         let holders = at.holders();
+        let links = at.input(LINKS);
         let changed = self.designs.changes(at, holders.whole() || holders.renamed() || !holders.changed().is_empty());
         if at.fresh {
             self.kinds.forget();
@@ -337,6 +356,8 @@ impl Fold for Repairs {
             }
             self.shown.clear();
             self.emitted.clear();
+            self.slot_ids.clear();
+            self.id_slots.clear();
             self.unplaced.clear();
             self.shown.populate(Population::default());
             self.shown.refuse(Some(Arc::from(why.as_str())));
@@ -345,7 +366,7 @@ impl Fold for Repairs {
             self.refused = true;
             return;
         }
-        let rebuild_all = self.refused || rebuilding || at.fresh || holders.whole() || holders.renamed() || changed.all || kinds_all;
+        let rebuild_all = self.refused || rebuilding || at.fresh || holders.whole() || holders.renamed() || changed.all || kinds_all || stirred(&links);
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -371,27 +392,50 @@ impl Fold for Repairs {
                     dirty_ids.insert(id);
                 }
             }
+            if let Some(ids) = self.slot_ids.get(&slot) {
+                dirty_ids.extend(ids.iter().copied());
+            }
         }
         if !holders.changed().is_empty() {
-            for id in self.unplaced.iter().copied().collect::<Vec<_>>() {
-                dirty_ids.insert(id);
+            for &id in self.held.keys() {
+                if !self.id_slots.contains_key(&id) {
+                    dirty_ids.insert(id);
+                }
             }
         }
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
         }
         for id in dirty_ids {
-            let mut placed = false;
-            for slot in holders.holding().slots_of_id(id) {
-                if holders.country(slot).is_some() {
+            if let Some(old_slots) = self.id_slots.remove(&id) {
+                for slot in old_slots {
+                    if let Some(ids) = self.slot_ids.get_mut(&slot) {
+                        ids.remove(&id);
+                        if ids.is_empty() {
+                            self.slot_ids.remove(&slot);
+                        }
+                    }
                     dirty_slots.insert(slot);
-                    placed = true;
                 }
             }
-            if placed {
+            if !self.held.contains_key(&id) {
                 self.unplaced.remove(&id);
-            } else if self.held.contains_key(&id) {
-                self.unplaced.insert(id);
+                continue;
+            }
+            let placed = Self::place_id(holders, &links, id);
+            if placed.is_empty() {
+                if holders.placeholder(id) {
+                    self.unplaced.remove(&id);
+                } else {
+                    self.unplaced.insert(id);
+                }
+            } else {
+                self.unplaced.remove(&id);
+                for &slot in &placed {
+                    self.slot_ids.entry(slot).or_default().insert(id);
+                    dirty_slots.insert(slot);
+                }
+                self.id_slots.insert(id, placed);
             }
         }
         for slot in dirty_slots {
@@ -405,6 +449,8 @@ impl Fold for Repairs {
         gap_all(&mut self.held, why);
         self.shown.clear();
         self.emitted.clear();
+        self.slot_ids.clear();
+        self.id_slots.clear();
         self.unplaced.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));

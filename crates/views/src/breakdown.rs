@@ -315,6 +315,7 @@ pub struct Setup<'a> {
 pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
+    b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
