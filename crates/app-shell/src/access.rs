@@ -39,6 +39,7 @@ impl Frame {
 pub struct Spoken {
     pub description: Option<String>,
     pub position: Option<(usize, usize)>,
+    pub toggled: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +63,13 @@ pub fn body(family: views::Family) -> Option<Body> {
 pub fn widget(semantics: &[scene_marks::Node], family: Option<views::Family>, label: &str) -> (Vec<Node>, Vec<Spoken>) {
     let mut nodes = nodes(semantics);
     let marks: Vec<Mark> = semantics.iter().map(|node| node.role).collect();
-    let spoken = match family.and_then(body) {
+    let mut spoken = match family.and_then(body) {
         Some(shape) => shaped(&mut nodes, &marks, shape, label),
         None => vec![Spoken::default(); nodes.len()],
     };
+    for (said, node) in spoken.iter_mut().zip(semantics) {
+        said.toggled = node.pressed;
+    }
     (nodes, spoken)
 }
 
@@ -293,6 +297,9 @@ fn built(frame: &Frame, area: egui::Rect, ppp: f32) -> (Vec<(NodeId, egui::acces
         if node.actionable {
             built.add_action(Action::Click);
             built.add_action(Action::Focus);
+        }
+        if let Some(pressed) = frame.spoken.get(*at).and_then(|spoken| spoken.toggled) {
+            built.set_toggled(if pressed { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
         }
         if let Some(spoken) = frame.spoken.get(*at).filter(|spoken| spoken.description.is_some() || spoken.position.is_some()) {
             if let Some(description) = &spoken.description {

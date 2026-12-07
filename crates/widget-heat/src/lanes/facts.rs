@@ -78,9 +78,18 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn lead(&self) -> Option<(Option<&Category>, f32)> {
+    pub fn hidden(&self, hidden: &[std::sync::Arc<str>]) -> bool {
+        match &self.said {
+            Said::Category(Some(c), _) => widget_core::legend_toggle::is_hidden(hidden, &c.key),
+            Said::Parts(..) => self.lead(hidden).is_none_or(|(c, _)| c.is_some_and(|c| widget_core::legend_toggle::is_hidden(hidden, &c.key))),
+            _ => false,
+        }
+    }
+
+    pub fn lead(&self, hidden: &[std::sync::Arc<str>]) -> Option<(Option<&Category>, f32)> {
         let Said::Parts(parts, _) = &self.said else { return None };
-        let mut shares: Vec<(&Part<'_>, f64)> = parts.iter().filter_map(|p| p.share.value().measured().map(|v| (p, v.approx_f64()))).collect();
+        let shown = |p: &&Part<'_>| p.category.is_none_or(|c| !widget_core::legend_toggle::is_hidden(hidden, &c.key));
+        let mut shares: Vec<(&Part<'_>, f64)> = parts.iter().filter(shown).filter_map(|p| p.share.value().measured().map(|v| (p, v.approx_f64()))).collect();
         shares.sort_by(|a, b| b.1.total_cmp(&a.1));
         let (top, first) = *shares.first()?;
         let second = shares.get(1).map_or(0.0, |s| s.1);

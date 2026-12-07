@@ -131,6 +131,12 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
     select(out, body_slot(), None);
     legend::draw(out, Key::of(("heat-lanes", "legend")), &l.legend_marks.marks, cx);
+    for (rect, id, hidden) in &l.legend_marks.hits {
+        let key = Key::of(("heat-lanes", "legend-entry", &**id));
+        out.area(LaneTarget::Legend(id.clone()), *rect);
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
+    }
     let grid = cx.ink(st.grid_rule);
     for (i, x) in l.grid.iter().enumerate() {
         out.b.rect(Key::of(("heat-lanes", "grid", i)), Rect::new(*x, g.rows_top, *x + cx.hairline(), g.axis.y0), &RectStyle::fill(grid));
@@ -209,6 +215,7 @@ fn tile_key(t: &PlacedTile) -> Key {
         LaneTarget::Hole(k, s) => Key::of(("heat-lanes", "hole", k.as_str(), *s)),
         LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Remove(k) => Key::of(("heat-lanes", "tile", k.as_str())),
         LaneTarget::Add => Key::of(("heat-lanes", "tile", "add")),
+        LaneTarget::Legend(id) => Key::of(("heat-lanes", "legend-hit", &**id)),
     }
 }
 
