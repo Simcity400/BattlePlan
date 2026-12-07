@@ -194,10 +194,11 @@ pub fn register_batch(items: &[(usize, u32, u32)]) -> bool {
             return false;
         }
         for &(store, owner, id) in items {
-            if !entries.contains_key(&store) {
-                entries.insert(
-                    store,
-                    Entry {
+            let entry = match entries.entry(store) {
+                std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    bloom_insert(store);
+                    free.insert(Entry {
                         owner,
                         id,
                         born_quiet: AtomicBool::new(false),
@@ -205,12 +206,8 @@ pub fn register_batch(items: &[(usize, u32, u32)]) -> bool {
                         active: AtomicUsize::new(0),
                         pending_revision: AtomicU64::new(0),
                         pending_active: AtomicUsize::new(0),
-                    },
-                );
-                bloom_insert(store);
-            }
-            let Some(entry) = entries.get_mut(&store) else {
-                return false;
+                    })
+                }
             };
             if entry.owner != owner || entry.id != id {
                 entry.owner = owner;
