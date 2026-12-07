@@ -196,6 +196,7 @@ pub fn start_held(
         let (country, taken) = match held {
             Some(held)
                 if held.owner == owner
+                    && value::<u32>(memory, owner, ccountry::ID).ok() == Some(held.country.id)
                     && countries.verify_canonical_pointer(owner, held.country.id)
                         == Some(held.country) =>
             {
@@ -299,6 +300,7 @@ pub fn start_held(
             let (country, taken) = match held {
                 Some(held)
                     if held.owner == owner
+                        && value::<u32>(memory, owner, ccountry::ID).ok() == Some(held.country.id)
                         && countries.verify_canonical_pointer(owner, held.country.id)
                             == Some(held.country) =>
                 {

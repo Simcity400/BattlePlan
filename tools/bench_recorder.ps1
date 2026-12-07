@@ -443,7 +443,8 @@ $continuePayload = [ordered]@{
 [IO.File]::WriteAllText((Join-Path $profileDir 'continue_game.json'), $continuePayload, $utf8NoBom)
 
 if ($RegisterScenario) {
-    Save-ScenarioEntry $RegisterScenario $Manifest $resolvedSave $saveSha $enabledModIds $disabledDlcIds
+    $registeredModSources = @($resolvedModDescriptors | ForEach-Object { $_.SourcePath })
+    Save-ScenarioEntry $RegisterScenario $Manifest $resolvedSave $saveSha $registeredModSources $disabledDlcIds
 }
 
 if ($StageOnly) {
@@ -481,6 +482,11 @@ $cacheDir = Join-Path $WorkRoot 'cache'
 if (Test-Path -LiteralPath $runDir) {
     if (-not $Force) {
         throw "Run directory already exists: $runDir. Pass a unique -Tag or -Force."
+    }
+    for ($entry = Get-Item -LiteralPath $runDir -Force; $null -ne $entry; $entry = $entry.Parent) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing -Force deletion through junction or symbolic link: $($entry.FullName)"
+        }
     }
     Remove-Item -LiteralPath $runDir -Recurse -Force
 }
@@ -618,20 +624,25 @@ function Read-JsonSafe([string]$Path) {
         $cmdLine = [string]$procInfo.CommandLine
         $argv = [BenchWin32Native]::SplitCommandLine($cmdLine)
         $expectedProfileNorm = [IO.Path]::GetFullPath($profileDir).TrimEnd('\')
-        $matchedUserDir = $false
+        $userDirArgs = New-Object System.Collections.Generic.List[string]
         foreach ($arg in $argv) {
             if ($arg -match '^(?i)-userdir=(.+)$') {
-                $argPath = $Matches[1].Trim('"').TrimEnd('\')
+                $userDirArgs.Add($Matches[1].Trim('"'))
+            }
+        }
+        $matchedUserDir = $false
+        if ($userDirArgs.Count -eq 1) {
+            $argPath = $userDirArgs[0]
+            if ([IO.Path]::IsPathRooted($argPath) -and ($argPath -match '^[A-Za-z]:[\\/]')) {
                 try {
                     if ([IO.Path]::GetFullPath($argPath).TrimEnd('\') -ieq $expectedProfileNorm) {
                         $matchedUserDir = $true
-                        break
                     }
                 } catch {}
             }
         }
         if ($procInfo.Name -ine 'hoi4.exe' -or -not $matchedUserDir) {
-            throw "Refusing -ExistingPid ${ExistingPid}: process must be hoi4.exe launched with exact '-userdir=$expectedProfileNorm' (saw name='$($procInfo.Name)', cmd='$cmdLine')."
+            throw "Refusing -ExistingPid ${ExistingPid}: process must be hoi4.exe launched with one unambiguous rooted '-userdir=$expectedProfileNorm' (saw name='$($procInfo.Name)', cmd='$cmdLine')."
         }
         $gamePid = $ExistingPid
         Write-Host "[$Tag] Reusing verified isolated HOI4 PID=$gamePid..."
@@ -876,9 +887,15 @@ function Read-JsonSafe([string]$Path) {
         if (-not $stStartObj -or -not $stEndObj) {
             throw 'Failed to parse status_start.json or status_end.json.'
         }
-        $statusHoursDelta = [int]$stEndObj.hours - [int]$stStartObj.hours
-        if ($statusHoursDelta -le 0) {
-            throw "Collector status hours did not advance during measurement (start=$($stStartObj.hours), end=$($stEndObj.hours))."
+        $hasStartHours = ($null -ne $stStartObj.PSObject.Properties['hours']) -and (($stStartObj.hours -is [int]) -or ($stStartObj.hours -is [long]))
+        $hasEndHours = ($null -ne $stEndObj.PSObject.Properties['hours']) -and (($stEndObj.hours -is [int]) -or ($stEndObj.hours -is [long]))
+        if (-not $hasStartHours -or -not $hasEndHours) {
+            throw 'Missing or non-integer hours field in status_start.json or status_end.json.'
+        }
+        $startH = [long]$stStartObj.hours
+        $endH = [long]$stEndObj.hours
+        if ($startH -lt 0 -or $endH -lt 0 -or ($endH - $startH) -le 0) {
+            throw "Invalid or non-advancing collector status hours (start=$startH, end=$endH)."
         }
     }
 
