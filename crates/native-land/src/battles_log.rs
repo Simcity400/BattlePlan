@@ -584,6 +584,11 @@ impl Stream for BattlesLog {
             if ended_this_hour.contains(&(combat, start)) {
                 continue;
             }
+            let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
+            let tracked = tracked_key(battle_key);
+            if self.tracked.get(&tracked).is_some_and(|held| held.ended) {
+                continue;
+            }
             let combat_row = combats.complete().then(|| combats.find(u128::from(combat))).flatten();
             let province = combat_row.and_then(|r| combats.number(self.fields.combat_province, r)).and_then(|v| u32::try_from(v).ok());
             let place_tables = PlaceTables {
@@ -640,8 +645,6 @@ impl Stream for BattlesLog {
                 (None, None, None, None)
             };
 
-            let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
-            let tracked = tracked_key(battle_key);
             let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),
