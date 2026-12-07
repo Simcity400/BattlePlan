@@ -85,6 +85,7 @@ impl Design {
             neutral_chroma_min: 0.02,
             contrast_range: self.range,
             gate: &self.gate,
+            appearance: crate::Appearance::REFERENCE,
         }
     }
 

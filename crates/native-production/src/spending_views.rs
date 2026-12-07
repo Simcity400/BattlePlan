@@ -10,6 +10,7 @@ use widget_core::model::{Cell, Paint, RowKey, Valid};
 use widget_core::{OptionHold, TextValue, Value};
 
 use crate::construction::CONSTRUCTION;
+use crate::construction_log::{self as log, LOG};
 use crate::conversions::CONVERSIONS as CONVERSION_LINES;
 use crate::designs::{DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, EFFICIENCY, LINES, OUTPUT, REQUESTED};
@@ -52,7 +53,7 @@ pub(crate) const DOCKYARD_READS: &[Read] = &[
     Read { dataset: &LINES, params: &[] },
     Read { dataset: &native_naval::refit_history::REFIT_HISTORY, params: &[] },
 ];
-pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CONSTRUCTION, params: &[] }];
+pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CONSTRUCTION, params: &[] }, Read { dataset: &LOG, params: &[] }];
 
 pub const NEW_PRODUCTION: &str = "New Production";
 pub const CONVERSIONS: &str = "Conversions";
@@ -65,6 +66,8 @@ pub const CONVERTED_FROM: &str = "Converted From";
 pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
 pub const LINES_NOW: &str = "Lines Running Now";
 pub const REFIT_LINES: &str = "Refit Lines";
+pub const PROJECTS: &str = "Projects";
+const NOT_A_PROJECT_CELL: &str = "The construction log holds no figure here";
 
 fn sum(values: &[&Value]) -> Value {
     Value::sum(values.iter().copied()).unwrap_or_else(|_| Value::NotRecorded(reason("The parts could not be added.")))
@@ -574,16 +577,101 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     breakdown::build(&DOCKYARD, &Setup { form, basis: &basis, hierarchy: "type" }, options, out, hour)
 }
 
-pub fn building(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+struct Project {
+    building: Option<String>,
+    repair: bool,
+    build: bool,
+    order: (i32, u64),
+    cells: Vec<DetailCell>,
+}
+
+fn project_text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NOT_A_PROJECT_CELL)),
+    }
+}
+
+fn project_figure(cell: &Cell) -> Value {
+    match cell {
+        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
+        Cell::Value(value) => value.clone(),
+        Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
+        _ => Value::NotRecorded(reason(NOT_A_PROJECT_CELL)),
+    }
+}
+
+fn owner_slot(owner: &str) -> Option<i64> {
+    owner.split_once('#')?.1.split(['.', '@']).next()?.parse().ok()
+}
+
+fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>, String> {
+    let page = match views::series::log_window(beside, &LOG, hour) {
+        views::series::LogWindow::None => return Ok(Vec::new()),
+        views::series::LogWindow::Without(why) => return Err(why.to_string()),
+        views::series::LogWindow::Page(page) => page,
+    };
+    let slot = owner_slot(owner);
+    Ok(page
+        .rows
+        .iter()
+        .map(|row| &row.occurrence)
+        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if Some(*at) == slot))
+        .map(|o| {
+            let cells = &o.cells;
+            let started = match cells[log::DATE] {
+                Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+                _ => o.born,
+            };
+            let status = project_text(&cells[log::STATUS]);
+            let word = status.text().map(|t| t.as_str().to_owned());
+            let repair = matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED | log::REPAIRED_AND_BUILT));
+            let build = !matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED));
+            Project {
+                building: project_text(&cells[log::BUILDING]).text().map(|t| t.as_str().to_owned()),
+                repair,
+                build,
+                order: (started, o.id),
+                cells: vec![
+                    DetailCell::Text(project_text(&cells[log::PLACE])),
+                    DetailCell::Text(project_text(&cells[log::LEVELS])),
+                    DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
+                    DetailCell::Text(status),
+                    DetailCell::Text(TextValue::Known(widget_core::Text::new(widget_core::date::format_day(started)).expect("a date"))),
+                ],
+            }
+        })
+        .collect())
+}
+
+fn projects_detail(rows: Vec<Vec<DetailCell>>) -> Detail {
+    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
+    Detail::Table(DetailTable { title: PROJECTS.into(), columns: vec![head("Place", false), head("Levels", false), head("Factories", true), head("Status", false), head("Started", true)], rows, note: None, roomy: true })
+}
+
+pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut parts = breakdown::read(&BUILDING, options, state)?;
     parts.format = breakdown::decimals(options, &IC_DECIMALS);
+    let mut listed = projects(beside, &owner_of(state, &parts), hour);
+    if let Ok(listed) = &mut listed {
+        listed.sort_by(|a, b| b.order.cmp(&a.order));
+    }
     for top in &mut parts.parts {
         if let Some(name) = name_text(top) {
             top.title = Some(format!("{name} Construction"));
         }
+        let repairs = top.key == "repair";
         for ty in &mut top.children {
-            if let Some(name) = name_text(ty) {
+            let type_name = name_text(ty);
+            if let Some(name) = &type_name {
                 ty.title = Some(format!("{name} Construction"));
+            }
+            let rows: Vec<Vec<DetailCell>> = match &listed {
+                Ok(listed) => listed.iter().filter(|p| p.building.is_some() && p.building == type_name && if repairs { p.repair } else { p.build }).map(|p| p.cells.clone()).collect(),
+                Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
+            };
+            if !rows.is_empty() {
+                parts.details.push((Some(format!("{}{PATH}{}", top.key, ty.key)), projects_detail(rows)));
             }
         }
     }
@@ -607,7 +695,7 @@ macro_rules! forms {
 
 forms!(factory_parts, factory_ring, factory_mosaic, factory);
 forms!(dockyard_parts, dockyard_ring, dockyard_mosaic, dockyard);
-forms!(building_parts, building_ring, building_mosaic, |form, options, state, _: &Beside<'_>, hour| building(form, options, state, hour));
+forms!(building_parts, building_ring, building_mosaic, building);
 
 const FACTORY_BASE: View = View {
     kind: "military-factory-spending",

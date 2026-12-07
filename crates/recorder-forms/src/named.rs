@@ -53,6 +53,8 @@ pub struct Resolver {
     pub pure: bool,
 }
 
+pub type Hides = fn(&Facts, &NameKey) -> bool;
+
 pub type ChildColumns = fn(&NameKey) -> Option<&'static [&'static str]>;
 pub type ResolveChild = fn(&Facts, &NameKey) -> Option<Vec<Cell>>;
 
@@ -69,6 +71,7 @@ pub struct Naming {
     pub rest: &'static str,
     pub resolver: Option<Resolver>,
     pub child: Option<ChildNaming>,
+    pub hides: Option<Hides>,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -145,7 +148,11 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None, child: None }
+    Naming { dataset, country, rest, resolver: None, child: None, hides: None }
+}
+
+const fn hiding(naming: Naming, hides: Hides) -> Naming {
+    Naming { hides: Some(hides), ..naming }
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
@@ -197,18 +204,21 @@ pub const NAMINGS: &[Naming] = &[
         native_land::division_choices::named,
     ),
     resolved(naming("land.leader-command-names", None, COMMAND), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_commands::named),
-    resolved(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
+    varying(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
     resolved(
         naming("politics.idea-names", None, IDEA),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::named,
     ),
-    resolved(
-        naming("politics.active-ideas", None, IDEA),
-        Some(dataset::NAME.key),
-        &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
-        native_politics::ideas::named,
+    hiding(
+        varying(
+            naming("politics.active-ideas", None, IDEA),
+            Some(dataset::NAME.key),
+            &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
+            native_politics::ideas::named,
+        ),
+        native_politics::ideas::hidden,
     ),
     varying(
         naming("research.technologies", None, TECHNOLOGY),
@@ -256,7 +266,10 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("naval.sinkings-log", None, SINKING), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
     resolved(naming("politics.decisions", None, DECISION), Some("decision"), &["decision", "category", "art", "place", "token"], native_politics::feed_logs::decisions_named),
     with_children(
-        resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
+        hiding(
+            resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
+            native_politics::feed_logs::choice_hidden,
+        ),
         native_politics::feed_logs::child_columns,
         native_politics::feed_logs::child_named,
     ),
@@ -270,7 +283,7 @@ pub const NAMINGS: &[Naming] = &[
         native_diplomacy::peace_log::child_named,
     ),
     with_children(
-        resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named),
+        hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
         native_politics::feed::child_columns,
         native_politics::feed::child_named,
     ),
@@ -326,11 +339,23 @@ pub fn labelled(dataset: &'static str, mut columns: Vec<Column>, stored: &[u8], 
     Ok(columns)
 }
 
+pub type Finish = fn(&[Column], &mut [(RowKey, Vec<Cell>)]);
+
+const FINISHED: &[(&str, Finish)] = &[("wars.casualty-breakdown", native_wars::casualty_breakdown::finish_names)];
+
+pub fn finish_of(name: &str) -> Option<Finish> {
+    FINISHED.iter().find(|(dataset, _)| *dataset == name).map(|&(_, finish)| finish)
+}
+
 pub fn naming_of(name: &str) -> Option<&'static Naming> {
     NAMINGS.iter().find(|naming| naming.dataset == name)
 }
 
 impl Naming {
+    pub fn hidden(&self, facts: &Facts, name_key: Option<&NameKey>) -> bool {
+        !facts.show_hidden && self.hides.zip(name_key).is_some_and(|(hides, key)| hides(facts, key))
+    }
+
     pub fn country_cell(&self, key: &str) -> bool {
         self.country.is_some_and(|country| !key.is_empty() && [country.name, country.paint, country.art].contains(&key))
     }
@@ -510,6 +535,22 @@ impl Columns {
         }
     }
 
+    pub fn holds_no_country(&self, naming: &Naming, key: &str, cells: &[Cell], asked: i32, identities: &Identities) -> bool {
+        let Some(country) = naming.country.filter(|country| matches!((country.row)(key), Row::Country | Row::Both)) else { return false };
+        let part = match country.part {
+            Part::Key => Some(key),
+            Part::Last => key.rsplit('/').next(),
+            Part::AfterColon => key.split_once(':').map(|(_, part)| part),
+            Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
+        };
+        let hour = match country.hour {
+            When::Asked => Some(asked),
+            When::Cell(_) => self.hour.and_then(|at| hour_of(&cells[at])),
+            When::AtMost(_) => self.hour.and_then(|at| hour_of(&cells[at])).map(|hour| hour.min(asked)),
+        };
+        part.zip(hour).is_some_and(|(part, hour)| vacant(part, hour, identities))
+    }
+
     fn country(&self, country: Country, key: &str, cells: &[Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) -> [Cell; 3] {
         let part = match country.part {
             Part::Key => Some(key),
@@ -527,6 +568,11 @@ impl Columns {
         let Some(hour) = hour else { return unnamed(tag, "The hour this country is named at is not recorded in this row") };
         named(part, hour, asked, country.slots, identities, shared).unwrap_or_else(|why| unnamed(tag, &why))
     }
+}
+
+pub fn vacant(part: &str, hour: i32, identities: &Identities) -> bool {
+    let Some((tag, rest)) = part.split_once('#').filter(|(tag, _)| !tag.is_empty()) else { return false };
+    !rest.contains('@') && !identities.holds_country(tag, hour)
 }
 
 pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identities, shared: Option<&dyn Shared>) -> Result<[Cell; 3], String> {
@@ -549,7 +595,7 @@ mod tests {
     use dataset::{Identities, Identity};
     use widget_core::model::Cell;
 
-    use super::{Shared, named};
+    use super::{Shared, named, vacant};
 
     struct SharedThree;
 
@@ -580,5 +626,17 @@ mod tests {
         assert!(named("#4", 100, 100, true, &identities, Some(&SharedThree)).is_err(), "a slot no country holds is refused, never guessed");
         assert_eq!(named("#7", 100, 100, false, &identities, None), Ok(identities.at("", 100).cells()), "where # numbers an identity, not a slot, the countries table is not read");
         assert!(named("ZZA#3@later", 100, 100, true, &identities, None).is_err(), "a departed key whose hour does not read is refused");
+    }
+
+    #[test]
+    fn a_row_of_a_dynamic_slot_the_game_has_not_given_a_country_is_no_countrys_row() {
+        let mut identities = Identities::default();
+        identities.known(0, 200);
+        identities.vacant("D06", 0);
+        identities.push("D06", 50, Identity::unknown("D06", "a dynamic country"));
+        assert!(vacant("D06#370", 40, &identities), "the placeholder at the hour asked holds no country");
+        assert!(!vacant("D06#370", 100, &identities), "the dynamic country the game made there is a country");
+        assert!(!vacant("D06#370@40", 100, &identities), "a departed row keeps its recorded totals, whatever tag an older form gave it");
+        assert!(!vacant("ZZA#3", 100, &identities) && !vacant("#3", 100, &identities) && !vacant("no country", 100, &identities), "anything else is left to naming");
     }
 }

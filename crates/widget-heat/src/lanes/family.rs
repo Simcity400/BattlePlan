@@ -99,6 +99,11 @@ impl Family for HeatLanes {
                     let ids: Vec<Arc<str>> = model.spec.0.categories.iter().map(|c| c.key.clone()).collect();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
                 }
+                ListEvent::Activate(target) if drill_of(model, &target).is_some() => {
+                    if let Some(into) = drill_of(model, &target) {
+                        intents.push(Intent::Drill(into.clone()));
+                    }
+                }
                 ListEvent::Activate(LaneTarget::Run(_, start) | LaneTarget::Hole(_, start)) => intents.push(Intent::Seek { hour: start }),
                 ListEvent::Activate(_) => {}
             }
@@ -107,6 +112,10 @@ impl Family for HeatLanes {
             s.drag = None;
         }
         (s, intents)
+    }
+
+    fn drillable(model: &LanesModel) -> Option<&widget_core::Drillable> {
+        model.spec.0.drill.as_ref()
     }
 
     fn hover(state: &LanesState) -> Option<LaneTarget> {
@@ -163,6 +172,13 @@ impl Family for HeatLanes {
                 out.push(Drawn { subject: subject.clone(), fact: "readout".into(), shown: r.shown });
             }
         }
+        if let Some(d) = &layout.detail {
+            let subject: Arc<str> = d.lane.0.clone();
+            out.push(Drawn { subject: subject.clone(), fact: "peak".into(), shown: d.peak_shown });
+            if let Some((_, _, shown, _)) = &d.ships {
+                out.push(Drawn { subject, fact: "ships".into(), shown: *shown });
+            }
+        }
         if layout.legend_marks.ramp {
             out.extend(layout.legend.drawn().into_iter().map(|(fact, shown)| Drawn { subject: Arc::from(LEGEND), fact: fact.into(), shown }));
         }
@@ -190,6 +206,26 @@ fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipVal
     }
 }
 
+fn drill_of<'m>(model: &'m LanesModel, target: &LaneTarget) -> Option<&'m widget_core::drill::Into> {
+    let lane = match target {
+        LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Run(k, _) | LaneTarget::Hole(k, _) => k,
+        LaneTarget::Remove(_) | LaneTarget::Add | LaneTarget::Legend(_) => return None,
+    };
+    model.spec.0.drill.as_ref()?.part(lane.as_str())
+}
+
+fn scored(value: TipValue, score: Option<&crate::lanes::model::Score>) -> TipValue {
+    let Some(score) = score else { return value };
+    let pair = crate::lanes::scores::pair(score);
+    let sep = crate::lanes::scores::SEPARATOR;
+    match value {
+        TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
+        TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{pair}")),
+        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason },
+        other => other,
+    }
+}
+
 fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
     let label = VALUE;
     let rows: Vec<TipRow> = layout
@@ -199,7 +235,10 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
         .map(|p| {
             let (i, key) = (p.index, &p.key);
             let runs: Vec<&Run> = layout.index.runs(model, key).collect();
-            let row = TipRow::new(facts::lane_name(model, i).drawn, value_at(model, &runs, hour, label));
+            let value = value_at(model, &runs, hour, label);
+            let active = !matches!(&value, TipValue::Text(t) if t == facts::IDLE) && facts::gap_at(model, hour).is_none();
+            let value = scored(value, layout.scores.score_at(model, key, hour).filter(|_| active));
+            let row = TipRow::new(facts::lane_name(model, i).drawn, value);
             if pointed == Some(key) { row.strong() } else { row }
         })
         .collect();

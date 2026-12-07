@@ -1301,13 +1301,25 @@ impl FormedRead {
         let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
         for (_, key, mut held, name_key) in ordered {
             let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+            if self.naming.is_some_and(|naming| naming.hidden(facts, name_key.as_ref())) {
+                continue;
+            }
             if let Some(lookup) = lookup.as_ref().filter(|_| named.iter().any(Option::is_some)) {
+                if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
+                    continue;
+                }
                 lookup.into_row(&key, &named, &mut held);
             }
             if let Some((naming, filled)) = &filled {
+                if filled.holds_no_country(naming, key.as_str(), &held, self.hour, &facts.identities) {
+                    continue;
+                }
                 filled.fill(naming, key.as_str(), name_key.as_ref(), &mut held, self.hour, facts, shared);
             }
             rows_out.push((key, held));
+        }
+        if let Some(finish) = crate::named::finish_of(name) {
+            finish(&columns, &mut rows_out);
         }
         let mut table = Table::new(columns);
         for (key, held) in rows_out {

@@ -756,6 +756,50 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
 }
 
 #[test]
+fn a_retired_army_s_month_read_before_the_game_prunes_its_log_keeps_the_figure_read() {
+    let written = LOSSES_FEB_START + 2;
+    let retired = LOSSES_FEB_START + 4;
+    let recording = recording(2, move |synthetic, hour| {
+        let hour = hour as i32;
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        let army = OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, ..OrdersGroupRow::default() };
+        let orders: &[OrdersGroupRow] = if hour < retired { std::slice::from_ref(&army) } else { &[] };
+        snapshot(synthetic, TableId::OrdersGroups, orders);
+        let pruned = hour > retired;
+        let group = CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 };
+        let groups: &[CombatLogGroupRow] = if pruned { &[] } else { std::slice::from_ref(&group) };
+        snapshot(synthetic, TableId::CombatLogGroups, groups);
+        let header = CombatLogMonthRow { country: 100, group: 1, kind: 0, ordinal: 0, reason: 0, date: written, allow_zero: false };
+        let headers: &[CombatLogMonthRow] = if pruned || hour < written { &[] } else { std::slice::from_ref(&header) };
+        snapshot(synthetic, TableId::CombatLogMonths, headers);
+        let month = game_model::calendar::month_index(written).rem_euclid(12) as u16;
+        let listed = CombatLogEquipmentRow { country: 100, group: 1, kind: 0, month, variant: 7, date: written, amount_raw: 150_000 };
+        let rows: &[CombatLogEquipmentRow] = if hour == retired { std::slice::from_ref(&listed) } else { &[] };
+        snapshot(synthetic, TableId::CombatLogEquipment, rows);
+        snapshot::<CombatLogDroppedRow>(synthetic, TableId::CombatLogDropped, &[]);
+        snapshot::<CombatLogEnemyEquipmentRow>(synthetic, TableId::CombatLogEnemyEquipment, &[]);
+        let read = if hour >= retired { retired } else { LOSSES_FEB_START };
+        snapshot(synthetic, TableId::SliceReads, &[SliceReadRow { table: TableId::CombatLogEquipment.index() as u32, owner: 100, sample_hour: read }]);
+        snapshot(synthetic, TableId::VariantDefinitions, &[VariantDefinitionRow { id: variant(7), equipment_token: 70, ..VariantDefinitionRow::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 70, literal: b"zq_rifle_1".to_vec() }]);
+    });
+    let facts = Facts { definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, LOSSES_FEB_START, LOSSES_FEB_START + 7)], span: Span::new(LOSSES_FEB_START, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() };
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults()));
+    let feb = month_bucket(written);
+    assert!(
+        matches!(amount_at(&states[&written], &format!("s0/m{feb}/")), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        "the month is unknown while it is written after the country's latest read"
+    );
+    for hour in [retired, LOSSES_FEB_START + 7] {
+        assert_eq!(amount_at(&states[&hour], &format!("s0/m{feb}/t:zq_rifle")), items(150_000), "hour {hour}: the read the collector took of a retired army's log before the game pruned it gives the month's figure, which the month keeps after the prune");
+        assert_eq!(amount_at(&states[&hour], &format!("s0/m{feb}/")), None, "hour {hour}: the month is no longer unknown");
+    }
+}
+
+#[test]
 fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_month_it_cannot_read_as_not_recorded() {
     let view: &View = &losses_months_view::EQUIPMENT;
     assert_eq!((view.kind, view.view, view.label), ("army-losses-by-month", "equipment", "Equipment"));

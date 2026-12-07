@@ -60,6 +60,10 @@ pub fn recording_details_id() -> egui::Id {
     egui::Id::new("frame recording details")
 }
 
+pub fn notices_id() -> egui::Id {
+    egui::Id::new("frame notices")
+}
+
 pub fn history_id() -> egui::Id {
     egui::Id::new("frame campaign history")
 }
@@ -177,6 +181,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
         Ctl::More => Named::button(MORE_TOOLS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, more_id()))),
+        Ctl::Notices => Named::button(crate::chrome::NOTICES).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()))),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Aircraft => match &bar.aircraft {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
@@ -277,7 +282,7 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
 }
 
 fn sense(ctl: Ctl) -> egui::Sense {
@@ -304,6 +309,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     let Some(laid) = frame.laid.clone() else { return };
     let Wiring { kit, shown, model, search, acts } = w;
     let c = &kit.c;
+    if model.bar.notices.is_none() && kit_ui::popover_is_open(ui.ctx(), notices_id()) {
+        kit_ui::popover_close(ui.ctx(), notices_id(), false);
+    }
     frame.least = f64::from(c.line_zoom_min_hours_count);
     let ctx = ui.ctx().clone();
     let mut look = Look { glow: std::mem::take(&mut frame.look.glow), ..Look::default() };
@@ -415,7 +423,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
-        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying);
+        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
         let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) }.filter(|_| !opened);
         let response = match (tip, model.bar.page_actions.held_back(ctl)) {
             (Some(tip), Some(why)) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &format!("{tip} · {why}"), true),
@@ -599,6 +607,14 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
         Ctl::Exporting if clicked => app(acts, AppEvent::Export(app_state::export::ExportEvent::Show)),
+        Ctl::Notices => {
+            if clicked {
+                kit_ui::popover_toggle(&ctx, notices_id(), Some(response.id));
+            }
+            if kit_ui::popover_is_open(&ctx, notices_id()) {
+                crate::chrome::notices_popover(&ctx, kit, app_ref, notices_id(), AnchorRect::of(response.rect), acts);
+            }
+        }
         Ctl::ExportPage if clicked => app(acts, AppEvent::ExportOf(app_state::export::Target::Page(app_ref.pages().shown().clone()))),
         Ctl::AddWidget if clicked => app(acts, AppEvent::Pages(PagesEvent::Picker)),
         Ctl::ResetLayout if clicked => app(acts, AppEvent::Pages(PagesEvent::Reset)),

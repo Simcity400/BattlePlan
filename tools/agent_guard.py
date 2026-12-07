@@ -89,7 +89,7 @@ def check_segment(words, text):
         if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
             refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache (ADR 1001): use python tools/cargo.py."))
         if any(word in ("-j", "--jobs") or re.fullmatch(r"-j\d+|--jobs=\d+", word) for word in arguments):
-            refusals.append(("cargo-jobs", "Leave Cargo's job count alone: the cache warmer and other agents share this machine."))
+            refusals.append(("cargo-jobs", "Leave Cargo's job count alone so mbx can schedule compilers across worktrees."))
         if subcommand == "check":
             refusals.append(("cargo-check", "Use `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`; it type-checks and lints."))
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)

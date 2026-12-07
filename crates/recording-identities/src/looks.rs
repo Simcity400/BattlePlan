@@ -49,13 +49,13 @@ fn runs(reader: &Reader, line: &Line) -> Result<HashMap<u32, Arc<RunLooks>>, Str
             run.lifetimes.extend(spans.into_iter().map(|(first, last)| (key, first, last)));
         }
     }
-    let (look, tag) = (column(Recorded::LookFacts, "look")?, column(Recorded::TagNames, "tag")?);
+    let (look, tag, boundary) = (column(Recorded::LookFacts, "look")?, column(Recorded::TagNames, "tag")?, column(Recorded::ReservedCountryNaming, "dynamic_tag_boundary")?);
     let at = |hour: Hour| At { revision: reader.revision(), line: line.id, hour };
     let mut batch = reader.batch(&generation);
-    let asked: Vec<_> = held.values().map(|run| (batch.column(&at(run.end), look, Keys::All), batch.column(&at(run.end), tag, Keys::All))).collect();
+    let asked: Vec<_> = held.values().map(|run| (batch.column(&at(run.end), look, Keys::All), batch.column(&at(run.end), tag, Keys::All), batch.column(&at(run.end), boundary, Keys::All))).collect();
     let mut answers = batch.run(None);
     let mut out = HashMap::with_capacity(held.len());
-    for ((number, run), (looks_asked, tags_asked)) in held.into_iter().zip(asked) {
+    for ((number, run), (looks_asked, tags_asked, boundary_asked)) in held.into_iter().zip(asked) {
         let (mut looks, mut raw_looks, mut tags) = (HashMap::new(), HashMap::new(), HashMap::new());
         let read = answers.take(looks_asked).map_err(refused)?;
         for (key, cell) in read.values.iter() {
@@ -71,7 +71,14 @@ fn runs(reader: &Reader, line: &Line) -> Result<HashMap<u32, Arc<RunLooks>>, Str
             tags.insert(key as u32, Arc::from(String::from_utf8_lossy(&raw).as_ref()));
         }
         drop(read);
-        out.insert(number, Arc::new(RunLooks::from_lifetimes(run.lifetimes, looks, raw_looks, tags, run.unknown)));
+        let read = answers.take(boundary_asked).map_err(refused)?;
+        let first_dynamic = read.values.iter().find_map(|(_, cell)| match cell {
+            Cell::Value(Scalar::Int(slot)) => u32::try_from(slot).ok(),
+            Cell::Value(Scalar::Uint(slot)) => u32::try_from(slot).ok(),
+            _ => None,
+        });
+        drop(read);
+        out.insert(number, Arc::new(RunLooks::from_lifetimes(run.lifetimes, looks, raw_looks, tags, run.unknown).with_boundary(first_dynamic)));
     }
     Ok(out)
 }
@@ -95,7 +102,8 @@ fn identities(reader: &Reader, line: &Line, localised: &Localised) -> Identities
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> Facts {
     let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
+    let scripted = dataset::Scripted::with_source(Arc::new(crate::scripted::OnLine::new(reader.clone(), line.clone(), localised.clone())));
     let (reader, line) = (reader.clone(), line.clone());
     let identities = Identities::later(move || localised.scoped(|| identities(&reader, &line, &localised)));
-    Facts { identities: Arc::new(identities), ..facts }
+    Facts { identities: Arc::new(identities), scripted: Arc::new(scripted), ..facts }
 }

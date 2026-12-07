@@ -63,8 +63,9 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
             self.stale();
             return;
         }
+        let stale = self.flags.contains_key(&STALE);
         self.fresh();
-        if table.whole {
+        if table.whole || table.moved || stale {
             return self.hold_all(table.rows().into_iter().map(|(slot, at)| (key(at), counts(slot))));
         }
         for &(_, at) in table.deleted() {

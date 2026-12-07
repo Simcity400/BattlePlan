@@ -9,8 +9,6 @@ use game_model::division_career::{experience_level, experience_level_key, normal
 use replay_data::rows::NameOperands;
 use widget_core::{Art, Bound, Fixed, Text, TextValue, Value};
 
-pub const SCRIPTED: &str = "This division's name is scripted text, which a table does not evaluate";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArmyName {
     Resolved(Result<String, String>),
@@ -52,9 +50,6 @@ pub fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>
         None => match raw_naming {
             Some(Ok(Some(naming))) => {
                 if !naming.custom.is_empty() && (naming.programmatic == 0 || naming.group.is_empty()) {
-                    if naming.programmatic != 0 {
-                        return ArmyName::Resolved(Err(SCRIPTED.to_owned()));
-                    }
                     return ArmyName::Resolved(decode_non_empty(&naming.custom, "Custom division name"));
                 }
                 if naming.kind != 0 {
@@ -91,20 +86,20 @@ pub fn resolve_army_name(
 pub fn resolve_training_name(
     custom: &[u8],
     programmatic: bool,
-    group: Option<&[u8]>,
+    group: Result<Option<&[u8]>, &str>,
     order: i32,
     historical: bool,
     definitions: &Definitions,
 ) -> Result<String, String> {
-    if !custom.is_empty() {
-        if programmatic {
-            return Err(SCRIPTED.to_owned());
-        }
-        return decode_non_empty(custom, "Division name");
+    let generated = |group: &[u8]| definitions.division_name_group(group, order, historical).and_then(|name| check_non_blank(name, "Generated division name"));
+    match (custom.is_empty(), group) {
+        (false, Ok(Some(group))) if programmatic => generated(group).or_else(|_| decode_non_empty(custom, "Division name")),
+        (false, Err(why)) if programmatic => Err(why.to_owned()),
+        (false, _) => decode_non_empty(custom, "Division name"),
+        (true, Ok(Some(group))) => generated(group),
+        (true, Ok(None)) => Err("The template's name group was not read".to_owned()),
+        (true, Err(why)) => Err(why.to_owned()),
     }
-    let group = group.ok_or_else(|| "The template's name group was not read".to_owned())?;
-    let resolved = definitions.division_name_group(group, order, historical)?;
-    check_non_blank(resolved, "Generated division name")
 }
 
 pub fn text_or_partial(resolved: Result<String, String>, fallback: impl FnOnce() -> Option<String>) -> TextValue {

@@ -44,6 +44,7 @@ pub enum Ctl {
     DoneMenu,
     Aircraft,
     Exporting,
+    Notices,
     More,
     ZoomOut,
     Zoom,
@@ -189,6 +190,7 @@ pub struct Bar {
     pub exporting: Option<ExportChip>,
     pub map_loading: bool,
     pub tools: Option<Tools>,
+    pub notices: Option<crate::components::Severity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

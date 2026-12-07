@@ -24,6 +24,11 @@ impl Identity {
         Self { name, paint: Paint::Role(ColourRole::Missing), art: None }
     }
 
+    fn no_country() -> Self {
+        let reason = Reason::new(VACANT).expect("fixed reason");
+        Self { name: TextValue::NotRecorded(reason), paint: Paint::Role(ColourRole::Missing), art: None }
+    }
+
     pub fn cells(&self) -> [Cell; 3] {
         [Cell::Text(self.name.clone()), Cell::Paint(self.paint), self.art.clone().map_or(Cell::Empty, Cell::Art)]
     }
@@ -32,12 +37,13 @@ impl Identity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Run {
     from: i32,
-    identity: Identity,
+    identity: Option<Identity>,
 }
 
 const NOT_COVERED: &str = "The recording holds no country identities at this hour";
 const NO_TAG: &str = "The recording holds no identity for this country";
 const NOT_YET: &str = "The recording holds no identity for this country at this hour";
+const VACANT: &str = "No country holds this tag at this hour: the game keeps the slot for a dynamic country it has not created";
 
 #[derive(Clone, Debug, Default)]
 pub struct Identities {
@@ -89,6 +95,14 @@ impl Identities {
     }
 
     pub fn push(&mut self, tag: &str, from: i32, identity: Identity) {
+        self.run(tag, from, Some(identity));
+    }
+
+    pub fn vacant(&mut self, tag: &str, from: i32) {
+        self.run(tag, from, None);
+    }
+
+    fn run(&mut self, tag: &str, from: i32, identity: Option<Identity>) {
         let runs = self.runs.entry(Arc::from(tag)).or_default();
         let at = runs.partition_point(|run| run.from <= from);
         if at.checked_sub(1).and_then(|before| runs.get(before)).is_some_and(|run| run.identity == identity) {
@@ -116,9 +130,24 @@ impl Identities {
         let Some(runs) = self.runs.get(tag) else { return Identity::unknown(tag, NO_TAG) };
         let at = runs.partition_point(|run| run.from <= hour);
         match at.checked_sub(1).and_then(|at| runs.get(at)) {
-            Some(run) => run.identity.clone(),
+            Some(Run { identity: Some(identity), .. }) => identity.clone(),
+            Some(Run { identity: None, .. }) => Identity::no_country(),
             None => Identity::unknown(tag, NOT_YET),
         }
+    }
+
+    pub fn country_from(&self, tag: &str, first: i32, last: i32) -> Option<i32> {
+        let this = self.held();
+        let Some(runs) = this.runs.get(tag) else { return Some(first) };
+        let Some(at) = runs.partition_point(|run| run.from <= first).checked_sub(1) else { return Some(first) };
+        runs[at..].iter().take_while(|run| run.from <= last).find(|run| run.identity.is_some()).map(|run| run.from.max(first))
+    }
+
+    pub fn holds_country(&self, tag: &str, hour: i32) -> bool {
+        let this = self.held();
+        let Some(runs) = this.runs.get(tag) else { return true };
+        let at = runs.partition_point(|run| run.from <= hour);
+        at.checked_sub(1).and_then(|at| runs.get(at)).is_none_or(|run| run.identity.is_some())
     }
 
     pub fn changes_in(&self, after: i32, through: i32) -> bool {
@@ -142,7 +171,10 @@ impl Identities {
             text(hash, tag);
             for run in &this.runs[tag] {
                 hash.update(&run.from.to_le_bytes());
-                text(hash, &format!("{:?}|{:?}|{:?}", run.identity.name, run.identity.paint, run.identity.art));
+                match &run.identity {
+                    Some(identity) => text(hash, &format!("{:?}|{:?}|{:?}", identity.name, identity.paint, identity.art)),
+                    None => text(hash, VACANT),
+                }
             }
         }
     }

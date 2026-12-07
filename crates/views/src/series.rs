@@ -147,6 +147,8 @@ impl Parts {
 pub use crate::labels::{Holding, Labels, Tenancy};
 use crate::labels::{NO_HISTORY, NO_NAME, UNNAMED};
 
+pub const WORLD: u64 = 0;
+
 pub const VALUE: &str = "value";
 pub const SLOT: &str = "slot";
 pub const PART: &str = "part";
@@ -216,8 +218,12 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
             Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
             Held::Absent => continue,
         };
+        let name = match descriptor.columns.get(usize::try_from(part_cell.int().unwrap_or(0)).unwrap_or(usize::MAX)).or_else(|| descriptor.columns.first()) {
+            Some(spec) if slot == WORLD => TextValue::from_option(Some(if spec.label.is_empty() { spec.key } else { spec.label }), reason(UNNAMED)),
+            _ => unnamed.clone(),
+        };
         let cells = vec![
-            Cell::Text(unnamed.clone()),
+            Cell::Text(name),
             Cell::Empty,
             Cell::Empty,
             Cell::Value(value),
@@ -253,7 +259,31 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
     let mut shared: BTreeMap<Option<i64>, Vec<&Row>> = BTreeMap::new();
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
-        if !every && labels.vacant(slot) {
+        if labels.vacant(slot) {
+            if !every {
+                continue;
+            }
+            if let Some(former) = labels.former(slot) {
+                let mut cells = row.cells.clone();
+                let (name, paint, art) = labels.country_who(former);
+                if let Some(c) = name_col {
+                    cells[c] = Cell::Text(name);
+                }
+                if let Some(c) = paint_col {
+                    cells[c] = data_paint(paint).map_or(Cell::Empty, Cell::Paint);
+                }
+                if let Some(c) = art_col {
+                    cells[c] = art.map_or(Cell::Empty, Cell::Art);
+                }
+                let base = labels.former_key(former, slot);
+                let key = match part_col.and_then(|c| row.cells[c].int()) {
+                    Some(part) => RowKey::new(format!("{base}:{part}")),
+                    None => RowKey::new(base),
+                };
+                let _ = table.push(key, cells);
+            } else if slot == WORLD {
+                let _ = table.push(row.key.clone(), row.cells.clone());
+            }
             continue;
         }
         if labels.shared(slot) {

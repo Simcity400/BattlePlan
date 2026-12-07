@@ -460,7 +460,7 @@ class ReviewOfFourteen(unittest.TestCase):
 
     def test_a_change_to_a_jobs_implementation_script_runs_it(self):
         self.assertEqual(decide("clippy", context(["tools/clippy-wrapper.py"])).arguments, ["--workspace"])
-        self.assertEqual(decide("clippy", context(["tools/setup_worktree.py"])).state, "skipped")
+        self.assertEqual(decide("clippy", context(["tools/scan.py"])).state, "skipped")
 
     def test_an_unreadable_crate_graph_never_skips_a_widened_job(self):
         pipeline = PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
