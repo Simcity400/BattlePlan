@@ -676,7 +676,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(-120_000, 5).unwrap())));
 
     assert_eq!(cell(h0, "KQA#0/t#42", stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "stock.max(0) (100k) - balance (80k) = 20k");
-    assert!(matches!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("naval")), "naval line daily output is not established");
+    assert_eq!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "a naval line completes its speed over its cost a day, as the lines table counts it");
     assert!(matches!(cell(h0, "KQB#1/t#42", stockpile::NEED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AI-controlled")));
 
     let h4 = &states[&(BASE_HOUR + 4)];

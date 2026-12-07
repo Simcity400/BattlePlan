@@ -59,7 +59,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     let states = states(&campaign(), &DATASET);
     let h0 = at(&states, 0);
     assert_eq!((h0.missing.as_deref(), h0.population.refused.as_ref()), (None, None));
-    assert_eq!(h0.table.len(), 3, "a contract is not a request");
+    assert_eq!(h0.table.len(), 4, "a contract is not a request, and a request listing two designs is a row for each");
     assert!(h0.table.position(&widget_core::model::RowKey::from(terms_key(KRR, 0x13, 1).as_str())).is_none());
 
     let one = terms_key(KRR, 0x10, 0);
@@ -71,10 +71,13 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert_eq!(cell(h0, &one, "level"), &known("Normal"));
 
     let several = terms_key(0, 0x11, 0);
-    assert!(says(cell(h0, &several, "seller"), crate::market::NO_COUNTRY), "a request naming no seller says so");
-    assert!(matches!(cell(h0, &several, "equipment"), Cell::Text(widget_core::TextValue::Partial { text, .. }) if text.as_str() == "Lancer") && says(cell(h0, &several, "equipment"), "the first is shown"));
-    assert!(says(cell(h0, &several, "amount"), "The terms list 2 designs"));
-    assert!(says(cell(h0, &several, "level"), "The terms list 2 designs"));
+    let (lancer, origin) = (format!("{several}/{OWN_NAME}"), format!("{several}/{ORIGIN}"));
+    assert!(says(cell(h0, &lancer, "seller"), crate::market::NO_COUNTRY), "a request naming no seller says so");
+    assert_eq!(cell(h0, &lancer, "equipment"), &known("Lancer"), "each design the terms list is its own row");
+    assert_eq!(cell(h0, &lancer, "amount"), &value(100_000, 5));
+    assert_eq!(cell(h0, &lancer, "level"), &known("Normal"));
+    assert_eq!(cell(h0, &origin, "amount"), &value(200_000, 5));
+    assert!(says(cell(h0, &origin, "level"), NO_LEVEL));
 
     let empty = terms_key(KRR, 0x12, 0);
     assert!(says(cell(h0, &empty, "name"), "Country 999 has no country link"));
@@ -93,7 +96,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert!(gone.table.is_empty());
     assert_eq!(cell(at(&states, HANDOVER), &new, "seller"), &known("Qorr Commonwealth"));
     assert!(at(&states, 21).missing.is_some());
-    assert_eq!(at(&states, 23).table.len(), 3);
+    assert_eq!(at(&states, 23).table.len(), 4);
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn market_requests_view_leads_with_the_buyer_and_sorts_by_amount() {
     assert_eq!(keys[1..], ["item", "seller", "equipment", "amount", "level"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Buyer");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("amount").unwrap()).unwrap(), Direction::Descending)));
-    assert_eq!(model.len(), 3);
+    assert_eq!(model.len(), 4);
     for row in 0..model.len() {
         let info = model.rows().info(row);
         let detail = info.detail.as_ref().expect("every request row opens the market window");

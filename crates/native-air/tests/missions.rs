@@ -167,7 +167,7 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert_eq!(cell(h0, "KRR#0/42", WINGS.key), &Cell::Value(Value::known(Fixed::from(3))));
     assert_eq!(cell(h0, "KRR#0/42", "m0"), &Cell::Value(Value::known(Fixed::from(100))));
     assert_eq!(cell(h0, "KRR#0/42", "m1"), &Cell::Value(Value::known(Fixed::from(50))));
-    assert_eq!(cell(h0, "KRR#0/42", "m4"), &Cell::Empty);
+    assert_eq!(cell(h0, "KRR#0/42", "m4"), &Cell::Value(Value::Zero), "a mission no wing of a read group flies has no aircraft on it");
     assert_eq!(cell(h0, "KRR#0/77", "m4"), &Cell::Value(Value::known(Fixed::from(25))));
 
     let h3 = &by_hour[&3];
