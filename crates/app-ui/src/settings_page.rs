@@ -232,18 +232,7 @@ fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, ch
     let c = m.kit.c;
     let (height, pad_left) = if child { (c.settings_nav_child_height, c.settings_nav_child_inset) } else { (c.nav_row_height, c.nav_row_pad_x) };
     let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_row_pad_x), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_row_gap) };
-    let (response, ()) = m.hit(id, Look::Bare, Sense::click(), style, |m, response| {
-        let ground = if current {
-            Some(c.shell_press_ground)
-        } else if response.hovered() || response.has_focus() {
-            Some(c.shell_hover_ground)
-        } else {
-            None
-        };
-        if let Some(role) = ground {
-            let radius = m.kit.tokens.radius.get(c.chip_radius);
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Mark::Fill { role, radius, opacity: 1.0 });
-        }
+    let (response, ()) = m.hit(id, Look::Nav { current }, Sense::click(), style, |m, _| {
         if let Some(icon) = icon {
             m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, c.quiet_ink, false));
         }
@@ -395,8 +384,8 @@ pub struct Inputs<'a> {
     pub encoders: Option<&'a Encoders>,
 }
 
-pub fn closed(ctx: &egui::Context) {
-    crate::menu::modal::closed(ctx, modal_id());
+pub fn closed(ctx: &egui::Context, kit: &Kit) {
+    crate::menu::modal::fade_out(ctx, kit, modal_id());
 }
 
 pub fn hairline(m: &mut Menu<'_>, across: bool) {
@@ -461,16 +450,18 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                     m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, (width, window), acts));
                     let shown = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.page, switched) } else { 1.0 };
                     if shown < 1.0 {
-                        m.overlay(|m| {
-                            m.add(build::grow(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }), Mark::Fill { role: c.overlay_plate, radius: 0.0, opacity: 1.0 - shown });
-                        });
+                        m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: auto() }, size: taffy::Size { width: length(width), height: length(body) }, ..Default::default() }, Mark::Fill { role: c.overlay_plate, radius: 0.0, opacity: 1.0 - shown });
                     }
                 });
             });
         });
     });
     if close || out.dismissed {
-        closed(ctx);
+        if close {
+            closed(ctx, kit);
+        } else {
+            crate::menu::host::ghost(ctx, &kit.floating(), modal_id());
+        }
         acts.push(Act::app(AppEvent::Go(app.back())));
     }
 }
@@ -1004,12 +995,13 @@ pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
     let at = m.add(Style { padding: build::pad(pad, pad), ..build::column(0.0) }, Mark::Fill { role: c.button_band, radius, opacity: 1.0 });
     m.inside(at, |m| {
         m.scroll(id, c.settings_report_max_height, |m| {
-            m.add(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..Default::default() }, Mark::Mono { text: text.to_owned(), ink: c.overlay_ink, wrap });
+            m.mono(text, c.overlay_ink, wrap);
         });
-        let laid = m.prev_scroll(id);
-        if laid.is_some_and(|(offset, content, view)| offset + view < content - 1.0) {
+        let held = m.prev_scroll(id);
+        let width = m.prev_rect(id).map_or(0.0, |rect| rect.width());
+        if let Some((_, _, view)) = held.filter(|(offset, content, view)| offset + view < content - 1.0) {
             let fade = c.settings_report_fade_height;
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: auto(), bottom: length(0.0) }, size: taffy::Size { width: auto(), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius });
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(pad), right: auto(), top: length(pad + view - fade), bottom: auto() }, size: taffy::Size { width: length(width), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius: 0.0 });
         }
     });
 }
@@ -1163,25 +1155,99 @@ mod tests {
         assert!(nodes.iter().any(|(label, disabled, _)| label == RESET_PAGES && *disabled), "at the defaults Reset Pages is offered but disabled: {nodes:?}");
         let mut changed = start();
         assert!(changed.step(AppEvent::Pages(app_state::pages::PagesEvent::AddPage)).applied());
-        let press = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str, skip: usize| {
-            let at = nodes.iter().filter(|(name, disabled, _)| name == label && !disabled).nth(skip).and_then(|(.., at)| *at).unwrap_or_else(|| panic!("{label} is offered: {nodes:?}"));
+        let offered = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str, not_at: Option<egui::Pos2>| {
+            nodes.iter().filter(|(name, disabled, at)| name == label && !disabled && *at != not_at).find_map(|(.., at)| *at).unwrap_or_else(|| panic!("{label} is offered: {nodes:?}"))
+        };
+        let press = |at: egui::Pos2| {
             let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             vec![vec![egui::Event::PointerMoved(at), click(true)], vec![click(false)]]
         };
         let (nodes, _) = frame(&changed, Vec::new());
+        let asked_at = offered(&nodes, RESET_PAGES, None);
         let mut acts = Vec::new();
-        for events in press(&nodes, RESET_PAGES, 0) {
+        for events in press(asked_at) {
             acts.extend(frame(&changed, events).1);
         }
         assert!(acts.is_empty(), "the first press only asks: {acts:?}");
         frame(&changed, Vec::new());
         let (asking, _) = frame(&changed, Vec::new());
         assert!(asking.iter().any(|(label, ..)| label == RESET_PAGES_TITLE) && asking.iter().any(|(label, ..)| label == CANCEL), "a menu from the button asks one question: {asking:?}");
-        let confirms = asking.iter().filter(|(label, ..)| label == RESET_PAGES).count();
-        for events in press(&asking, RESET_PAGES, confirms - 1) {
+        for events in press(offered(&asking, RESET_PAGES, Some(asked_at))) {
             acts.extend(frame(&changed, events).1);
         }
         assert_eq!(acts, [Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages))], "confirming resets every page");
+    }
+
+    #[test]
+    fn under_reduced_motion_settings_the_map_rows_and_the_editor_leave_no_frame_animating() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let (mut app, _) = App::new(app_state::app::Start {
+            catalogue: crate::catalogue::build(),
+            pages: app_state::notice::Restored::Missing,
+            settings: app_state::notice::Restored::Read(Settings::default()),
+            notes: app_state::notice::Restored::Missing,
+            updates_off: None,
+            content_ready: true,
+            launch: None,
+            session: app_state::settings::Folders::default(),
+            set_aside: app_state::settings::Folders::default(),
+            paths: app_state::settings::PathSyntax::Unix,
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+        });
+        let game = crate::map_settings::GameSettings::default();
+        let mods = crate::map_mods::Mods::default();
+        let refused = DraftRefused::default();
+        let mut time = 0.0;
+        let mut frame = |app: &App, events: Vec<egui::Event>| {
+            time += 0.016;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+                let inputs = Inputs { diagnostics: None, map: &map, encoders: None };
+                let mut acts = Vec::new();
+                if let Location::Settings(at) = app.location() {
+                    modal(ui.ctx(), &kit, app, at, &inputs, &mut BTreeMap::new(), &mut acts);
+                }
+                let seen = crate::theme_editor::Seen { refused: &refused, fonts: None, uses: &[], inspected: None };
+                crate::theme_editor::panel(ui.ctx(), &kit, app, &seen, &mut acts);
+            });
+            out.textures_delta.clear();
+            let nodes: Vec<(String, egui::Pos2)> = out
+                .platform_output
+                .accesskit_update
+                .map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().zip(node.bounds()).map(|(label, at)| (label.to_owned(), egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))).collect())
+                .unwrap_or_default();
+            let still = out.viewport_output.get(&egui::ViewportId::ROOT).is_none_or(|root| root.repaint_delay == std::time::Duration::MAX);
+            (still, nodes)
+        };
+        let mut settles = |app: &App, events: Vec<Vec<egui::Event>>| {
+            for one in events {
+                frame(app, one);
+            }
+            (0..5).map(|_| frame(app, Vec::new())).find(|(still, _)| *still).map(|(_, seen)| seen)
+        };
+        let click = |nodes: &[(String, egui::Pos2)], label: &dyn Fn(&str) -> bool| {
+            let at = nodes.iter().find(|(name, _)| label(name)).map(|(_, at)| *at).unwrap_or_else(|| panic!("offered: {:?}", nodes.iter().map(|(name, _)| name).collect::<Vec<_>>()));
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            vec![vec![egui::Event::PointerMoved(at), press(true)], vec![press(false)]]
+        };
+        let mut nodes = Vec::new();
+        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::About, Section::Map(MapPage::Layers)] {
+            app.step(AppEvent::Go(Location::Settings(at)));
+            nodes = settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
+        }
+        let nodes = settles(&app, click(&nodes, &|name| name.starts_with("Borders ·"))).expect("opening a layer's parts snaps");
+        assert!(nodes.iter().any(|(label, _)| label == "Land Borders"), "the parts open in place");
+        let mut draft = app_state::look::built_in_theme(app_state::look::reference());
+        draft.id = "theme-1".to_owned();
+        assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: Half::Dark })).applied());
+        app.step(AppEvent::Go(Location::Map));
+        let nodes = settles(&app, Vec::new()).expect("the editor opens at once");
+        let nodes = settles(&app, click(&nodes, &|name| name == crate::theme_editor::STYLE)).expect("the tab underline snaps");
+        let nodes = settles(&app, click(&nodes, &|name| name == crate::theme_editor::COLOURS)).expect("the tab underline snaps back");
+        settles(&app, click(&nodes, &|name| name == crate::theme_editor::ACCENT)).expect("the spotlight comes on at once");
+        assert_eq!(crate::theme_editor::asks(&ctx).0.map(|ask| ask.paints.first().copied()), Some(Some(app_base::chrome_host::Paint::Role(scene_style::ColourRole::Accent))), "selecting Accent asks for its uses");
     }
 
     #[test]

@@ -79,6 +79,17 @@ class Refusals(unittest.TestCase):
         self.assertTrue(lc.product(Path("crates/app-shell/src/chrome.rs")))
         self.assertFalse(lc.product(Path("crates/replay/src/campaign/writer.rs")))
 
+    def test_label_tables_and_tuple_fields_of_declared_structs_are_read_where_the_user_sees_them(self):
+        text = """pub struct Item { pub switch: Switch, pub label: &'static str, pub parts: &'static [(Switch, &'static str)] }
+pub const QUALITY: &[(Switch, &str)] = &[(Switch::FullResolution, "Full Map Resolution"), (Switch::HighGfxShaders, "High-quality Shaders")];
+pub const GROUPS: &[(&str, &[Item])] = &[("Labels and Tooltips", &[Item { switch: Switch::Units, label: "3D units", parts: &[(Switch::PortCounters, "Ships in Port"), (Switch::Rails, "Rails")] }])];
+pub const KEYS: &[(&str, u8)] = &[("Kept As Is", 1)];
+const MESSAGE: &str = "a sentence stays a sentence";
+"""
+        found = [(label, word) for _, _, label, word in lc.refusals(text, tables_too=True)]
+        self.assertEqual(found, [("High-quality Shaders", "quality"), ("Labels and Tooltips", "and"), ("3D units", "units"), ("Ships in Port", "in")])
+        self.assertEqual(lc.refusals(text), [], "outside the crates of TABLES a tuple's text is as often a key, and is not read")
+
     def test_every_word_is_capitalised_small_words_too_and_known_units_pass(self):
         self.assertIsNone(lc.lowercase_word("Share Of The World"))
         self.assertIsNone(lc.lowercase_word("Find A Country"))

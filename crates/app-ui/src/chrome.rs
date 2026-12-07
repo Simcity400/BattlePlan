@@ -538,7 +538,7 @@ impl Chrome {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
                     crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
                 }
-                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
+                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx, &kit),
             }
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);

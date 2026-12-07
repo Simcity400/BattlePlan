@@ -336,6 +336,11 @@ impl<'u> Menu<'u> {
         self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
     }
 
+    pub fn mono(&mut self, text: &str, ink: ColourRole, wrap: bool) {
+        let at = self.add(Style { min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Mono { text: text.to_owned(), ink, wrap });
+        self.speak(at, text);
+    }
+
     pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
         let dim = dim || self.quiet > 0;
         self.add(fixed(size, size), Kind::Icon { icon, ink, dim });

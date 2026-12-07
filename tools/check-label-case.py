@@ -19,10 +19,16 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `label` and `title` argument of each call to a `const fn` the same file declares, as a
   helper that builds a column or an option does;
 - the `find` field of a `Choices` literal and every `commit_label` field;
-- in the crates that build what the user sees (`native-*`, `views`, `app-shell`), the label
-  argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
+- in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the
+  label argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, picker entries, search fields, the head of a catalogue card's match
-  line, a table's counted end note) and of every `.unit(...)`.
+  line, a table's counted end note) and of every `.unit(...)`;
+- in the crates of TABLES (the app's settings, map gear and menus), every label table: each
+  string at the one `&str` place of a `const` typed as a list of tuples, such as
+  `&[(Switch, &str)]` or `&[(&str, &[Item])]`, and of a tuple-list field of a struct literal
+  whose struct the same file declares, and the `label` and `title` of such a literal even when the
+  declaration marks those fields `pub`, as the map gear's switch, part, sound and quality tables
+  and its `Item { label }` rows are. Elsewhere a `&str` in a tuple is as often a key.
 
 A label written as a string is read; one written as a constant is read when the same file defines
 that constant as a string or a list of pairs, when its `crate::` path names the module of the same
@@ -64,8 +70,9 @@ CALLS = {
     (None, "matched_line"): (0,),
 }
 PENDING = {}
+TABLES = frozenset(("app-ui",))
 NAMED = frozenset(("label", "title"))
-SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(")
+SITE = re.compile(r"&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")
@@ -303,15 +310,73 @@ def fields(tokens, brace):
     return out
 
 
-def labelled(tokens):
-    """The structs this file declares with a label or title field, and the label or title
-    parameter positions of the const fns it declares."""
+def declared(tokens, brace):
+    """Each `name: type` of the struct declaration whose brace is at index brace, past any
+    `pub` or `pub(...)`."""
+    out = {}
+    for a, b in items(tokens, brace + 1, closing(tokens, brace)):
+        if a < b and tokens[a][1] == "pub":
+            a += 1
+            if a < b and tokens[a][1] == "(":
+                a = closing(tokens, a) + 1
+        if b - a >= 3 and tokens[a][0] == "ident" and tokens[a + 1][1] == ":":
+            out[tokens[a][1]] = (a + 2, b)
+    return out
+
+
+def text_places(tokens, span):
+    """The one tuple place typed `&str` in a type written `&[(A, B, ...)]`, outermost list only;
+    a tuple with two text places pairs a key with its label, which the choice sites read."""
+    a, b = span
+    while a < b and tokens[a][1] == "&":
+        a += 1
+    if a + 1 >= b or tokens[a][1] != "[" or tokens[a + 1][1] != "(":
+        return ()
+    parts = items(tokens, a + 2, closing(tokens, a + 1))
+    places = tuple(k for k, (x, y) in enumerate(parts) if y - x == 2 and tokens[x][1] == "&" and tokens[x + 1][1] == "str")
+    return places if len(places) == 1 else ()
+
+
+def table_labels(tokens, span, places, consts, seen=()):
+    """The strings at the given tuple places of a `&[(...), ...]` value."""
+    a, b = span
+    if b - a == 1 and tokens[a][0] == "ident" and tokens[a][1] in consts and tokens[a][1] not in seen:
+        return table_labels(tokens, consts[tokens[a][1]], places, consts, (*seen, tokens[a][1]))
+    while a < b and tokens[a][1] == "&":
+        a += 1
+    if a >= b or tokens[a][1] != "[":
+        return []
+    out = []
+    for x, _ in items(tokens, a + 1, closing(tokens, a)):
+        if tokens[x][1] != "(":
+            continue
+        parts = items(tokens, x + 1, closing(tokens, x))
+        out += [t for place in places if place < len(parts) for t in strings(tokens, parts[place], consts)]
+    return out
+
+
+def typed_constants(tokens):
+    """Each `const NAME: <type> = <value>;` in the file, as (type range, value range)."""
+    out = {}
+    for name, (a, b) in constants(tokens).items():
+        if name == "fn":
+            continue
+        i = a - 2
+        while i > 0 and tokens[i][1] != ":":
+            i -= 1
+        out[name] = ((i + 1, a - 1), (a, b))
+    return out
+
+
+def labelled(tokens, tables=False):
+    """The structs this file declares with a label or title field (public fields too where it
+    holds label tables), and the label or title parameter positions of the const fns it declares."""
     structs, makers = {}, {}
     for i, (kind, value, _) in enumerate(tokens):
         if kind != "ident" or i + 2 >= len(tokens) or tokens[i + 1][0] != "ident":
             continue
         if value == "struct" and tokens[i + 2][1] == "{":
-            names = NAMED.intersection(fields(tokens, i + 2))
+            names = NAMED.intersection(declared(tokens, i + 2) if tables else fields(tokens, i + 2))
             if names:
                 structs[tokens[i + 1][1]] = names
         elif value == "fn" and i and tokens[i - 1][1] == "const" and tokens[i + 2][1] == "(":
@@ -322,10 +387,36 @@ def labelled(tokens):
     return structs, makers
 
 
-def sites(tokens, calls=True):
-    """(token, site) for each label string in a Title Case site."""
+def tables(tokens):
+    """(token, site) for each label in a label table: a const typed as a list of tuples with
+    `&str` places, and a tuple-list field of a struct literal whose struct this file declares."""
     consts = constants(tokens)
-    structs, makers = labelled(tokens)
+    out = []
+    for name, (kind, value) in typed_constants(tokens).items():
+        places = text_places(tokens, kind)
+        if places:
+            out += [(t, f"{name} table") for t in table_labels(tokens, value, places, consts)]
+    shapes = {}
+    for i, (kind, value, _) in enumerate(tokens):
+        if kind == "ident" and value == "struct" and i + 2 < len(tokens) and tokens[i + 1][0] == "ident" and tokens[i + 2][1] == "{":
+            typed = {field: text_places(tokens, span) for field, span in declared(tokens, i + 2).items()}
+            typed = {field: places for field, places in typed.items() if places}
+            if typed:
+                shapes[tokens[i + 1][1]] = typed
+    for i, (kind, value, _) in enumerate(tokens):
+        before = tokens[i - 1][1] if i else ""
+        if kind == "ident" and value in shapes and i + 1 < len(tokens) and tokens[i + 1][1] == "{" and before not in ("struct", "enum", "impl", "for", "union", "trait"):
+            for field, span in fields(tokens, i + 1).items():
+                if field in shapes[value]:
+                    out += [(t, f"{value} {field}") for t in table_labels(tokens, span, shapes[value][field], consts)]
+    return out
+
+
+def sites(tokens, calls=True, tables_too=False):
+    """(token, site) for each label string in a Title Case site; the CALLS sites are read only
+    when calls is set, and the label tables only when tables_too is."""
+    consts = constants(tokens)
+    structs, makers = labelled(tokens, tables_too)
     out = []
     for i, (kind, value, _) in enumerate(tokens):
         if kind != "ident" or i + 1 >= len(tokens):
@@ -376,6 +467,8 @@ def sites(tokens, calls=True):
                 if tokens[j + 1][1] in ("label", "unit"):
                     out += [(t, f"ColumnSpec {tokens[j + 1][1]}") for t in strings(tokens, (j + 3, end), consts)]
                 j = end + 1
+    if tables_too:
+        out += tables(tokens)
     return out
 
 
@@ -404,15 +497,15 @@ def product(relative):
     """Whether a checked file builds what the user sees, where the CALLS sites are labels: the
     native views, their shared parts and the desktop app. Elsewhere those calls take keys."""
     crate = relative.parts[1]
-    return crate.startswith("native-") or crate in ("views", "app-shell")
+    return crate.startswith("native-") or crate in ("views", "app-shell", "app-ui")
 
 
-def refusals(text, calls=True):
+def refusals(text, calls=True, tables_too=False):
     """(line, site, label, word) for each label that breaks Title Case, outside test items; the
-    CALLS sites are read only when calls is set."""
+    CALLS sites are read only when calls is set, the label tables only when tables_too is."""
     skip = test_spans(text)
     out, done = [], set()
-    for (_, label, offset), site in sites(lex(text), calls):
+    for (_, label, offset), site in sites(lex(text), calls, tables_too):
         if offset in done or any(a <= offset < b for a, b in skip):
             continue
         done.add(offset)
@@ -443,7 +536,7 @@ def scan(root):
         if not SITE.search(text):
             continue
         CRATE[0] = relative.parts[1]
-        for line, site, label, word in refusals(text, product(relative)):
+        for line, site, label, word in refusals(text, product(relative), relative.parts[1] in TABLES):
             lines.append(f"{relative.as_posix()}:{line}: {site} {label!r}: {word!r} starts in lowercase; write it in Title Case")
     return lines
 
