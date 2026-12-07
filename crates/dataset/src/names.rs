@@ -27,7 +27,59 @@ pub trait NameSource: Send + Sync {
         None
     }
 
+    fn scripted(&self, _key: &str, _args: &[(&str, Arg<'_>)]) -> Option<String> {
+        None
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope<'a> {
+    Country(u32),
+    Tag(&'a str),
+    Faction(u64),
+}
+
+pub trait ScriptedSource: Send + Sync {
+    fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String>;
+}
+
+const NOT_SCRIPTED: &str = "Scripted text is evaluated only from a written recording's tables, and none were given here";
+
+#[derive(Clone)]
+pub struct Scripted(Result<Arc<dyn ScriptedSource>, Arc<str>>);
+
+impl Default for Scripted {
+    fn default() -> Self {
+        Self::unavailable(NOT_SCRIPTED)
+    }
+}
+
+impl fmt::Debug for Scripted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Ok(_) => f.write_str("Scripted(..)"),
+            Err(why) => f.debug_tuple("Scripted").field(why).finish(),
+        }
+    }
+}
+
+impl Scripted {
+    pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
+        Self(Err(reason.into()))
+    }
+
+    pub fn with_source(source: Arc<dyn ScriptedSource>) -> Self {
+        Self(Ok(source))
+    }
+
+    pub fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        match &self.0 {
+            Ok(source) => source.expand(scope, hour, key, text),
+            Err(why) => Err(format!("localisation {key}: {why}")),
+        }
+    }
 }
 
 const NO_FORMATTER: &str = "This name table holds finished names, not templates, so it cannot fill";
@@ -142,6 +194,34 @@ impl Names {
         }
     }
 
+    pub fn text_in(&self, key: &str, scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        self.text_with_in(key, &[], scripted, scope, hour)
+    }
+
+    pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        let Some(text) = self.scripted(key, args) else { return self.text_with(key, args) };
+        match scripted.expand(scope, hour, key, &text) {
+            Ok(shown) => match Text::new(shown.trim()) {
+                Ok(shown) => TextValue::Known(shown),
+                Err(_) => self.text_with(key, args),
+            },
+            Err(why) => {
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                let shown = self.elided(key, args).or_else(|| Text::new(key).ok());
+                shown.map_or(TextValue::NotRecorded(reason.clone()), |text| TextValue::Partial { text, reason, bound: Bound::Partial })
+            }
+        }
+    }
+
+    pub fn is_scripted(&self, key: &str) -> bool {
+        self.scripted(key, &[]).is_some()
+    }
+
+    fn scripted(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        let Backing::Source(source) = &self.held().backing else { return None };
+        source.scripted(key, args)
+    }
+
     pub fn label(&self, key: &str) -> String {
         match self.format(key, &[]) {
             Ok(Some(text)) if !text.trim().is_empty() => text,
@@ -233,6 +313,46 @@ mod tests {
             fn digest(&self, _: &mut blake3::Hasher) {}
         }
         assert_eq!(Names::with_source(Arc::new(Scripted)).label("ZZ_SCRIPTED"), "\u{2026} power", "the text around a scripted expression, as the name does");
+    }
+
+    #[test]
+    fn a_scripted_name_is_evaluated_for_the_scope_and_hour_it_is_shown_in() {
+        struct Held;
+        impl NameSource for Held {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                match key {
+                    "ZZ_PLAIN" => Ok(Some("Plain".to_owned())),
+                    _ => Err(format!("localisation {key} holds the scripted expression \"[ROOT.GetAdjective]\"")),
+                }
+            }
+            fn elided(&self, _: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+                Some("\u{2026} Artillery".to_owned())
+            }
+            fn scripted(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+                (key != "ZZ_PLAIN").then(|| "[ROOT.GetAdjective] Artillery".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        struct Evaluated;
+        impl ScriptedSource for Evaluated {
+            fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+                match (scope, hour) {
+                    (Scope::Country(7), 40) => Ok(text.replace("[ROOT.GetAdjective]", "Quorlish")),
+                    (Scope::Tag("ZZQ"), 41) => Ok(text.replace("[ROOT.GetAdjective]", "Zedish")),
+                    _ => Err(format!("localisation {key}: no country holds that scope at hour {hour}")),
+                }
+            }
+        }
+        let names = Names::with_source(Arc::new(Held));
+        let scripted = Scripted::with_source(Arc::new(Evaluated));
+        assert_eq!(names.text_in("ZZ_ARTILLERY", &scripted, Scope::Country(7), 40), TextValue::Known(Text::new("Quorlish Artillery").unwrap()));
+        assert_eq!(names.text_in("ZZ_ARTILLERY", &scripted, Scope::Tag("ZZQ"), 41), TextValue::Known(Text::new("Zedish Artillery").unwrap()));
+        assert_eq!(names.text_in("ZZ_PLAIN", &scripted, Scope::Country(7), 40), TextValue::Known(Text::new("Plain").unwrap()), "a name without an expression is its localisation");
+        let unheld = names.text_in("ZZ_ARTILLERY", &scripted, Scope::Country(8), 40);
+        assert!(matches!(&unheld, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Artillery" && reason.as_str().contains("hour 40")), "an expression the recording cannot evaluate says why: {unheld:?}");
+        let unwired = names.text_in("ZZ_ARTILLERY", &Scripted::default(), Scope::Country(7), 40);
+        assert!(matches!(&unwired, TextValue::Partial { reason, .. } if reason.as_str().contains("written recording")), "{unwired:?}");
+        assert!(names.is_scripted("ZZ_ARTILLERY") && !names.is_scripted("ZZ_PLAIN"));
     }
 
     struct Templates;
