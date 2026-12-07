@@ -100,6 +100,11 @@ pub trait Family {
         state.clone()
     }
 
+    fn holding(state: &Self::State, drill: &[String]) -> Self::State {
+        let _ = drill;
+        state.clone()
+    }
+
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
         let _ = (model, layout, hour);
         None

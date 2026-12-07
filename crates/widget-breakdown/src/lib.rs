@@ -15,6 +15,6 @@ mod tests;
 pub use facts::{NOT_RECORDED, share_text};
 pub use family::{Breakdown, tooltip};
 pub use layout::{BreakdownLayout, BreakdownState, Drilled, ListArea, ListRow, Mark, Size};
-pub use level::{Colour, Level, OPENS, CLOSES, Piece, Shown, Step};
+pub use level::{Colour, Level, Piece, Shown, Step};
 pub use marks::list_key;
 pub use model::{BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownSpec, BuildError, Detail, DetailCell, DetailColumn, DetailTable, Form, FORMS, Kind, Outside, PATH, Pair, Who, child_key, col};

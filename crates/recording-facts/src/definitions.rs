@@ -1076,6 +1076,38 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
+    fn lineage<'e>(equipment: &'e Equipment, token: &str) -> Result<Vec<usize>, String> {
+        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+        let mut chain = vec![at];
+        while let Some(archetype) = equipment.equipment[at].archetype.filter(|&a| !equipment.equipment[at].is_archetype && a != at) {
+            if chain.contains(&archetype) {
+                return Err(format!("Equipment type {token}'s archetypes form a loop"));
+            }
+            chain.push(archetype);
+            at = archetype;
+        }
+        Ok(chain)
+    }
+
+    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        Ok(Self::lineage(equipment, token)?.into_iter().any(|at| !equipment.equipment[at].module_slots.is_empty()))
+    }
+
+    pub fn equipment_can_convert(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let equipment = self.equipment(from)?;
+        let chain = Self::lineage(equipment, token)?;
+        if let Some(said) = chain.iter().find_map(|&at| equipment.equipment[at].is_convertable) {
+            if said {
+                return Ok(true);
+            }
+        }
+        if chain.iter().any(|&at| !equipment.equipment[at].can_convert_from.is_empty()) {
+            return Ok(true);
+        }
+        Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+    }
+
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
         let orders = loaded(&self.air_orders, || {
@@ -1499,6 +1531,14 @@ mod source {
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_category(&*self.content, token)
+        }
+
+        fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_refit(&*self.content, token)
+        }
+
+        fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
+            self.decoded.equipment_can_convert(&*self.content, token)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

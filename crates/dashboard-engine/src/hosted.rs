@@ -505,11 +505,12 @@ pub struct Presentation {
     pub table: Option<widget_table::Saved>,
     pub exported: Option<widget_core::Exported>,
     pub root: Vec<String>,
+    pub drill: Vec<String>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new() }
     }
 }
 
@@ -1315,6 +1316,9 @@ where
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
+            }
+            if presentation.drill != self.presentation.drill {
+                self.panel.hold_drill(&presentation.drill);
             }
             self.presentation = presentation;
             self.panel.set_frame(frame(self.placement.view, self.panel.frame().time, &self.presentation));
