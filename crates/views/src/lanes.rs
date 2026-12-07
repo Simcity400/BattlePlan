@@ -94,7 +94,7 @@ fn tile(look: &LanesLook, held: &Held) -> Option<Tile> {
 
 pub fn mixed(bucket: &Bucket) -> Option<String> {
     let sum = &bucket.sum;
-    if !sum.has_value() || sum.flags & (flag::MISSING | flag::ABSENT) == 0 {
+    if !sum.has_value() || sum.flags & flag::MISSING == 0 {
         return None;
     }
     let at = match (sum.flags & flag::BREAK_BEFORE != 0, sum.flags & flag::BREAK_AFTER != 0) {

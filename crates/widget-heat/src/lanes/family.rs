@@ -186,11 +186,11 @@ fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipVal
 fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
     let label = model.spec.0.scale.unit.as_deref().unwrap_or(VALUE);
     let rows: Vec<TipRow> = layout
-        .order
+        .visible
         .iter()
-        .filter(|&&i| !facts::is_section(model, i))
-        .map(|&i| {
-            let key = &model.lanes.rows()[i].key;
+        .filter(|p| p.section.is_none())
+        .map(|p| {
+            let (i, key) = (p.index, &p.key);
             let runs: Vec<&Run> = layout.index.runs(model, key).collect();
             let row = TipRow::new(facts::lane_name(model, i).drawn, value_at(model, &runs, hour, label));
             if pointed == Some(key) { row.strong() } else { row }
