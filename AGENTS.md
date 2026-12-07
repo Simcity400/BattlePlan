@@ -55,7 +55,8 @@ The most common defect here is a change that works on the tested path and is mis
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test first, then the fix. A recording bug gets a `recorder-oracle-*` case that fails before the fix. A purely visual bug gets before/after captures and no test. Flaky tests are fixed, not retried.
-- A user-visible UI change gets one pass in the running app, done once by the primary agent after integrating. Subagents don't launch their own.
+- See a visual change with `python tools/dev.py shot` (`--help`): it rebuilds through the fast `dev-app` profile and writes PNGs without a window, in seconds. Use it while working, not the harness goldens.
+- A user-visible UI change still gets one pass in the running app, done once by the primary agent after integrating. Subagents never open the app window.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 
 ## Code

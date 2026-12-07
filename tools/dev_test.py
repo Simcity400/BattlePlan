@@ -94,6 +94,35 @@ class AppLoop(unittest.TestCase):
             self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
 
 
+class Shot(unittest.TestCase):
+    def test_pictures_and_settings_stay_inside_scratch_and_every_run_has_its_own_folder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work) / "scratch"
+            for refused in (["--out", str(work.parent / "elsewhere")], ["--data", str(work.parent / "elsewhere")], ["--out", str(work)]):
+                with self.assertRaises(ValueError, msg=refused):
+                    dev.shot_plan(dev.parse(["shot", *refused]), work)
+            (one,), _ = dev.shot_plan(dev.parse(["shot"]), work)
+            (two,), _ = dev.shot_plan(dev.parse(["shot"]), work)
+            both, data = dev.shot_plan(dev.parse(["shot", "--scheme", "both", "--out", str(work / "mine"), "--data", str(work / "data")]), work)
+            folders = [one[3], two[3], *(run[3] for run in both)]
+            self.assertEqual(len(set(folders)), 4, "no run shares its folder with another, at once or from another worktree")
+            self.assertTrue(all(work in folder.parents for folder in [*folders, one[2], two[2]]))
+            self.assertNotEqual(one[2], two[2], "each run without --out writes its pictures to a folder of its own")
+            self.assertEqual([(name, scheme, out) for name, scheme, out, _ in both], [("dark", "Dark", work / "mine" / "dark"), ("light", "Light", work / "mine" / "light")])
+            self.assertEqual(data, work / "data")
+
+    def test_the_script_writes_into_the_picture_folder_in_the_scheme_asked_for(self):
+        out = Path("pictures")
+        played = dev.shot_script([{"shot": "a.png"}], out, "Light")
+        self.assertEqual(played[:2], [{"scratch": str(out)}, {"scheme": "Light"}])
+        self.assertNotIn("scheme", str(dev.shot_script([], out, None)), "without --scheme the saved scheme stays")
+        self.assertLess(played.index({"shot": "a.png"}), len(played) - 1, "the end picture is settled after the last step")
+        for wrong in ({"shot": "a.png"}, [{"scratch": "elsewhere"}, {"shot": "a.png"}]):
+            with self.assertRaises(ValueError):
+                dev.shot_script(wrong, out, "Dark")
+
+
 class Arguments(unittest.TestCase):
     def test_the_runs_filter_by_task_keeps_the_task_name(self):
         args = dev.parse(["runs", "--task", "measure", "--last", "3"])
@@ -102,6 +131,15 @@ class Arguments(unittest.TestCase):
     def test_app_passes_what_follows_the_separator_to_the_app(self):
         args = dev.parse(["app", "--recording", "Spain.battleplan", "--", "--size", "1600x900"])
         self.assertEqual((args.task, args.recording, args.extra), ("app", "Spain.battleplan", ["--", "--size", "1600x900"]))
+
+    def test_shot_takes_its_own_options_and_passes_what_follows_the_separator_to_the_app(self):
+        args = dev.parse(["shot", "--recording", "Spain", "--script", "menu.json", "--scheme", "both", "--", "--size", "1280x800"])
+        self.assertEqual((args.task, args.recording, args.script, args.scheme, args.extra),
+                         ("shot", "Spain", "menu.json", "both", ["--", "--size", "1280x800"]))
+        import contextlib
+        import io
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            dev.parse(["shot", "--scheme", "system"])
 
     def test_run_takes_the_command_after_the_separator(self):
         args = dev.parse(["run", "--label", "golden", "--", "python", "tools/map_golden.py", "--help"])
