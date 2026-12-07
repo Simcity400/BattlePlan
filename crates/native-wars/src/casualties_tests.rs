@@ -430,19 +430,19 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     custom_table
         .push(
             RowKey::from("KAA#0"),
-            vec![text("KAA"), Cell::Empty, Cell::Empty, text("KAA"), known(100), known(9_000), known(0), known(9_100), Cell::Empty],
+            vec![text("KAA"), Cell::Empty, Cell::Empty, text("KAA"), known(100), known(9_000), known(0), Cell::Empty],
         )
         .unwrap();
     custom_table
         .push(
             RowKey::from("KBB#1"),
-            vec![text("KBB"), Cell::Empty, Cell::Empty, text("KBB"), known(500), known(100), known(0), known(600), Cell::Empty],
+            vec![text("KBB"), Cell::Empty, Cell::Empty, text("KBB"), known(500), known(100), known(0), Cell::Empty],
         )
         .unwrap();
     custom_table
         .push(
             RowKey::from("KCC#2"),
-            vec![text("KCC"), Cell::Empty, Cell::Empty, text("KCC"), known(300), known(0), known(1_000), known(300), Cell::Empty],
+            vec![text("KCC"), Cell::Empty, Cell::Empty, text("KCC"), known(300), known(0), known(1_000), Cell::Empty],
         )
         .unwrap();
     let custom = State::new(custom_table);
@@ -453,7 +453,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1"], "butterfly ranks by dealt (9,000 > 100), and a top list leaves out KCC, which dealt none");
     let mut fresh_table = widget_core::model::Table::new(casualty_totals::table_columns());
     for key in ["KAA#0", "KBB#1"] {
-        fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), known(0), Cell::Empty]).unwrap();
+        fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), Cell::Empty]).unwrap();
     }
     let fresh = State::new(fresh_table);
     let b_fresh = butterfly(&top(&crate::casualties::BUTTERFLY), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
@@ -621,27 +621,22 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
     };
     let breakdown = table_of(&crate::casualty_breakdown::COLUMNS, vec![
         row(&b, None, None, "B", 200),
-        row(&b, Some(named), None, "", 120),
+        row(&b, Some(named), None, "Spanish Civil War", 120),
         row(&b, Some(&a), Some(named), "Alpha", 120),
-        row(&b, Some(own), None, "", 80),
+        row(&b, Some(own), None, "War With Alpha", 80),
         row(&b, Some(&a), Some(own), "Alpha", 80),
         row(&a, None, None, "A", 100),
-        row(&a, Some(named), None, "", 100),
+        row(&a, Some(named), None, "Spanish Civil War", 100),
         row(&a, Some(&b), Some(named), "Beta", 100),
     ]);
-    let mut label_cells = vec![Cell::Empty; crate::war_history::WAR_LABELS.columns.len()];
-    label_cells[0] = text_cell(crate::war_history::WAR_ROW);
-    label_cells[1] = text_cell(named);
-    label_cells[2] = text_cell("Spanish Civil War");
-    let labels = table_of(crate::war_history::WAR_LABELS.columns, vec![(format!("w:{named}"), label_cells)]);
-    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown)), Side::Read(Arc::new(labels))];
+    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown))];
     let beside = views::Beside::new(view.beside(), &sides);
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
     let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside, 10).unwrap();
     let at = |r: &str| model.rows.position(&RowKey::from(r)).unwrap();
     let parts = model.rows.get(at(&a), model.rows.column("parts").unwrap()).unwrap().parts();
     let wars = parts.iter().find(|(c, _)| **c == *b).map(|(_, p)| p.iter().map(|p| (p.name.text().unwrap().as_str().to_owned(), p.value.clone())).collect::<Vec<_>>());
-    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first; a war the game does not name takes its enemies' name");
+    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first, each named by the casualty dataset");
     let tips = widget_heat::cell_tips(&model, at(&b), &a);
     assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_core::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
     assert!(model.rows.get(at(&b), model.rows.column("parts").unwrap()).unwrap().parts().is_empty());
