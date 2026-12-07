@@ -323,9 +323,6 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let chosen = regions_of_chosen(options, beside)?;
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
-    let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
-    let mut entered: Vec<RowKey> = Vec::new();
-    let mut lanes = widget_core::model::TableDelta::default();
     let read = read_of(slice)?;
     let mut own: BTreeMap<u32, BTreeMap<u64, Reading>> = BTreeMap::new();
     let hold = |own: &mut BTreeMap<u32, BTreeMap<u64, Reading>>, key: u64, held: &Held| {
@@ -394,15 +391,11 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         for region in touched {
             let lane = RowKey::new(region.to_string());
             let now = own.get(&region).and_then(|readings| tile(readings, &kept));
-            if model.lanes.position(&lane).is_none() && !entered.contains(&lane) {
+            if model.lanes.position(&lane).is_none() {
                 if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                let label = names.get(&region).cloned().or_else(|| strategic_name(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
-                let added = views::lanes::entered(lane.as_str(), label, manual, model.lanes.len() + entered.len());
-                lanes.inserted.extend(added.inserted);
-                lanes.moves.extend(added.moves);
-                entered.push(lane.clone());
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
             }
             if let Some(Tile::Parts(parts)) = &now
                 && parts.iter().any(|(key, _)| !declared.contains(&**key))
@@ -432,7 +425,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             }
         }
     }
-    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, lanes, runs };
+    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
 }
 

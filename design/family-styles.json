@@ -999,6 +999,7 @@
   "addHeight": 24,
   "legendSideWidth": 132,
   "legendLines": 2,
+  "leadFloorOpacity": 0.25,
   "rowHeight": 26,
   "rowGap": 4,
   "tileRadius": 3,

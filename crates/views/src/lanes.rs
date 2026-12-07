@@ -453,7 +453,8 @@ pub struct Seen {
 pub fn arrange(manual: &[String], picked: &[String], mut seen: Vec<Seen>) -> Vec<String> {
     let mut base: Vec<String> = Vec::new();
     if picked.is_empty() {
-        seen.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| b.latest.cmp(&a.latest)).then_with(|| a.key.cmp(&b.key)));
+        let id = |s: &Seen| (s.key.parse::<u64>().ok(), s.key.clone());
+        seen.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| b.latest.cmp(&a.latest)).then_with(|| id(a).cmp(&id(b))));
         base.extend(seen.into_iter().map(|s| s.key));
     } else {
         for key in picked {
@@ -469,11 +470,20 @@ pub fn arrange(manual: &[String], picked: &[String], mut seen: Vec<Seen>) -> Vec
     out
 }
 
-pub fn entered(key: &str, name: widget_core::TextValue, manual: bool, lanes: usize) -> widget_core::model::TableDelta<widget_core::model::Cell> {
-    use widget_core::model::Cell;
-    let row = Row::new(RowKey::new(key), vec![Cell::Text(name), Cell::Empty, Cell::Empty]);
-    let at = if manual { u32::try_from(lanes).unwrap_or(u32::MAX) } else { 0 };
-    widget_core::model::TableDelta { inserted: vec![row], moves: vec![(RowKey::new(key), at)], ..widget_core::model::TableDelta::default() }
+pub fn in_place(model: &mut Valid<LanesModel>, mut fresh: Valid<LanesModel>, manual: bool) -> Result<(), String> {
+    let before: Vec<&RowKey> = model.lanes.rows().iter().map(|r| &r.key).collect();
+    let now: Vec<&RowKey> = fresh.lanes.rows().iter().map(|r| &r.key).collect();
+    let mut order: Vec<RowKey> = before.iter().filter(|k| now.contains(k)).map(|k| (*k).clone()).collect();
+    let newcomers: Vec<RowKey> = now.iter().filter(|k| !before.contains(k)).map(|k| (*k).clone()).collect();
+    if manual {
+        order.extend(newcomers);
+    } else {
+        order.splice(0..0, newcomers);
+    }
+    let moves = order.into_iter().enumerate().map(|(i, k)| (k, u32::try_from(i).unwrap_or(u32::MAX))).collect();
+    fresh.apply(&LanesDelta { lanes: widget_core::model::TableDelta { moves, ..widget_core::model::TableDelta::default() }, ..LanesDelta::default() }).map_err(|e| e.to_string())?;
+    *model = fresh;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -492,9 +502,5 @@ mod arrange_tests {
         assert_eq!(arrange(&by_hand, &[], defaults()), ["4", "1", "3", "2"], "a manual order keeps its regions in place and newcomers follow at the end");
         let picked = ["2".to_owned(), "9".to_owned(), "4".to_owned()];
         assert_eq!(arrange(&by_hand, &picked, defaults()), ["4", "2", "9"], "a pick shows exactly the picked regions; one removed keeps the others' order");
-        let entered = entered("7", widget_core::TextValue::Known(widget_core::Text::new("Seven").unwrap()), false, 3);
-        assert_eq!(entered.moves, [(RowKey::new("7"), 0)], "without a manual order a newly active region enters at the top");
-        let entered = super::entered("7", widget_core::TextValue::Known(widget_core::Text::new("Seven").unwrap()), true, 3);
-        assert_eq!(entered.moves, [(RowKey::new("7"), 3)], "with one it enters at the end");
     }
 }

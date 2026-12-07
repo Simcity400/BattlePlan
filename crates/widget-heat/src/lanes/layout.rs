@@ -91,7 +91,6 @@ pub enum TileLook {
     Fill(Color),
     Track,
     Nothing,
-    Stripes { stripes: Vec<(f32, f32, Color)>, rest: Option<(f32, f32)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -541,7 +540,7 @@ fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     }
 }
 
-fn look_of(t: &TileFacts<'_>, track: Rect, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+fn look_of(t: &TileFacts<'_>, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
     match &t.said {
         Said::Figure(f) => ramp_look(f, census),
         Said::Category(c, _) => {
@@ -555,20 +554,14 @@ fn look_of(t: &TileFacts<'_>, track: Rect, census: &Census, cx: &Ctx<'_>) -> (Ti
             };
             (look, Shown::Exact)
         }
-        Said::Parts(parts, _) => {
-            let h = track.height();
-            let mut y = track.y0;
-            let mut stripes = Vec::new();
-            for p in parts {
-                let Some(share) = p.share.value().measured() else { continue };
-                let dh = (share.approx_f64() as f32 * h).clamp(0.0, fits(track.y1 - y));
-                let colour = p.category.and_then(|c| c.paint).map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
-                stripes.push((y, y + dh, colour));
-                y += dh;
+        Said::Parts(..) => match t.lead() {
+            Some((Some(c), lead)) if t.whole() => {
+                let colour = c.paint.map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
+                let st = &cx.styles.heat_lanes;
+                (TileLook::Fill(colour.with_alpha(st.lead_floor_opacity + (1.0 - st.lead_floor_opacity) * lead)), t.shown())
             }
-            let rest = (!t.whole()).then_some((y.min(track.y1), track.y1));
-            (TileLook::Stripes { stripes, rest }, t.shown())
-        }
+            _ => (TileLook::Missing, Shown::Missing),
+        },
     }
 }
 
@@ -656,7 +649,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             continue;
         }
         let t = facts::tile(m, &r.tile);
-        let (look, shown) = look_of(&t, track, f.census, cx);
+        let (look, shown) = look_of(&t, f.census, cx);
         let target = LaneTarget::Run(key.clone(), r.start);
         let parts = facts::pieces(m, r);
         if r.end.is_some() {

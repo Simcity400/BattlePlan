@@ -95,17 +95,26 @@ pub struct Category {
     pub label: Arc<str>,
     pub paint: Option<Paint>,
     pub ramp: Option<(Ramp, u16)>,
+    pub short: Option<Arc<str>>,
 }
 
 pub const PER_MILLE: u16 = 1000;
 
 impl Category {
     pub fn new(key: &str, label: &str, paint: Option<Paint>) -> Self {
-        Self { key: key.into(), label: label.into(), paint, ramp: None }
+        Self { key: key.into(), label: label.into(), paint, ramp: None, short: None }
+    }
+
+    pub fn shortened(self, short: &str) -> Self {
+        Self { short: Some(short.into()), ..self }
+    }
+
+    pub fn printed(&self) -> &str {
+        self.short.as_deref().unwrap_or(&self.label)
     }
 
     pub fn on_ramp(key: &str, label: &str, ramp: Ramp, per_mille: u16) -> Self {
-        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, per_mille.min(PER_MILLE))) }
+        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, per_mille.min(PER_MILLE))), short: None }
     }
 
     pub fn ramp_at(&self) -> Option<(Ramp, f32)> {
@@ -181,11 +190,13 @@ impl Codec for Category {
             w.u8(tag(RAMPS, r));
             w.i64(i64::from(*at));
         });
+        w.opt(&self.short, |w, t| w.str(t));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let (key, label, paint) = (r.str()?, r.str()?, r.opt(Paint::decode)?);
         let ramp = r.opt(|r| Ok((pick(RAMPS, r.u8()?)?, u16::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
-        Ok(Category { key, label, paint, ramp })
+        let short = r.opt(Reader::str)?;
+        Ok(Category { key, label, paint, ramp, short })
     }
 }
