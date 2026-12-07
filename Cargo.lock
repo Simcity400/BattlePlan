@@ -14384,6 +14384,7 @@ dependencies = [
  "viewer-runtime",
  "viewer-scene-base",
  "viewer-terrain",
+ "viewer-tooltip",
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
