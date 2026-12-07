@@ -130,7 +130,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
                 lost.push(Lost { cause: (*cause).to_owned(), cause_name: cause_name(cause), ty: (*ty).to_owned(), ty_name, branch, category, design: Design { key: (*design).to_owned(), who, units, ic } });
             }
             ["sunk-convoys"] => {
-                let category = cat_of(None);
+                let category = cat_of(category_of(&cats, &[format!("{owner}/sunk-convoys")]));
                 lost.push(Lost { cause: "sunk-convoys".to_owned(), cause_name: cause_name("sunk-convoys"), ty: "convoy".to_owned(), ty_name: CONVOY.to_owned(), branch: NAVAL, category, design: Design { key: "convoy".to_owned(), who: Who::plain(CONVOY), units, ic } });
             }
             _ => {}

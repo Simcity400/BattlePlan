@@ -72,7 +72,7 @@ Equipment Losses values what was lost in IC. A design's price is its average pro
 The price keeps what it is built from:
 - A design with no New Production recorded has no price; its losses are not recorded with that reason, and every part above them is at least its priced IC.
 - Losses that name no design (lend-lease without one, ships without one) are unpriced the same way.
-- Sunk convoys name no design. They are priced at the average over every convoy design, a design whose classifier carries the convoy bit (`cequipment_variant::CONVOY_CLASSIFIER_MASK`, kept as `dataset::variant_icons::CONVOY_FLAG`).
+- Sunk convoys name no design. They are priced at the average over every convoy design, a design whose classifier carries the convoy bit (`cequipment_variant::CONVOY_CLASSIFIER_MASK`, kept as `dataset::variant_icons::CONVOY_FLAG`). They take the production category of those designs' equipment types from the recorded definitions; convoy designs in more than one category leave it unnamed with that reason.
 - Production with no recorded IC is left out of the average, and the price says so. So do inexact units, hours a load missed, and lines whose output or spending went unread from an hour on (`ProductionCoverage`).
 - An incomplete `ProductionTotals` leaves every price not recorded, with the table's reason.
 
