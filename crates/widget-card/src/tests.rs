@@ -1825,3 +1825,22 @@ fn a_hairline_rule_sits_above_every_section_that_follows_content_and_a_folded_se
     let folded = draw_with(&kit, &cx, &m, None, &CardState::default().toggled(&RowKey::from("second")), Rect::new(0.0, 0.0, 420.0, 400.0));
     assert!(rule(&folded.layout, "second").is_some(), "a folded section keeps its rule");
 }
+
+#[test]
+fn the_badge_level_is_upright_text_centred_on_the_badge_on_whole_pixels_with_its_shadow_beneath() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&AllSprites);
+    let st = &cx.styles.card;
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let _ = b.hero("skill", "Skill", Format::Integer, known(8)).look(crate::model::HeroLook::Badge).art(Art::new("badge/1/sprite/1/0/GFX_zz_badge", "Skill"));
+    let m = b.build().unwrap().into_model();
+    let d = draw_with(&kit, &cx, &m, None, &CardState::default(), Rect::new(0.0, 0.0, 640.0, 400.0));
+    let hero = hero_of(&d.layout, "skill");
+    let badge = widget_core::art::fitted(hero.rect, &Art::new("badge/1/sprite/1/0/GFX_zz_badge", "Skill"), &cx).expect("the badge is drawn");
+    let texts: Vec<(Point, f32, scene_marks::Color)> = hero.drawn.marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, ink } = mk { Some((*origin, text.width, *ink)) } else { None }).collect();
+    let face = texts.iter().find(|(.., ink)| *ink == cx.ink(st.badge_face_ink)).expect("the level is drawn");
+    let shadow = texts.iter().find(|(.., ink)| *ink == cx.ink(st.badge_edge_ink)).expect("with its shadow");
+    assert_eq!((face.0.x.fract(), face.0.y.fract()), (0.0, 0.0), "on whole pixels");
+    assert!((face.0.x + face.1 / 2.0 - (badge.x0 + badge.width() * st.badge_centre_x_ratio)).abs() <= 0.5, "centred on the badge: {face:?} on {badge:?}");
+    assert_eq!((shadow.0.x - face.0.x, shadow.0.y - face.0.y), (cx.hairline(), cx.hairline()), "the shadow falls one pixel down and right, as the game's does");
+}

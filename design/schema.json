@@ -1262,6 +1262,8 @@
    "partialDot",
    "partialDotGap",
    "partialMark",
+   "badgeCentreXRatio",
+   "badgeCentreYRatio",
    "stateGap",
    "stateRing",
    "compactBelow",

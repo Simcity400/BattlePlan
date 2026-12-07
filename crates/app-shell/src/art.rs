@@ -45,10 +45,6 @@ pub trait Loader: Send + Sync {
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 
-    fn badge(&self, window: &str, icon: &str, text_box: &str, text: &str, base: Image) -> Result<Image, Unavailable> {
-        let _ = (window, icon, text_box, text, base);
-        Err(unavailable("This loader reads no game interface"))
-    }
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
@@ -65,7 +61,7 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
             dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
             dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
             dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
-            dataset::art::Handle::Badge { window, icon, text_box, text, inner } => dispatch(loader, inner, [u32::MAX, u32::MAX]).and_then(|base| loader.badge(window, icon, text_box, text, base)),
+            dataset::art::Handle::Badge { inner } => dispatch(loader, inner, size).map(backed),
             dataset::art::Handle::Alpha { permille, inner } => dispatch(loader, inner, size).map(|image| lifted(image, permille)),
         },
     };
@@ -77,6 +73,44 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
     })?;
     let natural = [icon.width, icon.height];
     Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(contained(natural, size)) } else { icon })
+}
+
+const OPEN_ALPHA: u8 = 40;
+
+fn backed(mut image: Image) -> Image {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let rgba = &mut image.rgba;
+    let open = |rgba: &[u8], at: usize| rgba[at * 4 + 3] < OPEN_ALPHA;
+    let near = |at: usize| {
+        let (x, y) = (at % w, at / w);
+        [(x > 0).then(|| at - 1), (x + 1 < w).then(|| at + 1), (y > 0).then(|| at - w), (y + 1 < h).then(|| at + w)].into_iter().flatten()
+    };
+    let mut outside = vec![false; w * h];
+    let mut stack: Vec<usize> = (0..w).flat_map(|x| [x, h.saturating_sub(1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w.saturating_sub(1)])).filter(|&at| at < w * h).collect();
+    while let Some(at) = stack.pop() {
+        if outside[at] || !open(rgba, at) {
+            continue;
+        }
+        outside[at] = true;
+        stack.extend(near(at));
+    }
+    let hole: Vec<usize> = (0..w * h).filter(|&at| open(rgba, at) && !outside[at]).collect();
+    let mut rim: Vec<usize> = hole.iter().flat_map(|&at| near(at)).filter(|&at| !open(rgba, at)).collect();
+    rim.sort_unstable();
+    rim.dedup();
+    let weight: u64 = rim.iter().map(|&at| u64::from(rgba[at * 4 + 3])).sum();
+    if hole.is_empty() || weight == 0 {
+        return image;
+    }
+    let colour: [u8; 3] = std::array::from_fn(|c| u8::try_from(rim.iter().map(|&at| u64::from(rgba[at * 4 + c]) * u64::from(rgba[at * 4 + 3])).sum::<u64>() / weight).unwrap_or(u8::MAX));
+    for &at in hole.iter().chain(&rim) {
+        let a = u32::from(rgba[at * 4 + 3]);
+        for c in 0..3 {
+            rgba[at * 4 + c] = u8::try_from((u32::from(rgba[at * 4 + c]) * a + u32::from(colour[c]) * (255 - a)) / 255).unwrap_or(u8::MAX);
+        }
+        rgba[at * 4 + 3] = u8::MAX;
+    }
+    image
 }
 
 fn lifted(mut image: Image, permille: u32) -> Image {
@@ -192,15 +226,6 @@ impl Loader for Installed {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         decode_resolution(self.in_scope(|| resolve_text_icon(catalogue, name, edge)))
-    }
-
-    fn badge(&self, window: &str, icon: &str, text_box: &str, text: &str, base: Image) -> Result<Image, Unavailable> {
-        let catalogue = self.catalogue()?;
-        let sprite = content_reader_image::Rgba8Image { width: base.width, height: base.height, pixels: base.rgba };
-        let image = self
-            .in_scope(|| dashboard_base::catalogue::gui_badge(catalogue, window, icon, text_box, text, &sprite))
-            .map_err(|error| unavailable(format!("The game's {window} could not place {text:?} on its {icon}: {error}")))?;
-        Ok(Image { name: format!("{window}:{icon}:{text}"), width: image.width, height: image.height, rgba: image.pixels, fallback: None })
     }
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
@@ -605,6 +630,22 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_badge_backs_its_enclosed_hole_with_its_own_rim_and_leaves_the_outside_clear() {
+        let mut rgba = vec![0u8; 5 * 5 * 4];
+        for y in 1..4 {
+            for x in 1..4 {
+                if (x, y) != (2, 2) {
+                    rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4].copy_from_slice(&[40, 10, 10, 255]);
+                }
+            }
+        }
+        let image = backed(Image { name: "badge".into(), width: 5, height: 5, rgba, fallback: None });
+        let px = |x: usize, y: usize| image.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4].to_vec();
+        assert_eq!(px(2, 2), [40, 10, 10, 255], "the hole takes the rim's colour, opaque");
+        assert_eq!(px(0, 0)[3], 0, "the outside stays clear");
+    }
 
     struct Stub;
 

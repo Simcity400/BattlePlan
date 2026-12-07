@@ -524,20 +524,14 @@ struct HeadParts {
     profile: Option<Rect>,
     meter: Option<Rect>,
     heroes: Vec<Rect>,
+    narrow: bool,
+    portrait: (f32, f32),
 }
 
 pub fn narrow_profile(body: Rect, cx: &Ctx<'_>) -> bool {
     body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < cx.styles.card.profile_narrow_below
 }
 
-pub fn portrait_size(body: Rect, cx: &Ctx<'_>) -> (f32, f32) {
-    let st = &cx.styles.card;
-    match Size::of(body, cx) {
-        Size::Tiny => (st.portrait_tiny_w, st.portrait_tiny_h),
-        _ if narrow_profile(body, cx) => (st.portrait_compressed_w, st.portrait_compressed_h),
-        _ => (st.portrait_w, st.portrait_h),
-    }
-}
 
 fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_>) -> (f32, f32) {
     let st = &cx.styles.card;
@@ -562,8 +556,6 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let size = Size::of(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
     let right = (body.x1 - st.pad_x).max(left);
-    let (pw, ph) = portrait_size(body, cx);
-    let narrow = narrow_profile(body, cx);
     let profiled = profile_of(&model.head);
     let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
@@ -578,6 +570,17 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let block_h = skill_h + st.profile_row_gap + line_h;
     let meter_h = if has_meter { st.profile_row_gap + line_h } else { 0.0 };
     let badge_size = badge.map_or((0.0, 0.0), |k| sizes[k]);
+    let beside = right - block_w - st.profile_gap - badge.map_or(0.0, |_| badge_size.0 + st.profile_gap);
+    let named = profiled.as_ref().map_or(0.0, |p| {
+        let name = text_of(p.name, "Name");
+        cx.text.width(&name.drawn, &cx.ty(st.profile_font)) + draw::partial_reserve(&name, cx)
+    });
+    let narrow = narrow_profile(body, cx) || beside - (left + st.portrait_w + st.profile_gap) < named;
+    let (pw, ph) = match size {
+        Size::Tiny => (st.portrait_tiny_w, st.portrait_tiny_h),
+        _ if narrow => (st.portrait_compressed_w, st.portrait_compressed_h),
+        _ => (st.portrait_w, st.portrait_h),
+    };
     let top = st.profile_pad_top;
     let mut rects = vec![Rect::default(); heroes.len()];
     let place_skills = |rects: &mut Vec<Rect>, x0: f32, sy: f32| {
@@ -614,7 +617,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
         }
         (Rect::new(left, top, name_right.max(left + pw), top + row_h), meter, top + row_h + st.profile_pad_bottom)
     };
-    HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects }
+    HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects, narrow, portrait: (pw, ph) }
 }
 
 pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
@@ -653,7 +656,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
                 Rect::new(x, line as f32 * st.hero_height, (x + column).round().min(right), (line + 1) as f32 * st.hero_height)
             })
             .collect();
-        HeadParts { height, profile: None, meter: None, heroes }
+        HeadParts { height, profile: None, meter: None, heroes, narrow: false, portrait: (0.0, 0.0) }
     };
     let flag = crate::facts::flag_of(&model.head).filter(|_| profiled.is_none() && right - left >= st.flag_column);
     let flag_rect = Rect::from_size(left, st.flag_top, st.flag_w, st.flag_h);
@@ -667,8 +670,8 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     };
     let (profile, profile_stamp) = match (profiled, parts.profile) {
         (Some(p), Some(rect)) => {
-            let battles = battles_origin(model, &parts.heroes, narrow_profile(body, cx), cx);
-            let mut drawn = draw::profile(&p, rect, battles, portrait_size(body, cx), Size::of(body, cx), cx);
+            let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
+            let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
                 drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
             }

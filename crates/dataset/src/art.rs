@@ -44,12 +44,12 @@ pub enum Handle<'a> {
     Resource { token: &'a str, ordinal: u32 },
     TextIcon(&'a str),
     Template { custom: u16, unit: Option<&'a str> },
-    Badge { window: &'a str, icon: &'a str, text_box: &'a str, text: &'a str, inner: &'a str },
+    Badge { inner: &'a str },
     Alpha { permille: u32, inner: &'a str },
 }
 
-pub fn badge(window: &str, icon: &str, text_box: &str, text: &str, art: &Art) -> Art {
-    Art::new(format!("{BADGE_PREFIX}{window}/{icon}/{text_box}/{text}/{}", art.handle), text)
+pub fn badge(art: &Art) -> Art {
+    Art::new(format!("{BADGE_PREFIX}{}", art.handle), art.short.clone())
 }
 
 pub fn alpha(permille: u32, art: &Art) -> Art {
@@ -153,8 +153,8 @@ pub fn placeholders(handle: &str) -> Vec<&str> {
     let (stand_in, inner) = stand_in(handle);
     let (kind, drawn) = match parse(inner) {
         Err(_) if missing_reason(handle).is_some() => (None, None),
-        Ok(Handle::Flag(_) | Handle::Badge { .. }) | Err(_) => return Vec::new(),
-        Ok(Handle::Alpha { inner, .. }) => return placeholders(inner),
+        Ok(Handle::Flag(_)) | Err(_) => return Vec::new(),
+        Ok(Handle::Alpha { inner, .. } | Handle::Badge { inner }) => return placeholders(inner),
         Ok(Handle::Portrait { .. }) => (Some(PORTRAIT_UNKNOWN), None),
         Ok(Handle::Unit(_) | Handle::Template { .. }) => (Some(UNIT_UNKNOWN), None),
         Ok(Handle::Sprite { name, .. }) => (None, Some(name)),
@@ -216,9 +216,7 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
         return Ok(Handle::Template { custom, unit });
     }
     if let Some(rest) = handle.strip_prefix(BADGE_PREFIX) {
-        let mut parts = rest.splitn(5, '/');
-        let mut next = |what: &str| non_empty(handle, what, parts.next().unwrap_or_default());
-        return Ok(Handle::Badge { window: next("badge window")?, icon: next("badge icon")?, text_box: next("badge text box")?, text: next("badge text")?, inner: next("badge art")? });
+        return Ok(Handle::Badge { inner: non_empty(handle, "badge art", rest)? });
     }
     if let Some(rest) = handle.strip_prefix(ALPHA_PREFIX) {
         let (permille, inner) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid alpha art handle"))?;
@@ -258,8 +256,8 @@ mod tests {
         assert_eq!(&*built_unit.short, "TR");
         assert_eq!(parse(&built_unit.handle), Ok(Handle::Unit("zz_troopers")));
 
-        let built_badge = badge("zz_window", "zz_bg", "zz_level", "8", &alpha(1540, &sprite("GFX_zz_badge", "badge")));
-        assert_eq!(parse(&built_badge.handle), Ok(Handle::Badge { window: "zz_window", icon: "zz_bg", text_box: "zz_level", text: "8", inner: "alpha/1/1540/sprite/1/0/GFX_zz_badge" }));
+        let built_badge = badge(&alpha(1540, &sprite("GFX_zz_badge", "badge")));
+        assert_eq!(parse(&built_badge.handle), Ok(Handle::Badge { inner: "alpha/1/1540/sprite/1/0/GFX_zz_badge" }));
         let lifted = alpha(1540, &sprite("GFX_zz_badge", "badge"));
         assert_eq!(parse(&lifted.handle), Ok(Handle::Alpha { permille: 1540, inner: "sprite/1/0/GFX_zz_badge" }));
 
