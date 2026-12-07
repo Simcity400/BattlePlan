@@ -7,36 +7,13 @@ use crate::family::Intent;
 use crate::out::Out;
 use crate::paint::LegendEntry;
 
-pub const OPTION: &str = "hidden";
-pub const OTHER_ID: &str = "@other";
-pub const MORE_ID: &str = "@more";
-pub const SHOWN: &str = "Shown";
-pub const HIDDEN: &str = "Hidden";
-
-pub fn is_hidden(hidden: &[Arc<str>], id: &str) -> bool {
-    hidden.iter().any(|h| &**h == id)
-}
-
-pub fn can_hide(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> bool {
-    is_hidden(hidden, id) || ids.iter().any(|other| &**other != id && !is_hidden(hidden, other))
-}
-
-pub fn toggled(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Vec<Arc<str>>> {
-    if is_hidden(hidden, id) {
-        return Some(hidden.iter().filter(|h| &***h != id).cloned().collect());
-    }
-    can_hide(hidden, ids, id).then(|| hidden.iter().cloned().chain(std::iter::once(Arc::from(id))).collect())
-}
+pub use widget_data::legend_toggle::*;
 
 pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent> {
     if id == MORE_ID {
         return None;
     }
     toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION, keys })
-}
-
-pub fn is_more(id: &str) -> bool {
-    id == MORE_ID
 }
 
 pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {

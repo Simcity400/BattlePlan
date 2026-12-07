@@ -13,9 +13,9 @@ use native_politics::ruling_party_view;
 use replay_data::rows::{PoliticalPartyRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue};
-use widget_time_chart::{Answer, Form};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue};
+use widget_models::time_chart::{Answer, Form};
 
 
 struct PartyDefs;
@@ -306,7 +306,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     assert_eq!((model.spec().form, model.spec().area), (Form::Share, true));
     let ordered: Vec<&str> = model.looks.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(ordered, [line(0, kral), line(0, velor)], "ideologies follow authored order");
-    let look_paint = widget_time_chart::LOOK_COLS.paint;
+    let look_paint = widget_models::time_chart::LOOK_COLS.paint;
     assert_eq!(model.looks.cell(0, look_paint), &Cell::Paint(kral_paint));
     assert_eq!(model.looks.cell(1, look_paint), &Cell::Paint(velor_paint));
     assert_eq!(model.name(&RowKey::new(line(0, velor))).and_then(TextValue::text).map(|t| t.as_str()), Some("Velor Coalition"));
@@ -354,7 +354,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
 
     let change = |id: u64, at: i64, slot: i64, token: &str| dataset::log_read::Row {
         position: id,
-        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Value(widget_core::Value::known(Fixed::from(at))), Cell::Value(widget_core::Value::known(Fixed::from(slot))), Cell::Text(known(token))], children: Vec::new() }),
+        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Value(widget_data::Value::known(Fixed::from(at))), Cell::Value(widget_data::Value::known(Fixed::from(slot))), Cell::Text(known(token))], children: Vec::new() }),
     };
     let page = dataset::log_read::Page {
         hour: 10,

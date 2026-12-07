@@ -7,8 +7,8 @@ use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{ProducedValueRow, TableId, TerritoryTotalRow};
-use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, Value};
 
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in the field, attributed to each division's owner").label("Fielded Manpower").unit("Manpower");
 pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "States the country owns").label("States").unit("States");

@@ -1076,7 +1076,9 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             let text = cx.fit_whole(&format!("{label} · {count}"), st.group_font, x1 - x0);
             let y = baseline(0.0, height, &text);
             p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(st.secondary_ink) }));
-            p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
+            if st.show_dividers {
+                p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
+            }
             p.name = format!("{spoken}, {count} {}", if count == 1 { "row" } else { "rows" });
         }
         LineKind::Gap(gi) => {
@@ -1171,7 +1173,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if r.followed {
         p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0, eased: false }));
     }
-    if r.rule && !info.total {
+    if st.show_dividers && r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
     }
     if info.total {

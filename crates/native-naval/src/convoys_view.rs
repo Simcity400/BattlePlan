@@ -6,10 +6,10 @@ use dataset::rows::reason as make_reason;
 use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Reason, TextValue, Value};
-use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Reason, TextValue, Value};
+use widget_models::heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::convoys::{
@@ -506,8 +506,8 @@ mod tests {
     use dataset::stream_out::SeriesOut;
     use timeline::Span;
     use views::{OptionValue, Window};
-    use widget_core::model::{Column, Paint, Table};
-    use widget_core::Text;
+    use widget_data::model::{Column, Paint, Table};
+    use widget_data::Text;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))

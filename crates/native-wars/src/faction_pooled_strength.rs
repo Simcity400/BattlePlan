@@ -1,10 +1,10 @@
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Followed, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Direction, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Readout, Who};
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Direction, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
 
 use crate::faction_goals_table::{FACTION_CHOICES, FACTION_OPTION};
 use crate::faction_pools::{

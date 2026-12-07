@@ -10,7 +10,7 @@ use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::store::Store;
 use replay_data::{BranchId, Hour, format::FormatVersion, scope::CaptureMode};
 use replay_frame::frame::{DecodedFrame, SharedView, cells_view, not_selected, stored_frame};
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 pub const HANDED_OVER: &str = "The engagement history could not hand its state over at the stop, so it is not written for the rest of this run";
 

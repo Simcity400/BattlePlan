@@ -2,10 +2,10 @@ use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View, WindowSide};
-use widget_core::Format;
-use widget_core::model::{Cell, Paint, Table, Valid};
-use widget_core::{Bound, Text, TextValue};
-use widget_time_chart::{Form, TimeChartModel};
+use widget_data::Format;
+use widget_data::model::{Cell, Paint, Table, Valid};
+use widget_data::{Bound, Text, TextValue};
+use widget_models::time_chart::{Form, TimeChartModel};
 
 use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVERNMENT_CHANGES};
 use crate::parties::{ABSENT, PARTIES, TOKEN};
@@ -48,7 +48,7 @@ fn party(parties: Option<&Table>, token: &str) -> (TextValue, Option<Paint>) {
 
 fn party_of_part(parties: Option<&Table>, part: u32) -> Option<(TextValue, Option<Paint>)> {
     let t = parties?;
-    let row = t.position(&widget_core::model::RowKey::new(format!("#{part}")))?;
+    let row = t.position(&widget_data::model::RowKey::new(format!("#{part}")))?;
     Some((t.cell(row, t.column(dataset::NAME.key)?).text().cloned()?, t.cell(row, t.column(dataset::PAINT.key)?).paint()))
 }
 
@@ -103,7 +103,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     if series::single_country_tag(options).is_some() {
         for refused in REFUSED {
-            widget_core::missing::met(refused, None, None);
+            widget_data::missing::met(refused, None, None);
         }
     }
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::{Bound, Reason, Text, TextValue};
+use widget_data::{Bound, Reason, Text, TextValue};
 
 use crate::later::Later;
 

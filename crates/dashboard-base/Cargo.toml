@@ -103,6 +103,7 @@ unify-wgpu = { workspace = true }
 unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-abilities = { workspace = true, features = ["test-support"] }
@@ -130,3 +131,4 @@ unify-smallvec = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-link = { workspace = true }
 uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+widget-models = { workspace = true, features = ["test-support"] }

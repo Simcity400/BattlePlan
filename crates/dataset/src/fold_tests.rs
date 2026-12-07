@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow};
 use crate::testing::Recording;
-use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue, Value};
 
 use crate::fold::{self, Facts};
 use crate::testing::{holder, recording, snapshot};
@@ -131,7 +131,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     for mode in ["built", "available", "top-bar", "damaged"] {
         let damaged = if mode == "damaged" { "Damaged " } else { "" };
         assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{damaged}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
-        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
+        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
         assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{damaged}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
     }
     let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
@@ -141,7 +141,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
     for group in crate::factories::FACTORY_GROUPS {
-        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_core::missing::DASH, "{group}: without recorded definitions no English default stands in");
+        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_data::missing::DASH, "{group}: without recorded definitions no English default stands in");
     }
 }
 
@@ -242,7 +242,7 @@ fn identity_is_never_carried_across_hours_where_it_was_unknown_through_the_fold(
     identities.known(0, 1);
     identities.known(4, 5);
     let reason = Reason::new("no name").unwrap();
-    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), reason), paint: widget_core::model::Paint::Series(1), art: None });
+    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), reason), paint: widget_data::model::Paint::Series(1), art: None });
     let states = drive(&held, &crate::factories::DATASET, &Facts { identities: Arc::new(identities), ..Facts::default() }, &[], 6);
     let names: Vec<&Cell> = states.iter().map(|s| cell(s, "AAA#7", "name")).collect();
     assert_eq!(text(names[0]), Some("Alpha"));
@@ -253,7 +253,7 @@ fn identity_is_never_carried_across_hours_where_it_was_unknown_through_the_fold(
 #[test]
 fn holders_stepped_back_across_a_rename_name_the_country_as_it_was_named_at_the_earlier_hour() {
     let held = recording(1, |synthetic, _| snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]));
-    let named = |name: &str| Identity { name: TextValue::Known(widget_core::Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(1), art: None };
+    let named = |name: &str| Identity { name: TextValue::Known(widget_data::Text::new(name).unwrap()), paint: widget_data::model::Paint::Series(1), art: None };
     let mut identities = Identities::default();
     identities.known(0, 20);
     identities.push("AAA", 0, named("Alpha land"));
@@ -297,7 +297,7 @@ fn an_army_part_keeps_its_recorded_ordinal_paint_and_one_outside_the_recorded_or
     let facts = Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() };
     let state = &drive(&held, &crate::army::DATASET, &facts, &[("parts", "line")], 1)[0];
     let paint = |key: &str| state.table.columns()[state.table.column(&format!("{}{key}", crate::army::PART)).unwrap_or_else(|| panic!("no part {key}"))].paint;
-    assert_eq!(paint("zq_g_foot"), Some(widget_core::model::Paint::Series(3)), "a part in the recorded order keeps its ordinal");
+    assert_eq!(paint("zq_g_foot"), Some(widget_data::model::Paint::Series(3)), "a part in the recorded order keeps its ordinal");
     assert_eq!(paint("zq_g_wheels"), Some(crate::army::UNORDERED), "a part missing from the recorded order is neutral, never a colour picked by its place");
 }
 
@@ -486,7 +486,7 @@ fn a_damaged_cell_delta_changes_nothing() {
 
 #[test]
 fn a_role_painted_state_stores_each_role_by_name_and_keeps_a_role_it_does_not_know() {
-    use widget_core::model::{Paint, UnknownRole};
+    use widget_data::model::{Paint, UnknownRole};
     let missing = Paint::Role(scene_style::ColourRole::Missing);
     let unknown = Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design"));
     let mut table = Table::new(vec![Column::new("paint", "Colour").paint(missing), Column::new("battalions", "Battalions")]);
@@ -862,16 +862,16 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     });
     let mut identities = Identities::default();
     identities.known(0, 6);
-    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None });
     identities.vacant("D01", 0);
-    identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
+    identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(5), art: None });
     identities.vacant("D01", 2);
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
     assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per slot holding a country, keyed TAG#slot; a dynamic slot the game has not given a country is no row");
     assert_eq!(text(cell(&states[1], "D01#9", "name")), Some("Delta Republic"), "the dynamic slot is a row while the game's country holds it");
     assert!(!keys(&states[2]).contains(&"D01#9"), "and no row once the slot is vacant again");
-    assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_core::model::Paint::Series(4)), Some("AAA")));
+    assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_data::model::Paint::Series(4)), Some("AAA")));
     assert!(matches!(cell(&states[0], "BBB#1", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "BBB"), "a name the recording does not hold is the tag with the reason: {:?}", cell(&states[0], "BBB#1", "name"));
     assert_eq!(keys(&states[2]), ["AAA#3", "BBB#1"], "a holder change re-keys the row to the new slot");
     assert!(states[3].missing.as_deref().is_some_and(|why| why.contains("Who holds each tag is not known")) && states[3].table.is_empty(), "unknown holders refuse the hour by name: {:?}", states[3].missing);
@@ -1198,9 +1198,9 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("D01", 9, 0, 4), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7), ("D01", 9, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
     let mut identities = Identities::default();
     identities.known(0, 7);
-    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None });
     identities.vacant("D01", 0);
-    identities.push("D01", 3, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(5), art: None });
+    identities.push("D01", 3, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(5), art: None });
     let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 8, &[]);
     assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"], "a dynamic slot the game has not given a country is no stretch");

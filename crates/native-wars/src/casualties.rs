@@ -5,11 +5,11 @@ use dataset::{ART, NAME, PAINT, State, TAG};
 use game_model::casualties::{LabelEntry, disambiguate_labels, taken_total};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_core::value::{Direction, compare_rows, ranks_zero};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
+use widget_data::value::{Direction, compare_rows, ranks_zero};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
 
@@ -62,7 +62,7 @@ struct Entry {
     tag: Option<String>,
     base_name: TextValue,
     paint: Option<Paint>,
-    art: Option<widget_core::Art>,
+    art: Option<widget_data::Art>,
     last_hour: Option<i32>,
     taken: Value,
     dealt: Value,
@@ -108,7 +108,7 @@ fn open_lower_bounds(entries: &[Entry]) -> usize {
     let open = |m: Fixed| top.is_some_and(|(t, n)| m < t || n > 1);
     entries
         .iter()
-        .filter(|e| e.rank.kind() == widget_core::ValueKind::AtLeast)
+        .filter(|e| e.rank.kind() == widget_data::ValueKind::AtLeast)
         .filter(|e| e.rank.measured().is_some_and(open))
         .count()
 }
@@ -276,8 +276,8 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         }
         b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
-            Some(n) => b.foot(&widget_bars::top_by(n, DEALT.label)),
-            None => b.foot(&widget_bars::chosen_by(DEALT.label)),
+            Some(n) => b.foot(&widget_models::bars::top_by(n, DEALT.label)),
+            None => b.foot(&widget_models::bars::chosen_by(DEALT.label)),
         };
         b
     } else {

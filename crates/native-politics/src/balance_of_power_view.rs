@@ -3,9 +3,9 @@ use std::sync::Arc;
 use views::common::COUNTRY;
 use views::series::{self, Axis, HOLDERS, Lines, Look, MarkerSet, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{ColourRole, Fixed, Format, NumberFormat, TextValue};
-use widget_time_chart::{Answer, RangeBand, Threshold, TimeChartDelta, TimeChartModel};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{ColourRole, Fixed, Format, NumberFormat, TextValue};
+use widget_models::time_chart::{Answer, RangeBand, Threshold, TimeChartDelta, TimeChartModel};
 
 use crate::power_balance::{ABSENT, LEFT, MAX, MIN, POWER_BALANCE, RANGES, RIGHT, parse_ranges};
 
@@ -98,7 +98,7 @@ fn decorate(model: &mut Valid<TimeChartModel>, beside: &Beside<'_>, hour: i32) -
     };
     let bound = |col_key: &str| {
         let col = labels.table.column(col_key)?;
-        labels.table.cell(row, col).value().and_then(widget_core::Value::measured)
+        labels.table.cell(row, col).value().and_then(widget_data::Value::measured)
     };
     let mut spec = model.spec().clone();
     let min_fixed = bound(MIN.key).or_else(|| Fixed::from_i64(DEFAULT_MIN_RAW, DECIMALS).ok());

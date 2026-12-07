@@ -9,8 +9,8 @@ use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TagHolderRow, field_of_key};
-use widget_core::model::{Cell, CodecError, Reader, Writer};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Reader, Writer};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::spending::{MISSED_AT_LOAD, put_spent, spent_of, stirred, sum_spent, top};
 use crate::tree::{self, Id, Part, Tree, ic, not_recorded};

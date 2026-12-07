@@ -4,9 +4,9 @@ use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::series::{KEY, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::model::{Cell, Column, Paint, Table, Valid};
-use widget_core::{Direction, Format, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::model::{Cell, Column, Paint, Table, Valid};
+use widget_data::{Direction, Format, Value};
 
 use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
 use crate::factions::FACTION_NAMES;
@@ -120,9 +120,9 @@ mod tests {
     use dataset::level::{Held, RECORDED};
     use views::series::{label_state, state as series_state};
     use views::Beside;
-    use widget_bars::col;
-    use widget_core::model::Cell;
-    use widget_core::{Fixed, TextValue, Value};
+    use widget_models::bars::col;
+    use widget_data::model::Cell;
+    use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
     use crate::faction_tests::{BOUND_TOKEN, EMBER, GREY, ORDINARY, built, campaign, defaults, faction_names_side, tag};
@@ -168,8 +168,8 @@ mod tests {
         assert!(m10.spec.0.ranks);
 
         let m85 = at_hour(85).unwrap();
-        let ember_row = m85.rows.position(&widget_core::model::RowKey::from(EMBER.to_string().as_str())).unwrap();
-        let grey_row = m85.rows.position(&widget_core::model::RowKey::from(GREY.to_string().as_str())).unwrap();
+        let ember_row = m85.rows.position(&widget_data::model::RowKey::from(EMBER.to_string().as_str())).unwrap();
+        let grey_row = m85.rows.position(&widget_data::model::RowKey::from(GREY.to_string().as_str())).unwrap();
         assert_eq!(ember_row, 0, "known faction ranks before missing faction");
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 

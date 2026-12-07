@@ -9,7 +9,7 @@ use dataset::stream_replay::{SeriesEvent, SeriesReplay};
 use recording_format::forms::{SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use recording_format::{Cell as FileCell, Class, ColumnKind, Key, Refresh, Standing, StringId, TableId, TableSpec};
 use recording_writer::FormTables;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 pub const LANE: u16 = SPAN_VALUES;
 pub const ID: u16 = SPAN_VALUES + 1;
@@ -205,7 +205,7 @@ impl SeriesWriter {
         });
     }
 
-    pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
+    pub(crate) fn load(&mut self, r: &mut widget_data::model::Reader<'_>) -> Result<(), widget_data::model::CodecError> {
         let (replay, light) = crate::save::series_of(r)?;
         self.replay = replay;
         self.light = light;
@@ -329,7 +329,7 @@ impl HistoryWriter {
         self.decoder.put(w);
     }
 
-    pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
+    pub(crate) fn load(&mut self, r: &mut widget_data::model::Reader<'_>) -> Result<(), widget_data::model::CodecError> {
         self.declared = crate::save::declared_of(r)?;
         self.began_last = self.declared.open.iter().filter(|(_, p)| p.began).map(|(&k, _)| k).collect();
         self.decoder = Decoder::take(r)?;

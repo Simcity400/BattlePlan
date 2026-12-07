@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use dataset::State;
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Reason, TextValue, Value};
-use widget_table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Fixed, Reason, TextValue, Value};
+use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Options, Population};

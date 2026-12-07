@@ -14,9 +14,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side, View};
-use widget_breakdown::{BreakdownModel, child_key};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, child_key};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -570,17 +570,17 @@ fn project(view: &'static View, options: &views::Options, state: &State, beside:
 fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
     let rows = &model.rows;
     let at = rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key:?} missing; have {:?}", rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-    rows.cell(at, rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()
+    rows.cell(at, rows.column(widget_models::breakdown::col::VALUE).unwrap()).value().unwrap()
 }
 
 fn model_keys(model: &BreakdownModel) -> Vec<String> {
-    model.rows.rows().iter().map(|r| r.key.as_str().replace(widget_breakdown::PATH, "/")).collect()
+    model.rows.rows().iter().map(|r| r.key.as_str().replace(widget_models::breakdown::PATH, "/")).collect()
 }
 
 fn title(model: &BreakdownModel, key: &str) -> Option<String> {
     let rows = &model.rows;
     let at = rows.position(&RowKey::from(key))?;
-    rows.cell(at, rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned())
+    rows.cell(at, rows.column(widget_models::breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned())
 }
 
 #[test]
@@ -613,12 +613,12 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     let got = model_keys(&all);
     assert!(got.iter().any(|k| k.ends_with("/t7/new/v1001")), "scope All holds land equipment: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t8/new/v1002")), "and air equipment: {got:?}");
-    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
+    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_models::breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
     assert_eq!(all.spec.0.whole, Value::sum(tops).unwrap(), "the whole is every category together");
     assert_eq!(all.spec.0.unit.as_deref(), Some("IC"));
-    assert_eq!(all.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole IC by default");
+    assert_eq!(all.spec.0.format, widget_data::Format::Number(widget_data::NumberFormat::new(0)), "whole IC by default");
     let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(3)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
-    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_core::Format::Number(widget_core::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
+    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_data::Format::Number(widget_data::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
     let without = project(view, &options(view, &[country("KRR"), ("refits", OptionValue::Toggle(false))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/conversions")), "Count Conversions off leaves conversions out");
     assert!(held(&without, &[]).is_empty(), "turned off, Count Conversions can still be turned on again");
@@ -631,7 +631,7 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert!(!got.iter().any(|k| k.ends_with("/t7/conversions")), "an equipment type the recorded content cannot convert has no Conversions: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t8/conversions")), "one that can keeps them: {got:?}");
     assert!(held(&all, &[]).is_empty(), "Count Conversions is open while any type shown can be converted");
-    let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert_eq!(held(&all, &[&rifle]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "drilled into a type that cannot be converted, Count Conversions is held with its reason");
     let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
     assert_eq!(held(&only_land, &[]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "and so is a scope where nothing can be converted");
@@ -665,13 +665,13 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     for hour in [1, 3] {
         let model = project(&view, &options, &built[&hour], &Beside::NONE, hour).unwrap();
         let refits = model_keys(&model).into_iter().find(|key| key.ends_with("/t9/refits")).expect("the skiff's measured refits");
-        assert_eq!(row_value(&model, &refits.replace('/', &widget_breakdown::PATH.to_string())), &ic(200_000));
+        assert_eq!(row_value(&model, &refits.replace('/', &widget_models::breakdown::PATH.to_string())), &ic(200_000));
     }
     let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
     let got = model_keys(&model);
     let leaf = got.iter().find(|k| k.ends_with("/t9/repairs/v1003")).unwrap_or_else(|| panic!("repairs sit inside the ship type, under its category: {got:?}"));
-    assert_eq!(row_value(&model, &leaf.replace('/', &widget_breakdown::PATH.to_string())), &ic(22_500));
+    assert_eq!(row_value(&model, &leaf.replace('/', &widget_models::breakdown::PATH.to_string())), &ic(22_500));
     assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the purpose is never the first level");
     let without = project(&view, &view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("refits".to_owned(), OptionValue::Toggle(false))]).unwrap(), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/refits")), "Count Refits off leaves refits out");
@@ -684,16 +684,14 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     assert!(!got.iter().any(|k| k.contains("/t12/refits")), "a type the recorded content cannot refit, such as a convoy, has no Refits: {got:?}");
     assert!(got.iter().any(|k| k.ends_with("/t9/refits")), "a type that can keeps them: {got:?}");
     assert!(held(&model, &[]).is_empty());
-    let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), native_production::produced_view::NOTHING_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
-    let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_models::breakdown::PATH.to_string());
     assert!(held(&model, &[&skiff]).is_empty(), "drilled into a type that can be refit, it is open");
 }
 
 fn held(model: &BreakdownModel, path: &[&str]) -> Vec<(String, String)> {
-    use widget_core::Family as _;
-    let state = widget_breakdown::BreakdownState { path: path.iter().map(|key| widget_breakdown::Step::Row(RowKey::from(*key))).collect(), ..Default::default() };
-    widget_breakdown::Breakdown::held_options(model, &state).into_iter().map(|held| (held.option.to_string(), held.why.to_string())).collect()
+    widget_models::breakdown::held_options_at(model, path.last().copied()).into_iter().map(|held| (held.option.to_string(), held.why.to_string())).collect()
 }
 
 #[test]
@@ -723,7 +721,7 @@ fn project_row(id: u64, date: i64, slot: i64, building: &str, levels: &str, stat
 fn construction_spending_drills_from_a_building_type_into_its_projects() {
     use native_production::construction_log::LOG;
     use native_production::spending_views::{BUILDING_PARTS as view, PROJECTS};
-    use widget_breakdown::{Detail, DetailCell};
+    use widget_models::breakdown::{Detail, DetailCell};
     let campaign = campaign();
     let construction = states(&campaign, &construction::DATASET, &[]);
     let page = dataset::log_read::Page {

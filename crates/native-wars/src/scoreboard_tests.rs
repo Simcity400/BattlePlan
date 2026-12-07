@@ -9,9 +9,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, Value};
-use widget_table::TableCell;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, Value};
+use widget_models::table::TableCell;
 
 use crate::casualties_tests::{COUNT, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
 
@@ -148,7 +148,7 @@ fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(Variant { ids: 9000, ..ORDINARY }), stored(ORDINARY), "the measures are keyed by slot, so other ids on the same slots store the same bytes");
 }
 
-fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {
+fn figure(model: &widget_models::table::TableModel, row: &str, column: &str) -> Option<Value> {
     let at = model.rows().position(&RowKey::from(row))?;
     match model.rows().cell(at, model.column(column)?) {
         TableCell::Figure(figure) => Some(figure.value.clone()),
@@ -173,7 +173,7 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert!(columns.ends_with(&["factories", "manpower", "states", "dealt", "taken", "planes", "ships"]), "the old default columns in their order: {columns:?}");
     let sorted = model.column("factories").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(sorted).unwrap(), widget_core::Direction::Descending)), "most factories first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(sorted).unwrap(), widget_data::Direction::Descending)), "most factories first");
     assert_eq!(model.len(), 8, "a country with factories but no other measure is listed too");
     assert_eq!(figure(&model, &key(5), "factories"), Some(Value::known(Fixed::from(built(5)))), "available factories, whole factories only");
     assert_eq!(figure(&model, &key(5), "dealt"), Some(Value::known(Fixed::from(dealt(5, 10)))));
@@ -192,9 +192,9 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert!(columns.ends_with(&["ships", "produced", "political-power", "command-power", "stability", "war-support", "nukes"]), "the old optional columns after the defaults, in the old order: {columns:?}");
     let ranked = model.column("political-power").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(ranked).unwrap(), widget_core::Direction::Descending)), "ranked by political power");
-    assert_eq!(model.columns()[ranked].format, widget_core::Format::Decimal1);
-    assert_eq!(model.columns()[model.column("stability").unwrap()].format, widget_core::Format::RecordedPercent);
+    assert_eq!(model.spec().sort, Some((u16::try_from(ranked).unwrap(), widget_data::Direction::Descending)), "ranked by political power");
+    assert_eq!(model.columns()[ranked].format, widget_data::Format::Decimal1);
+    assert_eq!(model.columns()[model.column("stability").unwrap()].format, widget_data::Format::RecordedPercent);
     assert_eq!(figure(&model, &key(5), "political-power"), Some(Value::known(Fixed::new(i128::from(power(5)), 5).unwrap())));
     assert_eq!(figure(&model, &key(5), "war-support"), Some(Value::known(Fixed::new(i128::from(stability(5) + 7), 3).unwrap())));
     assert_eq!(figure(&model, &key(5), "produced"), Some(Value::known(Fixed::from(produced(5, 10)))));
@@ -214,7 +214,7 @@ fn loaded(missed: bool) -> Campaign {
     });
     let mut identities = dataset::Identities::default();
     identities.known(0, 100);
-    identities.push("KQA", 0, dataset::Identity { name: widget_core::TextValue::Known(widget_core::Text::new("Keqqa Federation").unwrap()), paint: widget_core::model::Paint::Series(0), art: None });
+    identities.push("KQA", 0, dataset::Identity { name: widget_data::TextValue::Known(widget_data::Text::new("Keqqa Federation").unwrap()), paint: widget_data::model::Paint::Series(0), art: None });
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
 }
@@ -224,7 +224,7 @@ fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     let registration = Registration::Chain(&crate::scoreboard::DATASET);
     let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
     assert_eq!([4, 9].map(|hour| produced(loaded(false), hour)), [Some(known(50)), Some(known(100))], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
-    let at_least = Value::partial(Fixed::from(90), dataset::rows::reason(crate::scoreboard::MISSED_AT_LOAD), widget_core::Bound::AtLeast);
+    let at_least = Value::partial(Fixed::from(90), dataset::rows::reason(crate::scoreboard::MISSED_AT_LOAD), widget_data::Bound::AtLeast);
     assert_eq!(produced(loaded(true), 9), Some(Cell::Value(at_least)), "hours missed at the load make the carried total a lower bound");
     assert_eq!(produced(loaded(false), 7), Some(known(80)), "each hour of the new run adds to the carried total");
 }

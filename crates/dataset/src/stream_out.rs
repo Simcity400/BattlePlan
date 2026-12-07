@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use widget_core::model::Writer;
+use widget_data::model::Writer;
 
 use crate::handover;
 use crate::history::{self, Declared, Presence, Said};

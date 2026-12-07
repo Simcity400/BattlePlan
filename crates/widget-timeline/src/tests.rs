@@ -1201,6 +1201,7 @@ impl Drawn {
 }
 
 fn panel(size: (f32, f32)) -> Panel<Timeline> {
+    widget_frame::install();
     let mut p = Panel::new(frame(), subject(), size);
     p.set_body(Body::Picture);
     p

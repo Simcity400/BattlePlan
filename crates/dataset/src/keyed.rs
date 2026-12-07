@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::handover::{self, Kept};
 
@@ -170,9 +170,9 @@ impl NameKey {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
-    Cells(Vec<widget_core::model::Cell>),
+    Cells(Vec<widget_data::model::Cell>),
     Country,
-    CountryAt { part: String, hour: i32, cells: Vec<widget_core::model::Cell> },
+    CountryAt { part: String, hour: i32, cells: Vec<widget_data::model::Cell> },
 }
 
 #[derive(Debug)]

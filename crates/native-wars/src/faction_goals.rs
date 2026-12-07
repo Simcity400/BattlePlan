@@ -6,9 +6,9 @@ use dataset::rows::{Population, reason};
 use dataset::definitions::{self, Definitions, FactionGoalDetails, Lexicon};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, RowKey};
-use widget_core::model::Column;
-use widget_core::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_data::model::{Cell, RowKey};
+use widget_data::model::Column;
+use widget_data::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 use crate::factions::{FACTION, key, text};
 

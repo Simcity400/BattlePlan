@@ -20,4 +20,4 @@ The app reads the game's own settings off the frame whenever the user folder cha
 
 The old app's `map-settings.json` is not read: the native app's choices start from the game's settings.
 
-[Choices and scopes](../../crates/app-state/src/map_settings.rs) · [Resolution and the map's seam](../../crates/app-shell/src/map_settings.rs)
+[Choices and scopes](../../crates/app-state/src/map_settings.rs) · [Resolution and the map's seam](../../crates/app-base/src/map_settings.rs)

@@ -13,8 +13,8 @@ use game_model::naval_losses::{
 };
 use replay_data::rows::{NavalLossTotalRow, TableId};
 use views::series::part_key;
-use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, Value};
 
 pub const LOST: u8 = NavalLossTotalRow::LOST;
 pub const SUNK_BY: u8 = NavalLossTotalRow::SUNK_BY;

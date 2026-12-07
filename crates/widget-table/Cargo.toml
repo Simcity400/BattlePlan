@@ -14,8 +14,10 @@ game-base.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 widget-core.workspace = true
+widget-models.workspace = true
 
 [dev-dependencies]
+widget-frame.workspace = true
 proptest.workspace = true
 
 [lints]
@@ -26,6 +28,8 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 test-unify = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 test-unify = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }

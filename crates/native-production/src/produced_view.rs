@@ -6,13 +6,13 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look};
 use views::table::{Shown as Col, TableLook};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind, Measure, Parts};
-use widget_core::drill::Into;
-use widget_core::frame::Total;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
-use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
-use widget_table::TableModel;
-use widget_time_chart::TimeChartModel;
+use widget_models::bars::{BarsModel, Bind, Measure, Parts};
+use widget_data::drill::Into;
+use widget_data::frame::Total;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table, Valid};
+use widget_data::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
+use widget_models::table::TableModel;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::detail::produced::{PRODUCED_MODELS, TYPE_KEY};
 use crate::produced::{ABSENT, AMOUNT, COUNT as COUNT_PARAM, MEASURE as MEASURE_PARAM, PRODUCED, REFITS as REFITS_PARAM};
@@ -289,7 +289,7 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
 
 fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
     let keys = part_keys(r);
-    let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_core::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_bars::col::PART))).map(|(at, _)| at).collect();
+    let gone: Vec<usize> = keys.iter().enumerate().filter(|(_, key)| widget_data::legend_toggle::is_hidden(hidden, &format!("{}{key}", widget_models::bars::col::PART))).map(|(at, _)| at).collect();
     let left = gone.iter().flat_map(|&at| r.level.rows.iter().filter_map(move |(_, f)| f.parts.get(at))).try_fold(r.world.clone(), |acc, v| acc.difference(v));
     let value = left.unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason(ABSENT)));
     Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
@@ -298,7 +298,7 @@ fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
 const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
 const SHADES: [f32; 5] = [0.0, 0.5, 0.25, 0.7, 0.38];
 
-fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, kept: &widget_core::drill::Kept) -> (Vec<Option<Paint>>, Vec<(Arc<str>, u8)>) {
+fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, kept: &widget_data::drill::Kept) -> (Vec<Option<Paint>>, Vec<(Arc<str>, u8)>) {
     let mut taken: Vec<u8> = r.level.parts.iter().filter(|p| p.owner.is_none() && p.members == 0).filter_map(|p| kept.colour(&p.id)).collect();
     let mut colours: Vec<(Arc<str>, u8)> = Vec::new();
     let mut owned: Vec<(usize, usize)> = Vec::new();
@@ -333,14 +333,14 @@ fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, ke
     (paints, colours)
 }
 
-fn merged(before: &widget_core::drill::Kept, now: Vec<(Arc<str>, u8)>) -> Vec<(Arc<str>, u8)> {
+fn merged(before: &widget_data::drill::Kept, now: Vec<(Arc<str>, u8)>) -> Vec<(Arc<str>, u8)> {
     let earlier: Vec<(Arc<str>, u8)> = before.colours.iter().filter(|(id, _)| !now.iter().any(|(k, _)| k == id)).cloned().collect();
     let mut out = now;
     out.extend(earlier);
     out
 }
 
-fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
+fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_data::Art>) {
     let labels = Labels::of(beside);
     let c = &produced.countries[country];
     let (name, paint, art) = labels.who(c.slot);
@@ -424,10 +424,10 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
         (false, false) => Bind { ranks: true, ..views::common::countries(Bind::race("value"), options) },
     };
     let own_parts = designs(&r).then(|| r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect());
-    let kept = widget_core::drill::Kept { opened, colours: merged(&kept, colours) };
+    let kept = widget_data::drill::Kept { opened, colours: merged(&kept, colours) };
     let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, kept: Some(kept), ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
-    let model = widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
+    let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
     with_drill(model, &r, &keys)
 }
 

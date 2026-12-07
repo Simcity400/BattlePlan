@@ -2,9 +2,9 @@ use views::chart;
 use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartDelta, TimeChartModel};
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::{Role, TimeChartDelta, TimeChartModel};
 
 use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUPPORT_PART};
 use crate::stability_markers;
@@ -65,7 +65,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
     let chosen = options.countries(COUNTRIES.name);
     let drawn = if chosen.is_empty() { options.country(COUNTRY.name).map(str::to_owned) } else { Some(chosen.iter().map(|tag| &**tag).collect::<Vec<_>>().join(",")) };
-    widget_time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(|e| e.to_string())
+    widget_models::time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

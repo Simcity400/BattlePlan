@@ -3,10 +3,10 @@ use dataset::rows::{holders, reason};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_card::{ArtShape, CardBuilder, CardModel};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Format, NumberFormat, TextValue};
+use widget_models::card::{ArtShape, CardBuilder, CardModel};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Format, NumberFormat, TextValue};
 
 use crate::ideas::{ACTIVE, ACTIVE_ART_AT, ACTIVE_DESCRIPTION_AT, HELD_BEFORE_AT, KIND_AT, NAME_AT, SINCE_AT, is_spirit};
 
@@ -35,7 +35,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 
 fn since(row: &[Cell]) -> TextValue {
     match (whole(&row[SINCE_AT]).and_then(|hour| i32::try_from(hour).ok()), whole(&row[HELD_BEFORE_AT])) {
-        (Some(hour), Some(_)) => widget_card::named(&format!("Since {}", format_day(hour))),
+        (Some(hour), Some(_)) => widget_models::card::named(&format!("Since {}", format_day(hour))),
         _ => TextValue::NotRecorded(reason(NO_SINCE)),
     }
 }
@@ -78,7 +78,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let mut builder = CardBuilder::new(hour, "Held", Format::Number(NumberFormat::new(0)));
     builder.art_shape(ArtShape::Square).strong_titles();
     if !spirits.is_empty() {
-        builder.section(SECTION, widget_card::named("National Spirits")).tally(widget_card::named(&spirits.len().to_string()));
+        builder.section(SECTION, widget_models::card::named("National Spirits")).tally(widget_models::card::named(&spirits.len().to_string()));
     }
     for (_, _, key, row) in &spirits {
         let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).figure("Since", since(row));
@@ -94,7 +94,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let _ = item;
     }
     if spirits.is_empty() {
-        builder.list("none", None, Vec::new(), widget_card::named(NONE));
+        builder.list("none", None, Vec::new(), widget_models::card::named(NONE));
     }
     builder.build().map_err(|refusal| refusal.to_string())
 }
