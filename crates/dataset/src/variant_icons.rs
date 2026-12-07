@@ -6,6 +6,7 @@ use crate::definitions::{Continent, ContinentFact, IconDesigner, IconOwner, Icon
 use crate::fold::{self, In, Input};
 
 pub const CAPITAL_FLAG: u64 = 1 << 6;
+pub const CONVOY_FLAG: u64 = 1;
 
 pub fn recorded_icon(variant: u64, active: u8, kind: u32, icon: &[u8]) -> RecordedIcon {
     let entry = String::from_utf8_lossy(icon);

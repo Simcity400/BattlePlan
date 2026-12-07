@@ -16,8 +16,11 @@ use replay_data::rows::{
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
+use crate::design_costs::{self, DesignCosts, priced};
 use crate::organisations::{known_text, spell_token, stirred};
 use crate::tree::{self, Id, Part, Tree};
+
+pub use crate::design_costs::NO_COST;
 
 pub const SOURCE: ParamSpec = ParamSpec {
     name: "source",
@@ -31,11 +34,23 @@ const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipme
     .decimals(5)
     .unit("Units");
 
-const COLUMNS: [ColumnSpec; 12] = tree::categorised(LOST);
+pub const IC: ColumnSpec = ColumnSpec::new(
+    "ic",
+    CellKind::Value,
+    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. A design with neither, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
+)
+.label("IC")
+.decimals(5)
+.unit("IC");
+
+const COLUMNS: [ColumnSpec; 13] = {
+    let [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key] = tree::categorised(LOST);
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, IC]
+};
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 2,
+    version: 4,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -43,7 +58,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -52,13 +67,16 @@ const EXTRA_DEFS: usize = FIRST + designs::INPUTS.len();
 const TOTALS: usize = EXTRA_DEFS + 1;
 const COVERAGE: usize = EXTRA_DEFS + 2;
 const SHIPS: usize = EXTRA_DEFS + 3;
+const PRODUCTION: usize = EXTRA_DEFS + 4;
+const PRODUCTION_COVERAGE: usize = EXTRA_DEFS + 5;
+const BUILD_COSTS: usize = EXTRA_DEFS + 6;
 
 const EXTRA_DEF_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
 const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
 const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
 const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
 
-const INPUTS: [Input; 18] = [
+const INPUTS: [Input; 21] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -77,6 +95,9 @@ const INPUTS: [Input; 18] = [
     Input { table: TableId::EquipmentLossTotals, columns: &TOTAL_FIELDS, keyed: false },
     Input { table: TableId::EquipmentLossCoverage, columns: &COVERAGE_FIELDS, keyed: false },
     Input { table: TableId::ShipLosses, columns: &SHIP_FIELDS, keyed: false },
+    design_costs::TOTALS,
+    design_costs::COVERAGE,
+    design_costs::STATS,
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -105,6 +126,10 @@ const NO_DESTRUCTION_READ: &str = "Equipment destruction was not recorded at thi
 const DOMAIN_UNKNOWN: &str = "Equipment domain is not resolved for this destruction loss in Combat Log mode";
 const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so whether the game deleted Combat Log entries is unknown";
 const UNPLACED: &str = "Some equipment losses could not be placed on a country because no tag holds their country at this hour";
+const NO_DESIGN: &str = "These losses name no design, so they have no production cost";
+const NO_CONVOY_DESIGN: &str = "No convoy design is recorded, so sunk convoys have no production cost";
+const UNPRICED_PARTS: &str = "Lost equipment with no recorded production cost is not counted";
+const CONVOYS: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -321,7 +346,7 @@ fn table_columns() -> Vec<Column> {
     COLUMNS
         .iter()
         .map(|spec| {
-            if spec.key == parts::VALUE {
+            if spec.key == parts::VALUE || spec.key == IC.key {
                 Column::new(spec.key, spec.label).format(Format::Number(NumberFormat::new(0)))
             } else {
                 Column::new(spec.key, spec.label)
@@ -338,6 +363,7 @@ const COVERAGE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
 const LOSS_BANK: u8 = handover::OWN + 3;
 const SHIP_BANK: u8 = handover::OWN + 6;
+const COST_BANK: u8 = handover::OWN + 9;
 
 fn variant_code(variant: Option<u32>) -> u64 {
     variant.map_or(0, |variant| u64::from(variant) + 1)
@@ -549,6 +575,8 @@ pub struct Losses {
     keyed: Keyed,
     loss_bank: Banked<(u32, u32, u8, u64), 2>,
     ship_bank: Banked<(u32, u32, u64), 1>,
+    costs: DesignCosts,
+    convoys: BTreeSet<u32>,
 }
 
 impl Losses {
@@ -581,7 +609,20 @@ impl Losses {
             keyed: Keyed::default(),
             loss_bank: Banked::default(),
             ship_bank: Banked::default(),
+            costs: DesignCosts::new(),
+            convoys: BTreeSet::new(),
         }
+    }
+
+    fn convoy_cost(&self) -> Result<design_costs::Cost, String> {
+        if self.convoys.is_empty() {
+            return Err(NO_CONVOY_DESIGN.to_owned());
+        }
+        self.costs.cost(self.convoys.iter().copied())
+    }
+
+    fn convoy(&self, defs: &In<'_>, slot: u32) -> bool {
+        defs.number(self.fields.flags, slot).is_some_and(|flags| flags as u64 & dataset::variant_icons::CONVOY_FLAG != 0)
     }
 
     fn mirror_ships(&mut self) {
@@ -626,6 +667,8 @@ impl Losses {
         self.run_cov = RunCoverage::default();
         self.country_cov.clear();
         self.variant_handles.clear();
+        self.convoys.clear();
+        self.costs.forget();
         self.totals.clear();
         self.uses.clear();
         self.used.clear();
@@ -802,10 +845,14 @@ impl Losses {
             return;
         }
         self.variant_handles.clear();
-        for (_, key) in defs.rows() {
+        self.convoys.clear();
+        for (slot, key) in defs.rows() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
                 self.variant_handles.insert(id, handle);
+                if self.convoy(defs, slot) {
+                    self.convoys.insert(id);
+                }
             }
         }
     }
@@ -815,18 +862,25 @@ impl Losses {
         if !defs.complete() {
             return changed;
         }
+        let convoys = self.convoys.len();
+        let mut convoys_changed = false;
         for &(_, key) in defs.deleted() {
             if let Some(id) = EquipmentLossTotalRow::variant_id(key as u64) {
                 self.variant_handles.remove(&id);
+                convoys_changed |= self.convoys.remove(&id);
                 changed.insert(id);
             }
         }
-        for (_, key) in defs.touched() {
+        for (slot, key) in defs.touched() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
                 self.variant_handles.insert(id, handle);
+                convoys_changed |= if self.convoy(defs, slot) { self.convoys.insert(id) } else { self.convoys.remove(&id) };
                 changed.insert(id);
             }
+        }
+        if convoys_changed || self.convoys.len() != convoys {
+            changed.insert(CONVOYS);
         }
         changed
     }
@@ -1020,7 +1074,7 @@ impl Losses {
     fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let mut tree = Tree::categorised(Arc::clone(&self.names));
+        let mut tree = Tree::priced(Arc::clone(&self.names), UNPRICED_PARTS);
         let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
@@ -1037,7 +1091,8 @@ impl Losses {
 
             if let Some(why) = self.retention.clone() {
                 for n in 0..=3_u8 {
-                    tree.add(&[self.cause_part(Cause::CombatLog(n))], &Value::NotRecorded(reason(&why)));
+                    let unread = Value::NotRecorded(reason(&why));
+                    tree.add_priced(&[self.cause_part(Cause::CombatLog(n))], &unread, Some(&unread));
                     combat_log_qualified = true;
                 }
             }
@@ -1054,16 +1109,19 @@ impl Losses {
                         let handle = self.variant_handles.get(&v).copied();
                         let tpart = self.type_part(&defs, &lexical, handle);
                         let dpart = self.design_part(at, holders, v);
-                        tree.add(&[ship_part.clone(), tpart, dpart], &val);
+                        let ic = priced(&val, self.costs.cost([v]));
+                        tree.add_priced(&[ship_part.clone(), tpart, dpart], &val, Some(&ic));
                     } else {
-                        tree.add(std::slice::from_ref(&ship_part), &val);
+                        let ic = priced(&val, Err(NO_DESIGN.to_owned()));
+                        tree.add_priced(std::slice::from_ref(&ship_part), &val, Some(&ic));
                     }
                 }
             }
             if !had_ship
                 && let Some(why) = ctx.ships_unread
             {
-                tree.add(&[ship_part], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[ship_part], &unread, Some(&unread));
             }
 
             let entries = self.loss_entries(pair);
@@ -1125,31 +1183,41 @@ impl Losses {
                     let handle = self.variant_handles.get(&v).copied();
                     let tpart = self.type_part(&defs, &lexical, handle);
                     let dpart = self.design_part(at, holders, v);
-                    tree.add(&[cpart, tpart, dpart], &val);
+                    let ic = priced(&val, self.costs.cost([v]));
+                    tree.add_priced(&[cpart, tpart, dpart], &val, Some(&ic));
+                } else if cause == Cause::SunkConvoys {
+                    variants.push(CONVOYS);
+                    let ic = priced(&val, self.convoy_cost());
+                    tree.add_priced(&[cpart], &val, Some(&ic));
                 } else {
-                    tree.add(&[cpart], &val);
+                    let ic = priced(&val, Err(NO_DESIGN.to_owned()));
+                    tree.add_priced(&[cpart], &val, Some(&ic));
                 }
             }
             for cause in domain_unresolved_causes {
-                tree.add(&[self.cause_part(cause)], &Value::NotRecorded(reason(DOMAIN_UNKNOWN)));
+                let unread = Value::NotRecorded(reason(DOMAIN_UNKNOWN));
+                tree.add_priced(&[self.cause_part(cause)], &unread, Some(&unread));
                 destruction_qualified = true;
             }
             if !emitted_convoys
                 && let Some(why) = ctx.convoys_unread
             {
-                tree.add(&[self.cause_part(Cause::SunkConvoys)], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[self.cause_part(Cause::SunkConvoys)], &unread, Some(&unread));
             }
             if !emitted_lend
                 && let Some(ref why) = lend_issue
             {
-                tree.add(&[self.cause_part(Cause::LendLeaseSunk)], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[self.cause_part(Cause::LendLeaseSunk)], &unread, Some(&unread));
             }
             if self.mode == Mode::CombatLog
                 && let Some(ref why) = land_issue
                 && !combat_log_qualified
             {
                 let part = Part::named(901, "~combat-log-unread", "Unread land losses", None);
-                tree.add(&[part], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[part], &unread, Some(&unread));
                 combat_log_qualified = true;
             }
         }
@@ -1158,7 +1226,8 @@ impl Losses {
             && !destruction_qualified
         {
             let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
-            tree.add(&[part], &Value::NotRecorded(reason(why)));
+            let unread = Value::NotRecorded(reason(why));
+            tree.add_priced(&[part], &unread, Some(&unread));
         }
         if self.loss_bank.missed() || self.ship_bank.missed() {
             tree.at_least(MISSED_HOURS);
@@ -1260,6 +1329,8 @@ impl Fold for Losses {
             self.mirror_ships();
         }
         self.ingest_coverage(at, &mut dirty);
+        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE, BUILD_COSTS);
+        dirty.all |= cost_changes.all;
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
@@ -1293,6 +1364,10 @@ impl Fold for Losses {
         } else {
             let mut variants = self.handles_delta(&defs);
             variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
+            if cost_changes.designs.iter().any(|design| self.convoys.contains(design)) {
+                variants.insert(CONVOYS);
+            }
+            variants.extend(cost_changes.designs);
             for variant in variants {
                 if let Some(slots) = self.uses.get(&variant) {
                     dirty.slots.extend(slots.iter().copied());
@@ -1318,6 +1393,7 @@ impl Fold for Losses {
     fn joined(&mut self, missed: bool) {
         self.loss_bank.joined(missed);
         self.ship_bank.joined(missed);
+        self.costs.joined(missed);
         self.whole = true;
     }
 
@@ -1327,6 +1403,7 @@ impl Fold for Losses {
         self.keyed.settle();
         self.loss_bank.settle();
         self.ship_bank.settle();
+        self.costs.settle();
         taken
     }
 
@@ -1336,6 +1413,7 @@ impl Fold for Losses {
         self.keyed.settle();
         self.loss_bank.settle();
         self.ship_bank.settle();
+        self.costs.settle();
         settled
     }
 
@@ -1368,17 +1446,19 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.keyed.export(out)
+        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.costs.export(COST_BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let banks = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2];
+        let costs: Vec<u8> = (COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        let banks = [&[LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2][..], &costs[..]].concat();
         handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
         self.keyed.import(records)?;
         self.loss_bank.import(LOSS_BANK, records)?;
         self.ship_bank.import(SHIP_BANK, records)?;
+        self.costs.import(COST_BANK, records)?;
         for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
@@ -1389,7 +1469,7 @@ impl Fold for Losses {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let keyed = self.keyed.changed(out);
-        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out);
+        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out) & self.costs.changed(COST_BANK, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
