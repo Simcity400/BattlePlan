@@ -305,7 +305,7 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         }
         match &run.tile {
             Tile::Level(v) => {
-                levels = true;
+                levels |= v.measured().is_some();
                 seen.note(v);
                 values.push(v);
             }
