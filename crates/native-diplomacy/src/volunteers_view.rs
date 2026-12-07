@@ -14,6 +14,7 @@ pub const LOOK: FlowLook = FlowLook {
     label: "Divisions",
     headers: ("Senders", "Hosts"),
     unread: NOT_RECORDED,
+    unit: None,
 };
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
