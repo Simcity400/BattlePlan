@@ -1105,14 +1105,7 @@ fn large_receipt(processor: &mut Processor, hour: i32, bytes: usize) -> Prepared
     unsafe { processor
         .prepare_frame(&campaign_frame(ID, 7, hour)) }
         .unwrap();
-    prepared.event_feed_publication =
-        Some(collector_observers::event_feed_history::Prepared::for_test(
-            replay_data::rows::EventFeedHistoryRow {
-                read_hour: hour,
-                failure: Some(vec![b'x'; bytes]),
-                ..Default::default()
-            },
-        ));
+    prepared.test_deferred_payload = vec![b'x'; bytes];
     prepared
 }
 

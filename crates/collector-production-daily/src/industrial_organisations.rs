@@ -57,15 +57,14 @@ impl Capacities {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 struct SharedMioCache {
+    game_state: usize,
     details: Vec<native::details::Row>,
     policies: Vec<native::details::CountryPolicies>,
     held: Vec<MioHeld>,
     held_policies: Vec<PolicyHeld>,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 static SHARED_MIO_CACHE: std::sync::Mutex<Option<SharedMioCache>> = std::sync::Mutex::new(None);
 
 pub struct Captured {
@@ -77,6 +76,7 @@ pub struct Captured {
     held: Vec<MioHeld>,
     held_policies: Vec<PolicyHeld>,
     holds_complete: bool,
+    last_game_state: usize,
     nested_bytes: usize,
     bytes: Arena<u8>,
     daily_released: bool,
@@ -114,6 +114,7 @@ impl Captured {
             held: Vec::new(),
             held_policies: Vec::new(),
             holds_complete: false,
+            last_game_state: 0,
             nested_bytes: 0,
             bytes: Arena::new(capacity.bytes),
             daily_released: false,
@@ -148,10 +149,10 @@ impl Captured {
         self.last_capacity.bytes = self.last_capacity.bytes.max(self.bytes.first.len());
         self.organisations.release();
         self.history.release();
-        #[cfg(not(any(test, feature = "test-support")))]
-        if self.holds_complete && !self.details.rows.is_empty() {
+        if self.holds_complete && !self.details.rows.is_empty() && self.last_game_state != 0 {
             if let Ok(mut slot) = SHARED_MIO_CACHE.lock() {
                 *slot = Some(SharedMioCache {
+                    game_state: self.last_game_state,
                     details: std::mem::take(&mut self.details.rows),
                     policies: std::mem::take(&mut self.policies.rows),
                     held: std::mem::take(&mut self.held),
@@ -204,13 +205,13 @@ impl Captured {
             );
             crate::table_capture::grow_vec(&mut self.history.rows, self.last_capacity.history);
             crate::table_capture::grow_vec(&mut self.bytes.first, self.last_capacity.bytes);
-            #[cfg(not(any(test, feature = "test-support")))]
             if force_full {
                 if let Ok(mut slot) = SHARED_MIO_CACHE.lock() {
                     *slot = None;
                 }
             } else if !self.holds_complete
                 && let Ok(mut slot) = SHARED_MIO_CACHE.lock()
+                && slot.as_ref().is_some_and(|cached| cached.game_state == game_state)
                 && let Some(cached) = slot.take()
             {
                 self.details.rows = cached.details;
@@ -224,6 +225,7 @@ impl Captured {
                 self.last_capacity.organisations,
             );
         }
+        self.last_game_state = game_state;
         let _reads = crate::read_accounting::table(TABLES[0]);
         let started = qpc();
         collector_observers::world_input_changes::prepare_mios(self.details.rows.len(), force_full);

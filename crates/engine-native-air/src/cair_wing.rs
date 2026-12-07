@@ -346,8 +346,6 @@ pub fn resolve_pending_names(
                 continue;
             }
         } else if valid_layout {
-            // Tail chunk (< 16): fill unused slots with dummy 0-len reads at valid addr 0?
-            // No — copy_scattered checks is_canonical_range for every slot, so reuse chunk[0].source with empty slice.
             let anchor = chunk[0].source;
             for addr in &mut addrs[needed..] {
                 *addr = anchor;
@@ -367,7 +365,6 @@ pub fn resolve_pending_names(
                 continue;
             }
         }
-        // Per-item fallback on partial failure.
         for item in chunk {
             let mut terminator = [0_u8; 1];
             let dest = &mut names[item.start..item.start + item.len];

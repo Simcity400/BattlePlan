@@ -1867,7 +1867,6 @@ impl PowerLedger {
         holders.dedup();
         for holder in holders {
             let Some(mut holds) = self.holds.remove(&holder) else {
-                // Newly arriving holds for a holder not yet in self.holds.
                 let mut holds = Holds::new();
                 if holder != NONE && self.live.contains(&holder) {
                     let witness = self.witness(witnesses, holder);
@@ -1902,7 +1901,6 @@ impl PowerLedger {
                 }
                 continue;
             };
-            // Fast path: if holder is still live, witness/adjacent/complete/allocated still valid, and no pending rows for it, nothing changed!
             if holder != NONE && self.live.contains(&holder) {
                 let witness = self.witness(witnesses, holder);
                 let identity = witness.map(|witness| (witness.country, witness.epoch));

@@ -50,7 +50,7 @@ use engine_native_parts::{
 use engine_native_politics::{ccountry_leader, character_leader_node};
 use replay_data::{
     BranchId, rows::ActiveAbilityRow, rows::AdvisorRoleRow, rows::CharacterRow,
-    rows::CountryLeaderRoleRow, rows::RowCodec, rows::TableId, rows::TableRows, rows::TableSchema,
+    rows::CountryLeaderRoleRow, rows::TableId, rows::TableRows, rows::TableSchema,
     rows::UnitLeaderRow, rows::UnitLeaderTraitRow, rows::tables,
 };
 use replay_frame::{frame::TableInput, frame::TableView};

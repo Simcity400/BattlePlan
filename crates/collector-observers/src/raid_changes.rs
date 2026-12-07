@@ -26,7 +26,6 @@ static DAILY_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static DAILY_FLIGHTS: collector_primitives::asymmetric::FlightGate =
     collector_primitives::asymmetric::FlightGate::new(0);
 std::thread_local! {
-    static CERTIFIED_PASS: Cell<bool> = const { Cell::new(false) };
     static REFRESHING_ORIGIN: Cell<Option<usize>> = const { Cell::new(None) };
 }
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -750,9 +749,6 @@ unsafe extern "system" fn set_country_pool_capacity(
 ) -> usize {
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[CAPACITY_SITE].load(Ordering::Acquire)) };
-    if CERTIFIED_PASS.get() {
-        return unsafe { original(first, second, third, fourth) };
-    }
     if let Some((links_data, links_count)) = DAILY_LINKS.get() {
         DAILY_SEEN.set(DAILY_SEEN.get().wrapping_add(1));
         let raw = live_read_u32(third);
@@ -903,18 +899,6 @@ impl Drop for DailyFastPass {
         if seen != 0 {
             WATCHES.stats.add(STAT_UNTIMED_CAPACITIES, seen);
         }
-    }
-}
-
-struct CertifiedPass(bool);
-impl CertifiedPass {
-    fn enter() -> Self {
-        Self(CERTIFIED_PASS.replace(true))
-    }
-}
-impl Drop for CertifiedPass {
-    fn drop(&mut self) {
-        CERTIFIED_PASS.set(self.0);
     }
 }
 
@@ -1493,16 +1477,16 @@ mod tests {
 
     #[test]
     fn a_certified_pass_is_thread_local_and_restores_nested_scopes() {
-        assert!(!CERTIFIED_PASS.get());
-        let outer = CertifiedPass::enter();
+        assert!(DAILY_LINKS.get().is_none());
+        let outer = DailyFastPass::enter((0x1000, 4));
         {
-            let _nested = CertifiedPass::enter();
-            assert!(CERTIFIED_PASS.get());
+            let _nested = DailyFastPass::enter((0x2000, 8));
+            assert_eq!(DAILY_LINKS.get(), Some((0x2000, 8)));
         }
-        assert!(CERTIFIED_PASS.get());
-        assert!(!std::thread::spawn(|| CERTIFIED_PASS.get()).join().unwrap());
+        assert_eq!(DAILY_LINKS.get(), Some((0x1000, 4)));
+        assert!(std::thread::spawn(|| DAILY_LINKS.get().is_none()).join().unwrap());
         drop(outer);
-        assert!(!CERTIFIED_PASS.get());
+        assert!(DAILY_LINKS.get().is_none());
     }
 
     #[test]
@@ -1542,7 +1526,7 @@ mod tests {
         marked.clear();
         assert_eq!(sites(&mut marked), epoch);
         assert!(marked.is_empty());
-        assert!(!CERTIFIED_PASS.get());
+        assert!(DAILY_LINKS.get().is_none());
 
         world.pass();
         assert_eq!(counts(), ([certified + 1, per_call + 1], unchanged + 8));

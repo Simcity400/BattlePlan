@@ -801,9 +801,6 @@ impl StateTable {
         ordinal
     }
 
-    /// Like `born`, except value columns (`Field::Value(_)`) are left for the caller to
-    /// populate immediately afterward (avoiding duplicate `Unrecorded` staging and keeping
-    /// per-column pending writes strictly ordered by ordinal).
     pub fn born_for_fill(&mut self, key: Key) -> Ordinal {
         let ordinal = self.ordinal_of(key);
         if self.is_alive(ordinal) {
@@ -1717,22 +1714,24 @@ struct CompressPool {
 }
 
 fn compress_pool() -> &'static CompressPool {
-    static POOL: std::sync::OnceLock<&'static CompressPool> = std::sync::OnceLock::new();
-    *POOL.get_or_init(|| {
+    static POOL: std::sync::OnceLock<std::sync::Arc<CompressPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
         let wanted = std::thread::available_parallelism().map_or(1, usize::from).min(4).saturating_sub(1);
-        let pool: &'static CompressPool = Box::leak(Box::new(CompressPool {
+        let pool = std::sync::Arc::new(CompressPool {
             workers: std::sync::atomic::AtomicUsize::new(0),
             generation: std::sync::atomic::AtomicU64::new(0),
             state: std::sync::Mutex::new(CompressState { job: None, remaining: 0 }),
             work_ready: std::sync::Condvar::new(),
             done: std::sync::Condvar::new(),
             serial: std::sync::Mutex::new(()),
-        }));
+        });
         let mut started = 0usize;
         for index in 0..wanted {
+            let worker_pool = std::sync::Arc::clone(&pool);
             if std::thread::Builder::new()
                 .name(format!("recording compress {index}"))
                 .spawn(move || {
+                    let pool = worker_pool;
                     let mut last = 0u64;
                     loop {
                         let job = {

@@ -2065,6 +2065,8 @@ pub struct PreparedFrame {
         Option<collector_operation_outcomes::extended::operation_outcomes::Publication>,
     map_event_publication: Option<collector_capture::extended::map_events::Publication>,
     event_feed_publication: Option<collector_observers::event_feed_history::PublicationReceipt>,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 impl PreparedFrame {
@@ -2180,6 +2182,8 @@ struct QueuedFrame {
     viewed: Option<ViewedFlag>,
     line_output_receipt: collector_output::line_tables::Receipt,
     construction_ic_receipt: collector_output::construction_tables::Receipt,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
@@ -2197,6 +2201,16 @@ fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
             .sum::<usize>()
 }
 impl QueuedFrame {
+    #[cfg(test)]
+    fn test_payload_bytes(&self) -> usize {
+        self.test_deferred_payload.capacity()
+    }
+
+    #[cfg(not(test))]
+    fn test_payload_bytes(&self) -> usize {
+        0
+    }
+
     fn storage_bytes(&self) -> usize {
         size_of::<Self>()
             + self.id.capacity()
@@ -2216,6 +2230,7 @@ impl QueuedFrame {
                     + viewed.original.as_ref().map_or(0, String::capacity)
                     + viewed.group.capacity()
             })
+            + self.test_payload_bytes()
     }
 }
 
@@ -3090,6 +3105,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         })
     }
 
@@ -3133,6 +3150,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload,
         } = prepared;
         let event_feed_publication = PublicationReceipt(event_feed_publication);
         self.unpublished_families |= unpublished_families;
@@ -3226,6 +3245,8 @@ impl<S: Schedule> Processor<S> {
             viewed: work.viewed.take(),
             line_output_receipt: work.line_output_receipt,
             construction_ic_receipt: work.construction_ic_receipt,
+            #[cfg(test)]
+            test_deferred_payload,
         })?;
         let receipt_bytes = frame.storage_bytes();
         let write_bytes = work
@@ -6822,6 +6843,8 @@ mod tests {
             operation_publication: None,
             map_event_publication: None,
             event_feed_publication: None,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         }
     }
 
@@ -10626,7 +10649,7 @@ mod tests {
     #[test]
     fn sparse_carried_research_updates_preserve_columnar_rows_and_slice_reads() {
         use collector_certificates::slicing::SliceSelection;
-        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow, RowCodec};
+        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow};
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {

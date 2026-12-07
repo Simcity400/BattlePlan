@@ -718,7 +718,7 @@ pub unsafe fn unit_with_name_hinted_live(
     base: usize,
     pointer: usize,
     kind: u32,
-    mut registry: Option<&mut Registry>,
+    registry: Option<&mut Registry>,
     mut hint: Option<&mut UnitHint>,
 ) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
     if let Some(hint) = hint.as_deref_mut()

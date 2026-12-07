@@ -172,7 +172,7 @@ impl Variants {
     }
     fn capture_partitioned_with(
         &mut self,
-        _base: usize,
+        base: usize,
         variants: Sources<'_, cequipment_variant::RegistryRow>,
         hour: i32,
         full: bool,
@@ -184,7 +184,7 @@ impl Variants {
         let sources = complete_source(variants.rows, variants.outcome)?;
         let details = replay_data::cadence::should_walk(TableId::VariantModules, hour, full);
         if details {
-            self.rehydrate_daily_holds(full);
+            self.rehydrate_daily_holds(full, base);
             collector_observers::world_input_changes::prepare_design_mios(sources.len(), full);
         }
         self.carried_scratch.clear();

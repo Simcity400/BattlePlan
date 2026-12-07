@@ -1535,7 +1535,10 @@ impl Captured {
         }
     }
 
-    #[expect(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "optional tuple borrows the owned weather decode buffers across the frame"
+    )]
     fn decode_weather_rows(
         &mut self,
         base: usize,

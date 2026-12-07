@@ -616,7 +616,10 @@ impl FrameWriter {
         })
     }
 
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal parallel hour-encoding helper sharing borrowed inputs across lanes"
+    )]
     fn side_by_side(
         &mut self,
         input: &FrameInput,

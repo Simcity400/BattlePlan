@@ -651,7 +651,7 @@ impl MemberBatch {
             return;
         };
         let expected = expected as u64;
-        let mut pending = [(0_usize, 0_usize, 0_usize, 0_usize); 64]; // (index, source, buf_start, len)
+        let mut pending = [(0_usize, 0_usize, 0_usize, 0_usize); 64];
         let mut pending_len = 0usize;
         let mut total_bytes = 0usize;
         for (index, _) in selected.iter().enumerate() {
