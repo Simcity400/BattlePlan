@@ -677,11 +677,9 @@ fn labelled_row<R>(m: &mut Menu<'_>, label: &str, held: bool, add: impl FnOnce(&
 }
 
 fn held_toggle(m: &mut Menu<'_>, label: &str, why: &str) {
-    let c = m.kit.c;
     let response = labelled_row(m, label, true, |m| m.switch_held(Id::new(("toggle option", label)), label));
     m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-    let style = taffy::Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(0.0) };
-    m.boxed(style, |m| m.text(why, TypeRole::Label, c.overlay_quiet_ink));
+    kit_ui::on_hover_tooltip(response, &m.kit, why, false);
 }
 
 fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
