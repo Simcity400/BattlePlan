@@ -803,6 +803,10 @@ pub fn series_form(reader: &Reader, registration: Registration, instance: &Insta
         false => form_name(instance),
     };
     let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    if let Some(least) = crate::decl::reformed_from(registration.name()) {
+        let main = form_name(instance);
+        crate::decl::formed_since(&main, least, registration.descriptor().version, |marker| reader.form(marker).is_some()).map_err(|why| crate::back::refused(crate::decl::OLDER_FORM, why))?;
+    }
     Ok((form, name))
 }
 

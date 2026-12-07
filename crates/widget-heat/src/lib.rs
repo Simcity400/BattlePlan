@@ -27,7 +27,7 @@ pub(crate) mod work {
 
 pub use lanes::family::{HeatLanes, ORDER, PICKS};
 pub use lanes::layout::{Drag, LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, Size, TileLook};
-pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Tile};
+pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Score, Tile};
 pub use matrix::facts::cell_tips;
 pub use matrix::family::HeatMatrix;
 pub use matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedCell, PlacedRow};

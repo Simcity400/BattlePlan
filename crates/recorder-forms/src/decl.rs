@@ -158,12 +158,31 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("production.spending-month-totals", 2),
 ];
 
+pub const REFORMED_FROM: &[(&str, u32)] = &[("air.superiority", 3), ("naval.supremacy", 3)];
+
 pub const VERSION: &str = "#v";
+
+pub const OLDER_FORM: &str = "formed by an older build";
 
 pub const RESTARTED: &str = "Counts only since the last load";
 
 pub fn carried_from(name: &str) -> Option<u32> {
     CARRIED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
+}
+
+pub fn reformed_from(name: &str) -> Option<u32> {
+    REFORMED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
+}
+
+pub fn marks_version(name: &str) -> bool {
+    carried_from(name).is_some() || reformed_from(name).is_some()
+}
+
+pub fn formed_since(name: &str, least: u32, current: u32, holds: impl Fn(&str) -> bool) -> Result<(), String> {
+    if (least..=current).any(|version| holds(&version_form(name, version))) {
+        return Ok(());
+    }
+    Err(format!("{name} in this recording was {OLDER_FORM}, before version {least}: this build reads its version {current}, so the recording's forms are to be made again"))
 }
 
 pub fn version_form(name: &str, version: u32) -> String {
