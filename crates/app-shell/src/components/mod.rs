@@ -1264,6 +1264,11 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     };
     let place = |size: Vec2| tooltip_origin_above(c, pointer, anchor, within, size, viewport);
     let inner = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
+    let measure = crate::menu::measure(ctx);
+    let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
+    let named = tip.sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&tip.title, c.tooltip_title_font));
+    let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
+    let head = named.min((inner - beside).max(0.0));
     let lines = tip.lines();
     let _ = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(false, false), 1.0, place, |m| {
         m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
@@ -1271,10 +1276,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 if let Some(art) = &tip.art {
                     m.art(art.clone(), c.tooltip_flag_width, c.tooltip_flag_height, c.flag_radius);
                 }
-                m.column(0.0, |m| {
-                    m.text(&tip.title, c.tooltip_title_font, c.overlay_ink);
+                m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(head), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
+                    m.wrapped(&tip.title, c.tooltip_title_font, c.overlay_ink);
                     if let Some(sub) = &tip.sub {
-                        m.text(sub, TypeRole::Label, c.overlay_quiet_ink);
+                        m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
                     }
                     if let Some(hour) = tip.hour {
                         m.text(&widget_core::date::format_date_time(hour), TypeRole::Label, c.overlay_quiet_ink);
@@ -1488,7 +1493,7 @@ mod tests {
         let within = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(900.0, 700.0));
         let anchor = egui::Rect::from_min_max(egui::pos2(100.0, 400.0), egui::pos2(900.0, 438.0));
         let pointer = egui::pos2(320.0, 420.0);
-        let tip = Tooltip::new("Conquer (Focus)", None, Vec::new(), scene_marks::Rect::new(100.0, 400.0, 900.0, 438.0));
+        let tip = Tooltip::new("Demonstration of Military Achievements before the Reich's Assembled Allies", None, Vec::new(), scene_marks::Rect::new(100.0, 400.0, 900.0, 438.0));
         for frame in 0..3 {
             let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, within, Some(pointer)));
@@ -1497,6 +1502,15 @@ mod tests {
         let sheet = crate::menu::sheets(&ctx).into_iter().next().expect("the hover card is drawn");
         assert_eq!(sheet.origin.0, pointer.x + styles.chrome.tooltip_offset, "beside the pointer, not at the row's far edge");
         assert!(sheet.origin.1 < anchor.top(), "above the hovered row");
+        let height = |tip: &Tooltip| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("measured card"), tip, anchor, within, Some(pointer)));
+            out.textures_delta.clear();
+            crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("measured card")).map(|sheet| sheet.laid.size)
+        };
+        let short = height(&Tooltip::new("Conquer (Focus)", None, Vec::new(), tip.anchor)).expect("a short card");
+        assert_eq!(sheet.laid.size.0, styles.chrome.tooltip_max_width, "a long title fills the card's widest");
+        assert!(sheet.laid.size.1 > short.1, "and wraps onto a second line inside it rather than running past its edge: {:?} against {:?}", sheet.laid.size, short);
+        assert!(short.0 < styles.chrome.tooltip_max_width, "a short title keeps the card narrow: {short:?}");
     }
 
     #[test]
