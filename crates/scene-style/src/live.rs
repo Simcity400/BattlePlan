@@ -6,11 +6,12 @@ use serde_json::{Map, Value};
 use crate::appearance::{Appearance, ChartMotion};
 use crate::colour::{Colour, Srgb8};
 use crate::generated::{
-    BUILT_IN_THEMES, Blurs, BlurRole, CONTRAST_RANGE, ColourRole, ElevationRole, FamilyStyles, GATE, MOTIONS, Motions, MotionRole,
-    NEUTRAL_CHROMA_MIN, ROUND, RadiusRole, SERIES, SHADOW_LAYERS, STROKE_DEVICE, Space, SpaceRole, StrokeRole, Strokes, TypeRole,
+    BUILT_IN_THEMES, Blurs, BlurRole, COMPILED_TOKENS, CONTRAST_RANGE, ColourRole, ElevationRole, FamilyStyles, FocusRingDesign, Followers, FollowerRole, GATE,
+    GlassFinish, GlassSpec, GlassSurface, Grid, LensFaceRole, MOTIONS, Motions, MotionRole, NEUTRAL_CHROMA_MIN, ROUND, RadiusRole, SERIES,
+    SHADOW_LAYERS, STROKE_DEVICE, Space, SpaceRole, StrokeRole, Strokes, TypeRole,
 };
-use crate::glass::{ShadowInk, ShadowSpec};
-use crate::library::{BackdropStyle, BuiltInTheme, Corners, PanelStyle, Pattern, ThemeHalf, ThemeKind, ThemeStyle};
+use crate::glass::{Bevel, Ellipse, FaceDesign, FrostDesign, HoverDesign, LensDesign, LensSpecular, Refraction, ShadowInk, ShadowSpec, VeilDesign};
+use crate::library::{BackdropStyle, BuiltInTheme, Corners, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};
 use crate::motion::{CubicBezier, Easing, Motion};
 use crate::palette::RampKind;
 use crate::scale::ByDensity;
@@ -18,8 +19,11 @@ use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, Mode, ModeDesign, 
 use crate::type_scale::TypeSpec;
 
 pub const REBUILD: &str = "this needs `python tools/design.py generate` and a rebuild";
-const COMPILED_TOKENS: &str = include_str!("../../../design/tokens.json");
-const LIVE_SECTIONS: [&str; 13] = ["themeInputs", "colour", "series", "sequential", "diverging", "type", "space", "radius", "stroke", "blur", "elevation", "motion", "themes"];
+const LIVE_SECTIONS: [&str; 21] = [
+    "themeInputs", "colour", "series", "sequential", "diverging", "type", "typeMinSize", "space", "grid", "controlDensity", "radius", "stroke", "focusRing", "blur", "lens", "glass", "elevation",
+    "motion", "spring", "followers", "themes",
+];
+const DENSITIES: [&str; 3] = ["compact", "normal", "comfortable"];
 const MODES: [Mode; 2] = [Mode::Dark, Mode::Light];
 
 static LIVE: AtomicPtr<Design> = AtomicPtr::new(std::ptr::null_mut());
@@ -39,6 +43,15 @@ pub struct Design {
     pub(crate) stroke: Strokes,
     pub(crate) elevations: [[[ShadowSpec; SHADOW_LAYERS]; ElevationRole::COUNT]; 2],
     pub(crate) motions: Motions,
+    pub(crate) spring: f32,
+    pub(crate) followers: Followers,
+    pub(crate) type_min_size: f32,
+    pub(crate) grid: Grid,
+    pub(crate) control_density: f32,
+    pub(crate) focus_ring: FocusRingDesign,
+    pub(crate) glass: [GlassSpec; GlassSurface::COUNT],
+    pub(crate) glass_finish: GlassFinish,
+    pub(crate) lens: LensDesign,
     pub(crate) themes: &'static [BuiltInTheme],
     pub(crate) families: FamilyStyles,
     pub(crate) appearance: Appearance,
@@ -88,6 +101,8 @@ pub fn read(tokens: &str, styles: &str) -> Result<Design, String> {
     let tokens: Value = serde_json::from_str(tokens).map_err(|error| format!("tokens.json: {error}"))?;
     let styles: Value = serde_json::from_str(styles).map_err(|error| format!("family-styles.json: {error}"))?;
     let compiled: Value = serde_json::from_str(COMPILED_TOKENS).map_err(|error| format!("the built-in tokens.json: {error}"))?;
+    let mut stale: Vec<String> = object(&tokens, "tokens.json")?.keys().chain(object(&compiled, "the built-in tokens.json")?.keys()).filter(|key| !LIVE_SECTIONS.contains(&key.as_str())).collect::<BTreeSet<_>>().into_iter().filter(|key| tokens.get(key.as_str()) != compiled.get(key.as_str())).cloned().collect();
+    let tokens = pinned(tokens, &compiled, &mut stale);
     let t = object(&tokens, "tokens.json")?;
     let reader = Reader { styles: object(&styles, "family-styles.json")?, tokens: &tokens };
     let given = object(field(t, "themeInputs", "tokens.json")?, "tokens.json themeInputs")?;
@@ -100,10 +115,9 @@ pub fn read(tokens: &str, styles: &str) -> Result<Design, String> {
     let series = palette(t, "series", SERIES[0].len()..=SERIES[0].len())?;
     let sequential = palette(t, "sequential", 2..=crate::generated::RENDERER_RAMP_STOPS)?;
     let diverging = palette(t, "diverging", 2..=crate::generated::RENDERER_RAMP_STOPS)?;
-    let mut stale: Vec<String> = t.keys().chain(object(&compiled, "the built-in tokens.json")?.keys()).filter(|key| !LIVE_SECTIONS.contains(&key.as_str())).collect::<BTreeSet<_>>().into_iter().filter(|key| tokens.get(key.as_str()) != compiled.get(key.as_str())).cloned().collect();
     let (stroke, devices) = strokes(t)?;
     stale.extend(devices);
-    let themes = themes(t, &inputs, &mut stale)?;
+    let themes = themes(t, &inputs)?;
     let appearance = Appearance::of(&themes[0].style, ChartMotion::Smooth);
     let mut design = Design {
         inputs,
@@ -119,6 +133,15 @@ pub fn read(tokens: &str, styles: &str) -> Result<Design, String> {
         stroke,
         elevations: elevations(t)?,
         motions: motions(t)?,
+        spring: section(t, "spring").and_then(|(spring, at)| positive(field(spring, "omegaSettle", &at)?, &format!("{at}.omegaSettle")))?,
+        followers: Followers::read(&reader)?,
+        type_min_size: size(field(t, "typeMinSize", "tokens.json")?, "tokens.json typeMinSize")?,
+        grid: grid(t)?,
+        control_density: control_density(t)?,
+        focus_ring: focus_ring(t)?,
+        glass: glass(t)?,
+        glass_finish: glass_finish(t)?,
+        lens: lens(t)?,
         themes,
         families: FamilyStyles::read(&reader)?,
         appearance,
@@ -147,13 +170,18 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn family(&self, name: &'static str, keys: &[&str]) -> Result<Family<'a>, String> {
         let table = object(field(self.styles, name, "family-styles.json")?, &format!("family-styles.json {name}"))?;
-        if let Some(key) = table.keys().find(|key| !keys.contains(&key.as_str())) {
-            return Err(format!("family-styles.json {name}.{key}: a new key; {REBUILD}"));
-        }
-        if let Some(key) = keys.iter().find(|key| !table.contains_key(**key)) {
-            return Err(format!("family-styles.json {name}.{key}: missing; removing a key {REBUILD}"));
-        }
-        Ok(Family { name, table })
+        Family::of(format!("family-styles.json {name}"), table, keys, &[])
+    }
+
+    pub(crate) fn followers(&self) -> Result<(), String> {
+        entries(object(self.tokens, "tokens.json")?, "followers", &FollowerRole::ALL, FollowerRole::name).map(|_| ())
+    }
+
+    pub(crate) fn follower(&self, name: &str, keys: &[&str]) -> Result<Family<'a>, String> {
+        let at = format!("tokens.json followers.{name}");
+        let listed = self.tokens.get("followers").and_then(Value::as_array).ok_or("tokens.json followers: missing")?;
+        let table = listed.iter().filter_map(Value::as_object).find(|entry| entry.get("role").and_then(Value::as_str) == Some(name)).ok_or_else(|| format!("{at}: missing"))?;
+        Family::of(at, table, keys, &["role", "use"])
     }
 
     pub(crate) fn panel_tint(&self) -> Result<ColourRole, String> {
@@ -163,13 +191,25 @@ impl<'a> Reader<'a> {
 }
 
 pub(crate) struct Family<'a> {
-    name: &'static str,
+    at: String,
     table: &'a Map<String, Value>,
+}
+
+impl<'a> Family<'a> {
+    fn of(at: String, table: &'a Map<String, Value>, keys: &[&str], notes: &[&str]) -> Result<Self, String> {
+        if let Some(key) = table.keys().find(|key| !keys.contains(&key.as_str()) && !notes.contains(&key.as_str())) {
+            return Err(format!("{at}.{key}: a new key; {REBUILD}"));
+        }
+        if let Some(key) = keys.iter().find(|key| !table.contains_key(**key)) {
+            return Err(format!("{at}.{key}: missing; removing a key {REBUILD}"));
+        }
+        Ok(Family { at, table })
+    }
 }
 
 impl Family<'_> {
     fn at(&self, key: &str) -> (String, &Value) {
-        (format!("family-styles.json {}.{key}", self.name), &self.table[key])
+        (format!("{}.{key}", self.at), &self.table[key])
     }
 
     pub(crate) fn real(&self, key: &str) -> Result<f32, String> {
@@ -255,6 +295,24 @@ fn real(value: &Value, at: &str) -> Result<f32, String> {
 fn size(value: &Value, at: &str) -> Result<f32, String> {
     let out = real(value, at)?;
     if out >= 0.0 { Ok(out) } else { Err(format!("{at}: {value} is below 0; a size is 0 or above")) }
+}
+
+fn positive(value: &Value, at: &str) -> Result<f32, String> {
+    let out = real(value, at)?;
+    if out > 0.0 { Ok(out) } else { Err(format!("{at}: {value} is not above 0")) }
+}
+
+fn bounded(value: &Value, at: &str, low: f32, high: Option<f32>) -> Result<f32, String> {
+    let out = real(value, at)?;
+    if out >= low && high.is_none_or(|high| out <= high) {
+        Ok(out)
+    } else {
+        Err(format!("{at}: {value} is outside {low} to {}", high.map_or_else(|| "any".to_owned(), |high| high.to_string())))
+    }
+}
+
+fn flag(value: &Value, at: &str) -> Result<bool, String> {
+    value.as_bool().ok_or_else(|| format!("{at}: true or false"))
 }
 
 fn whole(value: &Value, at: &str) -> Result<u32, String> {
@@ -579,7 +637,7 @@ fn motions(t: &Map<String, Value>) -> Result<Motions, String> {
     Ok(MOTIONS.map(|role, _| parsed[role as usize]))
 }
 
-fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2], stale: &mut Vec<String>) -> Result<&'static [BuiltInTheme], String> {
+fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2]) -> Result<&'static [BuiltInTheme], String> {
     let radius = entries(t, "radius", &RadiusRole::ALL, RadiusRole::name)?;
     let corners_setting = t.get("appearance").and_then(|a| a.get("corners")).ok_or("tokens.json appearance.corners: missing")?;
     let role_max = real(corners_setting.get("roleMax").ok_or("tokens.json appearance.corners.roleMax: missing")?, "tokens.json appearance.corners.roleMax")?;
@@ -659,28 +717,225 @@ fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2], stale: &mut Vec<Str
             };
         }
         let fonts = object(field(st, "fonts", &sat)?, &sat)?;
-        let mut text_changed = |key: &str, now: String, built: &str| {
-            if now != built {
-                stale.push(format!("{at}.{key}"));
-            }
-        };
-        text_changed("name", word(e, "name", &at)?, built.name);
-        text_changed("mood", word(e, "mood", &at)?, built.mood);
-        for (key, built) in [("titles", built.fonts.titles), ("text", built.fonts.text), ("figures", built.fonts.figures)] {
-            text_changed(&format!("style.fonts.{key}"), word(fonts, key, &format!("{sat}.fonts"))?, built);
-        }
+        let fat = format!("{sat}.fonts");
+        let kept = |now: String, built: &'static str| if now == built { built } else { String::leak(now) };
         out.push(BuiltInTheme {
             id: built.id,
-            name: built.name,
-            mood: built.mood,
+            name: kept(word(e, "name", &at)?, built.name),
+            mood: kept(word(e, "mood", &at)?, built.mood),
             kind,
             halves: [half(Mode::Dark)?, half(Mode::Light)?],
             style: ThemeStyle { backdrop, pattern, panels, glass: real(field(st, "glass", &sat)?, &format!("{sat}.glass"))?, corners: Corners { scale: corner_scale, radii: reference_radii.map(|role, _| values[role as usize]) } },
-            fonts: built.fonts,
+            fonts: ThemeFonts { titles: kept(word(fonts, "titles", &fat)?, built.fonts.titles), text: kept(word(fonts, "text", &fat)?, built.fonts.text), figures: kept(word(fonts, "figures", &fat)?, built.fonts.figures) },
         });
     }
     if out.first().is_none_or(|first| first.kind != ThemeKind::BuiltIn) || out.iter().skip(1).any(|theme| theme.kind == ThemeKind::BuiltIn) {
         return Err("tokens.json themes: the built-in theme comes first and only once".into());
     }
     Ok(Vec::leak(out))
+}
+
+fn pinned(mut tokens: Value, compiled: &Value, stale: &mut Vec<String>) -> Value {
+    let mut paths: Vec<String> = ["/focusRing/colour", "/glass/saturation", "/glass/legible", "/glass/backdrop", "/lens/veil/fill", "/lens/veil/inks"].map(str::to_owned).into();
+    paths.extend(GlassSurface::ALL.into_iter().flat_map(|surface| ["tint", "flatTint", "blur"].map(|key| format!("/glass/surfaces/{}/{key}", surface.name()))));
+    paths.extend(LensFaceRole::ALL.into_iter().flat_map(|face| ["fill", "fillEdge", "opacity", "inks"].map(|key| format!("/lens/faces/{}/{key}", face.name()))));
+    for path in paths {
+        let built = compiled.pointer(&path).cloned();
+        if tokens.pointer(&path).cloned() == built {
+            continue;
+        }
+        stale.push(path.trim_start_matches('/').replace('/', "."));
+        let Some((parent, key)) = path.rsplit_once('/') else { continue };
+        if let Some(Value::Object(table)) = tokens.pointer_mut(parent) {
+            match built {
+                Some(value) => table.insert(key.to_owned(), value),
+                None => table.remove(key),
+            };
+        }
+    }
+    tokens
+}
+
+fn section<'a>(t: &'a Map<String, Value>, key: &str) -> Result<(&'a Map<String, Value>, String), String> {
+    let at = format!("tokens.json {key}");
+    Ok((object(field(t, key, "tokens.json")?, &at)?, at))
+}
+
+fn grid(t: &Map<String, Value>) -> Result<Grid, String> {
+    let (g, at) = section(t, "grid")?;
+    Ok(Grid { row: size(field(g, "row", &at)?, &format!("{at}.row"))?, gap: size(field(g, "gap", &at)?, &format!("{at}.gap"))? })
+}
+
+fn control_density(t: &Map<String, Value>) -> Result<f32, String> {
+    let (d, at) = section(t, "controlDensity")?;
+    let choice = text(field(d, "choice", &at)?, &format!("{at}.choice"))?;
+    let scales = object(field(d, "scale", &at)?, &format!("{at}.scale"))?;
+    let [compact, normal, comfortable] = DENSITIES.map(|density| field(scales, density, &format!("{at}.scale")).and_then(|value| positive(value, &format!("{at}.scale.{density}"))));
+    let scale = [compact?, normal?, comfortable?];
+    if !(scale[0] <= scale[1] && scale[1] <= scale[2]) {
+        return Err(format!("{at}.scale: give compact <= normal <= comfortable"));
+    }
+    DENSITIES.iter().position(|density| *density == choice).map(|i| scale[i]).ok_or_else(|| format!("{at}.choice: {choice:?} is not one of {}", DENSITIES.join(", ")))
+}
+
+fn focus_ring(t: &Map<String, Value>) -> Result<FocusRingDesign, String> {
+    let (f, at) = section(t, "focusRing")?;
+    let get = |key: &str| field(f, key, &at).map(|value| (value, format!("{at}.{key}")));
+    let role = |key: &str| -> Result<ColourRole, String> {
+        let (value, at) = get(key)?;
+        named(&ColourRole::ALL, ColourRole::name, text(value, &at)?, &at)
+    };
+    let (width, wat) = get("width")?;
+    let (radius, rat) = get("rowRadius")?;
+    let (offset, oat) = get("offset")?;
+    let (gap, gat) = get("gap")?;
+    Ok(FocusRingDesign {
+        width: named(&StrokeRole::ALL, StrokeRole::name, text(width, &wat)?, &wat)?,
+        offset: real(offset, &oat)?,
+        gap: real(gap, &gat)?,
+        row_radius: named(&RadiusRole::ALL, RadiusRole::name, text(radius, &rat)?, &rat)?,
+        colour: role("colour")?,
+        gap_colour: role("gapColour")?,
+    })
+}
+
+fn per_mode(value: &Value, at: &str, read: impl Fn(&Value, &str) -> Result<f32, String>) -> Result<[f32; 2], String> {
+    let table = object(value, at)?;
+    let read = |mode: Mode| field(table, mode_name(mode), at).and_then(|value| read(value, &format!("{at}.{}", mode_name(mode))));
+    Ok([read(Mode::Dark)?, read(Mode::Light)?])
+}
+
+fn glass(t: &Map<String, Value>) -> Result<[GlassSpec; GlassSurface::COUNT], String> {
+    let (g, at) = section(t, "glass")?;
+    let surfaces = object(field(g, "surfaces", &at)?, &format!("{at}.surfaces"))?;
+    if let Some(name) = surfaces.keys().find(|name| !GlassSurface::ALL.iter().any(|surface| surface.name() == name.as_str())) {
+        return Err(format!("{at}.surfaces.{name}: a new surface; {REBUILD}"));
+    }
+    let mut out = crate::generated::GLASS_SPECS;
+    for (slot, surface) in out.iter_mut().zip(GlassSurface::ALL) {
+        let sat = format!("{at}.surfaces.{}", surface.name());
+        let spec = object(field(surfaces, surface.name(), &format!("{at}.surfaces"))?, &sat)?;
+        let get = |key: &str| field(spec, key, &sat).map(|value| (value, format!("{sat}.{key}")));
+        let role = |key: &str| -> Result<String, String> { get(key).and_then(|(value, at)| text(value, &at).map(str::to_owned)) };
+        let (saturation, sat_at) = get("saturation")?;
+        let (rim, rim_at) = get("rim")?;
+        let (solid, solid_at) = get("solid")?;
+        *slot = GlassSpec {
+            tint: named(&ColourRole::ALL, ColourRole::name, &role("tint")?, &sat)?,
+            flat_tint: named(&ColourRole::ALL, ColourRole::name, &role("flatTint")?, &sat)?,
+            blur: named(&BlurRole::ALL, BlurRole::name, &role("blur")?, &sat)?,
+            saturation: per_mode(saturation, &sat_at, |value, at| bounded(value, at, 0.0, Some(4.0)))?,
+            rim: bounded(rim, &rim_at, 0.0, Some(1.0))?,
+            solid: flag(solid, &solid_at)?,
+            radius: named(&RadiusRole::ALL, RadiusRole::name, &role("radius")?, &sat)?,
+            elevation: named(&ElevationRole::ALL, ElevationRole::name, &role("elevation")?, &sat)?,
+        };
+    }
+    Ok(out)
+}
+
+fn glass_finish(t: &Map<String, Value>) -> Result<GlassFinish, String> {
+    let (g, at) = section(t, "glass")?;
+    let word = |key: &str| field(g, key, &at).and_then(|value| text(value, &format!("{at}.{key}")));
+    Ok(GlassFinish {
+        highlight: named(&ColourRole::ALL, ColourRole::name, word("highlight")?, &format!("{at}.highlight"))?,
+        edge: named(&ColourRole::ALL, ColourRole::name, word("edge")?, &format!("{at}.edge"))?,
+        edge_width: named(&StrokeRole::ALL, StrokeRole::name, word("edgeWidth")?, &format!("{at}.edgeWidth"))?,
+        grain: bounded(field(g, "grain", &at)?, &format!("{at}.grain"), 0.0, Some(3.9))?,
+    })
+}
+
+fn lens(t: &Map<String, Value>) -> Result<LensDesign, String> {
+    let (g, at) = section(t, "lens")?;
+    let part = |key: &str| -> Result<(&Map<String, Value>, String), String> {
+        let at = format!("{at}.{key}");
+        Ok((object(field(g, key, "tokens.json lens")?, &at)?, at))
+    };
+    let num = |table: &Map<String, Value>, key: &str, at: &str, read: fn(&Value, &str) -> Result<f32, String>| field(table, key, at).and_then(|value| read(value, &format!("{at}.{key}")));
+    let unit = |value: &Value, at: &str| bounded(value, at, 0.0, Some(4.0));
+    let pair = |table: &Map<String, Value>, key: &str, at: &str, read: fn(&Value, &str) -> Result<f32, String>| -> Result<[f32; 2], String> {
+        let at = format!("{at}.{key}");
+        let items = list(field(table, key, &at)?, &at)?;
+        match &items[..] {
+            [a, b] => Ok([read(a, &at)?, read(b, &at)?]),
+            _ => Err(format!("{at}: give two numbers")),
+        }
+    };
+    let ellipse = |table: &Map<String, Value>, at: &str| -> Result<Ellipse, String> { Ok(Ellipse { centre: pair(table, "centre", at, real)?, radii: pair(table, "radii", at, positive)? }) };
+    let colour = |table: &Map<String, Value>, key: &str, at: &str| -> Result<ColourRole, String> {
+        let at = format!("{at}.{key}");
+        named(&ColourRole::ALL, ColourRole::name, text(field(table, key, &at)?, &at)?, &at)
+    };
+    let elevation = |table: &Map<String, Value>, key: &str, at: &str| -> Result<ElevationRole, String> {
+        let at = format!("{at}.{key}");
+        named(&ElevationRole::ALL, ElevationRole::name, text(field(table, key, &at)?, &at)?, &at)
+    };
+    let (fill, fat) = part("fill")?;
+    let stops = pair(fill, "stops", &fat, real)?;
+    if !(0.0 <= stops[0] && stops[0] < stops[1]) {
+        return Err(format!("{fat}.stops: give two stops from 0, lowest first"));
+    }
+    let (sheen, shat) = part("sheen")?;
+    let (spec, spat) = part("specular")?;
+    let (bevel, bat) = part("bevel")?;
+    let (bend, rat) = part("refraction")?;
+    let refraction = Refraction { fraction: num(bend, "fraction", &rat, |v, a| bounded(v, a, 0.0, None))?, min: num(bend, "min", &rat, size)?, max: num(bend, "max", &rat, size)? };
+    if refraction.min > refraction.max {
+        return Err(format!("{rat}.min: {} is above {rat}.max ({})", refraction.min, refraction.max));
+    }
+    let (frost, frat) = part("frost")?;
+    let (hover, hat) = part("hover")?;
+    let (veil, vat) = part("veil")?;
+    let (faces, faces_at) = part("faces")?;
+    if let Some(name) = faces.keys().find(|name| !LensFaceRole::ALL.iter().any(|face| face.name() == name.as_str())) {
+        return Err(format!("{faces_at}.{name}: a new face; {REBUILD}"));
+    }
+    let mut out_faces = crate::generated::LENS.faces;
+    for (slot, face) in out_faces.iter_mut().zip(LensFaceRole::ALL) {
+        let fat = format!("{faces_at}.{}", face.name());
+        let f = object(field(faces, face.name(), &faces_at)?, &fat)?;
+        let layer = |key: &str| f.get(key).map(|_| colour(f, key, &fat)).transpose();
+        let inks = list(field(f, "inks", &fat)?, &format!("{fat}.inks"))?;
+        let ink = inks.first().ok_or_else(|| format!("{fat}.inks: empty; a face names the inks drawn on it"))?;
+        *slot = FaceDesign {
+            fill: colour(f, "fill", &fat)?,
+            fill_edge: colour(f, "fillEdge", &fat)?,
+            opacity: f.get("opacity").map_or(Ok(1.0), |value| bounded(value, &format!("{fat}.opacity"), 0.0, Some(1.0)))?,
+            lit: layer("lit")?,
+            shade: layer("shade")?,
+            ring: layer("ring")?,
+            glow: layer("glow")?,
+            sheen: layer("sheen")?,
+            ink: named(&ColourRole::ALL, ColourRole::name, text(ink, &format!("{fat}.inks"))?, &format!("{fat}.inks"))?,
+            shadow: elevation(f, "shadow", &fat)?,
+        };
+    }
+    Ok(LensDesign {
+        fill: ellipse(fill, &fat)?,
+        fill_stops: stops,
+        sheen: ellipse(sheen, &shat)?,
+        sheen_reach: num(sheen, "reach", &shat, positive)?,
+        specular: LensSpecular { offset: num(spec, "offset", &spat, real)?, spread: num(spec, "spread", &spat, real)?, blur: num(spec, "blur", &spat, size)?, ring: num(spec, "ring", &spat, size)?, glow: num(spec, "glow", &spat, size)? },
+        bevel: Bevel { fraction: num(bevel, "fraction", &bat, |v, a| bounded(v, a, 0.0, Some(0.5)))?, min: num(bevel, "min", &bat, size)? },
+        refraction,
+        frost: FrostDesign { blur: num(frost, "blur", &frat, size)?, saturation: per_mode(field(frost, "saturation", &frat)?, &format!("{frat}.saturation"), unit)?, brightness: per_mode(field(frost, "brightness", &frat)?, &format!("{frat}.brightness"), unit)? },
+        faces: out_faces,
+        hover: HoverDesign {
+            glow: colour(hover, "glow", &hat)?,
+            lift: per_mode(field(hover, "lift", &hat)?, &format!("{hat}.lift"), unit)?,
+            raise: num(hover, "raise", &hat, real)?,
+            shadow: elevation(hover, "shadow", &hat)?,
+            press_scale: num(hover, "pressScale", &hat, positive)?,
+            press_lift: num(hover, "pressLift", &hat, unit)?,
+        },
+        veil: VeilDesign {
+            fill: colour(veil, "fill", &vat)?,
+            blur: num(veil, "blur", &vat, size)?,
+            saturation: num(veil, "saturation", &vat, unit)?,
+            brightness: num(veil, "brightness", &vat, unit)?,
+            fade: num(veil, "fade", &vat, |v, a| bounded(v, a, 0.0, Some(1.0)))?,
+            reach: num(veil, "reach", &vat, size)?,
+        },
+        flat: colour(g, "flat", &at)?,
+    })
 }
