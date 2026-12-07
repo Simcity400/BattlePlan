@@ -1028,14 +1028,51 @@ impl Scene {
             self.pick_epoch = fresh_epoch();
         }
         if any_dead {
-            self.release_dead_slots();
-            let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
-            self.order.truncate(end as usize);
-            if self.seq.len() == self.present && self.clips.len() > self.live_clips {
-                self.clips.truncate(self.live_clips);
-                self.clips_dirty = true;
+            self.bury();
+        }
+    }
+
+    fn bury(&mut self) {
+        self.release_dead_slots();
+        let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
+        self.order.truncate(end as usize);
+        if self.seq.len() == self.present && self.clips.len() > self.live_clips {
+            self.clips.truncate(self.live_clips);
+            self.clips_dirty = true;
+        }
+        self.compact_if_bloated();
+    }
+
+    pub fn hold_exit(&mut self, key: Key) -> bool {
+        let Some(&idx) = self.slot_index.get(&key) else { return false };
+        let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+        if !st.exiting {
+            return false;
+        }
+        if st.fade < 1.0 || st.rate != 0.0 {
+            st.fade = 1.0;
+            st.rate = 0.0;
+            self.dirty_slots.push(u32::from(idx));
+        }
+        true
+    }
+
+    pub fn end_exits(&mut self, keys: impl IntoIterator<Item = Key>) {
+        let mut any = false;
+        for key in keys {
+            let Some(&idx) = self.slot_index.get(&key) else { continue };
+            let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+            if st.exiting {
+                st.fade = 0.0;
+                st.rate = 0.0;
+                any = true;
             }
-            self.compact_if_bloated();
+        }
+        if any {
+            self.pick_epoch = fresh_epoch();
+            self.bury();
+            let slots = &self.slots;
+            self.moving.retain(|&i| slots[usize::from(i)].is_some());
         }
     }
 

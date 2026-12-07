@@ -3,13 +3,13 @@ use std::collections::BTreeSet;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
-use views::matrix::{Chosen, MatrixLook, Ranking, matrix_of};
+use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_heat::{MatrixModel, Scale};
+use widget_heat::{Category, MatrixModel, Ramp, Scale};
 use widget_meter::{MeterBuilder, MeterModel, Who};
 
 use crate::decryption::{
@@ -30,23 +30,46 @@ pub const ROLE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES, ROLE, views::chart::LEGEND, views::chart::HIDDEN];
+const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: None }, ..views::common::TOP };
+const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
+const BROKEN_KEY: &str = "broken";
+const PAUSED_KEY: &str = "paused";
+
+fn categories() -> Vec<Category> {
+    vec![Category::on_ramp(BROKEN_KEY, STATUS_BROKEN, Ramp::Sequential, Fixed::integer(1)), Category::new(PAUSED_KEY, STATUS_PAUSED, None)]
+}
+
+fn status_of(state: &State, row: usize) -> Option<&'static str> {
+    let c = state.table.column(COL_STATUS)?;
+    match state.table.cell(row, c).text().and_then(TextValue::text).map(|t| t.as_str()) {
+        Some(STATUS_BROKEN) => Some(BROKEN_KEY),
+        Some(STATUS_PAUSED) => Some(PAUSED_KEY),
+        _ => None,
+    }
+}
+
 pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     value: COL_PROGRESS,
     names: &dataset::countries::COUNTRIES,
-    corner: "Reads",
-    own: "Self",
     scale: progress_scale,
     unread: NO_ATTEMPT,
     unheld: UNHELD,
     rank: None,
-    facts: &[COL_STARTED, COL_BROKEN_AT],
+    facts: &[COL_STATUS, COL_STARTED, COL_BROKEN_AT],
+    figure: Some(PROGRESS),
+    reverse: None,
+    total: None,
+    drill: None,
+    status: Some(Status { categories, of: status_of, value: PROGRESS }),
+    round: None,
 };
+
+const PROGRESS: &str = "Progress";
 
 fn day_of(value: &Value) -> TextValue {
     match (value.measured().and_then(|h| i32::try_from(h.trunc()).ok()), value) {
@@ -54,6 +77,13 @@ fn day_of(value: &Value) -> TextValue {
         (None, Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         (None, Value::Pending(why)) => TextValue::Pending(why.clone()),
         (None, other) => TextValue::NotRecorded(other.reason().cloned().unwrap_or_else(|| reason(NO_SLOT))),
+    }
+}
+
+fn by_day(value: &Value) -> TextValue {
+    match (value, day_of(value)) {
+        (Value::Partial { .. }, TextValue::Known(day)) => Text::new(format!("By {}", day.as_str())).map_or(TextValue::Known(day), TextValue::Known),
+        (_, day) => day,
     }
 }
 
@@ -66,7 +96,7 @@ fn dated(state: &State) -> State {
         for c in [started, broken] {
             cells[c] = match &cells[c] {
                 Cell::Value(Value::NotApplicable(_)) if c == broken => Cell::Empty,
-                Cell::Value(v) => Cell::Text(day_of(v)),
+                Cell::Value(v) => Cell::Text(by_day(v)),
                 other => other.clone(),
             };
         }
@@ -76,8 +106,7 @@ fn dated(state: &State) -> State {
 }
 
 pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    let chosen = if options.choice(ROLE.name) == "target" { Chosen::Columns } else { Chosen::Rows };
-    matrix_of(&MATRIX_LOOK, chosen, Ranking::Look, options, &dated(state), beside, hour)
+    matrix(&MATRIX_LOOK, Ranking::Traffic, options, &dated(state), beside, hour)
 }
 
 fn slot_of(cell: &Cell) -> Option<u32> {

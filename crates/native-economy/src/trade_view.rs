@@ -6,7 +6,7 @@ use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
 use views::common::{COUNTRIES, FOLLOW};
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
-use views::matrix::{self, MatrixLook, Ranking, matrix_of};
+use views::matrix::{self, MatrixLook, Ranking};
 use views::pairs;
 use views::common::TOP;
 use views::series::{LABELS, Labels};
@@ -32,7 +32,7 @@ const UNHELD: &str = "No country holds this tag at this hour.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const TABLE_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
+const MATRIX_OPTIONS: &[OptionSpec] = &[MEASURE, TOP, FOLLOW, COUNTRIES, matrix::ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 struct Measure {
     value: &'static str,
@@ -46,17 +46,40 @@ const fn flow_look(value: &'static str, parts: &'static str, unit: &'static str)
     FlowLook { value, parts: Some(parts), names: &dataset::countries::COUNTRIES, label: "Trade", headers: ("Exporters", "Importers"), unread: TRADE_UNREAD, unit: Some(unit) }
 }
 
-const fn matrix_look(value: &'static str, scale: fn() -> Scale) -> MatrixLook {
+fn trade_format() -> Format {
+    Format::Number(NumberFormat::new(DECIMALS))
+}
+
+fn whole_units(v: &Value) -> Value {
+    let Some(f) = v.measured() else { return v.clone() };
+    let fixed5 = match DECIMALS.checked_sub(f.scale()) {
+        Some(up) => f.units().checked_mul(10_i128.pow(u32::from(up))),
+        None => f.units().checked_div(10_i128.pow(u32::from(f.scale() - DECIMALS))),
+    };
+    let Some(units) = fixed5.map(game_model::resources::whole) else { return v.clone() };
+    let whole = Fixed::integer(units);
+    match v {
+        Value::Partial { reason, bound, .. } => Value::partial(whole, reason.clone(), *bound),
+        _ if units == 0 => Value::Zero,
+        _ => Value::known(whole),
+    }
+}
+
+const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static str, scale: fn() -> Scale, round: Option<fn(&Value) -> Value>) -> MatrixLook {
     MatrixLook {
         value,
         names: &dataset::countries::COUNTRIES,
-        corner: "Exporter \u{2193} \u{00b7} importer \u{2192}",
-        own: "Self",
         scale,
         unread: TRADE_UNREAD,
         unheld: UNHELD,
         rank: None,
         facts: &[],
+        figure: None,
+        reverse: None,
+        total: Some(matrix::Total { header: "Total", format: trade_format }),
+        drill: Some(matrix::Drill { title: "Trade Flows", noun: "Trade", unit, prefix: parts }),
+        status: None,
+        round,
     }
 }
 
@@ -68,12 +91,13 @@ fn ic_scale() -> Scale {
     Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit(IC_PER_DAY)
 }
 
-const UNITS_MEASURE: Measure = Measure { value: COL_DELIVERED, parts: PART, unit: UNITS_PER_DAY, flow: flow_look(COL_DELIVERED, PART, UNITS_PER_DAY), matrix: matrix_look(COL_DELIVERED, units_scale) };
-const IC_MEASURE: Measure = Measure { value: COL_IC, parts: IC_PART, unit: IC_PER_DAY, flow: flow_look(COL_IC, IC_PART, IC_PER_DAY), matrix: matrix_look(COL_IC, ic_scale) };
+const UNITS_MEASURE: Measure = Measure { value: COL_DELIVERED, parts: PART, unit: UNITS_PER_DAY, flow: flow_look(COL_DELIVERED, PART, UNITS_PER_DAY), matrix: matrix_look(COL_DELIVERED, PART, UNITS_PER_DAY, units_scale, Some(whole_units)) };
+const IC_MEASURE: Measure = Measure { value: COL_IC, parts: IC_PART, unit: IC_PER_DAY, flow: flow_look(COL_IC, IC_PART, IC_PER_DAY), matrix: matrix_look(COL_IC, IC_PART, IC_PER_DAY, ic_scale, None) };
 
 fn measure(options: &Options) -> &'static Measure {
     if options.choice(MEASURE.name) == IC { &IC_MEASURE } else { &UNITS_MEASURE }
 }
+
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| prompt.to_owned())?;
@@ -210,7 +234,7 @@ pub static FLOW_VIEW: View = View {
 };
 
 fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix_of(&measure(options).matrix, matrix::Chosen::Both, Ranking::Traffic, options, state, beside, hour)
+    matrix::matrix(&measure(options).matrix, Ranking::Traffic, options, state, beside, hour)
 }
 
 pub static TABLE_VIEW: View = View {

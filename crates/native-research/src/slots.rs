@@ -52,7 +52,7 @@ pub static SLOTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_NAME, CellKind::Text, "The technology's name from the recording's names fact, Idle for an idle slot, or partial with the key when unlocalised").label("Technology"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The technology's sprite handle from the recorded sprite catalogue; empty when idle or undeclared"),
         ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Research progress percentage from progress_raw and recorded base cost; not applicable when idle; not recorded naming why").label("Progress"),
-        ColumnSpec::new(COL_DAYS_LEFT, CellKind::Value, "The game's remaining days estimate adjusted to the current hour; not applicable when idle; not recorded when rate is unavailable").label("Days Left"),
+        ColumnSpec::new(COL_DAYS_LEFT, CellKind::Value, "The game's remaining days estimate at the slots' read, which stands for the hour: the collector reads a researching country again within a day and carries an unchanged one forward; not applicable when idle; not recorded when rate is unavailable").label("Days Left"),
         ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Saved research days recorded on the slot (fixed5 days)").label("Saved Days"),
         ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "The game hour of the ResearchInputs slice read supplying these slots").label("Read Hour"),
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token while researching; empty when idle").label("Token"),
@@ -233,11 +233,6 @@ pub fn remaining_days(progress_raw: i64, base_cost: i128, rate: i128) -> Option<
     }
     let left = (base_cost - i128::from(progress_raw)).max(0);
     u32::try_from((left + rate - 1) / rate).ok()
-}
-
-pub fn days_left_at(remaining: u32, read_hour: i32, hour: i32) -> u32 {
-    let elapsed_days = u32::try_from((i64::from(hour) - i64::from(read_hour)).max(0) / 24).unwrap_or(u32::MAX);
-    remaining.saturating_sub(elapsed_days)
 }
 
 fn modifier_value(rows: &[ModRow], row: &ModRow) -> Option<i64> {
@@ -752,9 +747,8 @@ pub struct Slots {
     slot_rate_cache: RefCell<HashMap<(u32, u32), (u32, Option<ModSummary>)>>,
     modifiers_complete: bool,
     assignments_complete: bool,
-    emitted: HashMap<u32, (Vec<(RowId, Option<u32>)>, Option<i32>)>,
+    emitted: HashMap<u32, Vec<RowId>>,
     emitted_meta: HashMap<RowId, (RowKey, u8, Vec<u8>, Option<i32>)>,
-    last_day_offset: HashMap<u32, i32>,
     refused: bool,
     seen_holders: u64,
 }
@@ -786,7 +780,6 @@ impl Slots {
             assignments_complete: false,
             emitted: HashMap::new(),
             emitted_meta: HashMap::new(),
-            last_day_offset: HashMap::new(),
             refused: false,
             seen_holders: u64::MAX,
         }
@@ -806,7 +799,6 @@ impl Slots {
         self.assignments_complete = false;
         self.emitted.clear();
         self.emitted_meta.clear();
-        self.last_day_offset.clear();
         self.seen_holders = u64::MAX;
     }
 
@@ -1258,13 +1250,12 @@ impl Slots {
     }
 
     fn remove_country(&mut self, slot: u32) {
-        if let Some((keys, _)) = self.emitted.remove(&slot) {
-            for (k, _) in keys {
+        if let Some(keys) = self.emitted.remove(&slot) {
+            for k in keys {
                 self.shown.remove(k);
                 self.emitted_meta.remove(&k);
             }
         }
-        self.last_day_offset.remove(&slot);
     }
 
     fn rebuild_country(&mut self, slot: u32, holders: &Holders, slices: &In<'_>, hour: i32) {
@@ -1326,7 +1317,6 @@ impl Slots {
         }
         let mut keys = Vec::with_capacity(mine.len());
         let mut keep_ids = HashSet::with_capacity(mine.len());
-        let day_offset = (hour - read_hour).max(0) / 24;
         let mut mod_hours: HashMap<u32, bool> = HashMap::new();
         for input in mine {
             let row_id = RowId::Slot(slot, input.index);
@@ -1343,43 +1333,40 @@ impl Slots {
                 if input.technology_present == 0 {
                     self.shown.set_cell(row_id, 6, Cell::Value(banked));
                     self.shown.set_cell(row_id, 7, read_cell);
-                    keys.push((row_id, None));
                 } else {
-                    let (progress, days_left, base_rem) = self.slot_dynamic(slot, holder_id, input, read_hour, mods_match, hour);
+                    let (progress, days_left) = self.slot_dynamic(slot, holder_id, input, read_hour, mods_match);
                     self.shown.set_cell(row_id, 4, Cell::Value(progress));
                     self.shown.set_cell(row_id, 5, Cell::Value(days_left));
                     self.shown.set_cell(row_id, 6, Cell::Value(banked));
                     self.shown.set_cell(row_id, 7, read_cell);
-                    keys.push((row_id, base_rem));
                 }
             } else {
                 let row_key = RowKey::new(format!("{}/s/{}", country.key.as_str(), input.index));
-                let (cells, base_rem) = self.slot_cells(slot, holder_id, input, read_hour, mods_match, hour);
+                let cells = self.slot_cells(slot, holder_id, input, read_hour, mods_match);
                 self.shown.set(row_id, row_key, cells);
                 self.emitted_meta.insert(row_id, (country.key.clone(), input.technology_present, if input.technology_present != 0 { input.token.clone() } else { Vec::new() }, input.database_index));
-                keys.push((row_id, base_rem));
             }
+            keys.push(row_id);
         }
-        if let Some((old_keys, _)) = self.emitted.remove(&slot) {
-            for (old_id, _) in old_keys {
+        if let Some(old_keys) = self.emitted.remove(&slot) {
+            for old_id in old_keys {
                 if !keep_ids.contains(&old_id) {
                     self.shown.remove(old_id);
                     self.emitted_meta.remove(&old_id);
                 }
             }
         }
-        self.emitted.insert(slot, (keys, Some(read_hour)));
-        self.last_day_offset.insert(slot, day_offset);
+        self.emitted.insert(slot, keys);
     }
 
     fn emit_country_refusal(&mut self, slot: u32, country_key: &RowKey, why: &str) {
         let mut cells = vec![Cell::Empty; SLOTS.columns.len()];
         cells[1] = Cell::Text(TextValue::NotRecorded(reason(why)));
         self.shown.set(RowId::Country(slot), country_key.clone(), cells);
-        self.emitted.insert(slot, (vec![(RowId::Country(slot), None)], None));
+        self.emitted.insert(slot, vec![RowId::Country(slot)]);
     }
 
-    fn slot_dynamic(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool, hour: i32) -> (Value, Value, Option<u32>) {
+    fn slot_dynamic(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool) -> (Value, Value) {
         let cost = base_cost(input.cost_debug, input.cost_raw, input.cost_scale_raw);
         let progress = match cost.and_then(|c| progress_percent(input.progress_raw, c)) {
             Some(pct) => Value::known(pct),
@@ -1422,35 +1409,32 @@ impl Slots {
             .get(&(holder_slot, holder_id, input.index))
             .filter(|a| input.database_index == Some(a.database_index) && a.token == input.token && a.started_after_hour.is_some() && read_hour - a.first_observed_hour < 24)
             .map(|_| i128::from(input.research_speed_raw));
-        let base_rem = cost.and_then(|c| mods_rate.or(fresh_rate).and_then(|r| remaining_days(input.progress_raw, c, r)));
-        let days_left = match base_rem {
-            Some(rem) => Value::known(Fixed::integer(i128::from(days_left_at(rem, read_hour, hour)))),
+        let remaining = cost.and_then(|c| mods_rate.or(fresh_rate).and_then(|r| remaining_days(input.progress_raw, c, r)));
+        let days_left = match remaining {
+            Some(rem) => Value::known(Fixed::integer(i128::from(rem))),
             None => Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)),
         };
-        (progress, days_left, base_rem)
+        (progress, days_left)
     }
 
-    fn slot_cells(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool, hour: i32) -> (Vec<Cell>, Option<u32>) {
+    fn slot_cells(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool) -> Vec<Cell> {
         let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|_| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
         let slot_cell = Cell::Value(Value::known(Fixed::integer(i128::from(input.index))));
         let read_cell = Cell::Value(Value::known(Fixed::integer(i128::from(read_hour))));
         if input.technology_present == 0 {
-            return (
-                vec![
-                    slot_cell,
-                    Cell::Text(known_text(STATUS_IDLE)),
-                    Cell::Text(known_text(STATUS_IDLE)),
-                    Cell::Empty,
-                    Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                    Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                    Cell::Value(banked),
-                    read_cell,
-                    Cell::Empty,
-                    Cell::Empty,
-                    Cell::Empty,
-                ],
-                None,
-            );
+            return vec![
+                slot_cell,
+                Cell::Text(known_text(STATUS_IDLE)),
+                Cell::Text(known_text(STATUS_IDLE)),
+                Cell::Empty,
+                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                Cell::Value(banked),
+                read_cell,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+            ];
         }
         let token = std::str::from_utf8(&input.token).unwrap_or("");
         let db_idx = input.database_index.and_then(|v| (v > 0).then_some(v as u32));
@@ -1464,23 +1448,20 @@ impl Slots {
                 resolved
             }
         };
-        let (progress, days_left, base_rem) = self.slot_dynamic(holder_slot, holder_id, input, read_hour, mods_match, hour);
-        (
-            vec![
-                slot_cell,
-                Cell::Text(known_text(STATUS_RESEARCHING)),
-                Cell::Text(tech.name),
-                tech.art,
-                Cell::Value(progress),
-                Cell::Value(days_left),
-                Cell::Value(banked),
-                read_cell,
-                Cell::Text(known_text(token)),
-                tech.folder_key,
-                tech.folder_name,
-            ],
-            base_rem,
-        )
+        let (progress, days_left) = self.slot_dynamic(holder_slot, holder_id, input, read_hour, mods_match);
+        vec![
+            slot_cell,
+            Cell::Text(known_text(STATUS_RESEARCHING)),
+            Cell::Text(tech.name),
+            tech.art,
+            Cell::Value(progress),
+            Cell::Value(days_left),
+            Cell::Value(banked),
+            read_cell,
+            Cell::Text(known_text(token)),
+            tech.folder_key,
+            tech.folder_name,
+        ]
     }
 }
 
@@ -1562,26 +1543,6 @@ impl Fold for Slots {
                 self.rebuild_country(slot, holders, &slices, at.hour);
             }
         } else {
-            let expired: Vec<(u32, i32, i32)> = self
-                .emitted
-                .iter()
-                .filter(|&(slot, _)| !dirty.contains(slot))
-                .filter_map(|(&slot, (_, read_hour))| {
-                    let read = (*read_hour)?;
-                    let offset = (at.hour - read).max(0) / 24;
-                    (self.last_day_offset.get(&slot).copied() != Some(offset)).then_some((slot, read, offset))
-                })
-                .collect();
-            for (slot, read, offset) in expired {
-                if let Some((rows, _)) = self.emitted.get(&slot) {
-                    for &(row_id, base_rem) in rows {
-                        if let Some(rem) = base_rem {
-                            self.shown.set_cell(row_id, 5, Cell::Value(Value::known(Fixed::integer(i128::from(days_left_at(rem, read, at.hour))))));
-                        }
-                    }
-                }
-                self.last_day_offset.insert(slot, offset);
-            }
             for slot in dirty {
                 self.rebuild_country(slot, holders, &slices, at.hour);
             }
@@ -1830,7 +1791,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn research_slots_computes_progress_days_left_countdown_idle_banked_and_refusals() {
+    fn research_slots_computes_progress_days_left_of_a_carried_read_idle_banked_and_refusals() {
         let campaign = slots_campaign();
         let start = campaign.span.first();
         let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
@@ -1848,7 +1809,7 @@ pub(crate) mod tests {
 
         let s24 = &states[&(start + 24)];
         let row0_24 = s24.table.position(&RowKey::from("KQA#0/s/0")).expect("slot 0 day 1");
-        assert_eq!(s24.table.cell(row0_24, col(COL_DAYS_LEFT)).value().and_then(Value::measured), Some(Fixed::integer(1)));
+        assert_eq!(s24.table.cell(row0_24, col(COL_DAYS_LEFT)).value().and_then(Value::measured), Some(Fixed::integer(2)), "a read the collector carried unchanged past a day still stands: the research has not moved, so neither have its days left");
 
         let row1 = s0.table.position(&RowKey::from("KQA#0/s/1")).expect("idle slot 1");
         assert_eq!(s0.table.cell(row1, col(COL_STATUS)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATUS_IDLE));

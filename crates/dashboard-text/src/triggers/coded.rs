@@ -499,7 +499,7 @@ impl Evaluator<'_, '_> {
         let id = id.ok_or("the flag's scope has no recorded id")?;
         let world = self.world();
         Ok(Eval::from_bool(world.flag(kind, id, &name)?.is_some_and(
-            |(value, set_hour)| test.holds(value, set_hour, || world.clock()),
+            |(value, set_hour, _)| test.holds(value, set_hour, || world.clock()),
         )))
     }
 

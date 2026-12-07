@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use dataset::rows::reason as make_reason;
+use dataset::sided::{self, Measure};
 use game_model::naval_supremacy::{CONTROL_CONTESTED, CONTROL_ENEMY, CONTROL_FRIENDLY};
 use replay_data::rows::NavalRegionControlRow;
 use views::common::COUNTRY;
@@ -11,11 +12,11 @@ use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
 use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_core::{Drillable, Fixed, Format, Reason, TextValue, Value};
 use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
-use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
+use crate::supremacy::{COL_ENEMY_SHIPS, COL_NAME, COL_OWN_SHIPS, COL_REGION, SUPREMACY, partial_region_name, series_key};
 use crate::supremacy_shares::CHOOSE_PROMPT;
 
 pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
@@ -26,6 +27,8 @@ const ENEMY_CONTROL: &str = "Enemy Control";
 const FRIENDLY: &str = "Friendly";
 const CONTESTED: &str = "Contested";
 const ENEMY: &str = "Enemy";
+pub const DOMINANCE: &str = "Dominance";
+pub const CONTROL_LANE: &str = "Control";
 const UNNAMED_REGION: u32 = 0;
 
 const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }, ViewRead { dataset: &SEA_REGIONS, params: &[] }];
@@ -199,7 +202,12 @@ fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), Str
 struct Viewed<'a> {
     stints: &'a [(u32, i32, i32)],
     own: HashMap<u64, Held>,
-    every: HashMap<u32, Held>,
+    every: HashMap<u64, Held>,
+}
+
+fn sides(map: &HashMap<u64, Held>, holder: u32, region: u32) -> Option<(Value, Value)> {
+    let side = |measure| sided::key(holder, region, measure).and_then(|key| map.get(&key)).and_then(views::lanes::score_held);
+    views::lanes::paired((side(Measure::Friendly), side(Measure::Enemy)))
 }
 
 impl Viewed<'_> {
@@ -209,12 +217,37 @@ impl Viewed<'_> {
 
     fn tile(&self, region: u32, hour: i32) -> Option<Tile> {
         let slot = self.slot_at(hour)?;
-        self.own.get(&series_key(slot, region)).and_then(held_tile).or_else(|| self.every.get(&region).and_then(held_tile))
+        self.own.get(&series_key(slot, region)).and_then(held_tile).or_else(|| self.every.get(&series_key(NavalRegionControlRow::EVERY_VIEWER, region)).and_then(held_tile))
     }
+
+    fn scores(&self, region: u32, hour: i32) -> Option<(Value, Value)> {
+        let slot = self.slot_at(hour)?;
+        match self.own.get(&series_key(slot, region)).and_then(held_tile) {
+            Some(_) => sides(&self.own, slot, region),
+            None => sides(&self.every, NavalRegionControlRow::EVERY_VIEWER, region),
+        }
+    }
+}
+
+fn bucket_scores(bucket: &BTreeMap<u64, Bucket>, slot: u32, region: u32) -> Option<(Value, Value)> {
+    let holder = match bucket.get(&series_key(slot, region)).and_then(summarised_tile) {
+        Some(_) => slot,
+        None => NavalRegionControlRow::EVERY_VIEWER,
+    };
+    let side = |measure| sided::key(holder, region, measure).and_then(|key| bucket.get(&key)).and_then(views::lanes::score_bucket);
+    views::lanes::paired((side(Measure::Friendly), side(Measure::Enemy)))
+}
+
+fn ships_at(beside: &Beside<'_>, slot: u32, region: u32) -> Option<(Value, Value)> {
+    let Some(Side::Read(state)) = beside.of(&SUPREMACY) else { return None };
+    let row = state.table.position(&crate::supremacy::row_key(slot, region))?;
+    let cell = |col: &str| state.table.column(col).and_then(|c| state.table.cell(row, c).value().cloned());
+    Some((cell(COL_OWN_SHIPS)?, cell(COL_ENEMY_SHIPS)?))
 }
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
     let (labels, country) = viewer(options, beside)?;
+    let drilled = views::lanes::drilled_region(options)?;
     let read = read_of(slice)?;
     let every = NavalRegionControlRow::EVERY_VIEWER;
     let shift = read.shift;
@@ -231,8 +264,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         if key == RECORDED {
             return;
         }
-        let (holder, region) = split_series_key(key);
-        if slots.contains(&holder) || holder == every {
+        let (holder, region, measure) = sided::split(key);
+        if measure == Some(Measure::Main) && (slots.contains(&holder) || holder == every) && drilled.as_ref().is_none_or(|(only, ..)| *only == region) {
             regions.insert(region);
         }
     };
@@ -256,19 +289,22 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
     let mut lanes: BTreeMap<u32, Lane> = BTreeMap::new();
+    let mut scores: BTreeMap<u32, views::lanes::Scores> = BTreeMap::new();
     for &region in &regions {
         let lane = lanes.entry(region).or_default();
+        let scored = scores.entry(region).or_default();
         let every_key = series_key(every, region);
         for (i, bucket) in read.closed.iter().enumerate() {
             let at = read.first + i as i64;
             let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
-            let tile = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((slot, ..)) => bucket.get(&series_key(*slot, region)).and_then(summarised_tile).or_else(|| bucket.get(&every_key).and_then(summarised_tile)),
-                None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason(MOVED)))),
-                None => None,
+            let (tile, pair) = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
+                Some((slot, ..)) => (bucket.get(&series_key(*slot, region)).and_then(summarised_tile).or_else(|| bucket.get(&every_key).and_then(summarised_tile)), bucket_scores(bucket, *slot, region)),
+                None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => (Some(Tile::Level(Value::NotRecorded(reason(MOVED)))), None),
+                None => (None, None),
             };
             lane.at(start, tile);
+            scored.at(start, pair);
         }
     }
     let mut viewed = Viewed { stints: &stints, own: HashMap::new(), every: HashMap::new() };
@@ -276,15 +312,23 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         if key == RECORDED {
             continue;
         }
-        let (holder, region) = split_series_key(key);
+        let (holder, ..) = sided::split(key);
         if holder == every {
-            viewed.every.insert(region, held.clone());
+            viewed.every.insert(key, held.clone());
         } else if slots.contains(&holder) {
             viewed.own.insert(key, held.clone());
         }
     }
-    for (&region, lane) in lanes.iter_mut() {
-        lane.at(edge, viewed.tile(region, edge));
+    let mark = |lanes: &mut BTreeMap<u32, Lane>, scores: &mut BTreeMap<u32, views::lanes::Scores>, viewed: &Viewed<'_>, region: u32, at: i32| {
+        if let Some(lane) = lanes.get_mut(&region) {
+            lane.at(at, viewed.tile(region, at));
+        }
+        if let Some(scored) = scores.get_mut(&region) {
+            scored.at(at, viewed.scores(region, at));
+        }
+    };
+    for &region in &regions {
+        mark(&mut lanes, &mut scores, &viewed, region, edge);
     }
     let mut cuts: BTreeSet<i32> = stints.iter().flat_map(|(_, a, z)| [*a, z.saturating_add(1)]).filter(|at| *at > edge && *at <= hour).collect();
     for (_, gain) in &gains {
@@ -294,8 +338,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         }
         for cut in cuts.iter().copied().filter(|c| *c < *at).collect::<Vec<i32>>() {
             cuts.remove(&cut);
-            for (&region, lane) in lanes.iter_mut() {
-                lane.at(cut, viewed.tile(region, cut));
+            for &region in &regions {
+                mark(&mut lanes, &mut scores, &viewed, region, cut);
             }
         }
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -303,9 +347,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             if *key == RECORDED {
                 continue;
             }
-            let (holder, region) = split_series_key(*key);
+            let (holder, region, _) = sided::split(*key);
             if holder == every {
-                viewed.every.insert(region, held.clone());
+                viewed.every.insert(*key, held.clone());
                 touched.insert(region);
             } else if slots.contains(&holder) {
                 viewed.own.insert(*key, held.clone());
@@ -313,36 +357,50 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             }
         }
         if cuts.remove(at) {
-            touched.extend(lanes.keys().copied());
+            touched.extend(regions.iter().copied());
         }
         for region in touched {
-            if let Some(lane) = lanes.get_mut(&region) {
-                lane.at(*at, viewed.tile(region, *at));
-            }
+            mark(&mut lanes, &mut scores, &viewed, region, *at);
         }
     }
     for cut in cuts {
-        for (&region, lane) in lanes.iter_mut() {
-            lane.at(cut, viewed.tile(region, cut));
+        for &region in &regions {
+            mark(&mut lanes, &mut scores, &viewed, region, cut);
         }
     }
 
     for lane in lanes.values_mut() {
         lane.end(hour);
     }
-    lanes.retain(|_, lane| !lane.runs.is_empty());
-
-    let picks: Vec<String> = picked(options).iter().map(u32::to_string).collect();
-    let defaults = lanes
-        .iter()
-        .filter(|(region, _)| **region != UNNAMED_REGION)
-        .map(|(region, lane)| views::lanes::Seen { key: region.to_string(), active: lane.active_at_end(), latest: lane.latest_hour(hour) })
-        .collect();
-    let ordered: Vec<u32> = views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect();
-
     let (names, missing_name_why) = region_names(beside);
+    let name_of = |region: u32| names.get(&region).cloned().or_else(|| sea_region_label(beside, region));
+    let ordered: Vec<u32> = match &drilled {
+        Some((region, rooted, label)) => {
+            if *rooted && name_of(*region).is_none() {
+                return Err(views::lanes::not_found(label));
+            }
+            vec![*region]
+        }
+        None => {
+            lanes.retain(|_, lane| !lane.runs.is_empty());
+            let picks: Vec<String> = picked(options).iter().map(u32::to_string).collect();
+            let defaults = lanes
+                .iter()
+                .filter(|(region, _)| **region != UNNAMED_REGION)
+                .map(|(region, lane)| views::lanes::Seen { key: region.to_string(), active: lane.active_at_end(), latest: lane.latest_hour(hour) })
+                .collect();
+            views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect()
+        }
+    };
+
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options)).scored(DOMINANCE);
+    if let Some((region, ..)) = &drilled
+        && let Some(slot) = stints.iter().find(|(_, a, z)| *a <= hour && hour <= *z).map(|(slot, ..)| *slot)
+        && let Some((own, enemy)) = ships_at(beside, slot, *region)
+    {
+        b.ships(own, enemy);
+    }
     b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, Fixed::integer(1)).shortened(FRIENDLY))
         .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, Fixed::from_i64(5, 1).unwrap_or(Fixed::ZERO)).shortened(CONTESTED))
         .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, Fixed::ZERO).shortened(ENEMY));
@@ -350,18 +408,29 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
-    for region in ordered {
+    let mut pairs: Vec<(i32, String, Option<i32>, (Value, Value))> = Vec::new();
+    let mut parts = Vec::new();
+    for &region in &ordered {
         let key = region.to_string();
-        let label = names.get(&region).cloned().or_else(|| sea_region_label(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
-        b.lane(&key, LaneHead::new(label));
+        let label = name_of(region).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        parts.push((Arc::from(key.as_str()), views::lanes::region_into(region, &label, TIMELINE.title)));
+        b.lane(&key, if drilled.is_some() { LaneHead::named(CONTROL_LANE) } else { LaneHead::new(label) });
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
         }
+        if let Some(scored) = scores.get_mut(&region) {
+            pairs.extend(scored.end(hour).into_iter().map(|(start, end, pair)| (start, key.clone(), end, pair)));
+        }
     }
+    b.drill(match drilled {
+        Some(_) => Drillable { trail: parts.into_iter().map(|(_, into)| into).collect(), ..Drillable::default() },
+        None => Drillable { parts, ..Drillable::default() },
+    });
     runs.sort_by_key(|(start, region, _, _)| (*start, *region));
     for (start, region, end, tile) in runs {
         b.run(&region.to_string(), start, end, tile);
     }
+    views::lanes::put_scores(&mut b, pairs);
     b.build().map_err(|e| e.to_string())
 }
 
@@ -385,18 +454,23 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         return Err(REHELD.to_owned());
     };
     let every = NavalRegionControlRow::EVERY_VIEWER;
+    let drilled = views::lanes::drilled_region(options)?;
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
     let through = slice.through.max(hour);
     let held = &model.spec.0;
-    let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base))).then(|| {
+    let ships = drilled.as_ref().and_then(|(region, ..)| ships_at(beside, viewer_slot, *region));
+    let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base)) || held.ships != ships).then(|| {
         let mut next = held.clone();
         next.end = through;
+        next.ships = ships;
         if let Some(gap) = next.gaps.last_mut().filter(|g| g.last == base) {
             gap.last = hour;
         }
         next
     });
+    let own_values = std::cell::OnceCell::new();
+    let reads_own = |region: u32| own_values.get_or_init(|| slice.window.values_at(hour)).as_ref().is_some_and(|values| values.contains_key(&series_key(viewer_slot, region)));
 
     let mut open: HashMap<RowKey, Open> = HashMap::new();
     for row in model.runs.rows() {
@@ -408,6 +482,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
     }
     let mut runs: LogDelta<Run> = LogDelta::default();
+    let mut scores = views::lanes::ScoreSteps::of(model);
     for (_, gain) in gains {
         let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
         if *at <= base || *at > hour {
@@ -417,17 +492,25 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             if *key == RECORDED {
                 return Err(RECOVERED.to_owned());
             }
-            let (holder, region) = split_series_key(*key);
-            if holder == every {
-                return Err(FALLBACK_CHANGED.to_owned());
-            }
-            if holder != viewer_slot {
+            let (holder, region, measure) = sided::split(*key);
+            if drilled.as_ref().is_some_and(|(only, ..)| *only != region) {
                 continue;
             }
             let lane = RowKey::new(region.to_string());
+            let shown = model.lanes.position(&lane).is_some();
+            match measure {
+                Some(Measure::Main) if holder == every => return Err(FALLBACK_CHANGED.to_owned()),
+                Some(Measure::Friendly | Measure::Enemy) if holder == every && shown && !reads_own(region) => return Err(FALLBACK_CHANGED.to_owned()),
+                Some(measure @ (Measure::Friendly | Measure::Enemy)) if holder == viewer_slot && shown => {
+                    scores.set(&lane, *at, measure, views::lanes::score_held(held));
+                    continue;
+                }
+                Some(Measure::Main) if holder == viewer_slot => {}
+                _ => continue,
+            }
             let now = held_tile(held);
-            if model.lanes.position(&lane).is_none() {
-                if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
+            if !shown {
+                if drilled.is_some() || now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
                 return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
@@ -455,7 +538,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             }
         }
     }
-    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
+    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, scores: scores.delta(), ..LanesDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
 }
 
@@ -522,8 +605,8 @@ mod tests {
                         zero.clone(),
                         zero.clone(),
                         zero.clone(),
-                        zero.clone(),
-                        zero.clone(),
+                        count(Some(3), None, None),
+                        count(Some(452), None, None),
                     ],
                 )
                 .unwrap();
@@ -652,6 +735,22 @@ mod tests {
             if h >= 72 {
                 out.set(k_own_12, Reading::Value(i64::from(CONTROL_CONTESTED)));
             }
+            let scores = |out: &mut SeriesOut, holder: u32, region: u32, friendly: Reading, enemy: Reading| {
+                out.set(sided::key(holder, region, Measure::Friendly).unwrap(), friendly);
+                out.set(sided::key(holder, region, Measure::Enemy).unwrap(), enemy);
+            };
+            let v = Reading::Value;
+            match h {
+                ..32 => scores(out, 4, 7, v(300_000), v(100_000)),
+                32..70 => scores(out, 4, 7, v(100_000), v(300_000)),
+                _ => scores(out, 4, 7, v(250_000), v(50_000)),
+            }
+            scores(out, every, 7, v(0), v(if h < 70 { 400_000 } else { 500_000 }));
+            match h {
+                ..48 => scores(out, every, 9, v(0), v(200_000)),
+                48..75 => scores(out, every, 9, Reading::Missing(Arc::from("Dominance owner unresolved")), Reading::Missing(Arc::from("Dominance owner unresolved"))),
+                _ => scores(out, every, 9, v(0), v(100_000)),
+            }
         });
 
         let mut played = Played::open(&mut source, 0, 68, 4);
@@ -680,11 +779,31 @@ mod tests {
         assert!(runs_9.iter().any(|r| r.tile == Tile::Category(Arc::from(CAT_CONTESTED))));
         assert!(runs_9.iter().any(|r| matches!(&r.tile, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("Dominance owner unresolved"))));
 
+        let score_at = |model: &LanesModel, lane: &str, hour: i32| {
+            model.scores.rows().filter_map(|r| r.cells.first()).find(|s| s.lane == RowKey::from(lane) && s.start <= hour && s.end.is_none_or(|e| e >= hour)).map(|s| (s.friendly.clone(), s.enemy.clone()))
+        };
+        let score = |raw: i64| Value::known(Fixed::from_i64(raw, 5).unwrap());
+        assert_eq!(model_68.spec.0.scores.as_deref(), Some(DOMINANCE));
+        assert_eq!(score_at(&model_68, "7", 10), Some((score(300_000), score(100_000))), "the viewer's own row gives its dominance");
+        assert_eq!(score_at(&model_68, "9", 10), Some((score(0), score(200_000))), "a region the viewer reads from the shared row takes that row's dominance too");
+        assert_eq!(model_68.spec.0.ships, None, "ships are shown only in a drilled region");
+        let part = model_68.spec.0.drill.as_ref().and_then(|d| d.part("7")).expect("a sea region drills");
+        assert_eq!(&*part.title, "Outer Reef Naval Supremacy");
+
+        let drilled = options.drilled(Some(views::Drilled { path: vec![Arc::from("7")], root: 0, label: None }));
+        let mut drilled_68 = project(&drilled, &played.slice(68), &beside, 68).unwrap();
+        assert_eq!(drilled_68.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"]);
+        assert_eq!(drilled_68.spec.0.ships, Some((Value::known(Fixed::integer(3)), Value::known(Fixed::integer(452)))), "the drilled region shows the ships at the playhead from the hour's table");
+        assert!(drilled_68.spec.0.drill.as_ref().is_some_and(|d| d.trail[0].title.as_ref() == "Outer Reef Naval Supremacy"));
+
         let mut stepped = model_68;
         let step_gains = played.extend(&mut source, 71);
+        step(&drilled, &played.slice(71), &beside, &mut drilled_68, &step_gains, 71).unwrap();
+        assert_eq!(*drilled_68, *project(&drilled, &played.slice(71), &beside, 71).unwrap(), "a drilled region steps like a fresh projection");
         step(&options, &played.slice(71), &beside, &mut stepped, &step_gains, 71).unwrap();
         let fresh_71 = project(&options, &played.slice(71), &beside, 71).unwrap();
-        assert_eq!(*stepped, *fresh_71, "fast-path step equals fresh projection");
+        assert_eq!(*stepped, *fresh_71, "fast-path step equals fresh projection, the shared row's dominance of a region the viewer holds a row in left aside");
+        assert_eq!(score_at(&stepped, "7", 71), Some((score(250_000), score(50_000))));
 
         let enter_gains = played.extend(&mut source, 73);
         step(&options, &played.slice(73), &beside, &mut stepped, &enter_gains, 73).unwrap();
@@ -694,6 +813,9 @@ mod tests {
         let kept: Vec<&str> = stepped.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(kept, ["12", "7", "9"], "while playing, a sea region active for the first time enters at the top and the others keep their places");
         assert_eq!(stepped.runs, fresh_73.runs, "with a fresh projection's readings");
+        assert_eq!(stepped.scores, fresh_73.scores, "and scores");
+        let shared_gains = played.extend(&mut source, 76);
+        assert_eq!(step(&options, &played.slice(76), &beside, &mut stepped, &shared_gains, 76).unwrap_err(), FALLBACK_CHANGED, "the shared row's dominance of a region the viewer reads from it projects the lanes again");
 
         let mut played = Played::open(&mut source, 0, 68, 4);
         let mut seas = Table::new(vec![Column::new("name", "Sea Region")]);

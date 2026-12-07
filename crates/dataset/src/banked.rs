@@ -63,8 +63,9 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
             self.stale();
             return;
         }
+        let stale = self.flags.contains_key(&STALE);
         self.fresh();
-        if table.whole {
+        if table.whole || table.moved || stale {
             return self.hold_all(table.rows().into_iter().map(|(slot, at)| (key(at), counts(slot))));
         }
         for &(_, at) in table.deleted() {
@@ -113,6 +114,10 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
 
     pub fn banked_keys(&self) -> impl Iterator<Item = &K> + '_ {
         self.banked.keys()
+    }
+
+    pub fn banked_range(&self, keys: impl std::ops::RangeBounds<K>) -> impl Iterator<Item = (&K, &[i64; N])> + '_ {
+        self.banked.range(keys)
     }
 
     pub fn total(&self, key: &K, now: [i64; N]) -> [i64; N] {

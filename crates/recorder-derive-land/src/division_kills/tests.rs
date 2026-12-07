@@ -94,8 +94,8 @@ fn a_share_that_cannot_be_worked_out_leaves_the_count_incomplete_from_that_hour(
     run.hour(&unread);
     assert_eq!(
         kills(&run),
-        [(FIRST, 480 * MEN, Some(1)), (SECOND, 0, Some(1))],
-        "an unread pool, or more division damage than the pool holds, is never shared as a guess"
+        [(FIRST, 480 * MEN, Some(1)), (SECOND, 9 * MEN, None)],
+        "an unread pool is never shared as a guess; division damage beyond the pool (a hit's overkill the pool never took) still accounts for every loss, so the losses are shared by damage dealt"
     );
     let mut later = Edits::default();
     later.put(TableId::LandDivisionDamage, damage(8, 0, TARGET, FIRST, 10)).put(TableId::LandCombatEdges, exit(8, TARGET, 10, Some(10)));

@@ -144,6 +144,7 @@ struct KeptTold<K, V> {
 pub struct Kept<K, V> {
     map: BTreeMap<K, (u64, V)>,
     fresh: BTreeSet<K>,
+    gone: BTreeMap<K, u64>,
     next: u64,
     told: Option<KeptTold<K, V>>,
 }
@@ -156,7 +157,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Default for Kept<K, V> {
 
 impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     pub fn new() -> Self {
-        Self { map: BTreeMap::new(), fresh: BTreeSet::new(), next: 1, told: None }
+        Self { map: BTreeMap::new(), fresh: BTreeSet::new(), gone: BTreeMap::new(), next: 1, told: None }
     }
 
     fn touch(&mut self, key: K) {
@@ -189,13 +190,38 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
-    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        self.touch(key);
-        match self.map.get_mut(&key) {
-            Some((_, held)) => Some(std::mem::replace(held, value)),
+    pub fn range(&self, keys: impl std::ops::RangeBounds<K>) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.map.range(keys).map(|(key, (_, value))| (key, value))
+    }
+
+    fn born(&mut self, key: K) -> u64 {
+        match self.gone.remove(&key) {
+            Some(handle) => handle,
             None => {
-                self.map.insert(key, (0, value));
                 self.fresh.insert(key);
+                0
+            }
+        }
+    }
+
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        match self.map.get_mut(&key) {
+            Some((handle, held)) => {
+                if *held == value {
+                    return Some(value);
+                }
+                if let Some(told) = &mut self.told {
+                    let handle = *handle;
+                    told.was.entry(key).or_insert_with(|| Some((handle, held.clone())));
+                }
+                Some(std::mem::replace(held, value))
+            }
+            None => {
+                if let Some(told) = &mut self.told {
+                    told.was.entry(key).or_insert(None);
+                }
+                let handle = self.born(key);
+                self.map.insert(key, (handle, value));
                 None
             }
         }
@@ -211,15 +237,11 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
 
     pub fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
         self.touch(key);
-        let fresh = &mut self.fresh;
-        &mut self
-            .map
-            .entry(key)
-            .or_insert_with(|| {
-                fresh.insert(key);
-                (0, value())
-            })
-            .1
+        if !self.map.contains_key(&key) {
+            let handle = self.born(key);
+            self.map.insert(key, (handle, value()));
+        }
+        &mut self.map.get_mut(&key).expect("held").1
     }
 
     pub fn remove(&mut self, key: &K) -> Option<V> {
@@ -228,7 +250,11 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         }
         self.touch(*key);
         self.fresh.remove(key);
-        self.map.remove(key).map(|(_, value)| value)
+        let (handle, value) = self.map.remove(key)?;
+        if handle != 0 {
+            self.gone.insert(*key, handle);
+        }
+        Some(value)
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
@@ -246,6 +272,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     }
 
     pub fn settle(&mut self) {
+        self.gone.clear();
         for key in std::mem::take(&mut self.fresh) {
             if let Some((handle, _)) = self.map.get_mut(&key)
                 && *handle == 0
@@ -256,20 +283,22 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         }
     }
 
-    fn record(key: &K, value: &V, put: &impl Fn(&V, &mut Writer)) -> Vec<u8> {
-        bytes(|w| {
-            key.put(w);
-            put(value, w);
-        })
+    fn put_record(key: &K, value: &V, put: &impl Fn(&V, &mut Writer), w: &mut Writer) {
+        w.bytes.clear();
+        key.put(w);
+        put(value, w);
     }
 
     pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
-        out(self::key(part, 0), bytes(|w| w.u64(self.next)).as_slice());
+        let mut w = Writer::default();
+        w.u64(self.next);
+        out(self::key(part, 0), w.bytes.as_slice());
         for (key, (handle, value)) in &self.map {
-            out(self::key(part, u128::from(*handle)), Self::record(key, value, &put).as_slice());
+            Self::put_record(key, value, &put, &mut w);
+            out(self::key(part, u128::from(*handle)), w.bytes.as_slice());
         }
         true
     }
@@ -299,6 +328,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             return Err(format!("the handed-over map gives out handles up to {next}, and holds a later one"));
         }
         self.map = map;
+        self.gone.clear();
         self.next = next;
         self.told = None;
         Ok(())
@@ -311,15 +341,22 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
             return false;
         };
+        let mut w = Writer::default();
+        let mut prev = Writer::default();
         if told.next != self.next {
-            out(self::key(part, 0), Some(bytes(|w| w.u64(self.next)).as_slice()));
+            w.u64(self.next);
+            out(self::key(part, 0), Some(w.bytes.as_slice()));
         }
         for (key, was) in told.was {
             let now = self.map.get(&key);
             match (was, now) {
                 (Some((before, value)), Some((handle, held))) if before == *handle => {
                     if value != *held {
-                        out(self::key(part, u128::from(*handle)), Some(Self::record(&key, held, &put).as_slice()));
+                        Self::put_record(&key, held, &put, &mut w);
+                        Self::put_record(&key, &value, &put, &mut prev);
+                        if w.bytes != prev.bytes {
+                            out(self::key(part, u128::from(*handle)), Some(w.bytes.as_slice()));
+                        }
                     }
                 }
                 (was, now) => {
@@ -327,7 +364,8 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
                         out(self::key(part, u128::from(before)), None);
                     }
                     if let Some((handle, held)) = now {
-                        out(self::key(part, u128::from(*handle)), Some(Self::record(&key, held, &put).as_slice()));
+                        Self::put_record(&key, held, &put, &mut w);
+                        out(self::key(part, u128::from(*handle)), Some(w.bytes.as_slice()));
                     }
                 }
             }

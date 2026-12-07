@@ -58,7 +58,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| Box::new(RegionalWeather::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
+    open: |_, facts| Box::new(RegionalWeather::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),
 };
 
 fn table_columns() -> Vec<Column> {
@@ -79,6 +79,10 @@ fn partial_region_name(region: u32, why: &str) -> TextValue {
 
 pub(crate) fn no_region(region: u32, definitions: &Definitions) -> bool {
     region == 0 && matches!(definitions.strategic_region(0), Ok(None))
+}
+
+pub fn unshown_region(region: u32, definitions: &Definitions, show_hidden: bool) -> bool {
+    no_region(region, definitions) || (!show_hidden && matches!(definitions.strategic_region_empty(region), Ok(true)))
 }
 
 pub(crate) fn region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
@@ -140,6 +144,7 @@ struct RegionalWeather {
     fields: Fields,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    show_hidden: bool,
     region_names: HashMap<u32, TextValue>,
     shown: Shown<u32>,
     series: SeriesOut,
@@ -147,11 +152,12 @@ struct RegionalWeather {
 }
 
 impl RegionalWeather {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, show_hidden: bool) -> Self {
         Self {
             fields: Fields::new(),
             names,
             definitions,
+            show_hidden,
             region_names: HashMap::new(),
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
@@ -172,7 +178,7 @@ impl RegionalWeather {
 
     fn update_region(&mut self, regions: &In<'_>, row: u32, key: u128) {
         let id = key as u32;
-        if no_region(id, &self.definitions) {
+        if unshown_region(id, &self.definitions, self.show_hidden) {
             self.shown.remove(id);
             self.series.gone(u64::from(id));
             return;
@@ -420,8 +426,12 @@ mod tests {
             Ok(match id {
                 10 => Some(StrategicRegion { name_key: "STRAT_ZQ_HIGHLANDS".to_owned(), sea: Ok(false), naval_terrain: None }),
                 20 => Some(StrategicRegion { name_key: "STRAT_ZQ_DRIFTSEA".to_owned(), sea: Ok(true), naval_terrain: None }),
+                40 => Some(StrategicRegion { name_key: "STRATEGICREGION_40".to_owned(), sea: Ok(false), naval_terrain: None }),
                 _ => None,
             })
+        }
+        fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
+            Ok(id == 40)
         }
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"test-weather-regions-v1");
@@ -462,6 +472,7 @@ mod tests {
                 rows.push(region_row(30, 0, 0, 1, 0, 0, 0));
             }
             rows.push(region_row(0, 0, 0, 0, 0, 0, 0));
+            rows.push(region_row(40, 0, 0, 0, 0, 0, 0));
             snapshot(synthetic, TableId::WeatherRegions, &rows);
         });
         let stretches = vec![(0, 0, 13), (0, 16, 20)];
@@ -558,6 +569,19 @@ mod tests {
         let chunk = Span::new(0, last).unwrap();
         let levels = dataset::level::build(chunk, &hours).unwrap();
         Hours { chunks: vec![chunk], hours, levels }
+    }
+
+    #[test]
+    fn a_region_with_no_provinces_is_listed_only_when_hidden_game_content_is_shown() {
+        let mut camp = campaign(true);
+        let reg = Registration::Chain(&DATASET);
+        let empty = RowKey::from("#40");
+        assert!(dataset_fixtures::states(&camp, reg, &instance())[&0].table.position(&empty).is_none(), "the game never shows a region with no provinces");
+        camp.facts.show_hidden = true;
+        let shown = &dataset_fixtures::states(&camp, reg, &instance())[&0];
+        let row = shown.table.position(&empty).unwrap();
+        let name = shown.table.cell(row, shown.table.column(dataset::NAME.key).unwrap());
+        assert_eq!(name.text().and_then(TextValue::text).map(|t| t.as_str()), Some("STRATEGICREGION_40"), "shown, it is named by its raw key, as the content gives no other");
     }
 
     #[test]

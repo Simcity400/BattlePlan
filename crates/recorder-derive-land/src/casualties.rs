@@ -134,7 +134,8 @@ impl Agree {
         if !seen {
             return self.all_zero.then_some(0);
         }
-        total.and_then(|total| self.delta.filter(|&delta| self.valid && self.new_max <= delta).and_then(|delta| total.checked_add(delta)))
+        let delta = self.delta.or_else(|| self.all_zero.then_some(0));
+        total.and_then(|total| delta.filter(|&delta| self.valid && self.new_max <= delta).and_then(|delta| total.checked_add(delta)))
     }
 }
 
