@@ -435,7 +435,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let cw = clamp((fits(grid_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
     let ch = clamp(cw, row_min, st.row_height.max(row_min));
     let column_flag = (flags && cw - st.cell_gap >= st.flag_min_width).then(|| {
-        let w = (cw - st.cell_gap * 2.0).min(st.flag_w);
+        let w = (cw - st.cell_gap - st.cell_gap).min(st.flag_w);
         (w, w * st.flag_h / st.flag_w.max(1.0))
     });
     let extent_x = model.columns.len() as f32 * cw;
@@ -567,7 +567,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let mut rf = facts::row(m, i);
     let mut x = g.body.x0;
     let art = rf.head.art.filter(|_| g.flags).map(|a| {
-        let h = st.flag_h.min(g.ch - st.cell_gap * 2.0).max(0.0);
+        let h = st.flag_h.min(g.ch - st.cell_gap - st.cell_gap).max(0.0);
         let w = if st.flag_h > 0.0 { st.flag_w * h / st.flag_h } else { 0.0 };
         let r = Rect::from_size(x, (y + f32::midpoint(g.ch, -h)).round(), w, h);
         x += st.flag_w + st.flag_gap;
