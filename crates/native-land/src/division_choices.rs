@@ -197,6 +197,7 @@ const REMEMBERED: u8 = handover::OWN + 5;
 const BANK: u8 = handover::OWN + 6;
 const DEAD_KEYED: u8 = handover::OWN + 9;
 const REFUSED_ALIVE: u8 = handover::OWN + 10;
+const UNREAD_HISTORY: u8 = handover::OWN + 11;
 
 fn put_active(div: &ActiveDivision, w: &mut Writer) {
     w.u64(u64::from(div.owner));
@@ -338,6 +339,9 @@ pub struct DivisionChoices {
     keyed: Keyed,
     dead_keyed: Kept<u64, NameKey>,
     kept_refused: bool,
+    unread_divisions: bool,
+    unread_history: bool,
+    kept_history: bool,
 }
 
 const TEMPLATE_NAMED: u8 = 0;
@@ -499,6 +503,9 @@ impl DivisionChoices {
             keyed: Keyed::default(),
             dead_keyed: Kept::new(),
             kept_refused: false,
+            unread_divisions: false,
+            unread_history: false,
+            kept_history: false,
         }
     }
 
@@ -523,6 +530,26 @@ impl DivisionChoices {
                 w.u64(id);
                 put_remembered(r, w);
                 w.opt(&key, |w, k| k.put(w));
+            }
+            w.usize(self.active.len());
+            for (&id, div) in self.active.iter() {
+                w.u64(id);
+                put_active(div, w);
+            }
+        })
+    }
+
+    fn unread_history_blob(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.usize(self.medals.len());
+            for (&id, m) in self.medals.iter() {
+                w.u64(id);
+                put_medals(m, w);
+            }
+            w.usize(self.awards.len());
+            for (&id, a) in self.awards.iter() {
+                w.u64(id);
+                put_awards(a, w);
             }
         })
     }
@@ -850,8 +877,9 @@ impl Fold for DivisionChoices {
         self.bank.read(&kills, |key| key as u64, |slot| kills_of(&kills, self.kills, slot));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
 
+        let reread_divisions = std::mem::replace(&mut self.unread_divisions, !divisions.complete());
         if divisions.complete() {
-            if divisions.whole && !divisions.resumed {
+            if (divisions.whole && !divisions.resumed) || divisions.moved || reread_divisions {
                 let old_ids: Vec<u64> = self.active.keys().copied().collect();
                 self.active.clear();
                 self.by_template.clear();
@@ -877,8 +905,11 @@ impl Fold for DivisionChoices {
             }
         }
 
+        let reread_history = std::mem::replace(&mut self.unread_history, !history.complete());
         if history.complete() {
-            if history.whole && !history.resumed {
+            if (history.whole && !history.resumed) || history.moved || reread_history {
+                dirty.extend(self.medals.keys().copied());
+                dirty.extend(self.awards.keys().copied());
                 self.medals.clear();
                 self.awards.clear();
                 for (slot, key) in history.rows() {
@@ -886,10 +917,12 @@ impl Fold for DivisionChoices {
                     match history_list(key) {
                         HISTORY_SUMMARY => {
                             self.medals.insert(id, self.read_summary(&history, slot));
+                            dirty.insert(id);
                         }
                         HISTORY_AWARDS => {
                             if let Some(a) = self.read_award(&history, slot) {
                                 self.awards.get_or_insert_with(id, BTreeMap::new).insert(history_ordinal(key), a);
+                                dirty.insert(id);
                             }
                         }
                         _ => {}
@@ -1106,6 +1139,9 @@ impl Fold for DivisionChoices {
         if self.refused {
             out(handover::key(REFUSED_ALIVE, 0), self.refused_alive_blob().as_slice());
         }
+        if self.unread_history {
+            out(handover::key(UNREAD_HISTORY, 0), self.unread_history_blob().as_slice());
+        }
         self.removals.export_by_key(REMOVALS, out, put_removal)
             && self.remembered.export_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0)
             && self.dead_keyed.export_by_key(DEAD_KEYED, out, put_name_key)
@@ -1113,7 +1149,7 @@ impl Fold for DivisionChoices {
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[REMOVALS, REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[REMOVALS, REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, UNREAD_HISTORY, BANK, BANK + 1, BANK + 2])?;
         self.removals.import_by_key(REMOVALS, records, removal_of)?;
         self.remembered.import_by_key(REMEMBERED, records, remembered_of)?;
         self.dead_keyed.import_by_key(DEAD_KEYED, records, name_key_of)?;
@@ -1124,7 +1160,7 @@ impl Fold for DivisionChoices {
         let mut had_refused = false;
         for (_, bytes) in handover::of(records, REFUSED_ALIVE) {
             had_refused = true;
-            let (last_lit, alive) = handover::read("division choices' refused state", bytes, |r| {
+            let (last_lit, alive, active) = handover::read("division choices' refused state", bytes, |r| {
                 let last_lit = r.opt(i32_of)?;
                 let count = r.usize()?;
                 let mut alive = Vec::with_capacity(count.min(4096));
@@ -1134,7 +1170,12 @@ impl Fold for DivisionChoices {
                     let key = r.opt(name_key_of)?;
                     alive.push((id, row, key));
                 }
-                Ok((last_lit, alive))
+                let active_count = r.usize()?;
+                let mut active = Vec::with_capacity(active_count.min(4096));
+                for _ in 0..active_count {
+                    active.push((r.u64()?, active_of(r)?));
+                }
+                Ok((last_lit, alive, active))
             })?;
             self.last_lit_hour = last_lit;
             for (id, row, key) in alive {
@@ -1143,11 +1184,43 @@ impl Fold for DivisionChoices {
                     self.keyed.set(&RowKey::new(id.to_string()), key);
                 }
             }
+            for (id, div) in active {
+                self.active.insert(id, div);
+                self.by_template.entry(div.template).or_default().insert(id);
+            }
         }
+        let mut had_history = false;
+        for (_, bytes) in handover::of(records, UNREAD_HISTORY) {
+            had_history = true;
+            let (medals, awards) = handover::read("division choices' unread history", bytes, |r| {
+                let mc = r.usize()?;
+                let mut medals = Vec::with_capacity(mc.min(4096));
+                for _ in 0..mc {
+                    medals.push((r.u64()?, medals_of(r)?));
+                }
+                let ac = r.usize()?;
+                let mut awards = Vec::with_capacity(ac.min(4096));
+                for _ in 0..ac {
+                    awards.push((r.u64()?, awards_of(r)?));
+                }
+                Ok((medals, awards))
+            })?;
+            for (id, m) in medals {
+                self.medals.insert(id, m);
+            }
+            for (id, a) in awards {
+                self.awards.insert(id, a);
+            }
+        }
+        self.active.settle();
+        self.medals.settle();
+        self.awards.settle();
         self.remembered.settle();
         self.keyed.settle();
         self.refused = true;
         self.kept_refused = had_refused;
+        self.unread_history = had_history;
+        self.kept_history = had_history;
         Ok(())
     }
 
@@ -1157,14 +1230,21 @@ impl Fold for DivisionChoices {
         let dead_keyed = self.dead_keyed.changed_by_key(DEAD_KEYED, out, put_name_key);
         let bank = self.bank.changed_kept(BANK, out);
         let refused = self.refused;
-        let was = std::mem::replace(&mut self.kept_refused, refused);
+        let was_refused = std::mem::replace(&mut self.kept_refused, refused);
+        let unread_history = self.unread_history;
+        let was_history = std::mem::replace(&mut self.kept_history, unread_history);
         if !(removals && remembered && dead_keyed && bank) {
             return false;
         }
         if refused {
             out(handover::key(REFUSED_ALIVE, 0), Some(self.refused_alive_blob().as_slice()));
-        } else if was {
+        } else if was_refused {
             out(handover::key(REFUSED_ALIVE, 0), None);
+        }
+        if unread_history {
+            out(handover::key(UNREAD_HISTORY, 0), Some(self.unread_history_blob().as_slice()));
+        } else if was_history {
+            out(handover::key(UNREAD_HISTORY, 0), None);
         }
         true
     }

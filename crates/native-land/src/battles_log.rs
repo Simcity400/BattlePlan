@@ -424,6 +424,7 @@ pub struct BattlesLog {
     counts: Kept<u128, (Arc<str>, u32)>,
     told: handover::Scalars,
     keyed: Keyed,
+    ends_stale: bool,
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
@@ -450,6 +451,7 @@ impl BattlesLog {
             counts: Kept::new(),
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
+            ends_stale: true,
         }
     }
 
@@ -535,14 +537,17 @@ impl Stream for BattlesLog {
         let progress = at.input(11);
 
         if let Some(why) = self.holding.refused() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
         }
         if !battles.complete() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(battles.refusal(TableId::LandBattles))));
             return;
         }
         if !ends.complete() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(ends.refusal(TableId::LandBattleEnds))));
             return;
         }
@@ -556,7 +561,7 @@ impl Stream for BattlesLog {
         }
 
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
-        if ends.whole || ends.moved {
+        if std::mem::take(&mut self.ends_stale) || ends.whole || ends.moved {
             let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
             for (row, key) in ends.rows() {
                 let (combat, result_only, start) = decode_end_key(key);
@@ -844,6 +849,7 @@ impl Stream for BattlesLog {
     }
 
     fn gap(&mut self, hour: i32, why: &str) {
+        self.ends_stale = true;
         self.out.begin(hour);
         self.holding = Holding::default();
         self.out.dark(Dark::Gap(Arc::from(why)));
@@ -881,7 +887,9 @@ impl Stream for BattlesLog {
         self.live_keys.import(LIVE_KEYS, records, unit_of)?;
         self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
         self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)?;
-        self.counts.import(COUNTS, records, count_of)
+        self.counts.import(COUNTS, records, count_of)?;
+        self.ends_stale = true;
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

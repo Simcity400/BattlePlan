@@ -1162,6 +1162,9 @@ fn the_produced_total_carries_across_a_load() {
 
     let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
     assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
+
+    let window = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "day"));
+    assert!(matches!(window.at(9, whole), Held::Missing(_)), "a window measure does not bank run 0's totals across a load; after a restart it reports incomplete until a full window elapses");
 }
 
 fn loaded_types(missed: bool) -> Campaign {
