@@ -327,7 +327,11 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         presentation.drill.clone_from(&drill);
     }
     let (rects, scale) = match &job.target {
-        Target::Widget(..) => (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32))).collect(), 1.0),
+        Target::Widget(..) => {
+            let tokens = scene_style::Tokens::resolve(&inputs.theme, scene_style::Scale::ONE);
+            let band = if config.date_stamp { widget_core::states::date_stamp_band(&tokens, &tokens.styles()) } else { 0.0 };
+            (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, (size[1] as f32 - band).max(0.0)))).collect(), 1.0)
+        }
         _ => {
             let arrangement = app_state::layout::arranged(&inputs.placements, size[0], inputs.grid);
             let scale = match config.framing {
