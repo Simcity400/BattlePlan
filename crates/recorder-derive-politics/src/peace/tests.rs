@@ -1,6 +1,6 @@
 use super::*;
 use recorder_derive_framework::{framework::Writers, testing};
-use replay_columnar::{manifest::Status, store::Store, unit::Discard};
+use replay_columnar::{manifest::Status, state::Cell, store::Store, unit::Discard};
 use replay_data::rows::RowCodec;
 
 const TEXTS: &[&[u8]] = &[b"", b"AAA", b"BBB", b"CCC"];
@@ -16,6 +16,7 @@ struct World {
     wars: Vec<(u32, u32, i32, i32)>,
     owned: Vec<(u32, i32)>,
     roster: Vec<(u64, i32, u8)>,
+    unread: Option<u32>,
 }
 
 fn sync<R: RowCodec>(store: &mut Store, table: TableId, rows: &[R]) {
@@ -43,6 +44,9 @@ fn run(store: &mut Store, writers: &mut Writers, hour: i32, world: &World) {
     sync(store, TableId::States, &states);
     let provinces: Vec<ProvinceRow> = world.owners.iter().map(|&(state, owner)| ProvinceRow { id: state * 10, state, owner, controller: owner, victory_points: (state % 7) as i32, ..Default::default() }).collect();
     sync(store, TableId::Provinces, &provinces);
+    if let Some(state) = world.unread {
+        testing::cells(store, TableId::Provinces, u128::from(state * 10 + 1), &[(PROVINCE[0], Cell::U32(state))]).unwrap();
+    }
     let wars: Vec<WarRelationRow> = world.wars.iter().map(|&(first_country, second_country, start_hour, end_hour)| WarRelationRow { first_country, second_country, start_hour, end_hour, ..Default::default() }).collect();
     sync(store, TableId::WarRelations, &wars);
     let owned: Vec<CountryCounterInputRow> = world.owned.iter().map(|&(country, owned_state_count)| CountryCounterInputRow { country, owned_state_count, ..Default::default() }).collect();
@@ -93,14 +97,14 @@ fn span(store: &Store, hour: i32, conference: u64) -> Vec<String> {
 fn unsampled(hour: i32) -> World {
     let war = |end| vec![(1, 2, 0, end)];
     match hour {
-        0 | 1 => World { owners: vec![(100, 2), (101, 2), (102, 1), (103, 2)], wars: war(0), owned: vec![(1, 1), (2, 3), (3, 0)], roster: vec![] },
-        _ => World { owners: vec![(100, 1), (101, 3), (102, 1), (103, 1)], wars: war(2), owned: vec![(1, 3), (2, 0), (3, 1)], roster: vec![] },
+        0 | 1 => World { owners: vec![(100, 2), (101, 2), (102, 1), (103, 2)], wars: war(0), owned: vec![(1, 1), (2, 3), (3, 0)], roster: vec![], unread: None },
+        _ => World { owners: vec![(100, 1), (101, 3), (102, 1), (103, 1)], wars: war(2), owned: vec![(1, 3), (2, 0), (3, 1)], roster: vec![], unread: None },
     }
 }
 
 fn sampled(hour: i32) -> World {
-    let before = World { owners: vec![(100, 2), (102, 1)], wars: vec![(1, 2, 0, 0)], owned: vec![(1, 1), (2, 1)], roster: vec![] };
-    let after = |roster| World { owners: vec![(100, 1), (102, 1)], wars: vec![], owned: vec![(1, 2), (2, 0)], roster };
+    let before = World { owners: vec![(100, 2), (102, 1)], wars: vec![(1, 2, 0, 0)], owned: vec![(1, 1), (2, 1)], roster: vec![], unread: None };
+    let after = |roster| World { owners: vec![(100, 1), (102, 1)], wars: vec![], owned: vec![(1, 2), (2, 0)], roster, unread: None };
     match hour {
         0 => before,
         1 => World { roster: vec![(5, 1, 0)], ..before },
@@ -131,6 +135,27 @@ fn a_war_end_owner_change_no_conference_claims_is_an_outcome_living_its_hour() {
             vec![],
         ],
         "the run's first hours are baselines; a transfer whose war pair ends at the after read counts; a country that owned nothing receiving a loser's state is released"
+    );
+}
+
+#[test]
+fn a_province_whose_points_are_unread_withholds_only_its_own_state_s_points() {
+    let (mut store, mut writers) = (testing::store(), writers());
+    let mut seen = Vec::new();
+    for at in 0..=2 {
+        let world = World { unread: (at == 2).then_some(100), ..unsampled(at) };
+        run(&mut store, &mut writers, at, &world);
+        seen.push(outcomes(&store));
+    }
+    let (not_recorded, transfer, released) = (PeaceOutcomeRow::NOT_RECORDED, PeaceOutcomeRow::TRANSFER, PeaceOutcomeRow::RELEASED);
+    assert_eq!(
+        seen[2],
+        [
+            (2, 0, not_recorded, None, 1, transfer, 0, 100, (2, 2), (1, 1), None),
+            (2, 1, not_recorded, None, 1, transfer, 0, 103, (2, 2), (1, 1), Some(5)),
+            (2, 2, not_recorded, None, 1, released, 0, 101, (2, 2), (3, 3), Some(3)),
+        ],
+        "a state one of whose provinces' points went unread has no points; every other state keeps the points that were read"
     );
 }
 

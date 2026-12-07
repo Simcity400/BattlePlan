@@ -359,3 +359,46 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     assert_eq!(missing_model.spec().bands.len(), 0);
     assert_eq!(missing_model.marker_gap_spans().len(), 1, "unrecorded balance ranges surface honestly in the marker lane");
 }
+
+struct Scripted(Names);
+
+impl dataset::NameSource for Scripted {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        match key {
+            "krr_left_guild" => Err("localisation krr_left_guild holds the scripted expression \"[KRR.GetLeader]\"".to_owned()),
+            _ => self.0.get(key),
+        }
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+        (key == "krr_left_guild").then(|| "Trust in [KRR.GetLeader]".to_owned())
+    }
+
+    fn digest(&self, _: &mut Hasher) {}
+}
+
+struct Leaders;
+
+impl dataset::ScriptedSource for Leaders {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        match scope {
+            dataset::Scope::Tag("KRR") => Ok(text.replace("[KRR.GetLeader]", if hour < 10 { "Vessa Korr" } else { "Arn Korr" })),
+            _ => Err(format!("localisation {key}: {scope:?} holds no balance here")),
+        }
+    }
+}
+
+#[test]
+fn a_scripted_balance_side_is_evaluated_for_the_balance_holder_at_each_hour() {
+    let mut campaign = synthetic_campaign();
+    campaign.facts.names = Arc::new(Names::with_source(Arc::new(Scripted(names()))));
+    campaign.facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(Leaders)));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &POWER_BALANCE.instance(POWER_BALANCE.defaults()));
+    let left = |hour: i32| {
+        let state = &states[&hour];
+        let row = state.table.position(&RowKey::new(format!("#{}", part_of(b"krr_council_bop")))).unwrap();
+        state.table.cell(row, state.table.column(LEFT.key).unwrap()).clone()
+    };
+    assert_eq!(left(0), Cell::Text(known("Trust in Vessa Korr")));
+    assert_eq!(left(12), Cell::Text(known("Trust in Arn Korr")), "the side is evaluated again as the hour moves");
+}

@@ -162,6 +162,7 @@ const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveCh
 
 const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
 const CATEGORISED_PARTS: [&str; 7] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key"];
+const SPENT_PARTS: [&str; 9] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "can-refit", "can-convert"];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
@@ -196,14 +197,14 @@ pub const NAMINGS: &[Naming] = &[
         native_land::division_choices::named,
     ),
     resolved(naming("land.leader-command-names", None, COMMAND), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_commands::named),
-    resolved(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
+    varying(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
     resolved(
         naming("politics.idea-names", None, IDEA),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::named,
     ),
-    resolved(
+    varying(
         naming("politics.active-ideas", None, IDEA),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
@@ -276,7 +277,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
-    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::spending::named),
+    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &SPENT_PARTS, native_production::spending::named),
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
     resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "mio-art"], native_production::lines::named),
@@ -323,6 +324,14 @@ pub fn labelled(dataset: &'static str, mut columns: Vec<Column>, stored: &[u8], 
         column.label = Arc::from(text.as_str());
     }
     Ok(columns)
+}
+
+pub type Finish = fn(&[Column], &mut [(RowKey, Vec<Cell>)]);
+
+const FINISHED: &[(&str, Finish)] = &[("wars.casualty-breakdown", native_wars::casualty_breakdown::finish_names)];
+
+pub fn finish_of(name: &str) -> Option<Finish> {
+    FINISHED.iter().find(|(dataset, _)| *dataset == name).map(|&(_, finish)| finish)
 }
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {

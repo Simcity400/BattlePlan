@@ -417,6 +417,10 @@ impl Kit {
         self.tokens.space.get(role)
     }
 
+    pub fn hairline(&self) -> f32 {
+        self.tokens.stroke.get(scene_style::StrokeRole::Hairline)
+    }
+
     pub fn margin(x: f32, y: f32) -> Margin {
         let at = |v: f32| v.round().clamp(0.0, f32::from(i8::MAX)) as i8;
         Margin::symmetric(at(x), at(y))

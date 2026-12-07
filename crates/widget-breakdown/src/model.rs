@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
 use widget_core::value::{Reason, Text};
-use widget_core::{Art, Format, TextValue, Value};
+use widget_core::{Art, Format, OptionHold, TextValue, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
@@ -85,6 +85,7 @@ pub struct BreakdownSpec {
     pub empty: Option<Arc<str>>,
     pub outside: Vec<Outside>,
     pub details: Vec<(RowKey, Detail)>,
+    pub holds: Vec<OptionHold>,
 }
 
 impl BreakdownSpec {
@@ -407,6 +408,7 @@ impl BreakdownBuilder {
                 empty: None,
                 outside: Vec::new(),
                 details: Vec::new(),
+                holds: Vec::new(),
             },
             table: Table::new(columns),
             error,
@@ -474,6 +476,11 @@ impl BreakdownBuilder {
 
     pub fn detail(&mut self, under: Option<&str>, detail: Detail) -> &mut Self {
         self.spec.details.push((RowKey::from(under.unwrap_or("")), detail));
+        self
+    }
+
+    pub fn hold(&mut self, hold: OptionHold) -> &mut Self {
+        self.spec.holds.push(hold);
         self
     }
 
@@ -623,6 +630,7 @@ impl Codec for BreakdownSpec {
             k.encode(w);
             d.encode(w);
         });
+        w.list(&self.holds, |w, hold| hold.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -644,6 +652,7 @@ impl Codec for BreakdownSpec {
             empty: r.opt(Reader::str)?,
             outside: r.list(|r| Ok(Outside { name: r.str()?, value: Value::decode(r)?, unit: r.str()? }))?,
             details: r.list(|r| Ok((RowKey::decode(r)?, Detail::decode(r)?)))?,
+            holds: r.list(OptionHold::decode)?,
         })
     }
 }

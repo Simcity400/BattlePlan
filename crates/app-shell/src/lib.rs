@@ -11,6 +11,7 @@ pub mod console;
 pub mod dashboard;
 pub mod data;
 pub mod detect;
+pub mod dev_styles;
 pub mod groups;
 pub mod details;
 pub mod export;

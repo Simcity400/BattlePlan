@@ -38,7 +38,14 @@ struct Localised(BTreeMap<&'static str, &'static str>);
 
 impl NameSource for Localised {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.0.get(key).map(|text| (*text).to_owned()))
+        match self.0.get(key) {
+            Some(text) if text.contains('[') => Err(format!("localisation {key} holds the scripted expression {text:?}")),
+            held => Ok(held.map(|text| (*text).to_owned())),
+        }
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        self.0.get(key).filter(|text| text.contains('[')).map(|text| (*text).to_owned())
     }
 
     fn format(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
@@ -53,7 +60,7 @@ fn names() -> Names {
         ("synth_law_open_name", "Open Ledger"),
         ("synth_spirit_rain_name", "Rain Spirit"),
         ("synth_spirit_rain_desc", "Keeps the reservoirs full."),
-        ("synth_spirit_dawn_name", "Dawn Spirit"),
+        ("synth_spirit_dawn_name", "[ROOT.GetAdjective] Dawn"),
         ("KRR_REFORM_synth_spirit_mill", "Korr Mill Charter"),
         ("synth_design_name", "Design Bureau"),
         ("synth_hidden_flag_name", "Hidden Flag"),
@@ -70,6 +77,20 @@ fn names() -> Names {
         ("MODIFIER_ZPLANNING", "Planning Speed"),
         ("synth_hc_tip", "Commands from the rear"),
     ]))))
+}
+
+struct Adjectives;
+
+impl dataset::ScriptedSource for Adjectives {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        let adjective = match scope {
+            dataset::Scope::Tag("KRR") => "Korran",
+            dataset::Scope::Tag("QRR") => "Qorran",
+            dataset::Scope::Tag("MNN") if hour < 9 => "Mennish",
+            _ => return Err(format!("localisation {key}: no country holds {scope:?} at hour {hour}")),
+        };
+        Ok(text.replace("[ROOT.GetAdjective]", adjective))
+    }
 }
 
 struct Content;
@@ -129,6 +150,7 @@ impl DefinitionSource for Content {
             "synth_spirit_mill" => idea(None, false, "synth_country"),
             "synth_hidden_flag" => idea(Some("synth_hidden_flag_name"), false, "synth_hidden_cat"),
             "synth_idea_design" => idea(Some("synth_design_name"), false, "synth_slot_design"),
+            "synth_hidden_unnamed" => idea(None, false, "synth_hidden_cat"),
             _ => Ok(None),
         }
     }
@@ -145,6 +167,9 @@ impl DefinitionSource for Content {
     fn idea_name(&self, query: definitions::IdeaNameQuery<'_>) -> Result<Option<definitions::IdeaName>, String> {
         if query.token == "synth_spirit_mill" && query.cosmetic_tag == "KRR_REFORM" {
             return Ok(Some(definitions::IdeaName::Key("KRR_REFORM_synth_spirit_mill".to_owned())));
+        }
+        if query.token == "synth_hidden_unnamed" {
+            return Ok(Some(definitions::IdeaName::Generated(String::new())));
         }
         Ok(None)
     }
@@ -225,6 +250,7 @@ fn ideas_at(hour: u32) -> Vec<ActiveIdeaRow> {
         held(KRR, 0, "synth_law_open"),
         held(KRR, 3, "synth_mystery"),
         held(KRR, 5, "synth_hidden_flag"),
+        held(KRR, 6, "synth_hidden_unnamed"),
         held(MNN, 0, "synth_idea_design"),
     ];
     if hour < 5 {
@@ -377,17 +403,17 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(words(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "a hidden non-spirit category is not classified as a national spirit");
     assert!(!ideas::is_spirit(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT).text().unwrap()));
 
-    assert_eq!(why(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some(ideas::NAMED_BY_COUNTRY), "canonical row stays country-independent");
-    let krr_mill = format!("KRR/{}", idea_of("synth_spirit_mill"));
-    assert_eq!(words(cell(at4, &krr_mill, ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"), "country override resolves through CountryAppearance");
-    assert_eq!(why(cell(at4, &krr_mill, ideas::NAME_AT)), None);
+    assert_eq!(words(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"), "an idea named through its holder's tag and look is named by its first holder, resolved through CountryAppearance");
+    assert_eq!(why(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)), None);
 
     assert_eq!(why(cell(at4, &row("synth_mystery"), ideas::KIND_AT)).as_deref(), Some(ideas::NOT_IN_CONTENT));
     assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::KIND_AT)).as_deref(), Some(ideas::ADVISOR));
     assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::SLOT_AT)).as_deref(), Some("Civic Seat"));
+    assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"), "an advisor is named by the character holding its first seat");
+    assert_eq!(cell(at4, &row("synth_adv_kestrel"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))));
     let krr_adv = format!("KRR/{}@7", idea_of("synth_adv_kestrel"));
     assert_eq!(words(cell(at4, &krr_adv, ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"), "advisor named by its character");
-    assert_eq!(cell(at4, &krr_adv, ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))));
+    assert!(at4.table.rows().iter().all(|row| why(&row.cells[ideas::NAME_AT]).is_none_or(|why| why != ideas::NAMED_BY_COUNTRY && why != ideas::ADVISOR_NAME)), "no row is left unnamed for want of its holder");
 
     assert_eq!(words(cell(at4, &row("synth_idea_design"), ideas::KIND_AT)).as_deref(), Some(ideas::SLOTTED));
     assert!(named[&6].table.position(&RowKey::from(row("synth_spirit_rain").as_str())).is_some(), "a name read once stays through an unread hour and after the idea ends");
@@ -397,6 +423,8 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let held = |hour: i32, token: &str| format!("{}#0/{}", if hour >= 12 { "QRR" } else { "KRR" }, idea_of(token));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"));
     assert_eq!(words(cell(&active[&4], &held(4, "synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
+    let unnamed = cell(&active[&4], &held(4, "synth_hidden_unnamed"), ideas::NAME_AT);
+    assert_eq!((words(unnamed).as_deref(), why(unnamed)), (Some("synth_hidden_unnamed"), None), "an idea the game names blank is shown by its key, as the game shows an unlocalised key");
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
@@ -688,10 +716,23 @@ fn advisor_character_swap_splits_run_and_literal_saved_name_is_known() {
     assert_eq!((at2.start, at2.held_before, ideas::advisor_character_id(at2.id)), (2, false, Some(8)), "character swap starts a new run");
     let named = states(&camp, Registration::Chain(&NAMES_DATASET), &NAMES);
     let at3 = &named[&3];
-    assert_eq!(words(cell(at3, &format!("KRR/{}@7", idea_of("synth_adv_kestrel")), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
+    assert_eq!(words(cell(at3, &format!("KRR/{}@7", idea_of("synth_adv_kestrel")), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"), "each character that held the seat keeps its own name");
     let alaric = cell(at3, &format!("KRR/{}@8", idea_of("synth_adv_kestrel")), ideas::NAME_AT);
     assert_eq!(words(alaric).as_deref(), Some("Alaric Vance"));
     assert_eq!(why(alaric), None, "literal saved character name is Known, not partial");
+}
+
+#[test]
+fn a_scripted_idea_name_is_evaluated_for_its_holder_at_the_hour_it_is_named() {
+    let mut campaign = campaign();
+    campaign.facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(Adjectives)));
+    let named = states(&campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
+    let dawn = format!("#{}", idea_of("synth_spirit_dawn"));
+    assert_eq!(words(cell(&named[&7], &dawn, ideas::NAME_AT)).as_deref(), Some("Korran Dawn"), "the name is evaluated for the country holding it");
+    assert_eq!(words(cell(&named[&7], &format!("KRR/{}", idea_of("synth_spirit_dawn")), ideas::NAME_AT)).as_deref(), Some("Korran Dawn"), "a scripted name is kept per country, as it differs by country");
+
+    let held = states(&campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert_eq!(words(cell(&held[&7], &format!("KRR#0/{}", idea_of("synth_spirit_dawn")), ideas::NAME_AT)).as_deref(), Some("Korran Dawn"), "a held idea is named for its holder at the hour");
 }
 
 #[test]

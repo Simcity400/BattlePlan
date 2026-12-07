@@ -190,6 +190,28 @@ pub enum Picture {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Always(bool),
+    Governments(std::collections::BTreeSet<String>),
+    Undecided,
+}
+
+impl Admission {
+    pub fn of(&self, government: Option<&str>) -> Option<bool> {
+        match self {
+            Admission::Always(admitted) => Some(*admitted),
+            Admission::Governments(groups) => government.map(|group| groups.contains(group)),
+            Admission::Undecided => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OccupationLaw {
+    pub admission: Admission,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ideology {
     pub name_key: String,
     pub color: Result<[u8; 3], String>,
@@ -384,6 +406,7 @@ pub struct SpecialProjectInfo {
 pub struct FactionGoalDetails {
     pub name: Result<String, String>,
     pub description: Result<Option<String>, String>,
+    pub description_scripted: bool,
     pub term: Option<String>,
     pub term_name: Option<String>,
 }
@@ -442,6 +465,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn occupation_law(&self, _token: &str) -> Result<Option<OccupationLaw>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -781,6 +808,10 @@ impl Definitions {
 
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
         self.source()?.ideology(token)
+    }
+
+    pub fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
+        self.source()?.occupation_law(token)
     }
 
     pub fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {

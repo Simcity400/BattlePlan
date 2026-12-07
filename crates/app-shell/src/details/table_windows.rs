@@ -444,7 +444,7 @@ mod tests {
             match (research::read(Some(&handle), research::Kind::Slot, SLOT, hour), research_slots) {
                 (Ok(research::Data::Slot(detail, _)), Ok(state)) => {
                     assert_eq!(detail.progress_percent_thousandths, units(&state, SLOT, COL_PROGRESS, 3), "{hour}: progress");
-                    assert_eq!(detail.days_left_at_hour.map(i64::from), units(&state, SLOT, COL_DAYS_LEFT, 0), "{hour}: days left");
+                    assert_eq!(detail.remaining_days.map(i64::from), units(&state, SLOT, COL_DAYS_LEFT, 0), "{hour}: days left");
                     assert_eq!(detail.banked_days_raw, units(&state, SLOT, COL_BANKED_DAYS, 5), "{hour}: saved days");
                     assert_eq!(Some(detail.token.clone()), known(&state, SLOT, COL_TOKEN), "{hour}: technology");
                     slots += 1;

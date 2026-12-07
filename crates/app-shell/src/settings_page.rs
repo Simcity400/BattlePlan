@@ -334,9 +334,9 @@ pub fn closed(ctx: &egui::Context) {
 }
 
 fn hairline(m: &mut Menu<'_>, across: bool) {
-    let c = m.kit.c;
-    let size = if across { taffy::Size { width: auto(), height: length(c.control_stroke) } } else { taffy::Size { width: length(c.control_stroke), height: auto() } };
-    m.add(Style { size, flex_shrink: 0.0, align_self: Some(AlignSelf::STRETCH), ..Default::default() }, Mark::Fill { role: c.divider_line, radius: 0.0, opacity: 1.0 });
+    let hairline = m.kit.hairline();
+    let size = if across { taffy::Size { width: auto(), height: length(hairline) } } else { taffy::Size { width: length(hairline), height: auto() } };
+    m.add(Style { size, flex_shrink: 0.0, align_self: Some(AlignSelf::STRETCH), ..Default::default() }, Mark::Rule);
 }
 
 pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {

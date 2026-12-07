@@ -24,7 +24,7 @@ pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
-pub const NOTICES_MORE: &str = "more notices";
+pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = "No recordings folder yet.";
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
@@ -581,7 +581,6 @@ impl Chrome {
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let mut view = main;
             ui.scope_builder(egui::UiBuilder::new().max_rect(main).id_salt("frame main"), |ui| {
-                notices(ui, shown, &kit, &mut acts);
                 let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.page() {
                     Location::Analytics if analytics => {
                         let editing = crate::arrange::editing(app).is_some();
@@ -1423,6 +1422,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         exporting: export_chip(app),
         map_loading: location == Location::Map && shown.map_loading,
         tools: frame_tools(shown),
+        notices: notice_lines(app).first().map(|line| line.tone),
     };
     Model {
         location,
@@ -1670,12 +1670,15 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[N
     });
 }
 
-fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
-    let app = shown.app;
-    if matches!(crate::arrange::editing(app), Some((_, app_state::pages::Panel::Picker { .. }))) {
-        return;
-    }
-    let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
+pub(crate) struct NoticeLine {
+    pub text: String,
+    pub tone: Severity,
+    pub action: Option<(&'static str, AppEvent)>,
+}
+
+pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
+    let line = |text: String, tone: Severity, action: Option<(&'static str, AppEvent)>| NoticeLine { text, tone, action };
+    let mut lines = Vec::new();
     if app.campaigns().shown().is_some() && app.page() == Location::Analytics {
         let folders = app.folders();
         let folder_notice = if folders.game.is_none() {
@@ -1686,65 +1689,56 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
             None
         };
         if let Some(text) = folder_notice {
-            lines.push((
-                text.to_owned(),
-                Severity::Warning,
-                Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
-            ));
+            lines.push(line(text.to_owned(), Severity::Warning, Some((OPEN_FOLDER_SETTINGS, AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))));
         }
     }
     for notice in app.notices().shown() {
-        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
-        lines.push((notice.text.clone(), Severity::Warning, dismiss));
+        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone()))));
+        lines.push(line(notice.text.clone(), Severity::Warning, dismiss));
     }
     if let app_state::map::Window::Failed { why } = app.popout().state() {
-        lines.push((format!("{}: {why}", crate::map::POPOUT_STOPPED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+        lines.push(line(format!("{}: {why}", crate::map::POPOUT_STOPPED), Severity::Error, Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)))));
     }
     if let Some(why) = app.popout().refused() {
-        lines.push((format!("{}: {why}", crate::map::NOT_MOVED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+        lines.push(line(format!("{}: {why}", crate::map::NOT_MOVED), Severity::Error, Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)))));
     }
     if let Some(why) = failed_write(app.settings().state()) {
-        lines.push((format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push(line(format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry)))));
     }
     if let Some(why) = failed_write(app.layouts().state()) {
-        lines.push((format!("Couldn’t save your pages and layouts: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push(line(format!("Couldn’t save your pages and layouts: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry)))));
     }
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
-        lines.push((format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::NotesWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push(line(format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::NotesWrite(app_state::document::SaveEvent::Retry)))));
     }
-    lines.sort_by_key(|(_, tone, _)| *tone != Severity::Error);
+    lines.sort_by_key(|line| line.tone != Severity::Error);
+    lines
+}
+
+pub(crate) fn notices_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egui::Id, anchor: kit_ui::AnchorRect, acts: &mut Vec<Act>) {
+    let lines = notice_lines(app);
     if lines.is_empty() {
+        kit_ui::popover_close(ctx, id, false);
         return;
     }
-    let mut lines = lines.into_iter();
-    let first = lines.next();
-    let rest: Vec<_> = lines.collect();
-    egui::Panel::top("notices").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if let Some((text, tone, act)) = first {
-                ui.set_max_width((ui.available_width() - kit.c.menu_width).max(kit.c.menu_width).min(kit.c.notice_max_width));
-                let label = act.as_ref().map(|(label, _)| *label);
-                if kit_ui::notice(ui, kit, tone, &text, label)
-                    && let Some((_, act)) = act
-                {
-                    acts.push(act);
+    let config = kit_ui::PopoverConfig::new(id, anchor, NOTICES).align(kit_ui::PopoverAlign::End).width(kit.c.notice_max_width).opener(kit_ui::popover_opener(ctx, id));
+    let last = lines.len() == 1;
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        for line in lines {
+            let label = line.action.as_ref().map(|(label, _)| *label);
+            if m.notice(line.tone, &line.text, label)
+                && let Some((_, event)) = line.action
+            {
+                acts.push(Act::app(event));
+                if last {
+                    m.scope.close();
                 }
             }
-        });
-        if !rest.is_empty() {
-            kit_ui::menu_button(ui, kit, kit.text(format!("{} {NOTICES_MORE}", rest.len()), kit.c.button_font, kit.c.button_ink), |ui, kit| {
-                ui.set_max_width(kit.c.notice_max_width);
-                for (text, tone, act) in rest {
-                    let label = act.as_ref().map(|(label, _)| *label);
-                    if kit_ui::notice(ui, kit, tone, &text, label)
-                        && let Some((_, act)) = act
-                    {
-                        acts.push(act);
-                    }
-                }
-            });
         }
     });
+    if out.closed {
+        kit_ui::popover_close(ctx, id, false);
+    }
 }
 
 fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {

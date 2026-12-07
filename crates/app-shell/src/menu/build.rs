@@ -360,7 +360,7 @@ impl<'u> Menu<'u> {
 
     pub fn rule(&mut self) {
         let c = &self.kit.c;
-        let (stroke, pad, inset) = (c.control_stroke, c.menu_separator_pad_y, c.menu_separator_inset_x);
+        let (stroke, pad, inset) = (self.kit.hairline(), c.menu_separator_pad_y, c.menu_separator_inset_x);
         self.add(
             Style { size: Size { width: auto(), height: length(stroke) }, margin: taffy::Rect { left: length(inset), right: length(inset), top: length(pad), bottom: length(pad) }, flex_shrink: 0.0, ..Default::default() },
             Kind::Rule,
@@ -561,6 +561,15 @@ impl<'u> Menu<'u> {
         }
         let now = *on;
         response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, now, label));
+        response
+    }
+
+    pub fn switch_held(&mut self, id: Id, label: &str) -> Response {
+        let c = self.kit.c;
+        let (response, ()) = self.hit(id, Look::Bare, Sense::hover(), fixed(c.switch_width, c.switch_height), |m, _| {
+            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on: false, live: Live { dim: true, ..Live::default() } });
+        });
+        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, false, false, label));
         response
     }
 

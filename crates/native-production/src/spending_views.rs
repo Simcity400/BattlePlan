@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dataset::State;
 use dataset::rows::reason;
@@ -6,10 +6,11 @@ use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, P
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{TextValue, Value};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::{OptionHold, TextValue, Value};
 
 use crate::construction::CONSTRUCTION;
+use crate::construction_log::{self as log, LOG};
 use crate::conversions::CONVERSIONS as CONVERSION_LINES;
 use crate::designs::{DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, EFFICIENCY, LINES, OUTPUT, REQUESTED};
@@ -52,7 +53,7 @@ pub(crate) const DOCKYARD_READS: &[Read] = &[
     Read { dataset: &LINES, params: &[] },
     Read { dataset: &native_naval::refit_history::REFIT_HISTORY, params: &[] },
 ];
-pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CONSTRUCTION, params: &[] }];
+pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CONSTRUCTION, params: &[] }, Read { dataset: &LOG, params: &[] }];
 
 pub const NEW_PRODUCTION: &str = "New Production";
 pub const CONVERSIONS: &str = "Conversions";
@@ -65,6 +66,8 @@ pub const CONVERTED_FROM: &str = "Converted From";
 pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
 pub const LINES_NOW: &str = "Lines Running Now";
 pub const REFIT_LINES: &str = "Refit Lines";
+pub const PROJECTS: &str = "Projects";
+const NOT_A_PROJECT_CELL: &str = "The construction log holds no figure here";
 
 fn sum(values: &[&Value]) -> Value {
     Value::sum(values.iter().copied()).unwrap_or_else(|_| Value::NotRecorded(reason("The parts could not be added.")))
@@ -188,10 +191,37 @@ pub(crate) fn category_of<'a>(cats: &'a HashMap<String, Cat>, keys: &[String]) -
     keys.iter().find_map(|k| cats.get(k))
 }
 
+#[derive(Clone, Copy, Default)]
+struct Can {
+    refit: Option<bool>,
+    convert: Option<bool>,
+}
+
+impl Can {
+    fn allow(self, group: Group) -> bool {
+        match group {
+            Group::Refit => self.refit != Some(false),
+            Group::Converted => self.refit != Some(false) || self.convert != Some(false),
+            Group::New | Group::Other | Group::Unrecorded | Group::Repair => true,
+        }
+    }
+}
+
+fn can_of(state: &State) -> HashMap<String, Can> {
+    let t = &state.table;
+    let (Some(refit), Some(convert)) = (t.column(crate::tree::CAN_REFIT.key), t.column(crate::tree::CAN_CONVERT.key)) else { return HashMap::new() };
+    let said = |i: usize, c: usize| match t.cell(i, c) {
+        Cell::Text(TextValue::Known(text)) => Some(text.as_str() == "Yes"),
+        _ => None,
+    };
+    t.rows().iter().enumerate().filter(|&(i, _)| !matches!(t.cell(i, refit), Cell::Empty)).map(|(i, r)| (r.key.as_str().to_owned(), Can { refit: said(i, refit), convert: said(i, convert) })).collect()
+}
+
 #[derive(Default)]
 struct TypeAcc {
     who: Option<Who>,
     order: usize,
+    can: Can,
     groups: BTreeMap<Group, Vec<Part>>,
 }
 
@@ -210,42 +240,54 @@ fn merge_design(into: &mut Vec<Part>, d: Part) {
     }
 }
 
-fn place<'a>(cats: &'a mut Cats, cat: Option<&Cat>, ty: &Part) -> &'a mut TypeAcc {
+fn place<'a>(cats: &'a mut Cats, cat: Option<&Cat>, ty: &Part, can: Can) -> &'a mut TypeAcc {
     let cat = cat.cloned().unwrap_or_else(|| Cat::unknown(None));
     let entry = cats.entry((cat.order, cat.key.clone())).or_default();
     entry.cat.get_or_insert(cat);
     let next = entry.types.len();
-    let acc = entry.types.entry(ty.key.clone()).or_insert_with(|| TypeAcc { order: next, ..TypeAcc::default() });
+    let acc = entry.types.entry(ty.key.clone()).or_insert_with(|| TypeAcc { order: next, can, ..TypeAcc::default() });
     acc.who.get_or_insert_with(|| ty.who.clone());
     acc
 }
 
-fn regroup(read: &Parts, owner: &str, naval: bool, keep: &dyn Fn(Group) -> bool, wanted: &dyn Fn(&Cat) -> bool, lookup: &HashMap<String, Cat>, cats: &mut Cats) {
+struct Source<'a> {
+    owner: &'a str,
+    naval: bool,
+    cats: HashMap<String, Cat>,
+    can: HashMap<String, Can>,
+}
+
+impl<'a> Source<'a> {
+    fn of(state: &State, owner: &'a str, naval: bool) -> Self {
+        Self { owner, naval, cats: categories_of(state), can: can_of(state) }
+    }
+}
+
+fn regroup(read: &Parts, from: &Source<'_>, keep: &dyn Fn(Group) -> bool, gated: Group, open: &mut BTreeSet<String>, cats: &mut Cats) {
     for purpose in &read.parts {
-        let Some(group) = group_of(&purpose.key, naval) else { continue };
-        if !keep(group) {
-            continue;
-        }
+        let Some(group) = group_of(&purpose.key, from.naval) else { continue };
         for ty in &purpose.children {
-            let type_key = format!("{owner}/{}/{}", purpose.key, ty.key);
-            if ty.children.is_empty() {
-                let cat = category_of(lookup, std::slice::from_ref(&type_key));
-                if cat.is_some_and(|c| !wanted(c)) {
-                    continue;
+            let type_key = format!("{}/{}/{}", from.owner, purpose.key, ty.key);
+            let can = from.can.get(&type_key).copied().unwrap_or_default();
+            let designs: Vec<(Option<&Cat>, Part)> = if ty.children.is_empty() {
+                vec![(category_of(&from.cats, std::slice::from_ref(&type_key)), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()))]
+            } else {
+                ty.children.iter().map(|d| (category_of(&from.cats, &[format!("{type_key}/{}", d.key), type_key.clone()]), d.clone())).collect()
+            };
+            for (cat, design) in designs {
+                if can.allow(gated) {
+                    open.insert(format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key));
                 }
-                let acc = place(cats, cat, ty);
-                merge_design(acc.groups.entry(group).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
-            }
-            for d in &ty.children {
-                let cat = category_of(lookup, &[format!("{type_key}/{}", d.key), type_key.clone()]);
-                if cat.is_some_and(|c| !wanted(c)) {
-                    continue;
+                if keep(group) {
+                    merge_design(place(cats, cat, ty, can).groups.entry(group).or_default(), design);
                 }
-                let acc = place(cats, cat, ty);
-                merge_design(acc.groups.entry(group).or_default(), d.clone());
             }
         }
     }
+}
+
+fn hold(option: &OptionSpec, why: &str, open: BTreeSet<String>) -> OptionHold {
+    OptionHold::new(option.name, why, open.into_iter().map(|key| RowKey::from(key.as_str())).collect())
 }
 
 fn group_part(group: Group, naval: bool, type_name: &str, designs: Vec<Part>) -> Part {
@@ -262,7 +304,8 @@ fn types_parts(types: BTreeMap<String, TypeAcc>, naval: bool, title_suffix: &str
         .map(|(key, acc)| {
             let who = acc.who.unwrap_or_else(|| Who::plain(&key));
             let type_name = who.name.text().map_or_else(|| key.clone(), |t| t.as_str().to_owned());
-            let groups: Vec<Part> = acc.groups.into_iter().map(|(g, designs)| group_part(g, naval, &type_name, designs)).collect();
+            let can = acc.can;
+            let groups: Vec<Part> = acc.groups.into_iter().filter(|(g, designs)| can.allow(*g) || designs.iter().any(|d| d.value.measured().is_some_and(|f| !f.is_zero()))).map(|(g, designs)| group_part(g, naval, &type_name, designs)).collect();
             let values: Vec<&Value> = groups.iter().map(|g| &g.value).collect();
             let value = sum(&values);
             Part::new(key, Who { paint: None, ..who }, value).title(format!("{type_name} {title_suffix}")).children(groups)
@@ -470,15 +513,16 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let first = breakdown::read(&FACTORY, options, state)?;
     let owner = owner_of(state, &first);
     let lines = line_rows(beside, &owner);
-    let wanted = |_: &Cat| true;
     let mut cats = Cats::new();
-    regroup(&first, &owner, false, &keep, &wanted, &categories_of(state), &mut cats);
+    let mut open = BTreeSet::new();
+    regroup(&first, &Source::of(state, &owner, false), &keep, Group::Converted, &mut open, &mut cats);
     let mut whole = first.whole.clone();
     if scope == "all" {
         match beside.of(&SPENDING) {
             Some(Side::Read(s)) => {
                 let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why));
-                regroup(&air, &owner_of(s, &air), false, &keep, &wanted, &categories_of(s), &mut cats);
+                let air_owner = owner_of(s, &air);
+                regroup(&air, &Source::of(s, &air_owner, false), &keep, Group::Converted, &mut open, &mut cats);
                 whole = if whole.measured().is_some() { air.whole.clone() } else { whole };
             }
             Some(Side::Without(why)) => whole = Value::NotRecorded(reason(why)),
@@ -491,6 +535,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), if whole.measured().is_some() { whole_of(&parts, &first) } else { whole });
     out.parts = parts;
     out.details = details;
+    out.holds = vec![hold(&COUNT_CONVERSIONS, crate::produced_view::NOTHING_CONVERTS, open)];
     let basis = format!("{}:{scope}:{count}", options.country(COUNTRY.name).unwrap_or(""));
     breakdown::build(&FACTORY, &Setup { form, basis: &basis, hierarchy: scope }, options, out, hour)
 }
@@ -502,7 +547,8 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let owner = owner_of(state, &built);
     let tag = options.country(COUNTRY.name).unwrap_or("").to_owned();
     let mut cats = Cats::new();
-    regroup(&built, &owner, true, &keep, &|_| true, &categories_of(state), &mut cats);
+    let mut open = BTreeSet::new();
+    regroup(&built, &Source::of(state, &owner, true), &keep, Group::Refit, &mut open, &mut cats);
     if let Some(Side::Read(s)) = beside.of(&REPAIRS)
         && let Ok(rep) = breakdown::read(&REPAIR, options, s)
     {
@@ -512,11 +558,11 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
             let type_key = format!("{rep_owner}/{}", ty.key);
             for d in &ty.children {
                 let cat = category_of(&lookup, &[format!("{type_key}/{}", d.key), type_key.clone()]);
-                merge_design(place(&mut cats, cat, ty).groups.entry(Group::Repair).or_default(), d.clone());
+                merge_design(place(&mut cats, cat, ty, Can::default()).groups.entry(Group::Repair).or_default(), d.clone());
             }
             if ty.children.is_empty() {
                 let cat = category_of(&lookup, std::slice::from_ref(&type_key));
-                merge_design(place(&mut cats, cat, ty).groups.entry(Group::Repair).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
+                merge_design(place(&mut cats, cat, ty, Can::default()).groups.entry(Group::Repair).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
             }
         }
     }
@@ -526,20 +572,106 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, &built));
     out.parts = parts;
     out.details = details;
+    out.holds = vec![hold(&COUNT_REFITS, crate::produced_view::NOTHING_REFITS, open)];
     let basis = format!("{tag}:{count}");
     breakdown::build(&DOCKYARD, &Setup { form, basis: &basis, hierarchy: "type" }, options, out, hour)
 }
 
-pub fn building(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+struct Project {
+    building: Option<String>,
+    repair: bool,
+    build: bool,
+    order: (i32, u64),
+    cells: Vec<DetailCell>,
+}
+
+fn project_text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NOT_A_PROJECT_CELL)),
+    }
+}
+
+fn project_figure(cell: &Cell) -> Value {
+    match cell {
+        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
+        Cell::Value(value) => value.clone(),
+        Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
+        _ => Value::NotRecorded(reason(NOT_A_PROJECT_CELL)),
+    }
+}
+
+fn owner_slot(owner: &str) -> Option<i64> {
+    owner.split_once('#')?.1.split(['.', '@']).next()?.parse().ok()
+}
+
+fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>, String> {
+    let page = match views::series::log_window(beside, &LOG, hour) {
+        views::series::LogWindow::None => return Ok(Vec::new()),
+        views::series::LogWindow::Without(why) => return Err(why.to_string()),
+        views::series::LogWindow::Page(page) => page,
+    };
+    let slot = owner_slot(owner);
+    Ok(page
+        .rows
+        .iter()
+        .map(|row| &row.occurrence)
+        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if Some(*at) == slot))
+        .map(|o| {
+            let cells = &o.cells;
+            let started = match cells[log::DATE] {
+                Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+                _ => o.born,
+            };
+            let status = project_text(&cells[log::STATUS]);
+            let word = status.text().map(|t| t.as_str().to_owned());
+            let repair = matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED | log::REPAIRED_AND_BUILT));
+            let build = !matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED));
+            Project {
+                building: project_text(&cells[log::BUILDING]).text().map(|t| t.as_str().to_owned()),
+                repair,
+                build,
+                order: (started, o.id),
+                cells: vec![
+                    DetailCell::Text(project_text(&cells[log::PLACE])),
+                    DetailCell::Text(project_text(&cells[log::LEVELS])),
+                    DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
+                    DetailCell::Text(status),
+                    DetailCell::Text(TextValue::Known(widget_core::Text::new(widget_core::date::format_day(started)).expect("a date"))),
+                ],
+            }
+        })
+        .collect())
+}
+
+fn projects_detail(rows: Vec<Vec<DetailCell>>) -> Detail {
+    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
+    Detail::Table(DetailTable { title: PROJECTS.into(), columns: vec![head("Place", false), head("Levels", false), head("Factories", true), head("Status", false), head("Started", true)], rows, note: None, roomy: true })
+}
+
+pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut parts = breakdown::read(&BUILDING, options, state)?;
     parts.format = breakdown::decimals(options, &IC_DECIMALS);
+    let mut listed = projects(beside, &owner_of(state, &parts), hour);
+    if let Ok(listed) = &mut listed {
+        listed.sort_by(|a, b| b.order.cmp(&a.order));
+    }
     for top in &mut parts.parts {
         if let Some(name) = name_text(top) {
             top.title = Some(format!("{name} Construction"));
         }
+        let repairs = top.key == "repair";
         for ty in &mut top.children {
-            if let Some(name) = name_text(ty) {
+            let type_name = name_text(ty);
+            if let Some(name) = &type_name {
                 ty.title = Some(format!("{name} Construction"));
+            }
+            let rows: Vec<Vec<DetailCell>> = match &listed {
+                Ok(listed) => listed.iter().filter(|p| p.building.is_some() && p.building == type_name && if repairs { p.repair } else { p.build }).map(|p| p.cells.clone()).collect(),
+                Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
+            };
+            if !rows.is_empty() {
+                parts.details.push((Some(format!("{}{PATH}{}", top.key, ty.key)), projects_detail(rows)));
             }
         }
     }
@@ -563,7 +695,7 @@ macro_rules! forms {
 
 forms!(factory_parts, factory_ring, factory_mosaic, factory);
 forms!(dockyard_parts, dockyard_ring, dockyard_mosaic, dockyard);
-forms!(building_parts, building_ring, building_mosaic, |form, options, state, _: &Beside<'_>, hour| building(form, options, state, hour));
+forms!(building_parts, building_ring, building_mosaic, building);
 
 const FACTORY_BASE: View = View {
     kind: "military-factory-spending",

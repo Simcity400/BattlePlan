@@ -19,7 +19,16 @@ pub fn backdrop_image(theme: &app_state::settings::Theme, mode: Mode, pixels: Op
     pixels.filter(|held| held.name == *name).map(|held| scene_render::BackdropImage { name: held.name.clone(), size: held.size, rgba: Arc::clone(&held.rgba), veil: backdrop_veil(&chrome, half.contrast, theme.style.glass) })
 }
 
-pub fn backdrop(tokens: &Tokens, image: Option<scene_render::BackdropImage>) -> scene_render::BackdropSpec {
+pub fn divider(box_px: scene_marks::Rect, hairline: f32) -> scene_marks::Rect {
+    let (x1, y1) = (box_px.x1.round(), box_px.y1.round());
+    if box_px.width() >= box_px.height() {
+        scene_marks::Rect::new(box_px.x0.round(), y1 - hairline, x1, y1)
+    } else {
+        scene_marks::Rect::new(x1 - hairline, box_px.y0.round(), x1, y1)
+    }
+}
+
+pub fn backdrop(tokens: &Tokens,image: Option<scene_render::BackdropImage>) -> scene_render::BackdropSpec {
     let mut spec = app_capture::look(tokens).backdrop;
     if tokens.appearance.backdrop == scene_style::BackdropStyle::Solid {
         spec.lights.clear();
@@ -281,6 +290,7 @@ pub struct Look {
     pub reduced: bool,
     pub families: scene_text::Families,
     pub typography: scene_style::Typography,
+    pub design: u64,
 }
 
 impl Look {
@@ -296,6 +306,7 @@ impl Look {
             scale: pixels_per_point.to_bits(),
             interface: settings.map.interface_scale,
             reduced: reduced(settings, system_reduced),
+            design: scene_style::live::generation(),
         }
     }
 }
@@ -336,6 +347,19 @@ mod tests {
         assert!(backdrop_veil(&c, high, clear) > backdrop_veil(&c, low, clear) && backdrop_veil(&c, low, frosted) > backdrop_veil(&c, low, clear));
         let doubled = FamilyStyles::at(Scale::new(2.0).expect("a double scale")).chrome;
         assert_eq!(backdrop_veil(&doubled, high, frosted), backdrop_veil(&c, high, frosted), "the veil is an opacity, so a window and an export at another scale veil alike");
+    }
+
+    #[test]
+    fn a_divider_is_one_device_pixel_on_its_box_far_edge_so_the_bar_rule_meets_the_sidebar_edge() {
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| scene_marks::Rect::new(x0, y0, x1, y1);
+        for s in [1.0_f32, 1.25, 1.5, 2.0] {
+            let (side_x1, main_y0) = (227.0, 125.0);
+            let rule = divider(r(side_x1 * s, (main_y0 - 1.0) * s, 1600.0 * s, main_y0 * s), 1.0);
+            let edge = divider(r((side_x1 - 1.0) * s, 0.0, side_x1 * s, 1000.0 * s), 1.0);
+            assert_eq!((rule.height(), edge.width()), (1.0, 1.0), "one device pixel at {s}x");
+            assert_eq!((rule.y1, edge.x1), ((main_y0 * s).round(), (side_x1 * s).round()), "each ends on its box's far edge at {s}x");
+            assert_eq!(rule.x0, edge.x1, "the bar's rule starts where the sidebar's edge ends at {s}x");
+        }
     }
 
     fn catalogue() -> scene_text::Catalogue {

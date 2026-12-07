@@ -29,7 +29,7 @@ pub struct Drillable {
     pub trail: Vec<Into>,
     pub parts: Vec<(Arc<str>, Into)>,
     pub share: Option<Arc<str>>,
-    pub held: Vec<Arc<str>>,
+    pub held: Vec<crate::hold::HeldOption>,
 }
 
 impl Drillable {
@@ -50,13 +50,16 @@ impl Codec for Drillable {
             into.encode(w);
         });
         w.opt(&self.share, |w, s| w.str(s));
-        w.list(&self.held, |w, s| w.str(s));
+        w.list(&self.held, |w, held| {
+            w.str(&held.option);
+            w.str(&held.why);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let trail = r.list(Into::decode)?;
         let parts = r.list(|r| Ok((r.str()?, Into::decode(r)?)))?;
-        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(Reader::str)? })
+        Ok(Drillable { trail, parts, share: r.opt(Reader::str)?, held: r.list(|r| Ok(crate::hold::HeldOption { option: r.str()?, why: r.str()? }))? })
     }
 }
 
