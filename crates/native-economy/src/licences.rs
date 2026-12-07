@@ -104,11 +104,12 @@ pub static LICENCE_TOTALS: Descriptor = Descriptor {
         ColumnSpec::new(TO, CellKind::Value, "The licensee's canonical slot").label("Licensed To"),
         ColumnSpec::new(COL_DESIGN, CellKind::Text, "The licensed design, named from its kept design key").label("Design"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The licensed design's picture, from its kept design key").label("Art"),
+        ColumnSpec::new(COL_UNLINKED, CellKind::Text, "On a row of licensed production tied to no single licence, why, as economy.licences last gave it; empty otherwise").label("Not Linked"),
         ColumnSpec::new(crate::totals::SINCE, CellKind::Value, "The hour the row's rates last changed; the totals below are counted up to it").label("Since"),
-        ColumnSpec::new(COL_PRODUCTION, CellKind::Value, "Licensed production in IC per day since that hour, as economy.licences gives it").label("Licensed Production").unit("IC Per Day").decimals(DECIMALS),
         ColumnSpec::new(COL_PAID_IC, CellKind::Value, "Licence payments in IC per day since that hour, as economy.licences gives them").label("Licence Payments").unit("IC Per Day").decimals(DECIMALS),
-        ColumnSpec::new("banked:production", CellKind::Value, "Licensed production in IC from the branch's first hour up to the since hour, across loads, in twenty-fourths of hundred-thousandths of an IC; at least, naming why, after a gap, a load that missed hours or an hour whose rate was not recorded").label("Licensed Production").unit("IC"),
+        ColumnSpec::new(COL_PRODUCTION, CellKind::Value, "Licensed production in IC per day since that hour, as economy.licences gives it").label("Licensed Production").unit("IC Per Day").decimals(DECIMALS),
         ColumnSpec::new("banked:paid-ic", CellKind::Value, "Licence payments in IC up to the since hour, counted as licensed production is").label("Licence Payments").unit("IC"),
+        ColumnSpec::new("banked:production", CellKind::Value, "Licensed production in IC from the branch's first hour up to the since hour, across loads, in twenty-fourths of hundred-thousandths of an IC; at least, naming why, after a gap, a load that missed hours or an hour whose rate was not recorded").label("Licensed Production").unit("IC"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -122,7 +123,7 @@ pub static TOTALS_DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Licences::new(facts)), crate::totals::Spec { measured: |key| key == COL_PRODUCTION || key == COL_PAID_IC, named: &[COL_DESIGN, COL_ART] }), facts, TOTALS_DATASET.inputs),
+    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Licences::new(facts)), crate::totals::Spec { measured: |key| key == COL_PRODUCTION || key == COL_PAID_IC, named: &[COL_DESIGN, COL_ART, COL_UNLINKED] }), facts, TOTALS_DATASET.inputs),
 };
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
