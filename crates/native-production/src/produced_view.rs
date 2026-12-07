@@ -355,7 +355,7 @@ fn country_table(r: &Read2<'_>, beside: &Beside<'_>, paints: &[Option<Paint>], k
 }
 
 fn part_keys(r: &Read2<'_>) -> Vec<Arc<str>> {
-    (0..r.level.parts.len()).map(|n| Arc::from(format!("part:{n}"))).collect()
+    r.level.parts.iter().map(|p| Arc::from(format!("part:{}", p.id))).collect()
 }
 
 fn counted<'a>(r: &'a Read2<'_>) -> impl Fn(&produced_tree::Figures) -> Value + 'a {
