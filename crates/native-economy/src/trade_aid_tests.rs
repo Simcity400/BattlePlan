@@ -286,16 +286,16 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     use crate::resource_series::{self, RESOURCE_SERIES};
     let campaign = campaign();
     let series = dataset_fixtures::series(&campaign, Registration::Stream(&resource_series::DATASET), &RESOURCE_SERIES.instance(RESOURCE_SERIES.defaults()));
-    assert_eq!(series.at(0, part_key(0, 1)), Held::Value(300_000));
-    assert_eq!(series.at(0, part_key(0, 2)), Held::Value(-400_000));
-    assert_eq!(series.at(0, part_key(1, 1)), Held::Value(400_000));
+    assert_eq!(series.at(0, part_key(0, 1)), Held::Value(3));
+    assert_eq!(series.at(0, part_key(0, 2)), Held::Value(-4));
+    assert_eq!(series.at(0, part_key(1, 1)), Held::Value(4));
     assert_eq!(series.at(0, part_key(1, 2)), Held::Absent, "no row is absent, never zero");
     assert_eq!(series.keys(0).len(), 3, "the unlinked country's row is on no slot");
-    assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(500_000));
+    assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(5));
     assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are not known")));
-    assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(400_000), "the slot's new holder reads the same country's rows");
+    assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(4), "the slot's new holder reads the same country's rows");
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
-    assert_eq!(series.at(23, part_key(0, 1)), Held::Value(500_000));
+    assert_eq!(series.at(23, part_key(0, 1)), Held::Value(5));
 
     let names = dataset_fixtures::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
     let h0 = at(&names, 0);
