@@ -235,23 +235,7 @@ fn ink_of(colour: scene_style::Colour) -> scene_marks::Color {
     colour.into()
 }
 
-pub fn hex_of(colour: scene_style::Colour) -> String {
-    format!("#{:02X}{:02X}{:02X}", colour.srgb.r, colour.srgb.g, colour.srgb.b)
-}
-
-pub fn opacity_of(colour: scene_style::Colour) -> String {
-    format!("{}%", (colour.alpha * 100.0).round())
-}
-
-pub fn typed_hex(text: &str, alpha: f32) -> Option<scene_style::Colour> {
-    let parsed = app_state::look::parse_colour(text.trim()).ok()?;
-    Some(if parsed.alpha < 1.0 { parsed } else { scene_style::Colour::new(parsed.srgb, alpha) })
-}
-
-pub fn typed_opacity(text: &str, base: scene_style::Colour) -> Option<scene_style::Colour> {
-    let value: f32 = text.trim().trim_end_matches('%').trim().parse().ok().filter(|value: &f32| value.is_finite())?;
-    Some(scene_style::Colour::new(base.srgb, (value / 100.0).clamp(0.0, 1.0)))
-}
+pub use app_state::look::{hex_of, opacity_of, typed_hex, typed_opacity};
 
 fn swatch(m: &mut Menu<'_>, id: egui::Id, size: f32, colour: Option<scene_style::Colour>, label: &str) -> egui::Response {
     let c = m.kit.c;
@@ -264,8 +248,8 @@ fn swatch(m: &mut Menu<'_>, id: egui::Id, size: f32, colour: Option<scene_style:
             if colour.is_some_and(|colour| colour.alpha < 1.0) {
                 let inset = c.control_stroke;
                 let half = f32::midpoint(size - inset - inset - c.control_stroke - c.control_stroke, 0.0);
-                for (k, (x, y)) in [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)].into_iter().enumerate() {
-                    let role = if k == 0 || k == 3 { c.button_band } else { c.divider_line };
+                for (x, y) in [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)] {
+                    let role = if (x > 0.0) == (y > 0.0) { c.button_band } else { c.divider_line };
                     m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(inset + x), right: auto(), top: length(inset + y), bottom: auto() }, size: build::sq(half, half), ..Default::default() }, Mark::Fill { role, radius: 0.0, opacity: 1.0 });
                 }
             }
@@ -465,9 +449,10 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     if shown <= 0.0 {
         return;
     }
-    let full = c.builder_picker_plane_height + c.builder_hue_height + c.field_height + c.button_small_height + c.builder_picker_gap * 5.0;
+    let clip = picker_id(field.pick).with("clip");
+    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + c.field_height + c.button_small_height, |(_, content, _)| content);
     let mut chosen = None;
-    m.scroll(picker_id(field.pick).with("clip"), full * shown, |m| chosen = picker(m, field.pick, colour));
+    m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
     if let Some(chosen) = chosen {
         edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
     }
@@ -869,15 +854,15 @@ fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, s
     let shield = egui::Area::new(id().with("inspect")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| ui.allocate_response(screen.size(), Sense::click()));
     let now = ctx.input(|input| input.time);
     let pointer = ctx.input(|input| input.pointer.hover_pos()).filter(|at| !skip.iter().any(|own| own.contains(*at)));
-    let found = seen.inspected.filter(|inspected| pointer.is_some_and(|at| (inspected.at - at).length() < 0.5)).and_then(|inspected| inspected.found);
+    let found = seen.inspected.filter(|inspected| pointer == Some(inspected.at)).and_then(|inspected| inspected.found);
     let mut ask = None;
     if let Some(at) = pointer {
-        let moved = state.still.is_none_or(|(held, _)| (held - at).length() >= 0.5);
+        let moved = state.still.is_none_or(|(held, _)| held != at);
         if moved {
             state.still = Some((at, now));
         }
         let showing = seen.inspected.is_some_and(|inspected| inspected.found.is_some());
-        let delay = f64::from(kit.c.inspect_hover_delay_ms) / 1000.0;
+        let delay = f64::from(scene_style::Motion { duration_ms: kit.c.inspect_hover_delay_ms, easing: kit.tokens.motion.hover.easing }.seconds());
         let since = state.still.map_or(now, |(_, at)| at);
         if showing || now - since >= delay {
             ask = Some(InspectAsk { at, skip: skip.to_vec() });
