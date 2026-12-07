@@ -12,7 +12,7 @@ use replay_data::rows::{RegionCombatWeather, TableId};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
-use crate::weather::region_name;
+use crate::weather::{REGIONS, WEATHER, no_region, region_name};
 
 pub const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
@@ -157,6 +157,10 @@ impl RegionModifiers {
 
     fn update_region(&mut self, regions: &In<'_>, slot: u32, key: u128) {
         let region = key as u32;
+        if no_region(region, &self.definitions) {
+            self.remove_region(region);
+            return;
+        }
         let name = match self.region_names.get(&region) {
             Some(name) => name.clone(),
             None => {

@@ -42,9 +42,9 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let first = b.who("item", "Equipment").pinned().id();
     let factories = b.figure_as(ACTIVE.key, ACTIVE.label, format(active), Kind::OutOf).absent(absent.clone()).id();
     let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(2).absent(absent.clone()).id();
-    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).short("Output").priority(3).absent(absent.clone()).id();
-    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).priority(1).absent(absent.clone()).id();
-    let ic = b.figure(COST.key, "Cost", format(cost)).unit("IC").optional().absent(absent.clone()).id();
+    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).absent(absent.clone()).id();
+    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).absent(absent.clone()).id();
+    let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().absent(absent.clone()).id();
     let org = b.who(MIO.key, "Industrial Organisation").optional().id();
     let rank = b.figure(PRIORITY.key, PRIORITY.label, format(priority)).optional().absent(absent.clone()).id();
     b.sort(factories, Direction::Descending).media_rows().noun("Line", "Lines");
