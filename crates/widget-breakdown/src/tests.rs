@@ -543,3 +543,49 @@ fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_
     assert_eq!(p.layout().unwrap().missing_root.as_deref(), Some("Heavy Tank Is Not In This Recording"), "never the parent shown silently");
     assert!(p.semantics().iter().any(|n| n.name.contains("Heavy Tank Is Not In This Recording")));
 }
+
+#[test]
+fn a_level_never_shows_more_palette_colours_than_the_palette_holds_nor_repeats_one() {
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
+    b.whole(known(3_600));
+    for i in 0..8 {
+        b.part(&format!("p{i}"), plain(&format!("Part {i}")), known(100 * (i + 1)));
+    }
+    b.part("big", plain("Big"), known(0));
+    for i in 0..8 {
+        b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(10 * (i + 1)));
+    }
+    let m = b.build().unwrap();
+    let l = level_of(&m, &[], &[]);
+    let names: Vec<&str> = l.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Part 7", "Part 6", "Part 5", "Part 4", "Part 3", "Part 2", "Part 1", "Other (2)"], "nine parts for seven colours: the top seven by size and Other");
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
+    b.whole(known(3_600));
+    for i in 0..8 {
+        b.part(&format!("p{i}"), plain(&format!("Part {i}")), known(100 * (i + 1)));
+    }
+    let m = b.build().unwrap();
+    let l = level_of(&m, &[], &[]);
+    let names: Vec<&str> = l.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names[..7], ["Part 7", "Part 6", "Part 5", "Part 4", "Part 3", "Part 2", "Part 1"], "eight parts for seven colours rank by size");
+    assert_eq!(names[7], "Other (1)", "and the eighth goes into Other rather than repeat a colour");
+    let mut slots: Vec<Colour> = l.parts.iter().filter(|p| p.colour != Colour::Other).map(|p| p.colour).collect();
+    slots.sort_by_key(|c| match c {
+        Colour::Slot(s) => *s,
+        _ => u8::MAX,
+    });
+    slots.dedup();
+    assert_eq!(slots.len(), 7, "seven distinct palette colours: {:?}", l.parts.iter().map(|p| p.colour).collect::<Vec<_>>());
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
+    b.whole(known(1_000));
+    b.part("a", plain("A"), known(400));
+    for i in 0..8 {
+        b.child("a", &format!("k{i}"), plain(&format!("Kid {i}")), known(10 * (i + 1)));
+    }
+    b.part("b", plain("B"), known(600));
+    let l = level_of(&b.build().unwrap(), &[], &[]);
+    let own = &l.parts.iter().find(|p| p.name == "A").unwrap().own;
+    let steps: Vec<u8> = own.iter().filter_map(|o| o.shade.map(|s| s.step)).collect();
+    assert_eq!(steps, [0, 1, 2, 3, 4, 5, 6], "a part's own parts take seven distinct shades");
+    assert_eq!(own.last().map(|o| (o.name.as_str(), o.colour)), Some(("Other (1)", Colour::Other)));
+}

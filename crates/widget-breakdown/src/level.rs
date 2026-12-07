@@ -158,9 +158,13 @@ pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
     !tree.kids[i].is_empty() || has_detail(m, i)
 }
 
+fn crowded(t: &Table, rows: &[usize]) -> bool {
+    rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part && !matches!(paint_of(t, i), Some(Paint::Recorded(_)))).count() > usize::from(PALETTE)
+}
+
 pub fn ranked(t: &Table, rows: &[usize]) -> Vec<usize> {
     let mut out = rows.to_vec();
-    let by_size = rows.len() > SHOWN_MAX || rows.iter().any(|&i| is_country(t, i));
+    let by_size = rows.len() > SHOWN_MAX || crowded(t, rows) || rows.iter().any(|&i| is_country(t, i));
     let rest = |i: usize| kind_of(t, i) == Kind::Rest;
     if by_size {
         let size = |i: usize| amount(&value_of(t, i));
@@ -493,7 +497,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let values: Vec<Value> = rows.iter().map(|&i| value_of(t, i)).collect();
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
     let base = base_of(&whole, &values);
-    let cut = split(t, &rows, TOP, false);
+    let cut = split(t, &rows, TOP, crowded(t, &rows));
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
@@ -541,7 +545,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
                 opened.push(t.rows()[i].key.clone());
             }
             _ => {
-                p.own = own_parts(m, tree, &snapshot, base, &split(t, &tree.kids[i], TOP, false), None);
+                p.own = own_parts(m, tree, &snapshot, base, &split(t, &tree.kids[i], TOP, true), None);
                 p.listed = room.small && level_parts <= SMALL && !p.own.is_empty();
             }
         }
