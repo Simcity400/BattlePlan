@@ -8,7 +8,8 @@ use replay_data::{
 };
 use std::{collections::HashMap, io};
 
-type Fact = (u32, Box<[u8]>, Option<u32>, Option<i32>);
+pub(super) type Fact = (u32, Box<[u8]>, Option<u32>, Option<i32>);
+pub(super) type DecisionIndex = HashMap<Fact, (u128, i32)>;
 
 #[derive(Default)]
 pub(super) struct Links {
@@ -40,10 +41,16 @@ fn optional(view: &TableView<'_>, column: usize, slot: u32) -> io::Result<Option
 pub(super) struct Open {
     events: HashMap<u128, Option<(u64, u64, i32)>>,
     decisions: HashMap<u128, Option<(Fact, i32)>>,
-    index: Option<HashMap<Fact, (u128, i32)>>,
+    index: Option<DecisionIndex>,
 }
 
 impl Open {
+    pub(super) fn with_index(index: Option<DecisionIndex>) -> Self {
+        Self {
+            index,
+            ..Self::default()
+        }
+    }
     fn event(&self, out: &Rows<'_>, key: u128) -> io::Result<Option<(u64, u64, i32)>> {
         if let Some(open) = self.events.get(&key) {
             return Ok(*open);
@@ -169,8 +176,9 @@ impl Open {
         })
     }
 
-    pub(super) fn flush(self, out: &mut Rows<'_>) {
-        let mut events: Vec<_> = self.events.into_iter().collect();
+    pub(super) fn flush(self, out: &mut Rows<'_>) -> Option<DecisionIndex> {
+        let Self { events, decisions, index } = self;
+        let mut events: Vec<_> = events.into_iter().collect();
         events.sort_unstable_by_key(|(key, _)| *key);
         for (key, open) in events {
             match open {
@@ -178,7 +186,7 @@ impl Open {
                 None => out.delete(TableId::FeedOpenEvents, key),
             }
         }
-        let mut decisions: Vec<_> = self.decisions.into_iter().collect();
+        let mut decisions: Vec<_> = decisions.into_iter().collect();
         decisions.sort_unstable_by_key(|(key, _)| *key);
         for (key, open) in decisions {
             match open {
@@ -189,5 +197,6 @@ impl Open {
                 None => out.delete(TableId::FeedOpenDecisions, key),
             }
         }
+        index
     }
 }

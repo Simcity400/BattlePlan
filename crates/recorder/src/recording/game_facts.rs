@@ -49,10 +49,7 @@ impl GameFacts {
                     return Ok("kept as the session packed them".to_owned());
                 }
                 let withheld = withheld?;
-                job_priority::background_thread();
-                job_priority::confined(|| {
-                    pack(&layers, withheld, &identity, &cache, &file, &stopping)
-                })
+                pack(&layers, withheld, &identity, &cache, &file, &stopping)
             })
             .ok();
         Self { cancelled, packing, thread }
@@ -146,6 +143,35 @@ fn changed_layers(
     Ok(withheld)
 }
 
+fn facts_cache_path(
+    cache: &Path,
+    identity: &Identity,
+    withheld: &BTreeMap<usize, String>,
+    executable: &Result<Vec<u8>, String>,
+) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    const FACTS_CACHE_VERSION: u32 = 2;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    FACTS_CACHE_VERSION.hash(&mut hasher);
+    replay::campaign::live::SESSION_FACTS_FORMAT.hash(&mut hasher);
+    identity.vanilla_hash.hash(&mut hasher);
+    identity.language.hash(&mut hasher);
+    for dlc in &identity.dlc {
+        dlc.id.hash(&mut hasher);
+        dlc.hash.hash(&mut hasher);
+    }
+    for m in &identity.mods {
+        m.id.hash(&mut hasher);
+        m.hash.hash(&mut hasher);
+    }
+    for (k, v) in withheld {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+    }
+    executable.hash(&mut hasher);
+    cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
+}
+
 fn pack(
     layers: &content_reader_layers::ResolvedLayers,
     withheld: BTreeMap<usize, String>,
@@ -154,8 +180,19 @@ fn pack(
     file: &PathBuf,
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
-    let source = facts::Source { layers, withheld };
     let executable = engine_executable::executable_tables::recorded_facts();
+    let cached = facts_cache_path(cache, identity, &withheld, &executable);
+    if withheld.is_empty() && packed_already(&cached, identity) {
+        let staged = file.with_extension("bin.tmp");
+        if std::fs::copy(&cached, &staged)
+            .and_then(|_| std::fs::rename(&staged, file))
+            .is_ok()
+        {
+            let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+            return Ok(format!("reused packed facts ({:.1} MB)", bytes as f64 / 1e6));
+        }
+    }
+    let source = facts::Source { layers, withheld: withheld.clone() };
     let (pack, stats) = facts::write(&source, identity, executable, cache, &|| {
         cancelled.load(Ordering::Acquire)
     }, content_reader_key_names::equipment_facts::gather)
@@ -166,6 +203,14 @@ fn pack(
     std::fs::write(&staged, &bytes)
         .and_then(|()| std::fs::rename(&staged, file))
         .map_err(|error| format!("{}: {error}", file.display()))?;
+    if withheld.is_empty() && stats.withheld_layers == 0 {
+        let _ = std::fs::create_dir_all(cache);
+        let cache_tmp = cached.with_extension(format!("bin.{}.tmp", std::process::id()));
+        if std::fs::write(&cache_tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(&cache_tmp, &cached);
+            let _ = std::fs::remove_file(&cache_tmp);
+        }
+    }
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
         stats.files,

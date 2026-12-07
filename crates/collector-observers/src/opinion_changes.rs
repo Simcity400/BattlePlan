@@ -9,24 +9,21 @@ use std::{
 };
 
 struct Log {
-    statuses: Box<[AtomicUsize]>,
-    owners: Box<[AtomicUsize]>,
+    slots: Box<[(AtomicUsize, AtomicUsize)]>,
 }
 
 impl Log {
     fn new(len: usize) -> Option<Box<Self>> {
         debug_assert!(len.is_power_of_two());
-        let slots = || {
-            let mut slots = engine_allocation::vec(len).ok()?;
-            slots.resize_with(len, || AtomicUsize::new(0));
-            Some(slots.into_boxed_slice())
-        };
-        let (statuses, owners) = (slots()?, slots()?);
-        Some(Box::new(Self { statuses, owners }))
+        let mut slots = engine_allocation::vec(len).ok()?;
+        slots.resize_with(len, || (AtomicUsize::new(0), AtomicUsize::new(0)));
+        Some(Box::new(Self {
+            slots: slots.into_boxed_slice(),
+        }))
     }
 
     fn len(&self) -> u64 {
-        self.statuses.len() as u64
+        self.slots.len() as u64
     }
 }
 
@@ -50,7 +47,7 @@ fn installed() -> Option<&'static Log> {
     // running, and the consumer is the only drain. Teardown's `release` frees
     // the installed log only once the hooks are drained and acquisition has
     // stopped, so no borrow from here outlives either.
-    unsafe { LOG.load(Ordering::SeqCst).as_ref() }
+    unsafe { LOG.load(Ordering::Acquire).as_ref() }
 }
 #[repr(align(64))]
 pub struct Padded<T>(pub T);
@@ -156,8 +153,9 @@ fn publish(index: u64, status: usize, diplomacy: usize) -> bool {
         return true;
     };
     let slot = (index & (log.len() - 1)) as usize;
-    log.owners[slot].store(diplomacy, Ordering::Relaxed);
-    log.statuses[slot].store(status, Ordering::Release);
+    let entry = &log.slots[slot];
+    entry.1.store(diplomacy, Ordering::Relaxed);
+    entry.0.store(status, Ordering::Release);
     let lapped = CURSOR.load(Ordering::Acquire).wrapping_sub(index) > log.len();
     if lapped {
         invalidate();
@@ -235,7 +233,7 @@ fn install_offered() {
     if offered.is_null() {
         return;
     }
-    INSTALLED_LEN.store(unsafe { &*offered }.statuses.len(), Ordering::SeqCst);
+    INSTALLED_LEN.store(unsafe { &*offered }.slots.len(), Ordering::SeqCst);
     let replaced = LOG.swap(offered, Ordering::SeqCst);
     DRAINING.store(replaced, Ordering::SeqCst);
     INSTALLS.fetch_add(1, Ordering::Relaxed);
@@ -292,9 +290,10 @@ fn copy_marks(log: &Log, first: u64, output: &mut [Mark], cursor: impl Fn() -> u
     let mask = log.len() - 1;
     for (offset, mark) in output.iter_mut().enumerate() {
         let slot = ((first + offset as u64) & mask) as usize;
+        let entry = &log.slots[slot];
         *mark = Mark {
-            status: log.statuses[slot].load(Ordering::SeqCst),
-            diplomacy: log.owners[slot].load(Ordering::SeqCst),
+            status: entry.0.load(Ordering::SeqCst),
+            diplomacy: entry.1.load(Ordering::SeqCst),
         };
     }
     cursor().wrapping_sub(first) <= log.len()
@@ -488,11 +487,33 @@ fn original(site: usize) -> usize {
     ORIGINAL[site].load(Ordering::Acquire)
 }
 
+std::thread_local! {
+    static IN_STATUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct InStatus(usize);
+impl InStatus {
+    #[inline(always)]
+    fn enter(status: usize) -> Self {
+        Self(IN_STATUS.replace(status))
+    }
+}
+impl Drop for InStatus {
+    #[inline(always)]
+    fn drop(&mut self) {
+        IN_STATUS.set(self.0);
+    }
+}
+
 unsafe extern "system" fn recompute_opinion(status: usize) {
+    let original: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(original(0)) };
+    if IN_STATUS.get() == status && status != 0 {
+        unsafe { original(status) };
+        return;
+    }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::OpinionChanges);
     let mutation = Mutation::enter(0);
     let before = opinion(status);
-    let original: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(original(0)) };
     timing.original(|| unsafe { original(status) });
     mutation.mark(status, before);
 }
@@ -501,6 +522,7 @@ unsafe extern "system" fn reset(status: usize, first: usize, second: usize, valu
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::OpinionChanges);
     let _occupation = crate::occupation_changes::changed(status);
     let mutation = Mutation::enter(1);
+    let _in_status = InStatus::enter(status);
     let _wars = crate::war_changes::forwarded(crate::war_changes::Site::StatusReset);
     let _participation =
         crate::war_changes::participation_change(crate::war_changes::Site::StatusReset, status, 0);
@@ -521,6 +543,7 @@ macro_rules! relation {
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::OpinionChanges);
             let site = MUTATIONS.len() + $index;
             let mutation = Mutation::enter(site);
+            let _in_status = InStatus::enter(status);
             let _wars = crate::war_changes::forwarded(crate::war_changes::Site::RelationSlot);
             let _participation = crate::war_changes::participation_change(
                 crate::war_changes::Site::RelationSlot,
@@ -636,7 +659,7 @@ mod tests {
             drop(writer);
         }
         assert_eq!(
-            log.statuses[(index % LEN as u64) as usize].load(Ordering::SeqCst),
+            log.slots[(index % LEN as u64) as usize].0.load(Ordering::SeqCst),
             0x1000 + LEN - 1
         );
         assert_eq!(
@@ -835,10 +858,10 @@ mod tests {
         offer(2 * LEN);
         OFFERING.with_borrow_mut(|between| *between = Some(Box::new(drain_once)));
         offer(8 * LEN);
-        assert_eq!(installed().unwrap().statuses.len(), 32);
+        assert_eq!(installed().unwrap().slots.len(), 32);
         assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32, "the drain reports the ring it took");
         drain_once();
-        assert_eq!(installed().unwrap().statuses.len(), 128);
+        assert_eq!(installed().unwrap().slots.len(), 128);
         assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 128, "the larger ring is reported once installed");
         let installs = INSTALLS.load(Ordering::SeqCst);
         offer(8 * LEN);

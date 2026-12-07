@@ -50,7 +50,7 @@ use engine_native_parts::{
 use engine_native_politics::{ccountry_leader, character_leader_node};
 use replay_data::{
     BranchId, rows::ActiveAbilityRow, rows::AdvisorRoleRow, rows::CharacterRow,
-    rows::CountryLeaderRoleRow, rows::RowCodec, rows::TableId, rows::TableRows, rows::TableSchema,
+    rows::CountryLeaderRoleRow, rows::TableId, rows::TableRows, rows::TableSchema,
     rows::UnitLeaderRow, rows::UnitLeaderTraitRow, rows::tables,
 };
 use replay_frame::{frame::TableInput, frame::TableView};
@@ -696,16 +696,7 @@ impl Captured {
             projection,
             self.units.rows.outcome,
             rows,
-            |row| {
-                RowCodec::key(&UnitLeaderRow {
-                    reference_type: row.native.reference_type,
-                    id: row.native.id,
-                    character_type: row.native.character_type,
-                    character_id: row.native.character_id,
-                    owner: row.native.owner,
-                    ..Default::default()
-                })
-            },
+            |row| (row.native.id as u128) << 32 | row.native.reference_type as u128,
             |row, previous| leader_equal(row, bytes, previous),
             |row| leader_row(row, bytes),
         )
@@ -2543,24 +2534,6 @@ impl Captured {
         } else {
             None
         };
-        let recorded = collector_raw::raw::Recorded::build(&job.log);
-        let held_units = self
-            .held
-            .units
-            .filter(|_| {
-                job.roster.quiet
-                    && job.unit_carry.certified()
-                    && decoded[..5] == [false, false, false, true, false]
-            })
-            .filter(|&(key, _)| {
-                job.unit_carry.table_key(quiet::census_generation(job)) == Some(key)
-            })
-            .filter(|_| {
-                recorded
-                    .as_ref()
-                    .is_ok_and(|recorded| quiet::fresh_leaders_unchanged(recorded, base, job))
-            })
-            .map(|(_, result)| result);
         let held_traits = self
             .held
             .traits
@@ -2571,6 +2544,28 @@ impl Captured {
             })
             .filter(|&(key, _)| job.trait_carry.table_key(job.census_generation) == Some(key))
             .filter(|_| fresh_traits_unchanged(job))
+            .map(|(_, result)| result);
+        let recorded = held_traits
+            .is_none()
+            .then(|| collector_raw::raw::Recorded::build(&job.log));
+        let held_units = self
+            .held
+            .units
+            .filter(|_| {
+                held_traits.is_none()
+                    && job.roster.quiet
+                    && job.unit_carry.certified()
+                    && decoded[..5] == [false, false, false, true, false]
+            })
+            .filter(|&(key, _)| {
+                job.unit_carry.table_key(quiet::census_generation(job)) == Some(key)
+            })
+            .filter(|_| {
+                recorded
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|recorded| quiet::fresh_leaders_unchanged(recorded, base, job))
+            })
             .map(|(_, result)| result);
         let mut family = self.family().select(decoded);
         if let Some(reason) = payload_failures[0].filter(|_| decoded[0]) {
@@ -2597,7 +2592,7 @@ impl Captured {
             results[4] = traits;
             results
         } else {
-            match &recorded {
+            match recorded.as_ref().expect("recorded built when traits not held") {
                 Err(reason) => {
                     family.fail(*reason);
                     family.results()

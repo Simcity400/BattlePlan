@@ -138,6 +138,7 @@ pub struct Pose {
     reordered: bool,
     hour: Option<i32>,
     quick: f32,
+    glide: (f32, f32),
     timing: Option<scene_style::RankCue>,
 }
 
@@ -226,6 +227,13 @@ impl Pose {
         let rank = tokens.followers.rank_follower;
         let settle = (f64::from(rank.interval_count) * f64::from(clock.interval)).clamp(f64::from(seconds(rank.min_ms)), f64::from(seconds(rank.max_ms))) as f32;
         let spring = Spring::settling_in(if quick { quick_for } else { settle });
+        self.glide.1 = (self.glide.1 - clock.dt).max(0.0);
+        if let Some(asked) = picture.glide
+            && (self.glide.1 <= 0.0 || asked >= self.glide.0)
+        {
+            self.glide = (asked, asked);
+        }
+        let glide = if quick || self.glide.1 <= 0.0 { spring } else { Spring::settling_in(self.glide.0) };
         let axis_tokens = tokens.followers.axis_follower;
         let rules = AxisRules {
             settle: if quick { quick_for } else { tokens.motion.axis.seconds() },
@@ -349,7 +357,7 @@ impl Pose {
                 } else if repaint && rows.contains(&m.key) {
                     *f
                 } else {
-                    spring.step(*f, target, clock.dt)
+                    glide.step(*f, target, clock.dt)
                 };
                 moved |= before != *f;
                 seen.insert(m.key);
@@ -374,7 +382,7 @@ impl Pose {
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
-        moved |= self.slide(picture, scene, snap, spring, clock.dt);
+        moved |= self.slide(picture, scene, snap, glide, clock.dt);
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -441,11 +449,13 @@ impl Pose {
             if !scene.hold_exit(g.slide.key) {
                 return false;
             }
-            let now = g.slid.step(&Slid::at(to, crate::out::UNSCALED), spring, dt);
+            let scale = leave.fit.map_or(crate::out::UNSCALED, |f| f.scale);
+            let now = g.slid.step(&Slid::at(to, scale), spring, dt);
             moved |= now != g.slid;
             g.slid = now;
             slid_to(scene, &g.slide, &now);
-            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0;
+            let fitted = leave.fit.is_none_or(|f| f.rests(now.sx.position, now.sy.position));
+            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0 && fitted;
             if arrived {
                 ended.push(g.slide.key);
             }

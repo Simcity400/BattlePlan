@@ -1,19 +1,142 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
-use engagement_fold::fold::{self, Recording};
+use engagement_fold::engaged::Snapshot;
+use engagement_fold::fold::{self, Read, Recording};
 use engagement_fold::form::{self, AtHour};
 use recording_format::{Carry, Cell as FileCell, Class, ColumnKind, FormDecl, FormKind, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::store::Store;
 use replay_data::{BranchId, Hour, format::FormatVersion, scope::CaptureMode};
-use replay_frame::frame::{DecodedFrame, stored_frame};
+use replay_frame::frame::{DecodedFrame, SharedView, cells_view, not_selected, stored_frame};
 use widget_core::model::{CodecError, Reader, Writer};
 
 pub const HANDED_OVER: &str = "The engagement history could not hand its state over at the stop, so it is not written for the rest of this run";
 
 pub fn frame(store: &Store, branch: BranchId, hour: Hour) -> io::Result<DecodedFrame> {
     stored_frame(fold::tables().into_iter().map(|table| (table, store.view(table.index()))), (branch, hour), CaptureMode::Full, FormatVersion::CURRENT.version())
+}
+
+const SNAPSHOT_TABLES: [replay_data::rows::TableId; 8] = [
+    replay_data::rows::TableId::CountryLinks,
+    replay_data::rows::TableId::Players,
+    replay_data::rows::TableId::HumanControllers,
+    replay_data::rows::TableId::FactionMembers,
+    replay_data::rows::TableId::WarRelations,
+    replay_data::rows::TableId::Subjects,
+    replay_data::rows::TableId::CountryCounterInputs,
+    replay_data::rows::TableId::ReservedCountryNaming,
+];
+
+const fn find_col(names: &[&str], wanted: &str) -> usize {
+    let mut i = 0;
+    let b = wanted.as_bytes();
+    while i < names.len() {
+        let a = names[i].as_bytes();
+        if a.len() == b.len() {
+            let mut k = 0;
+            let mut eq = true;
+            while k < a.len() {
+                if a[k] != b[k] {
+                    eq = false;
+                    break;
+                }
+                k += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("CountryCounterInputRow column missing")
+}
+
+const COUNTER_INPUT_COLS: [usize; 4] = {
+    let names = <replay_data::rows::CountryCounterInputRow as replay_data::rows::Fields>::NAMES;
+    [
+        find_col(names, "forward_visibility"),
+        find_col(names, "zero_war"),
+        find_col(names, "zero_subject"),
+        find_col(names, "directed_wars"),
+    ]
+};
+
+fn table_changed_for_engaged(
+    id: replay_data::rows::TableId,
+    held: &replay_columnar::store::TableHour,
+) -> bool {
+    if held.whole
+        || held.status_changed
+        || !held.inserted.is_empty()
+        || !held.deleted.is_empty()
+        || !held.witnessed.is_empty()
+    {
+        return true;
+    }
+    if !held.present {
+        return false;
+    }
+    if id == replay_data::rows::TableId::CountryCounterInputs {
+        return COUNTER_INPUT_COLS.iter().any(|&col| held.has_written_col(col));
+    }
+    held.has_written()
+}
+
+fn engaged_tables() -> &'static [replay_data::rows::TableId] {
+    static TABLES: std::sync::OnceLock<Vec<replay_data::rows::TableId>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(fold::tables)
+}
+
+fn cached_frame(
+    store: &Store,
+    branch: BranchId,
+    hour: Hour,
+    first: bool,
+    cache: &mut Vec<Option<SharedView>>,
+) -> io::Result<(DecodedFrame, bool)> {
+    let tables = engaged_tables();
+    if cache.len() != tables.len() {
+        cache.clear();
+        cache.resize_with(tables.len(), || None);
+    }
+    let log = &store.log().tables;
+    let format = FormatVersion::CURRENT.version();
+    let mut views: [SharedView; replay_data::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
+    let mut snapshot_dirty = first;
+    let has_naval_combats = store.view(replay_data::rows::TableId::NavalCombats.index()).rows().next().is_some();
+    let has_land_combats = store.view(replay_data::rows::TableId::LandCombats.index()).rows().next().is_some();
+    for (slot, &id) in tables.iter().enumerate() {
+        if matches!(id, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign) {
+            continue;
+        }
+        if !has_naval_combats
+            && matches!(id, replay_data::rows::TableId::TaskForces | replay_data::rows::TableId::NavalCombatDetails)
+        {
+            cache[slot] = None;
+            continue;
+        }
+        if !has_land_combats && id == replay_data::rows::TableId::LandCombatSides {
+            cache[slot] = None;
+            continue;
+        }
+        let index = id.index();
+        let stale = first
+            || cache[slot].is_none()
+            || log.get(index).is_none_or(|held| table_changed_for_engaged(id, held));
+        if stale {
+            let table = store.view(index);
+            cache[slot] = Some(cells_view(id, &table, table.status(), table.view(), CaptureMode::Full, format)?.into());
+            if SNAPSHOT_TABLES.contains(&id) {
+                snapshot_dirty = true;
+            }
+        }
+        if let Some(view) = &cache[slot] {
+            views[index] = view.clone();
+        }
+    }
+    Ok((DecodedFrame { branch, hour, tables: views, metrics: Default::default() }, snapshot_dirty))
 }
 
 pub fn declare(tables: &mut FormTables<'_>) -> u32 {
@@ -23,7 +146,14 @@ pub fn declare(tables: &mut FormTables<'_>) -> u32 {
 
 enum State {
     Off,
-    Folding { table: u32, fold: Box<Recording>, shown: BTreeMap<u128, i64>, loaded: bool },
+    Folding {
+        table: u32,
+        fold: Box<Recording>,
+        shown: BTreeMap<u128, i64>,
+        loaded: bool,
+        cached: Vec<Option<SharedView>>,
+        cached_inputs: Option<Arc<Snapshot>>,
+    },
     Withholding { table: u32, why: String, told: bool },
 }
 
@@ -41,14 +171,38 @@ impl EngagedForm {
     pub fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
         let table = declare(tables);
         let loaded = begin.start.loaded == Some(begin.start.first);
-        self.state = State::Folding { table, fold: Box::new(Recording::new(begin.start.join.is_some())), shown: BTreeMap::new(), loaded };
+        self.state = State::Folding {
+            table,
+            fold: Box::new(Recording::new(begin.start.join.is_some())),
+            shown: BTreeMap::new(),
+            loaded,
+            cached: Vec::new(),
+            cached_inputs: None,
+        };
     }
 
     pub fn compute(&mut self, hour: &HourIn<'_>) -> Option<BTreeMap<u128, i64>> {
-        let State::Folding { fold, loaded, .. } = &mut self.state else { return None };
-        let read = frame(hour.store, hour.branch, hour.hour).ok();
-        fold.hour(hour.hour, read.as_ref(), hour.first && *loaded, false);
-        Some(AtHour::of(fold).rows())
+        let State::Folding { fold, loaded, cached, cached_inputs, .. } = &mut self.state else { return None };
+        let built = cached_frame(hour.store, hour.branch, hour.hour, hour.first, cached).ok();
+        let read = match built.as_ref() {
+            Some((frame, snapshot_dirty)) => {
+                let sides = (0..fold::KINDS).map(|kind| fold::sides_of(kind, frame)).collect::<io::Result<Vec<_>>>().ok();
+                let sides = sides.map(|s| (frame, s));
+                let inputs = if sides.is_some() {
+                    if *snapshot_dirty || cached_inputs.is_none() {
+                        *cached_inputs = fold::read_inputs(frame).ok().map(Arc::new);
+                    }
+                    cached_inputs.clone()
+                } else {
+                    None
+                };
+                let witness = sides.as_ref().filter(|_| inputs.is_some()).and_then(|(frame, _)| fold::witness(*frame).ok());
+                Read { sides, inputs, witness }
+            }
+            None => Read { sides: None, inputs: None, witness: None },
+        };
+        fold.step(hour.hour, read, (hour.first && *loaded).then_some(hour.hour), false);
+        Some(AtHour::rows_of(fold))
     }
 
     pub fn apply(&mut self, first: bool, rows: Option<BTreeMap<u128, i64>>, tables: &mut FormTables<'_>) {
@@ -63,6 +217,9 @@ impl EngagedForm {
             }
             State::Folding { table, shown, .. } => {
                 let Some(rows) = rows else { return };
+                if !first && shown.is_empty() && rows.is_empty() {
+                    return;
+                }
                 let state = tables.state(*table);
                 if first {
                     state.standing(Standing::Complete);
@@ -100,9 +257,12 @@ impl EngagedForm {
                     *told = true;
                 }
             }
-            State::Folding { table, fold, shown, loaded } => {
+            State::Folding { table, fold, shown, loaded, .. } => {
                 fold.hour(hour, frame, first && *loaded, false);
-                let rows = AtHour::of(fold).rows();
+                let rows = AtHour::rows_of(fold);
+                if !first && shown.is_empty() && rows.is_empty() {
+                    return;
+                }
                 let state = tables.state(*table);
                 if first {
                     state.standing(Standing::Complete);
@@ -134,7 +294,7 @@ impl EngagedForm {
                 w.str(why);
                 w.bool(*told);
             }
-            State::Folding { table, fold, shown, loaded } => {
+            State::Folding { table, fold, shown, loaded, .. } => {
                 let mut bytes = Vec::new();
                 if fold.put(&mut bytes).is_err() {
                     w.u8(1);
@@ -168,7 +328,7 @@ impl EngagedForm {
                 let loaded = r.bool().map_err(codec)?;
                 let len = r.usize().map_err(codec)?;
                 let bytes = r.raw(len).map_err(codec)?;
-                State::Folding { table, fold: Box::new(Recording::take(bytes)?), shown, loaded }
+                State::Folding { table, fold: Box::new(Recording::take(bytes)?), shown, loaded, cached: Vec::new(), cached_inputs: None }
             }
             tag => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: the saved state starts with {tag}, which this build does not read", form::NAME))),
         };

@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
 use crate::draw::reading;
 use crate::facts::{Meters, RowFacts, compose, detail_of, hero, shown_text, text_of};
+use crate::model::RowKind;
 use crate::layout::{self, CardLayout, CardState, CardTarget};
 use crate::marks;
 use crate::model::CardModel;
@@ -44,11 +45,16 @@ impl Family for Card {
 
     fn reduce(model: &CardModel, layout: &CardLayout, state: &CardState, input: &Input<CardTarget>, cx: &Ctx<'_>) -> (CardState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut folded = state.folded.clone();
         let mut intents = Vec::new();
         for e in events {
             match e {
                 ListEvent::Activate(CardTarget::Row(key)) => {
                     let Some(i) = model.rows.position(&key) else { continue };
+                    if crate::facts::kind(&model.rows, &layout.cols, i) == RowKind::Section {
+                        folded = CardState { list: state.list.clone(), folded }.toggled(&key).folded;
+                        continue;
+                    }
                     let meters = Meters { model: &model.meters, cols: &layout.meter_cols };
                     let facts = compose(&model.rows, &layout.cols, i, &meters);
                     if let Some(detail) = detail_of(&facts).filter(|detail| cx.offers(detail.as_str())) {
@@ -69,7 +75,7 @@ impl Family for Card {
                 }
             }
         }
-        (CardState { list }, intents)
+        (CardState { list, folded }, intents)
     }
 
     fn hover(state: &CardState) -> Option<CardTarget> {
@@ -91,7 +97,7 @@ impl Family for Card {
     }
 
     fn settle(model: &CardModel, layout: &CardLayout, state: &CardState) -> CardState {
-        CardState { list: state.list.settled(&layout.rows(model)) }
+        CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }
 
     fn pinned(state: &CardState, target: &CardTarget) -> bool {
@@ -123,25 +129,39 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let spec = &model.spec.0;
             let h = spec.heroes.iter().find(|h| &h.key == key)?;
             let facts = hero(spec, &model.head, h);
-            Some(Tooltip::new(h.label.to_string(), Some(model.hour), facts.tip_rows(), l.hero_rect(key)?))
+            let hour = (facts.look == crate::model::HeroLook::Figure).then_some(model.hour);
+            let mut rows = facts.tip_rows();
+            rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
+            Some(Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned()))
         }
         CardTarget::Row(key) => {
             let i = model.rows.position(key)?;
             let meters = Meters { model: &model.meters, cols: &l.meter_cols };
             let unshown = l.placed(key).map(|p| p.unshown.clone()).unwrap_or_default();
             let anchor = l.row_rect(i);
-            let (title, rows, note) = match compose(&model.rows, &l.cols, i, &meters) {
+            let (title, rows, note, art, sub) = match compose(&model.rows, &l.cols, i, &meters) {
                 RowFacts::Section(_) => return None,
                 RowFacts::Item(mut item) => {
                     item.unshown = unshown;
-                    let note = item.sub.map(|s| text_of(s, "Detail").spoken);
-                    (text_of(item.title, "Name").drawn, item.tip_rows(), note)
+                    let note = item.tip.map(|s| text_of(s, "Description").spoken);
+                    let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
+                    let art = item.flag.or(item.art).cloned();
+                    let row = item.look == crate::model::ItemLook::Row;
+                    let drawn = |label: &str| match label {
+                        "Date" => row && l.geo.date_w > 0.0,
+                        "Place" => row && l.geo.place,
+                        "State" => row && l.geo.state_w > 0.0,
+                        _ => false,
+                    };
+                    let mut rows = item.tip_rows();
+                    rows.retain(|r| !(drawn(&r.label) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
+                    (text_of(item.title, "Name").drawn, rows, note, art, sub)
                 }
-                RowFacts::List(list) => (list.label(), list.tip_rows(), None),
+                RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None),
                 RowFacts::Meter(mut m) => {
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
-                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing()) {
+                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing() || f.reason.is_some()) {
                         rows.insert(0, TipRow::of("Name", &f));
                     }
                     let title = m.meter.name.map(|n| text_of(n, "Name").drawn).or_else(|| m.gutter.map(|g| text_of(g, "Label").drawn)).unwrap_or_default();
@@ -149,10 +169,12 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     if let Some(g) = m.gutter {
                         rows.insert(0, TipRow::new("Label", shown_text(g, "Label")));
                     }
-                    (title, rows, note)
+                    (title, rows, None, m.meter.picture.cloned(), note)
                 }
             };
-            Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
+            let mut rows = rows;
+            rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
+            Some(Tooltip::new(title, None, rows, anchor).art(art).sub(sub).note(note))
         }
     }
 }

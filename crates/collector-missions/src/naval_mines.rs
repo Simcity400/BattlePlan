@@ -4,17 +4,29 @@ use replay_data::rows::NavalRegionalMineRow;
 use std::sync::{Mutex, MutexGuard};
 
 type Token = (u64, u64);
-#[derive(Default)]
 struct Part {
     certificate: Option<Token>,
+    slot: usize,
     rows: Vec<(u32, i64)>,
     len: usize,
     failure: Option<&'static str>,
+}
+impl Default for Part {
+    fn default() -> Self {
+        Self {
+            certificate: None,
+            slot: usize::MAX,
+            rows: Vec::new(),
+            len: 0,
+            failure: None,
+        }
+    }
 }
 struct Held {
     navy: usize,
     quiet: Option<Token>,
     lifecycle: Option<Token>,
+    life_slot: usize,
     header: Result<Array, &'static str>,
     parts: [Part; native::DECAY_SLICES],
 }
@@ -24,6 +36,7 @@ impl Default for Held {
             navy: 0,
             quiet: None,
             lifecycle: None,
+            life_slot: usize::MAX,
             header: Err("regional mine header not acquired"),
             parts: std::array::from_fn(|_| Part::default()),
         }
@@ -35,9 +48,11 @@ impl Held {
             self.navy = navy;
             self.quiet = None;
             self.lifecycle = None;
+            self.life_slot = usize::MAX;
             self.header = Err("regional mine header not acquired");
             for part in &mut self.parts {
                 part.certificate = None;
+                part.slot = usize::MAX;
                 part.len = 0;
                 part.failure = None;
             }
@@ -47,7 +62,7 @@ impl Held {
         &mut self,
         quiet: Token,
         lifecycle: Token,
-        tokens: impl Fn(usize) -> Option<Token>,
+        mut tokens: impl FnMut(usize, usize) -> Option<(Token, usize)>,
         header: impl FnOnce() -> Result<Array, &'static str>,
         mut read: impl FnMut(Array, usize, &mut Vec<(u32, i64)>) -> Result<usize, &'static str>,
         validate: impl FnOnce() -> bool,
@@ -57,8 +72,11 @@ impl Held {
         }
         let changed_lifecycle = self.lifecycle != Some(lifecycle);
         let mut current = [None; native::DECAY_SLICES];
-        for (part, token) in current.iter_mut().enumerate() {
-            *token = Some(tokens(part).ok_or("regional mine slice certificate unavailable")?);
+        for (part_idx, (token, held_part)) in current.iter_mut().zip(&mut self.parts).enumerate() {
+            let (tok, slot) = tokens(part_idx, held_part.slot)
+                .ok_or("regional mine slice certificate unavailable")?;
+            held_part.slot = slot;
+            *token = Some(tok);
         }
         if changed_lifecycle {
             self.header = header();
@@ -153,14 +171,16 @@ impl Session<'_> {
         if held.quiet == Some(self.quiet) {
             held.result()?;
         } else {
-            let lifecycle = crate::naval_map_changes::mine_lifetime(navy)
-                .ok_or("regional mine lifetime certificate unavailable")?;
+            let (lifecycle, life_slot) =
+                crate::naval_map_changes::mine_lifetime_at(navy, held.life_slot)
+                    .ok_or("regional mine lifetime certificate unavailable")?;
+            held.life_slot = life_slot;
             let previous = held.allocated_bytes();
             let quiet = self.quiet;
             let result = held.refresh(
                 quiet,
                 lifecycle,
-                |part| crate::naval_map_changes::mine_slice(navy, part),
+                |part, slot| crate::naval_map_changes::mine_slice_at(navy, part, slot),
                 || native::header(memory, navy),
                 |source, part, rows| native::capture_slice(memory, source, part, rows),
                 || crate::naval_map_changes::mine_quiet() == Some(quiet),
@@ -256,7 +276,7 @@ mod tests {
         held.refresh(
             (1, 0),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || {
                 Ok(Array {
                     data: 10,
@@ -273,7 +293,7 @@ mod tests {
         held.refresh(
             (1, 0),
             (1, 0),
-            |_| panic!("quiet token lookup"),
+            |_, _| panic!("quiet token lookup"),
             || panic!("quiet header"),
             |_, _, _| panic!("quiet value read"),
             || true,
@@ -282,7 +302,7 @@ mod tests {
         held.refresh(
             (1, 1),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || panic!("unrelated header"),
             |_, _, _| panic!("unrelated value read"),
             || true,
@@ -292,7 +312,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 0),
-            |part| Some((1, u64::from(part == 9))),
+            |part, _| Some(((1, u64::from(part == 9)), 0)),
             || panic!("slice header"),
             |_, part, _| {
                 reads.push(part);
@@ -312,7 +332,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Ok(Array {
                     data: 10,
                     count: 49
@@ -330,7 +350,7 @@ mod tests {
             held.refresh(
                 (1, 1),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || panic!("header polled"),
                 |_, _, _| panic!("failed slice polled"),
                 || true
@@ -341,7 +361,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 0),
-            |part| Some((1, u64::from(part == 3))),
+            |part, _| Some(((1, u64::from(part == 3)), 0)),
             || panic!("header polled"),
             |_, part, _| {
                 reads.push(part);
@@ -359,7 +379,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Ok(Array {
                     data: 10,
                     count: 49
@@ -375,7 +395,7 @@ mod tests {
         held.refresh(
             (1, 1),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || {
                 Ok(Array {
                     data: 10,
@@ -398,7 +418,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Err("synthetic header fault"),
                 |_, _, _| panic!("invalid header read values"),
                 || true
@@ -409,7 +429,7 @@ mod tests {
             held.refresh(
                 (1, 1),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || panic!("failed header polled"),
                 |_, _, _| panic!("failed header values"),
                 || true
@@ -420,7 +440,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 1),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || Ok(Array { data: 10, count: 0 }),
             |_, _, _| {
                 reads += 1;

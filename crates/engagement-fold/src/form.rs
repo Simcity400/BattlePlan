@@ -50,6 +50,27 @@ impl AtHour {
         }
     }
 
+    pub fn rows_of(fold: &Recording) -> BTreeMap<u128, i64> {
+        let mut rows = BTreeMap::new();
+        for kind in 0..KINDS {
+            for ((combat, side), value) in fold.sides(kind) {
+                rows.insert(side_key(kind, combat, side), i64::from(value.code()));
+            }
+        }
+        for kind in 0..ICON_KINDS {
+            for (&combat, kept) in fold.icons(kind) {
+                rows.insert(icon_key(kind, combat), kept.number());
+            }
+        }
+        if let Some(player) = fold.player() {
+            rows.insert(PLAYER_KEY, i64::from(player));
+        }
+        if fold.borrowed() {
+            rows.insert(BORROWED_KEY, 1);
+        }
+        rows
+    }
+
     pub fn rows(&self) -> BTreeMap<u128, i64> {
         let mut rows = BTreeMap::new();
         for (kind, sides) in self.sides.iter().enumerate() {

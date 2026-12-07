@@ -165,11 +165,13 @@ pub struct Preparation {
     commanders: Map<usize, u64>,
     provinces: Map<usize, Option<(u32, usize)>>,
     route_provinces: Map<u32, usize>,
+    route_key: (usize, usize, usize, u32),
     last_country: Option<(u32, Result<engine_native_memory::country_identity::Country, &'static str>)>,
     last_province: Option<(usize, bool, Option<(u32, usize)>)>,
     roster: Option<engine_native_memory::cpdx_array::Array>,
     reads: NativeReads,
     local_province_refusal: bool,
+    store_checked: Option<(usize, bool, bool)>,
 }
 impl Default for Preparation {
     fn default() -> Self {
@@ -180,11 +182,13 @@ impl Default for Preparation {
             commanders: Map::default(),
             provinces: Map::default(),
             route_provinces: Map::default(),
+            route_key: (0, 0, 0, 0),
             last_country: None,
             last_province: None,
             roster: None,
             reads: NativeReads::default(),
             local_province_refusal: false,
+            store_checked: None,
         }
     }
 }
@@ -215,6 +219,7 @@ impl Preparation {
     }
     pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> bool {
         self.local_province_refusal = false;
+        self.store_checked = None;
         self.last_country = None;
         self.last_province = None;
         if !self.countries.is_empty() {
@@ -226,8 +231,10 @@ impl Preparation {
         if !self.provinces.is_empty() {
             self.provinces.clear();
         }
+        #[cfg(test)]
         if !self.route_provinces.is_empty() {
             self.route_provinces.clear();
+            self.route_key = (0, 0, 0, 0);
         }
         self.roster = None;
         if std::mem::take(&mut self.memo_used) {
@@ -254,7 +261,17 @@ impl Preparation {
         if countries.is_none() {
             self.reads.incomplete();
         }
-        let held = store.admitted().unwrap_or(store);
+        let store_ptr = std::ptr::from_ref::<Store>(store) as usize;
+        let (can_settle, is_admitted) = match self.store_checked {
+            Some((ptr, settle, admitted)) if ptr == store_ptr => (settle, admitted),
+            _ => {
+                let settle = store.can_settle_owned();
+                let admitted = store.admitted().is_some();
+                self.store_checked = Some((store_ptr, settle, admitted));
+                (settle, admitted)
+            }
+        };
+        let held = store;
         let country = source_owner(seed).ok().and_then(|owner| {
             countries.map(|countries| {
                 let country = if let Some((last_owner, last_country)) = self.last_country
@@ -325,6 +342,21 @@ impl Preparation {
                     (receiver, handle)
                 }),
         };
+        #[cfg(not(test))]
+        {
+            if self.roster.is_none()
+                && let Some(roster) = state
+                    .checked_add(engine_native::cgame_state::PROVINCES)
+                    .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, 8))
+            {
+                let next_key = (base, state, roster.data, roster.count);
+                if self.route_key != next_key {
+                    self.route_provinces.clear();
+                    self.route_key = next_key;
+                }
+                self.roster = Some(roster);
+            }
+        }
         let province = engine_native_land::division_panel_operands::selected_province_cached(
             memory,
             &mut self.roster,
@@ -425,11 +457,13 @@ impl Preparation {
         {
             self.reads.incomplete();
         }
-        self.reads.capture(
+        self.reads.capture_checked(
             memory,
             base,
             state,
             store,
+            can_settle,
+            is_admitted,
             seed,
             selection,
             block,

@@ -258,7 +258,7 @@ impl ShipCensus {
             &mut self.ships.rows,
             |phase| {
                 reads.select(tables[phase]);
-                qpc() as u64
+                0
             },
             |pointer, row| {
                 models.visit_source(pointer, row);

@@ -28,9 +28,9 @@ const FILL_MINIMUM: usize = 16;
 
 const NEW: u32 = u32::MAX;
 const EMPTY: u32 = u32::MAX;
-const INSERT_SCRATCH_LIMIT: usize = 16 * 1024;
-const HOUR_SCRATCH_LIMIT: usize = 256 * 1024;
-const SECTION_SCRATCH_LIMIT: usize = 16 * 1024;
+const INSERT_SCRATCH_LIMIT: usize = 128 * 1024;
+const HOUR_SCRATCH_LIMIT: usize = 512 * 1024;
+const SECTION_SCRATCH_LIMIT: usize = 128 * 1024;
 const BATCH_SCRATCH_LIMIT: usize = 2 * 1024 * 1024;
 
 fn drop_over<T>(values: &mut Vec<T>, limit_bytes: usize) {
@@ -2121,20 +2121,25 @@ impl TableWriter {
         }
         let Self {
             dirty,
+            new_keys,
             columns: scratch,
             work,
             ..
         } = &mut *self;
         let scratch = scratch.as_mut().expect("column scratch initialized");
         work.columns += dirty_count(dirty.as_slice());
+        if !new_keys.is_empty() {
+            for column in 0..columns {
+                scratch.inserts[column].clear();
+                scratch.insert_unrecorded[column].clear();
+                scratch.insert_outs[column].clear();
+            }
+        }
         for column in dirty_columns(dirty.as_slice()) {
             scratch.updates[column].clear();
-            scratch.inserts[column].clear();
             scratch.unrecord[column].clear();
             scratch.noops[column].clear();
-            scratch.insert_unrecorded[column].clear();
             scratch.runs[column].clear();
-            scratch.insert_outs[column].clear();
             scratch.unrecorded[column].clear();
         }
         dirty.fill(0);
@@ -2803,9 +2808,6 @@ impl Hour<'_> {
             return Ok(());
         }
         let has_new = !insert_rows.is_empty();
-        if has_new {
-            mark_all_dirty(dirty, kinds.len());
-        }
         let slots = slots.as_slice();
         if batch.sparse {
             for (column, (&kind, cells)) in kinds.iter().zip(columns).enumerate() {
@@ -2939,6 +2941,60 @@ impl Hour<'_> {
             return Ok(());
         }
         let all_new = insert_rows.len() == rows;
+        if !texts.is_empty()
+            && (has_new || !texts.iter().all(|&column| columns[column].kept.len() == rows))
+        {
+            cursors.clear();
+            engine_allocation::resize_default(cursors, texts.len())?;
+            let mut index = 0u32;
+            for (row, &slot) in (0u32..).zip(slots) {
+                for (&column, (next, next_kept)) in texts.iter().zip(cursors.iter_mut()) {
+                    let cells = &columns[column];
+                    let recorded = cells.unrecorded.get(*next) != Some(&row);
+                    if !recorded {
+                        *next += 1;
+                    }
+                    if cells.kept.get(*next_kept) == Some(&row) {
+                        *next_kept += 1;
+                        if slot == NEW {
+                            return Err(kept_insert());
+                        }
+                        continue;
+                    }
+                    let text = &cells.bytes[cells.span(row as usize)];
+                    if slot == NEW {
+                        let cell = if recorded {
+                            Cell::Bytes(dictionary.intern(text)?)
+                        } else {
+                            push(&mut insert_unrecorded[column], index)?;
+                            placeholder(Kind::Bytes)
+                        };
+                        inserts[column].push(index, cell)?;
+                        continue;
+                    }
+                    let held = match table.column(column) {
+                        Some(Column::Bytes(ids)) => ids.get(slot as usize).copied(),
+                        _ => None,
+                    }
+                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                    let was = table.recorded(column, slot);
+                    if !recorded {
+                        if was {
+                            mark_dirty(dirty, column);
+                            push(&mut unrecord[column], slot)?;
+                        }
+                    } else if !was || dictionary.dictionary().get(held) != Some(text) {
+                        let id = dictionary.intern(text)?;
+                        let held = was.then_some(Cell::Bytes(held));
+                        mark_dirty(dirty, column);
+                        updates[column].change(slot, Cell::Bytes(id), held)?;
+                    }
+                }
+                if slot == NEW {
+                    index += 1;
+                }
+            }
+        }
         for (column, (&kind, cells)) in kinds.iter().zip(columns).enumerate() {
             if kind == Kind::Bytes || (!has_new && cells.kept.len() == rows) {
                 continue;
@@ -3033,61 +3089,6 @@ impl Hour<'_> {
                     }
                 };
                 inserts[column].push(index, cell)?;
-            }
-        }
-        if texts.is_empty()
-            || (!has_new && texts.iter().all(|&column| columns[column].kept.len() == rows))
-        {
-            return Ok(());
-        }
-        cursors.clear();
-        engine_allocation::resize_default(cursors, texts.len())?;
-        let mut index = 0u32;
-        for (row, &slot) in (0u32..).zip(slots) {
-            for (&column, (next, next_kept)) in texts.iter().zip(cursors.iter_mut()) {
-                let cells = &columns[column];
-                let recorded = cells.unrecorded.get(*next) != Some(&row);
-                if !recorded {
-                    *next += 1;
-                }
-                if cells.kept.get(*next_kept) == Some(&row) {
-                    *next_kept += 1;
-                    if slot == NEW {
-                        return Err(kept_insert());
-                    }
-                    continue;
-                }
-                let text = &cells.bytes[cells.span(row as usize)];
-                if slot == NEW {
-                    let cell = if recorded {
-                        Cell::Bytes(dictionary.intern(text)?)
-                    } else {
-                        push(&mut insert_unrecorded[column], index)?;
-                        placeholder(Kind::Bytes)
-                    };
-                    inserts[column].push(index, cell)?;
-                    continue;
-                }
-                let held = match table.column(column) {
-                    Some(Column::Bytes(ids)) => ids.get(slot as usize).copied(),
-                    _ => None,
-                }
-                .ok_or_else(|| invalid_static("A held slot is past its column"))?;
-                let was = table.recorded(column, slot);
-                if !recorded {
-                    if was {
-                        mark_dirty(dirty, column);
-                        push(&mut unrecord[column], slot)?;
-                    }
-                } else if !was || dictionary.dictionary().get(held) != Some(text) {
-                    let id = dictionary.intern(text)?;
-                    let held = was.then_some(Cell::Bytes(held));
-                    mark_dirty(dirty, column);
-                    updates[column].change(slot, Cell::Bytes(id), held)?;
-                }
-            }
-            if slot == NEW {
-                index += 1;
             }
         }
         Ok(())
@@ -3538,8 +3539,12 @@ impl Hour<'_> {
                 runs.noop_positions
                     .extend(noops.iter().map(|&slot| next_position(&mut noop_pos, slot)));
             }
+        }
+        if !inserted_slots.is_empty() {
             let order = insert_order.as_slice();
-            scratch.insert_outs[column].fill(kind, &scratch.inserts[column], order)?;
+            for column in 0..columns {
+                scratch.insert_outs[column].fill(writer.kinds[column], &scratch.inserts[column], order)?;
+            }
         }
         let mut runs: Vec<Run<'_>> = recycle(std::mem::take(run_list));
         for column in dirty_columns(&writer.dirty) {
@@ -3607,6 +3612,13 @@ impl Hour<'_> {
             inserts.extend(
                 (0..columns).map(|column| scratch.insert_outs[column].values(writer.kinds[column])),
             );
+        }
+        if !inserted_slots.is_empty() {
+            for column in 0..columns {
+                if !scratch.insert_unrecorded[column].is_empty() {
+                    mark_dirty(&mut writer.dirty, column);
+                }
+            }
         }
         for column in dirty_columns(&writer.dirty) {
             let slots = &mut scratch.unrecorded[column];

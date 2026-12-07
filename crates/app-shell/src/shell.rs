@@ -104,6 +104,7 @@ pub struct Overrides {
     pub set_aside: app_state::settings::Folders,
     pub dev_styles: Option<PathBuf>,
     pub dev_theme: Option<PathBuf>,
+    pub dev_session: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +403,7 @@ pub struct Shell {
     watcher: Option<crate::watch::Watcher>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
+    dev_session: Option<crate::dev_session::DevSession>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
     pub(crate) watched: u64,
@@ -608,6 +610,11 @@ fn safe_detected(found: crate::detect::Detected, roots: &[PathBuf], session: &ap
     }
 }
 
+fn unit_grid() -> Result<app_state::layout::GridMetrics, String> {
+    let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(1.0).map_err(|_| "no unit scale")?);
+    Ok(app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap })
+}
+
 impl Shell {
     pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
         let documents = &folders.documents;
@@ -632,6 +639,14 @@ impl Shell {
         } else {
             crate::detect::Detected::default()
         };
+        let held = match overrides.dev_session.as_deref().map(crate::dev_session::read).transpose() {
+            Ok(held) => held.flatten(),
+            Err(why) => {
+                eprintln!("battleplan: {}: starting afresh: {why}", crate::dev_session::NOTICE);
+                None
+            }
+        };
+        let resumed = held.filter(|_| overrides.launch.is_none()).and_then(|held| Some((held.launch()?, held)));
         let content_ready = (effective_folders.game.is_some() || auto_detected.game.is_some())
             && (effective_folders.user.is_some() || auto_detected.user.is_some());
         let start = Start {
@@ -643,12 +658,9 @@ impl Shell {
             notes: restored(&documents.notes),
             updates_off: crate::update_host::initial_disabled(),
             content_ready,
-            launch: overrides.launch.clone(),
+            launch: overrides.launch.clone().or_else(|| resumed.as_ref().map(|(launch, _)| launch.clone())),
             paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
-            grid: {
-                let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(1.0).map_err(|_| "no unit scale")?);
-                app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap }
-            },
+            grid: unit_grid()?,
         };
         let grid = start.grid;
         let (app, effects) = App::new(start);
@@ -722,6 +734,7 @@ impl Shell {
                 (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
             },
             dev_theme: None,
+            dev_session: overrides.dev_session.clone().map(|path| crate::dev_session::DevSession::new(path, resumed.as_ref().map(|(_, held)| crate::dev_session::Restoring::new(held.clone())))),
             watching: None,
             refreshes: 0,
             watched: 0,
@@ -828,6 +841,9 @@ impl Shell {
             shell.execute(effect, &mut queue);
         }
         shell.drain(queue);
+        if let Some(location) = resumed.and_then(|(_, held)| held.location) {
+            shell.act(AppEvent::Go(location));
+        }
         if !auto_detected.is_empty() {
             let mut next = shell.app.settings().value().clone();
             if next.folders.game.is_none() {
@@ -1220,6 +1236,10 @@ impl Shell {
                 News::Design { result: Ok(design), saved } => {
                     let stale = design.stale().join(", ");
                     scene_style::live::install(design);
+                    if let Ok(grid) = unit_grid() {
+                        self.grid = grid;
+                        self.app.set_grid(grid);
+                    }
                     eprintln!("battleplan: {NOTICE}: restyled from design/*.json {}", since(saved));
                     if stale.is_empty() {
                         self.drain([AppEvent::Notice(NoticeEvent::End(about()))].into());
@@ -1237,6 +1257,55 @@ impl Shell {
                     self.post(about(), format!("The last good styles are kept: {why}"), Dismissal::ByUser);
                 }
             }
+        }
+    }
+
+    fn follow_dev_session(&mut self) {
+        use crate::dev_session::{Held, Progress, Seen, Step};
+        let Some(session) = &mut self.dev_session else { return };
+        session.shown();
+        let shown = self.app.campaigns().shown();
+        let sample = self.app.playback().sample();
+        let menu = match self.app.frames() {
+            app_state::frame::Frames::Open { placement, popover, .. } => Some((*placement, *popover)),
+            _ => None,
+        };
+        let scroll = self.dashboard.offset() / self.pixels_per_point;
+        let held = Held {
+            recording: shown.map(|(recording, _)| recording.path.clone()),
+            branch: shown.map(|(_, branch)| branch.id),
+            hour: sample.map(|sample| sample.hour()),
+            playing: sample.is_some_and(|sample| sample.playing),
+            location: Some(self.app.location()),
+            scroll,
+            menu,
+            camera: self.app.map().kept().place,
+        };
+        let progress = session.restoring.as_mut().map(|restoring| {
+            let read = |at: usize| self.dashboard.body(at).is_some_and(|body| !matches!(body, widget_core::Body::Loading { .. } | widget_core::Body::Waiting));
+            let widgets: Vec<_> = self.dashboard.widgets().iter().map(|widget| widget.placement).collect();
+            let ready: Vec<_> = widgets.iter().enumerate().filter(|&(at, _)| read(at)).map(|(_, placement)| *placement).collect();
+            let seen = Seen { now: self.time, open: shown.is_some() && sample.is_some(), location: self.app.location(), playing: held.playing, scroll, laid: self.dashboard.bottom > 0.0, widgets: &widgets, ready: &ready, menu };
+            restoring.step(&seen)
+        });
+        match progress {
+            Some(Progress::Done) => session.restored(&held, &[]),
+            Some(Progress::GaveUp(left)) => session.restored(&held, &left),
+            Some(Progress::Doing(steps)) => {
+                for step in steps {
+                    match step {
+                        Step::Play => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Play)),
+                        Step::ScrollTo(points) => self.chrome.scroll_to(points),
+                        Step::Open(placement, popover) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, popover))),
+                    }
+                }
+                self.redraw = true;
+                return;
+            }
+            Some(Progress::Waiting) | None => {}
+        }
+        if let Some(session) = &mut self.dev_session {
+            session.keep(held, self.time);
         }
     }
 
@@ -1418,6 +1487,7 @@ impl Shell {
         self.passes.end(Pass::Draw);
         let frame_cpu_ns = self.passes.frame_ns();
         dashboard_base::stamps::first("first frame drawn");
+        self.follow_dev_session();
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + frame_cpu_ns, entry.2.max(frame_cpu_ns));
@@ -1513,7 +1583,6 @@ impl Shell {
         let grid_height = arrangement.height + inset + inset;
         self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height);
         let tooltips = self.tooltips();
-        let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
@@ -1545,7 +1614,6 @@ impl Shell {
             },
             spots: self.seen.spots(),
             tooltips: &tooltips,
-            tooltip_art: &tooltip_art,
             row_choices: row_choices.as_ref(),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
@@ -1952,20 +2020,6 @@ impl Shell {
         None
     }
 
-    fn tooltip_art(&mut self, tooltips: &[(widget_core::Tooltip, egui::Rect)]) -> crate::components::ArtTextures {
-        let c = &self.chrome.kit().c;
-        let (flag, row) = (egui::vec2(c.tooltip_flag_width, c.tooltip_flag_height), egui::vec2(c.tooltip_row_flag_width, c.tooltip_row_flag_height));
-        let ppp = self.pixels_per_point;
-        let wanted: std::collections::BTreeSet<(Arc<str>, scene_marks::ArtSize)> = tooltips
-            .iter()
-            .flat_map(|(tip, _)| tip.art.iter().map(move |art| crate::components::art_key(&art.handle, flag, ppp)).chain(tip.rows.iter().filter_map(|row| row.art.as_ref()).map(move |art| crate::components::art_key(&art.handle, row, ppp))))
-            .collect();
-        wanted.into_iter().filter_map(|(handle, size)| match self.chrome_texture(&handle, size) {
-            Some(Ok(texture)) => Some(((handle, size), texture)),
-            _ => None,
-        }).collect()
-    }
-
     fn row_choices(&mut self) -> Option<crate::arrange::RowChoices> {
         let app_state::frame::Frames::Open { placement, .. } = self.app.frames() else {
             self.choice_rows.clear();
@@ -2028,7 +2082,7 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
-    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect)> {
+    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
         self.dashboard
             .tooltips()
             .into_iter()
@@ -2040,7 +2094,8 @@ impl Shell {
                     tip.rows.extend(crate::details::naval_battle::hover_tooltip_rows(read, key.hours.0));
                 }
                 let anchor = self.points(self.dashboard.scrolled(tip.anchor));
-                (tip, anchor)
+                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| self.points(self.dashboard.scrolled(w.rect)));
+                (tip, anchor, within)
             })
             .collect()
     }
@@ -2548,13 +2603,28 @@ impl Shell {
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
             for placement in &placements {
-                let Some(choices) = crate::catalogue::header_rows(&placement.view).and_then(|(spec, _)| spec.kind.choices()) else { continue };
-                let listed = match self.dashboard.side(placement.id, choices.dataset) {
-                    Some(views::Side::Read(state)) if state.missing.is_none() => views::choices::listed(choices, &state),
-                    _ => Vec::new(),
+                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
+                let Some(choices) = spec.kind.choices() else { continue };
+                let read = match self.dashboard.side(placement.id, choices.dataset) {
+                    Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
+                    _ => None,
+                };
+                let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
+                let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
+                let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
+                let country = effective_options.get(&placement.id).and_then(|options| options.values().find_map(|value| match value {
+                    app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
+                    _ => None,
+                }));
+                let followed = match (unset, choices.unset, country, read.as_ref()) {
+                    (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
+                        Ok(views::Followed::Row(key)) => name_of(&key),
+                        _ => None,
+                    },
+                    _ => None,
                 };
                 let shown = self.dashboard.lanes_shown(placement.id);
-                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()), shown);
+                let label = followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown));
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }
@@ -3628,7 +3698,7 @@ impl Shell {
                 self.act(AppEvent::Pages(app_state::pages::PagesEvent::AddBelow { source: plan.source, view: plan.view.clone() }));
                 if let Some(added) = self.app.pages().placement(next_id).cloned() {
                     let configured = crate::details::leaders::configure_pinned(&added, &plan);
-                    self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(next_id, app_state::layout::Change::Settings(configured))));
+                    self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(next_id, app_state::layout::Change::Settings(Box::new(configured)))));
                     self.leaders.set_pin_notice(id, Some(crate::details::leaders::PINNED_NOTICE.to_owned()));
                     self.announcement = Some(crate::details::leaders::PINNED_NOTICE.to_owned());
                 }
@@ -4397,6 +4467,11 @@ impl Shell {
     }
 
     fn keep_table(&mut self) {
+        if let Some((placement, folded)) = self.dashboard.take_kept_folds()
+            && self.app.pages().placement(placement).is_some_and(|held| held.folded != folded)
+        {
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Folded(folded))));
+        }
         let Some((placement, saved)) = self.dashboard.take_kept() else { return };
         let chosen = crate::table_choices::chosen(&saved);
         if self.app.pages().placement(placement).is_some_and(|held| *held.table != chosen) {

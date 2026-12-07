@@ -242,7 +242,7 @@ impl VariableSnapshot {
     }
 
     fn can_shallow_carry(&self) -> bool {
-        self.base.is_some() && self.override_count <= (self.len / 4).max(512)
+        self.base.is_some() && self.override_count <= (self.len / 2).max(2048)
     }
 
     fn slot(&self, ordinal: usize) -> Option<ScopeSlot> {
@@ -665,6 +665,7 @@ pub struct VariableDelta {
     pub since: Option<u64>,
     pub same_scopes: bool,
     pub changed: Vec<u32>,
+    pub seed_only: Vec<u32>,
 }
 
 impl VariableDelta {
@@ -673,10 +674,11 @@ impl VariableDelta {
         self.since = None;
         self.same_scopes = false;
         self.changed.clear();
+        self.seed_only.clear();
     }
 
     pub fn allocated_bytes(&self) -> usize {
-        self.changed.capacity() * size_of::<u32>()
+        (self.changed.capacity() + self.seed_only.capacity()) * size_of::<u32>()
     }
 }
 
@@ -863,12 +865,14 @@ pub struct VariableStore {
     held: Held,
     hour: Hour,
     marked: Vec<usize>,
+    marked_bloom: [u64; 8],
     witness: Witness,
     plans: Vec<Plan>,
     visits: Vec<(u32, bool)>,
     visiting: Option<(u32, bool)>,
     since: Option<u64>,
     changed: Vec<u32>,
+    seed_only: Vec<u32>,
     scratch_entries: Vec<Row>,
     scratch_names: Vec<u8>,
     pending_updates: Vec<(usize, SharedBox<HeldScope>)>,
@@ -925,9 +929,16 @@ impl VariableStore {
         self.broken = false;
         self.counts = Counts::default();
         self.marked.clear();
+        self.marked_bloom = [0; 8];
         let marked = &mut self.marked;
+        let bloom = &mut self.marked_bloom;
         let mut complete = true;
         let taken = changes.take(&mut |container| {
+            let h = container.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+            let b1 = (h >> 55) & 511;
+            let b2 = (h >> 46) & 511;
+            bloom[b1 >> 6] |= 1u64 << (b1 & 63);
+            bloom[b2 >> 6] |= 1u64 << (b2 & 63);
             if allocation::advisory(|| allocation::reserve(marked, 1)).is_ok() {
                 marked.push(container);
             } else {
@@ -945,11 +956,23 @@ impl VariableStore {
         };
     }
 
+    #[inline]
     fn unmarked(&self, container: usize) -> bool {
-        self.hour.marks
-            && self.hour.taken.is_some()
-            && self.hour.taken == self.held.taken
-            && self.marked.binary_search(&container).is_err()
+        if !(self.hour.marks && self.hour.taken.is_some() && self.hour.taken == self.held.taken) {
+            return false;
+        }
+        if self.marked.is_empty() {
+            return true;
+        }
+        let h = container.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+        let b1 = (h >> 55) & 511;
+        let b2 = (h >> 46) & 511;
+        if (self.marked_bloom[b1 >> 6] & (1u64 << (b1 & 63))) == 0
+            || (self.marked_bloom[b2 >> 6] & (1u64 << (b2 & 63))) == 0
+        {
+            return true;
+        }
+        self.marked.binary_search(&container).is_err()
     }
 
     fn plan_visits(&mut self) -> bool {
@@ -984,6 +1007,7 @@ impl VariableStore {
 
     fn clear_changed(&mut self) {
         self.changed.clear();
+        self.seed_only.clear();
         self.unlisted = false;
     }
 
@@ -997,22 +1021,34 @@ impl VariableStore {
         }
     }
 
+    fn seed_change(&mut self, index: u32) {
+        if self.unlisted
+            || allocation::advisory(|| allocation::reserve(&mut self.seed_only, 1)).is_err()
+        {
+            self.unlisted = true;
+        } else {
+            self.seed_only.push(index);
+        }
+    }
+
     fn delta(&mut self, rows: &[ScopeRow], delta: &mut VariableDelta) {
         if !self.quiet {
             self.clear_changed();
             self.unlisted = self.plans.len() != rows.len();
             for index in 0..self.plans.len().min(rows.len()) {
                 let plan = &self.plans[index];
-                let kept = plan.carried
-                    && plan
+                if plan.carried
+                    && let Some((scope, seed, _, _)) = plan
                         .held
                         .and_then(|held| self.held.snapshot.get(held as usize))
-                        .is_some_and(|(scope, seed, _, _)| {
-                            scope == rows[index].scope && seed == rows[index].seed
-                        });
-                if !kept {
-                    self.change(index as u32);
+                    && scope == rows[index].scope
+                {
+                    if seed != rows[index].seed {
+                        self.seed_change(index as u32);
+                    }
+                    continue;
                 }
+                self.change(index as u32);
             }
         }
         delta.same_scopes = self.quiet
@@ -1025,10 +1061,14 @@ impl VariableStore {
                 }));
         if let Some(since) = self.since
             && !self.unlisted
-            && allocation::advisory(|| allocation::reserve(&mut delta.changed, self.changed.len()))
-                .is_ok()
+            && allocation::advisory(|| {
+                allocation::reserve(&mut delta.changed, self.changed.len())?;
+                allocation::reserve(&mut delta.seed_only, self.seed_only.len())
+            })
+            .is_ok()
         {
             delta.changed.extend_from_slice(&self.changed);
+            delta.seed_only.extend_from_slice(&self.seed_only);
             delta.since = Some(since);
         }
     }
@@ -1056,7 +1096,7 @@ impl VariableStore {
             + self.marked.capacity() * size_of::<usize>()
             + self.plans.capacity() * size_of::<Plan>()
             + self.visits.capacity() * size_of::<(u32, bool)>()
-            + self.changed.capacity() * size_of::<u32>()
+            + (self.changed.capacity() + self.seed_only.capacity()) * size_of::<u32>()
             + self.scratch_entries.capacity() * size_of::<Row>()
             + self.scratch_names.capacity()
             + self.pending_updates.capacity() * size_of::<(usize, SharedBox<HeldScope>)>();
@@ -1203,24 +1243,34 @@ impl<'a> VariableReuse<'a> {
                         return None;
                     }
                     let (_, old_seed, old_entries, old_names) = self.store.held.snapshot.get(at)?;
-                    let same = old_seed == seed
-                        && (self.store.plans[visit].carried
-                            || scratch_entries
-                                .get(..count)
-                                .zip(scratch_names.get(..walk.bytes_len))
-                                .is_some_and(|(entries, names)| {
-                                    same_entries(entries, names, old_entries, old_names)
-                                }));
+                    let entries_same = self.store.plans[visit].carried
+                        || scratch_entries
+                            .get(..count)
+                            .zip(scratch_names.get(..walk.bytes_len))
+                            .is_some_and(|(entries, names)| {
+                                same_entries(entries, names, old_entries, old_names)
+                            });
+                    let same = old_seed == seed && entries_same;
                     if !same {
-                        let entries_slice = scratch_entries.get(..count)?;
-                        let names_slice = scratch_names.get(..walk.bytes_len)?;
+                        let (entries_slice, names_slice) = if self.store.plans[visit].carried {
+                            (old_entries, old_names)
+                        } else {
+                            (
+                                scratch_entries.get(..count)?,
+                                scratch_names.get(..walk.bytes_len)?,
+                            )
+                        };
                         let next =
                             HeldScope::from_normalized(scope, seed, entries_slice, names_slice)?;
                         allocation::advisory(|| allocation::reserve(&mut pending_updates, 1))
                             .ok()?;
                         pending_updates.push((at, next));
                         self.store.renewed = true;
-                        self.store.change(index);
+                        if entries_same {
+                            self.store.seed_change(index);
+                        } else {
+                            self.store.change(index);
+                        }
                     }
                 }
                 start += batch;
@@ -1416,14 +1466,31 @@ impl VariableCarry for VariableReuse<'_> {
     fn plan(&mut self, store: &Store) -> (usize, Option<(usize, usize)>) {
         let changes = self.changes;
         let state = &mut *self.store;
-        let registration = changes.register(store.container);
-        let certificate = registration.map(|(certificate, _)| certificate);
         let (candidate, unmarked) = match state.visiting {
             Some((index, marked)) => (Some(index as usize), !marked),
             None => (
                 state.held.find(store.container),
                 state.unmarked(store.container),
             ),
+        };
+        let fast_cert = if unmarked
+            && let Some(index) = candidate
+        {
+            let meta = &state.held.meta[index];
+            if meta.container == store.container && !meta.fresh {
+                meta.certificate
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (certificate, fresh) = match fast_cert {
+            Some(cert) => (Some(cert), false),
+            None => match changes.register(store.container) {
+                Some((cert, fresh)) => (Some(cert), fresh),
+                None => (None, false),
+            },
         };
         let held = &state.held;
         let current = candidate.filter(|&index| {
@@ -1460,7 +1527,7 @@ impl VariableCarry for VariableReuse<'_> {
             meta: Meta {
                 container: store.container,
                 certificate,
-                fresh: registration.is_some_and(|(_, fresh)| fresh),
+                fresh,
                 header: store.header,
             },
         });

@@ -507,11 +507,13 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert!(rain < mill, "the earliest begun first");
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::TITLE)).as_deref(), Some("Rain Spirit"));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::SUB)).as_deref(), Some("Keeps the reservoirs full."));
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::TIP)).as_deref(), Some("Keeps the reservoirs full."), "the game's description is in the hover card");
+    assert_eq!(at(&id("synth_spirit_rain"), col::SUB), Cell::Empty, "a spirit has no data line");
+    assert_eq!(words(&at(national_spirits::SECTION, col::COUNT)), Some(keys.iter().filter(|k| k.starts_with("KRR#")).count().to_string()), "the section counts the spirits");
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Active since {}", widget_core::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Since {}", widget_core::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
-    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Active since")));
+    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Since ")));
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
     assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_core::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");

@@ -25,6 +25,8 @@ pub mod col {
     pub const GUTTER: &str = "gutter";
     pub const NONE: &str = "none";
     pub const DETAIL: &str = "detail";
+    pub const LOOK: &str = "look";
+    pub const TIP: &str = "tip";
     pub const ITEM: &str = "item:";
 
     pub fn item(k: usize) -> String {
@@ -38,6 +40,36 @@ pub mod col {
 
 pub const FLAG_KEY: &str = "flag";
 pub const THEN: &str = ".then";
+
+pub mod profile {
+    pub const ART: &str = "profile.art";
+    pub const NAME: &str = "profile.name";
+    pub const SUB: &str = "profile.sub";
+    pub const SUB_ART: &str = "profile.sub.art";
+    pub const STATE: &str = "profile.state";
+    pub const STATE_MARK: &str = "profile.state.mark";
+    pub const LINE: &str = "profile.line";
+    pub const METER: &str = "profile.meter";
+    pub const METER_KEY: &str = "profile";
+    pub const ALL: &[&str] = &[ART, NAME, SUB, SUB_ART, STATE, STATE_MARK, LINE, METER];
+}
+
+pub mod tip {
+    pub const TARGET: &str = "target";
+    pub const LABEL: &str = "label";
+    pub const VALUE: &str = "value";
+    pub const TONE: &str = "tone";
+    pub const HERO: &str = "hero:";
+    pub const TONES: &[widget_core::Tone] = &[widget_core::Tone::Default, widget_core::Tone::Positive, widget_core::Tone::Negative, widget_core::Tone::Muted];
+
+    pub fn hero(key: &str) -> String {
+        format!("{HERO}{key}")
+    }
+}
+
+fn tip_columns() -> Vec<Column> {
+    vec![Column::new(tip::TARGET, "Row"), Column::new(tip::LABEL, "Label"), Column::new(tip::VALUE, "Value"), Column::new(tip::TONE, "Tone")]
+}
 
 pub fn then_key(hero: &str) -> String {
     format!("{hero}{THEN}")
@@ -92,6 +124,41 @@ impl StateMark {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ItemLook {
+    #[default]
+    Row,
+    Lead,
+    Tile,
+    Mark,
+}
+
+pub const LOOKS: &[ItemLook] = &[ItemLook::Row, ItemLook::Lead, ItemLook::Tile, ItemLook::Mark];
+
+impl ItemLook {
+    pub fn code(self) -> i64 {
+        code_of(LOOKS, &self)
+    }
+
+    pub fn of(code: i64) -> Option<ItemLook> {
+        usize::try_from(code).ok().and_then(|i| LOOKS.get(i)).copied()
+    }
+
+    pub fn tiled(self) -> bool {
+        matches!(self, ItemLook::Tile | ItemLook::Mark)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum HeroLook {
+    #[default]
+    Figure,
+    Skill,
+    Badge,
+}
+
+pub const HERO_LOOKS: &[HeroLook] = &[HeroLook::Figure, HeroLook::Skill, HeroLook::Badge];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtShape {
     Icon,
@@ -112,6 +179,9 @@ pub struct Hero {
     pub label: Arc<str>,
     pub format: Format,
     pub change: Option<Format>,
+    pub look: HeroLook,
+    pub art: Option<Art>,
+    pub numeral: Option<Art>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,12 +195,13 @@ pub struct CardSpec {
     pub state: bool,
     pub gutter: bool,
     pub strong: bool,
+    pub plate: bool,
     pub empty: Option<Arc<str>>,
 }
 
 impl Default for CardSpec {
     fn default() -> Self {
-        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false, empty: None }
+        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false, plate: false, empty: None }
     }
 }
 
@@ -143,6 +214,7 @@ pub struct CardModel {
     pub head: Scalars,
     pub rows: Table,
     pub meters: MeterModel,
+    pub tips: Table,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -152,6 +224,7 @@ pub struct CardDelta {
     pub head: ScalarsDelta,
     pub rows: TableDelta,
     pub meters: MeterDelta,
+    pub tips: TableDelta,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +253,8 @@ pub enum BuildError {
     HeroEarlier(Arc<str>),
     StrayFigure(Arc<str>),
     FlagArt,
+    UnknownLook(RowKey),
+    ProfileCell(Arc<str>),
 }
 
 impl fmt::Display for BuildError {
@@ -209,6 +284,8 @@ impl fmt::Display for BuildError {
             BuildError::HeroEarlier(k) => write!(f, "the hero figure {k:?} shows a change and needs its earlier reading, or holds an earlier reading it does not show"),
             BuildError::StrayFigure(k) => write!(f, "the head holds {k:?}, a figure the card does not declare"),
             BuildError::FlagArt => write!(f, "the head's flag holds something other than a picture"),
+            BuildError::UnknownLook(row) => write!(f, "row {row:?} holds a look a card cannot draw"),
+            BuildError::ProfileCell(k) => write!(f, "the head's {k:?} holds a cell of the wrong kind"),
         }
     }
 }
@@ -225,7 +302,8 @@ impl From<BuildError> for Refusal {
             | BuildError::MeterMissing(row)
             | BuildError::MeterTwice(row)
             | BuildError::MeterUnplaced(row)
-            | BuildError::MeterHeading(row) => said.row(row),
+            | BuildError::MeterHeading(row)
+            | BuildError::UnknownLook(row) => said.row(row),
             BuildError::DateWords(row) | BuildError::Future(row) => said.row(row).column(col::DATE),
             BuildError::WrongCell { row, column } | BuildError::NotHeld { row, column, .. } | BuildError::ItemGap { row, column } => said.row(row).column(column),
             BuildError::Needs { row, column, .. } | BuildError::Half { row, column } | BuildError::Undeclared { row, column } => said.row(row).column(column),
@@ -233,6 +311,7 @@ impl From<BuildError> for Refusal {
             BuildError::MissingColumn(column) => said.column(column),
             BuildError::HeroTwice(k) | BuildError::HeroReserved(k) | BuildError::HeroReading(k) | BuildError::HeroEarlier(k) | BuildError::StrayFigure(k) => said.column(k),
             BuildError::FlagArt => said.column(FLAG_KEY),
+            BuildError::ProfileCell(k) => said.column(k),
         }
     }
 }
@@ -248,11 +327,11 @@ enum Kind {
 
 fn kind_of(key: &str) -> Option<Kind> {
     Some(match key {
-        col::KIND | col::STATE_MARK => Kind::Int,
+        col::KIND | col::STATE_MARK | col::LOOK => Kind::Int,
         col::FLAG | col::ART | col::SUB_ART => Kind::Art,
         col::METER => Kind::Key,
         col::DATE => Kind::Date,
-        col::TITLE | col::COUNT | col::SUB | col::PLACE | col::FIGURE | col::FIGURE_LABEL | col::STATE | col::GUTTER | col::NONE | col::DETAIL => Kind::Text,
+        col::TITLE | col::COUNT | col::SUB | col::PLACE | col::FIGURE | col::FIGURE_LABEL | col::STATE | col::GUTTER | col::NONE | col::DETAIL | col::TIP => Kind::Text,
         k if col::item_at(k).is_some() => Kind::Text,
         _ => return None,
     })
@@ -273,7 +352,21 @@ fn holds(kind: RowKind, key: &str) -> bool {
         RowKind::Section => matches!(key, col::TITLE | col::COUNT),
         RowKind::Item => matches!(
             key,
-            col::TITLE | col::SUB | col::SUB_ART | col::FLAG | col::ART | col::DATE | col::PLACE | col::METER | col::FIGURE | col::FIGURE_LABEL | col::STATE | col::STATE_MARK | col::DETAIL
+            col::TITLE
+                | col::SUB
+                | col::SUB_ART
+                | col::FLAG
+                | col::ART
+                | col::DATE
+                | col::PLACE
+                | col::METER
+                | col::FIGURE
+                | col::FIGURE_LABEL
+                | col::STATE
+                | col::STATE_MARK
+                | col::DETAIL
+                | col::LOOK
+                | col::TIP
         ),
         RowKind::List => key == col::GUTTER || key == col::NONE || col::item_at(key).is_some(),
         RowKind::Meter => matches!(key, col::GUTTER | col::METER | col::DETAIL),
@@ -306,6 +399,8 @@ pub const BASE: &[&str] = &[
     col::GUTTER,
     col::NONE,
     col::DETAIL,
+    col::LOOK,
+    col::TIP,
 ];
 
 fn label_of(key: &str) -> &'static str {
@@ -326,6 +421,8 @@ fn label_of(key: &str) -> &'static str {
         col::STATE_MARK => "State mark",
         col::GUTTER => "Label",
         col::NONE => "None",
+        col::LOOK => "Look",
+        col::TIP => "Description",
         _ => "Detail window",
     }
 }
@@ -396,6 +493,11 @@ pub fn check_row(spec: &CardSpec, hour: i32, columns: &[Column], row: &Row) -> R
     {
         return Err(BuildError::UnknownMark(key()));
     }
+    if let Some(Cell::Int(code)) = at(col::LOOK)
+        && ItemLook::of(*code).is_none()
+    {
+        return Err(BuildError::UnknownLook(key()));
+    }
     match at(col::DATE) {
         Some(Cell::Text(TextValue::Known(_) | TextValue::Partial { .. })) => return Err(BuildError::DateWords(key())),
         Some(Cell::Int(h)) if *h > i64::from(hour) => return Err(BuildError::Future(key())),
@@ -417,7 +519,7 @@ pub fn check_row(spec: &CardSpec, hour: i32, columns: &[Column], row: &Row) -> R
 fn hero_check(spec: &CardSpec) -> Result<(), BuildError> {
     let mut seen = HashSet::with_capacity(spec.heroes.len());
     for h in &spec.heroes {
-        if &*h.key == FLAG_KEY || h.key.ends_with(THEN) {
+        if &*h.key == FLAG_KEY || h.key.ends_with(THEN) || profile::ALL.contains(&&*h.key) {
             return Err(BuildError::HeroReserved(h.key.clone()));
         }
         if !seen.insert(&*h.key) {
@@ -431,6 +533,19 @@ pub fn check_scalar(spec: &CardSpec, key: &str, cell: &Cell) -> Result<(), Build
     if key == FLAG_KEY {
         return if matches!(cell, Cell::Art(_) | Cell::Empty) { Ok(()) } else { Err(BuildError::FlagArt) };
     }
+    if let Some(&k) = profile::ALL.iter().find(|k| **k == key) {
+        let fits = match k {
+            profile::ART | profile::SUB_ART => matches!(cell, Cell::Art(_) | Cell::Empty),
+            profile::STATE_MARK => match cell {
+                Cell::Int(code) => StateMark::of(*code).is_some(),
+                other => matches!(other, Cell::Empty),
+            },
+            profile::METER => matches!(cell, Cell::Key(_) | Cell::Empty),
+            _ => matches!(cell, Cell::Text(_) | Cell::Empty),
+        };
+        return if fits { Ok(()) } else { Err(BuildError::ProfileCell(Arc::from(key))) };
+    }
+
     let (hero, earlier) = match key.strip_suffix(THEN) {
         Some(h) => (h, true),
         None => (key, false),
@@ -463,8 +578,14 @@ fn meter_heading(meters: &MeterModel, i: usize) -> bool {
     meters.rows.column(widget_meter::col::SECTION).is_some_and(|c| !matches!(meters.rows.cell(i, c), Cell::Empty))
 }
 
-pub fn check_links(rows: &Table, meters: &MeterModel) -> Result<(), BuildError> {
+pub fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
     let mut placed: HashSet<&RowKey> = HashSet::new();
+    if let Cell::Key(k) = head.get(profile::METER) {
+        if meters.rows.position(k).is_none() {
+            return Err(BuildError::MeterMissing(k.clone()));
+        }
+        placed.insert(k);
+    }
     if let Some(c) = rows.column(col::METER) {
         for (i, r) in rows.rows().iter().enumerate() {
             if let Cell::Key(k) = rows.cell(i, c) {
@@ -496,7 +617,7 @@ pub fn check(m: &CardModel) -> Result<(), Refusal> {
         check_row(spec, m.hour, m.rows.columns(), r)?;
     }
     m.meters.check()?;
-    check_links(&m.rows, &m.meters)?;
+    check_links(&m.rows, &m.head, &m.meters)?;
     Ok(())
 }
 
@@ -561,14 +682,17 @@ impl Model for CardModel {
             head: self.head.diff(&next.head),
             rows: self.rows.diff(&next.rows),
             meters: self.meters.diff(&next.meters),
+            tips: self.tips.diff(&next.tips),
         }
     }
 
     fn change(&mut self, d: &CardDelta) -> Result<(), DeltaError> {
         self.rows.check(&d.rows)?;
         self.meters.rows.check(&d.meters.rows)?;
+        self.tips.check(&d.tips)?;
         self.rows.change(&d.rows)?;
         self.meters.change(&d.meters)?;
+        self.tips.change(&d.tips)?;
         self.head.change(&d.head)?;
         if let Some(h) = d.hour {
             self.hour = h;
@@ -613,12 +737,17 @@ struct Item {
     figure: Option<(TextValue, TextValue)>,
     state: Option<(StateMark, TextValue)>,
     detail: Option<Text>,
+    look: ItemLook,
+    tip: Option<TextValue>,
 }
 
 pub struct ItemMut<'a> {
     item: &'a mut Item,
     meters: &'a mut MeterBuilder,
+    tips: &'a mut Vec<Tip>,
 }
+
+type Tip = (String, TextValue, TextValue, widget_core::Tone);
 
 impl ItemMut<'_> {
     pub fn sub(self, text: TextValue) -> Self {
@@ -671,6 +800,21 @@ impl ItemMut<'_> {
         self
     }
 
+    pub fn look(self, look: ItemLook) -> Self {
+        self.item.look = look;
+        self
+    }
+
+    pub fn tip(self, text: TextValue) -> Self {
+        self.item.tip = Some(text);
+        self
+    }
+
+    pub fn tip_row(self, label: TextValue, value: TextValue, tone: widget_core::Tone) -> Self {
+        self.tips.push((self.item.key.as_str().to_owned(), label, value, tone));
+        self
+    }
+
     pub fn meter(self, value: Value, max: Value) -> Self {
         let _ = self.meters.meter(self.item.key.as_str(), Who::new(self.item.title.clone()), value, max);
         self.item.meter = true;
@@ -691,9 +835,79 @@ impl SectionMut<'_> {
 
 pub struct HeroMut<'a> {
     hero: &'a mut (Hero, Value, Option<Value>),
+    tips: &'a mut Vec<Tip>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Profile {
+    art: Option<Art>,
+    name: Option<TextValue>,
+    sub: Option<TextValue>,
+    sub_art: Option<Art>,
+    state: Option<(StateMark, TextValue)>,
+    line: Option<TextValue>,
+    meter: bool,
+}
+
+pub struct ProfileMut<'a> {
+    profile: &'a mut Profile,
+    meters: &'a mut MeterBuilder,
+}
+
+impl ProfileMut<'_> {
+    pub fn art(self, art: Art) -> Self {
+        self.profile.art = Some(art);
+        self
+    }
+
+    pub fn sub(self, text: TextValue) -> Self {
+        self.profile.sub = Some(text);
+        self
+    }
+
+    pub fn sub_flag(self, art: Art) -> Self {
+        self.profile.sub_art = Some(art);
+        self
+    }
+
+    pub fn state(self, mark: StateMark, words: TextValue) -> Self {
+        self.profile.state = Some((mark, words));
+        self
+    }
+
+    pub fn line(self, text: TextValue) -> Self {
+        self.profile.line = Some(text);
+        self
+    }
+
+    pub fn meter(self, label: &str, value: Value, max: Value) -> Self {
+        let _ = self.meters.meter(profile::METER_KEY, Who::named(label), value, max);
+        self.profile.meter = true;
+        self
+    }
 }
 
 impl HeroMut<'_> {
+    pub fn look(self, look: HeroLook) -> Self {
+        self.hero.0.look = look;
+        self
+    }
+
+    pub fn art(self, art: Art) -> Self {
+        self.hero.0.art = Some(art);
+        self
+    }
+
+    pub fn numeral(self, art: Art) -> Self {
+        self.hero.0.numeral = Some(art);
+        self
+    }
+
+    pub fn tip_row(self, label: TextValue, value: TextValue, tone: widget_core::Tone) -> Self {
+        self.tips.push((tip::hero(&self.hero.0.key), label, value, tone));
+        self
+    }
+
     pub fn change(self, then: Value) -> Self {
         let signed = signed(&self.hero.0.format);
         self.change_as(then, signed)
@@ -731,14 +945,16 @@ pub struct CardBuilder {
     hour: i32,
     spec: CardSpec,
     flag: Option<Art>,
+    profile: Option<Profile>,
     heroes: Vec<(Hero, Value, Option<Value>)>,
     entries: Vec<Entry>,
     meters: MeterBuilder,
+    tips: Vec<Tip>,
 }
 
 impl CardBuilder {
     pub fn new(hour: i32, meter_label: &str, meter_format: Format) -> Self {
-        CardBuilder { hour, spec: CardSpec::default(), flag: None, heroes: Vec::new(), entries: Vec::new(), meters: MeterBuilder::new(hour, meter_label, meter_format) }
+        CardBuilder { hour, spec: CardSpec::default(), flag: None, profile: None, tips: Vec::new(), heroes: Vec::new(), entries: Vec::new(), meters: MeterBuilder::new(hour, meter_label, meter_format) }
     }
 
     pub fn flag(&mut self, art: Art) -> &mut Self {
@@ -758,6 +974,11 @@ impl CardBuilder {
 
     pub fn strong_titles(&mut self) -> &mut Self {
         self.spec.strong = true;
+        self
+    }
+
+    pub fn plated_art(&mut self) -> &mut Self {
+        self.spec.plate = true;
         self
     }
 
@@ -781,9 +1002,14 @@ impl CardBuilder {
         self
     }
 
+    pub fn profile(&mut self, name: TextValue) -> ProfileMut<'_> {
+        let profile = self.profile.insert(Profile { name: Some(name), ..Profile::default() });
+        ProfileMut { profile, meters: &mut self.meters }
+    }
+
     pub fn hero(&mut self, key: &str, label: &str, format: Format, value: Value) -> HeroMut<'_> {
-        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None }, value, None));
-        HeroMut { hero: self.heroes.last_mut().expect("just pushed") }
+        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None, look: HeroLook::Figure, art: None, numeral: None }, value, None));
+        HeroMut { hero: self.heroes.last_mut().expect("just pushed"), tips: &mut self.tips }
     }
 
     pub fn section(&mut self, key: &str, title: TextValue) -> SectionMut<'_> {
@@ -795,10 +1021,10 @@ impl CardBuilder {
     }
 
     pub fn item(&mut self, key: &str, title: TextValue) -> ItemMut<'_> {
-        let item = Item { key: RowKey::from(key), title, sub: None, sub_art: None, flag: None, art: None, date: None, place: None, meter: false, figure: None, state: None, detail: None };
+        let item = Item { key: RowKey::from(key), title, sub: None, sub_art: None, flag: None, art: None, date: None, place: None, meter: false, figure: None, state: None, detail: None, look: ItemLook::Row, tip: None };
         self.entries.push(Entry::Item(Box::new(item)));
         match self.entries.last_mut() {
-            Some(Entry::Item(item)) => ItemMut { item, meters: &mut self.meters },
+            Some(Entry::Item(item)) => ItemMut { item, meters: &mut self.meters, tips: &mut self.tips },
             _ => unreachable!("an item was just pushed"),
         }
     }
@@ -821,7 +1047,7 @@ impl CardBuilder {
     }
 
     pub fn build(self) -> Result<Valid<CardModel>, Refusal> {
-        let CardBuilder { hour, mut spec, flag, heroes, entries, meters } = self;
+        let CardBuilder { hour, mut spec, flag, profile: drawn_profile, heroes, entries, meters, tips: tip_rows } = self;
         let width = entries.iter().map(|e| if let Entry::List { items, .. } = e { items.len() } else { 0 }).max().unwrap_or(0);
         let mut columns: Vec<Column> = BASE.iter().map(|k| Column::new(*k, label_of(k))).collect();
         for k in 0..width {
@@ -840,7 +1066,7 @@ impl CardBuilder {
                     (key, RowKind::Section)
                 }
                 Entry::Item(item) => {
-                    let Item { key, title, sub, sub_art, flag, art: picture, date, place, meter, figure, state, detail } = *item;
+                    let Item { key, title, sub, sub_art, flag, art: picture, date, place, meter, figure, state, detail, look, tip } = *item;
                     spec.date |= date.is_some();
                     spec.flag |= flag.is_some();
                     spec.place |= place.is_some();
@@ -867,6 +1093,10 @@ impl CardBuilder {
                         cells[at(col::STATE)] = Cell::Text(words);
                     }
                     cells[at(col::DETAIL)] = detail.map_or(Cell::Empty, |d| Cell::Text(TextValue::Known(d)));
+                    if look != ItemLook::Row {
+                        cells[at(col::LOOK)] = Cell::Int(look.code());
+                    }
+                    cells[at(col::TIP)] = text(tip);
                     (key, RowKind::Item)
                 }
                 Entry::List { key, gutter, items, none } => {
@@ -895,6 +1125,25 @@ impl CardBuilder {
         if let Some(a) = flag {
             head.set(FLAG_KEY, Cell::Art(a));
         }
+        if let Some(p) = drawn_profile {
+            let put = |head: &mut Scalars, key: &str, cell: Option<Cell>| {
+                if let Some(cell) = cell {
+                    head.set(key, cell);
+                }
+            };
+            put(&mut head, profile::ART, p.art.map(Cell::Art));
+            put(&mut head, profile::NAME, p.name.map(Cell::Text));
+            put(&mut head, profile::SUB, p.sub.map(Cell::Text));
+            put(&mut head, profile::SUB_ART, p.sub_art.map(Cell::Art));
+            if let Some((mark, words)) = p.state {
+                head.set(profile::STATE_MARK, Cell::Int(mark.code()));
+                head.set(profile::STATE, Cell::Text(words));
+            }
+            put(&mut head, profile::LINE, p.line.map(Cell::Text));
+            if p.meter {
+                head.set(profile::METER, Cell::Key(RowKey::from(profile::METER_KEY)));
+            }
+        }
         for (h, value, then) in heroes {
             head.set(h.key.clone(), Cell::Value(value));
             if let Some(t) = then {
@@ -902,8 +1151,19 @@ impl CardBuilder {
             }
             spec.heroes.push(h);
         }
+        let mut tips = Table::new(tip_columns());
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (target, label, value, tone) in tip_rows {
+            let n = counts.entry(target.clone()).or_default();
+            let key = RowKey::new(format!("{target}/{n}"));
+            *n += 1;
+            let tone = i64::try_from(tip::TONES.iter().position(|t| *t == tone).unwrap_or(0)).unwrap_or(0);
+            if tips.push(key.clone(), vec![Cell::Text(named(&target)), Cell::Text(label), Cell::Text(value), Cell::Int(tone)]).is_err() {
+                return Err(BuildError::DuplicateKey(key).into());
+            }
+        }
         let meters = meters.build()?.into_model();
-        Valid::new(CardModel { hour, spec: Spec(spec), head, rows: table, meters })
+        Valid::new(CardModel { hour, spec: Spec(spec), head, rows: table, meters, tips })
     }
 }
 
@@ -922,10 +1182,21 @@ impl Codec for Hero {
         w.str(&self.label);
         self.format.encode(w);
         w.opt(&self.change, |w, f| f.encode(w));
+        w.u8(tag(HERO_LOOKS, &self.look));
+        w.opt(&self.art, |w, a| a.encode(w));
+        w.opt(&self.numeral, |w, a| a.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Hero { key: r.str()?, label: r.str()?, format: Format::decode(r)?, change: r.opt(Format::decode)? })
+        Ok(Hero {
+            key: r.str()?,
+            label: r.str()?,
+            format: Format::decode(r)?,
+            change: r.opt(Format::decode)?,
+            look: pick(HERO_LOOKS, r)?,
+            art: r.opt(Art::decode)?,
+            numeral: r.opt(Art::decode)?,
+        })
     }
 }
 
@@ -940,6 +1211,7 @@ impl Codec for CardSpec {
         w.bool(self.state);
         w.bool(self.gutter);
         w.bool(self.strong);
+        w.bool(self.plate);
         w.opt(&self.empty, |w, s| w.str(s));
     }
 
@@ -954,6 +1226,7 @@ impl Codec for CardSpec {
             state: r.bool()?,
             gutter: r.bool()?,
             strong: r.bool()?,
+            plate: r.bool()?,
             empty: r.opt(Reader::str)?,
         })
     }
@@ -966,11 +1239,12 @@ impl Codec for CardModel {
         self.head.encode(w);
         self.rows.encode(w);
         self.meters.encode(w);
+        self.tips.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        Ok(CardModel { hour, spec: Spec::decode(r)?, head: Scalars::decode(r)?, rows: Table::decode(r)?, meters: MeterModel::decode(r)? })
+        Ok(CardModel { hour, spec: Spec::decode(r)?, head: Scalars::decode(r)?, rows: Table::decode(r)?, meters: MeterModel::decode(r)?, tips: Table::decode(r)? })
     }
 }
 
@@ -981,10 +1255,11 @@ impl Codec for CardDelta {
         self.head.encode(w);
         self.rows.encode(w);
         self.meters.encode(w);
+        self.tips.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        Ok(CardDelta { hour, spec: r.opt(CardSpec::decode)?, head: ScalarsDelta::decode(r)?, rows: TableDelta::decode(r)?, meters: MeterDelta::decode(r)? })
+        Ok(CardDelta { hour, spec: r.opt(CardSpec::decode)?, head: ScalarsDelta::decode(r)?, rows: TableDelta::decode(r)?, meters: MeterDelta::decode(r)?, tips: TableDelta::decode(r)? })
     }
 }

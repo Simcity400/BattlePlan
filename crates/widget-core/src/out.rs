@@ -62,6 +62,33 @@ pub struct Slide {
 pub struct Leave {
     pub x: Option<Exit>,
     pub y: Option<Exit>,
+    pub fit: Option<Fit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub scale: Point,
+    pub content: Rect,
+}
+
+impl Fit {
+    pub fn rests(&self, sx: f32, sy: f32) -> bool {
+        let c = self.content;
+        (sx - self.scale.x).abs() * c.x0.abs().max(c.x1.abs()) < 1.0 && (sy - self.scale.y).abs() * c.y0.abs().max(c.y1.abs()) < 1.0
+    }
+}
+
+impl Leave {
+    pub fn into_rect(member: Key, rect: Rect, content: Rect) -> Self {
+        let (at, scale) = fitted(rect, content);
+        let exit = |to| Some(Exit { member, to, along: None });
+        Self { x: exit(at.x), y: exit(at.y), fit: Some(Fit { scale, content }) }
+    }
+}
+
+fn fitted(rect: Rect, content: Rect) -> (Point, Point) {
+    let scale = Point::new(if content.width() > 0.0 { rect.width() / content.width() } else { 1.0 }, if content.height() > 0.0 { rect.height() / content.height() } else { 1.0 });
+    (Point::new(rect.x0 - content.x0 * scale.x, rect.y0 - content.y0 * scale.y), scale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,9 +102,7 @@ pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
 
 impl Slide {
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
-        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
-        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), leave: None, lift: None, opacity: 1.0 }
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, lift: None, opacity: 1.0 }
     }
 }
 
@@ -259,6 +284,7 @@ pub struct Picture<T> {
     pub stacks: Vec<Stack>,
     pub layers: HashMap<Key, f32>,
     pub painted: Vec<Vec<(Key, f32)>>,
+    pub glide: Option<f32>,
     pub wants: Wants,
     pub hour: Option<i32>,
     pub members: HashSet<Key>,
@@ -294,6 +320,7 @@ impl<T> Default for Picture<T> {
             stacks: Vec::new(),
             layers: HashMap::new(),
             painted: Vec::new(),
+            glide: None,
             wants: Wants::default(),
             members: HashSet::new(),
             hour: None,
@@ -321,6 +348,7 @@ enum Declaration {
     Projection(Projection),
     Stack(Stack),
     Layered(Vec<(Key, f32)>),
+    Glide(f32),
     Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
@@ -347,6 +375,7 @@ impl<T> Picture<T> {
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
             Declaration::Layered(rows) => self.painted.push(rows),
+            Declaration::Glide(seconds) => self.glide = Some(self.glide.map_or(seconds, |s| s.max(seconds))),
             Declaration::Art(handle, size) => {
                 if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
                     self.wants.art.push((handle, size));
@@ -514,6 +543,7 @@ impl<T: Hash + Clone> Out<T> {
         p.stacks.clear();
         p.layers.clear();
         p.painted.clear();
+        p.glide = None;
         p.wants.art.clear();
         p.members.clear();
         p.wants.wake_ms = None;
@@ -691,6 +721,10 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn glide(&mut self, seconds: f32) {
+        self.record(Declaration::Glide(seconds));
     }
 
     pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {
