@@ -180,20 +180,17 @@ pub struct Open {
     pub written: Vec<(u128, Vec<u8>)>,
 }
 
-pub fn open_records(file: &RecordingFile, table: u32, name: &str, reach: Option<u32>) -> Result<Open, String> {
-    let refused = |why: Refused| format!("the open session's carried state for {name} does not read: {why}");
-    let open = file.root().open.first().ok_or_else(|| format!("{name}: no open run holds carried state"))?;
-    let dir = file.run_dir(open.run).map_err(refused)?;
+pub fn open_records_in(file: &RecordingFile, dir: &RunDir, run: RunId, through: Hour, table: u32, name: &str, reach: Option<u32>) -> Result<Open, String> {
     let table = table as usize;
     if dir.tables.get(table).is_none() {
         return Err(format!("{name}: carry table {table} is missing"));
     }
-    let written = records_at(file, &dir, table, open.through, name)?;
+    let written = records_at(file, dir, table, through, name)?;
     let handed = match reach {
         None => Handed::Whole(written.clone()),
-        Some(reach) => Handed::Kept(Kept { records: kept_of(written.clone(), name)?, from: reached(dir.start.first, open.through, reach) }),
+        Some(reach) => Handed::Kept(Kept { records: kept_of(written.clone(), name)?, from: reached(dir.start.first, through, reach) }),
     };
-    Ok(Open { run: open.run, through: open.through, handed, written })
+    Ok(Open { run, through, handed, written })
 }
 
 pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
@@ -216,12 +213,14 @@ pub fn parent_spans(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) 
         .collect())
 }
 
-pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
-    let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let generation = recording::Generation::new(0);
-    let mut batch = reader.batch(&generation);
-    let slot = batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form);
-    let held = batch.run(None).take(slot).map_err(|why| format!("the earlier session's {name} does not read at hour {hour}: {why:?}"))?;
+fn lines_from(
+    reader: &recording::Reader,
+    parent: recording_format::RunId,
+    name: &str,
+    hour: Hour,
+    held: Result<recording::CarriedAt, recording::Refusal>,
+) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
+    let held = held.map_err(|why| format!("the earlier session's {name} does not read at hour {hour}: {why:?}"))?;
     let recording::Carried::Table { columns, keys, cells } = &held.body else { return Err(format!("the earlier session's {name} is not a table of lines")) };
     let mut lines = BTreeMap::new();
     let text = |id: recording_format::StringId| reader.text(parent, id).map(std::sync::Arc::from);
@@ -237,4 +236,37 @@ pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent
         recording::Standing::Complete | recording::Standing::Truncated { .. } | recording::Standing::Withheld(_) => None,
     };
     Ok((lines, dark))
+}
+
+pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
+    let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let generation = recording::Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let slot = batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form);
+    let held = batch.run(None).take(slot);
+    lines_from(&reader, parent, name, hour, held)
+}
+
+pub fn parent_lines_batch(
+    (reader, line): &(recording::Reader, recording::Line),
+    parent: recording_format::RunId,
+    asks: &[(&str, Hour)],
+) -> Vec<Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String>> {
+    if asks.is_empty() {
+        return Vec::new();
+    }
+    let generation = recording::Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let slots: Vec<Result<recording::Slot<recording::CarriedAt>, String>> = asks
+        .iter()
+        .map(|&(name, hour)| {
+            let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+            Ok(batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form))
+        })
+        .collect();
+    let mut answers = batch.run(None);
+    asks.iter()
+        .zip(slots)
+        .map(|(&(name, hour), slot)| lines_from(reader, parent, name, hour, answers.take(slot?)))
+        .collect()
 }
