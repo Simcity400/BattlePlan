@@ -591,12 +591,13 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     HeadParts { height: height.ceil(), profile: Some(profile), heroes: rects }
 }
 
-pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], cx: &Ctx<'_>) -> Option<(f32, f32)> {
+pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
     let st = &cx.styles.card;
     let skills: Vec<&Rect> = model.spec.0.heroes.iter().zip(parts_heroes).filter(|(h, _)| h.look == HeroLook::Skill).map(|(_, r)| r).collect();
     let left = skills.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
     let battles_w = profile_of(&model.head).and_then(|p| p.line).map_or(0.0, |line| draw::battles_width(line, cx));
-    let right = skills.iter().map(|r| r.x1).fold(f32::MIN, f32::max).max(left + battles_w);
+    let end = skills.iter().map(|r| r.x1).fold(f32::MIN, f32::max);
+    let right = if narrow { end.max(left + battles_w) } else { end };
     let bottom = skills.iter().map(|r| r.y1).fold(f32::MIN, f32::max);
     (!skills.is_empty()).then(|| (right, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
 }
@@ -640,7 +641,8 @@ fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&
     };
     let (profile, profile_stamp) = match (profiled, parts.profile) {
         (Some(p), Some(rect)) => {
-            let battles = battles_origin(model, &parts.heroes, cx);
+            let narrow = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < st.profile_narrow_below;
+            let battles = battles_origin(model, &parts.heroes, narrow, cx);
             let same = before.zip(prior).and_then(|(b, pr)| b.profile.as_ref().filter(|(r, _)| *r == rect && crate::facts::profile_of(&pr.model.head).map(|q| q.speech()) == Some(p.speech()) && pr.model.head == model.head).map(|(_, d)| (d.clone(), b.profile_stamp)));
             let (drawn, stamp) = same.unwrap_or_else(|| (draw::profile(&p, rect, battles, Size::of(body, cx), cx), Stamp::fresh()));
             (Some((rect, drawn)), stamp)

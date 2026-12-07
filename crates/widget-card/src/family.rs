@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
 use crate::draw::reading;
@@ -146,7 +146,16 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     let note = item.tip.map(|s| text_of(s, "Description").spoken);
                     let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
                     let art = item.flag.or(item.art).cloned();
-                    (text_of(item.title, "Name").drawn, item.tip_rows(), note, art, sub)
+                    let row = item.look == crate::model::ItemLook::Row;
+                    let drawn = |label: &str| match label {
+                        "Date" => row && l.geo.date_w > 0.0,
+                        "Place" => row && l.geo.place,
+                        "State" => row && l.geo.state_w > 0.0,
+                        _ => false,
+                    };
+                    let mut rows = item.tip_rows();
+                    rows.retain(|r| !(drawn(&r.label) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
+                    (text_of(item.title, "Name").drawn, rows, note, art, sub)
                 }
                 RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None),
                 RowFacts::Meter(mut m) => {

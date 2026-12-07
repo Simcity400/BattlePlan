@@ -496,7 +496,7 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("goal:2"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Expiry" && matches!(&r.value, TipValue::NotRecorded(why) if why.contains("expiry"))), "{:?}", tip.rows);
-    assert!(tip.rows.iter().any(|r| r.label == "Place" && r.value == TipValue::Text("Invented state 4".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Place" && r.label != "State"), "a wide row draws its place and state, so its hover card does not repeat them: {:?}", tip.rows);
 }
 
 #[test]
