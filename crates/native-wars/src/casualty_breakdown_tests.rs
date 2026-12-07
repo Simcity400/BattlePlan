@@ -528,7 +528,7 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     let jap = run(72, "Z11");
     assert_eq!(jap.spec.0.whole, Value::known(Fixed::from(4 * 72 + 10)), "every casualty is counted");
     assert_eq!(value_of(&jap, "own:25.0"), Some(Value::known(Fixed::from(4 * 72))), "a war placed before the war tables went unread keeps its relations");
-    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("Not Recorded"));
+    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("War With Zland 8"), "relations placed in no war are named by their enemies; only the hours note says the war tables went unread");
     assert_eq!(value_of(&jap, &child_key(WAR_NOT_READ, "Z08#8")), Some(Value::known(Fixed::from(10))));
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
     assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
