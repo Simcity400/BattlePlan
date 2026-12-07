@@ -163,8 +163,7 @@ pub struct Shown<'a> {
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
-    pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
-    pub tooltip_art: &'a crate::components::ArtTextures,
+    pub tooltips: &'a [(widget_core::Tooltip, egui::Rect, egui::Rect)],
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -616,8 +615,8 @@ impl Chrome {
                 let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
-                    for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art, size| shown.tooltip_art.get(&kit_ui::art_key(&art.handle, size, ctx.pixels_per_point())).copied());
+                    for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
+                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, *within);
                     }
                 }
             } else {
@@ -1982,7 +1981,7 @@ mod tests {
         .0
     }
 
-    fn empty_shown<'a>(app: &'a App, empty: &'a crate::components::ArtTextures, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
+    fn empty_shown<'a>(app: &'a App, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
         Shown {
             app,
             map: None,
@@ -1993,7 +1992,6 @@ mod tests {
             semantics: &[],
             spots: &[],
             tooltips: &[],
-            tooltip_art: empty,
             row_choices: None,
             cells: None,
             unavailable,
@@ -2174,9 +2172,9 @@ mod tests {
 
     macro_rules! shown_for {
         ($app:expr, $shown:ident) => {
-            let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+            let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
             let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-            let $shown = empty_shown($app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+            let $shown = empty_shown($app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         };
     }
 
