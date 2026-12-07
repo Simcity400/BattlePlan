@@ -1538,13 +1538,14 @@ fn an_edited_design_reads_its_new_values_and_a_change_that_needs_a_rebuild_is_na
     let radius = tokens["radius"].as_array_mut().unwrap().iter_mut().find(|entry| entry["role"] == "radius-panel").unwrap();
     radius["value"] = 24.into();
     tokens["glass"]["saturation"] = 1.5.into();
+    tokens["themes"][1]["name"] = "Renamed".into();
     styles["frame"]["headerHeight"] = 50.into();
     let design = crate::live::read(&tokens.to_string(), &styles.to_string()).unwrap();
     assert_eq!(design.inputs[0].accent, hex("#f0a05a"));
     assert_ne!(design.built[0].colour().get(ColourRole::Accent), Theme::dark().colour().get(ColourRole::Accent), "the accent derives again");
     assert_eq!(design.themes[0].style.corners.radii.panel, 24.0);
     assert_eq!(design.families.frame.header_height, 50.0);
-    assert_eq!(design.stale(), ["glass".to_owned()], "glass is compiled in, so its change is named rather than lost");
+    assert_eq!(design.stale(), ["glass".to_owned(), format!("tokens.json themes.{}.name", BuiltInTheme::all()[1].id)], "glass and a theme's text are compiled in, so their change is named rather than lost");
     let refused = |styles: &serde_json::Value| crate::live::read(DESIGN_TOKENS, &styles.to_string()).err().unwrap_or_default();
     assert!(crate::live::read("{", DESIGN_STYLES).is_err_and(|why| why.starts_with("tokens.json:")));
     styles["frame"]["headerHeight"] = "tall".into();

@@ -10,7 +10,7 @@ use crate::generated::{
     NEUTRAL_CHROMA_MIN, ROUND, RadiusRole, SERIES, SHADOW_LAYERS, STROKE_DEVICE, Space, SpaceRole, StrokeRole, Strokes, TypeRole,
 };
 use crate::glass::{ShadowInk, ShadowSpec};
-use crate::library::{BackdropStyle, BuiltInTheme, Corners, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};
+use crate::library::{BackdropStyle, BuiltInTheme, Corners, PanelStyle, Pattern, ThemeHalf, ThemeKind, ThemeStyle};
 use crate::motion::{CubicBezier, Easing, Motion};
 use crate::palette::RampKind;
 use crate::scale::ByDensity;
@@ -103,7 +103,7 @@ pub fn read(tokens: &str, styles: &str) -> Result<Design, String> {
     let mut stale: Vec<String> = t.keys().chain(object(&compiled, "the built-in tokens.json")?.keys()).filter(|key| !LIVE_SECTIONS.contains(&key.as_str())).collect::<BTreeSet<_>>().into_iter().filter(|key| tokens.get(key.as_str()) != compiled.get(key.as_str())).cloned().collect();
     let (stroke, devices) = strokes(t)?;
     stale.extend(devices);
-    let themes = themes(t, &inputs)?;
+    let themes = themes(t, &inputs, &mut stale)?;
     let appearance = Appearance::of(&themes[0].style, ChartMotion::Smooth);
     let mut design = Design {
         inputs,
@@ -263,10 +263,6 @@ fn whole(value: &Value, at: &str) -> Result<u32, String> {
 
 fn named<T: Copy>(all: &[T], name: fn(T) -> &'static str, wanted: &str, at: &str) -> Result<T, String> {
     all.iter().copied().find(|&item| name(item) == wanted).ok_or_else(|| format!("{at}: {wanted:?} names nothing; a new name {REBUILD}"))
-}
-
-fn leak(text: &str) -> &'static str {
-    Box::leak(text.to_owned().into_boxed_str())
 }
 
 fn rgb(text: &str, at: &str) -> Result<(Srgb8, f32), String> {
@@ -583,14 +579,19 @@ fn motions(t: &Map<String, Value>) -> Result<Motions, String> {
     Ok(MOTIONS.map(|role, _| parsed[role as usize]))
 }
 
-fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2]) -> Result<&'static [BuiltInTheme], String> {
+fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2], stale: &mut Vec<String>) -> Result<&'static [BuiltInTheme], String> {
     let radius = entries(t, "radius", &RadiusRole::ALL, RadiusRole::name)?;
     let corners_setting = t.get("appearance").and_then(|a| a.get("corners")).ok_or("tokens.json appearance.corners: missing")?;
     let role_max = real(corners_setting.get("roleMax").ok_or("tokens.json appearance.corners.roleMax: missing")?, "tokens.json appearance.corners.roleMax")?;
     let corner_scale = real(corners_setting.get("reference").ok_or("tokens.json appearance.corners.reference: missing")?, "tokens.json appearance.corners.reference")?;
     let reference_radii = BUILT_IN_THEMES[0].style.corners.radii;
     let mut out = Vec::new();
-    for value in list(field(t, "themes", "tokens.json")?, "tokens.json themes")? {
+    let listed = list(field(t, "themes", "tokens.json")?, "tokens.json themes")?;
+    let ids: Vec<&str> = listed.iter().map(|value| value.get("id").and_then(Value::as_str).unwrap_or_default()).collect();
+    if ids != BUILT_IN_THEMES.iter().map(|theme| theme.id).collect::<Vec<_>>() {
+        return Err(format!("tokens.json themes: the themes changed; adding, removing or reordering a theme {REBUILD}"));
+    }
+    for (value, built) in listed.iter().zip(&BUILT_IN_THEMES) {
         let e = object(value, "tokens.json themes")?;
         let id = text(field(e, "id", "tokens.json themes")?, "tokens.json themes")?;
         let at = format!("tokens.json themes.{id}");
@@ -658,15 +659,24 @@ fn themes(t: &Map<String, Value>, inputs: &[ThemeInputs; 2]) -> Result<&'static 
             };
         }
         let fonts = object(field(st, "fonts", &sat)?, &sat)?;
-        let font = |key: &str| word(fonts, key, &format!("{sat}.fonts")).map(|name| leak(&name));
+        let mut text_changed = |key: &str, now: String, built: &str| {
+            if now != built {
+                stale.push(format!("{at}.{key}"));
+            }
+        };
+        text_changed("name", word(e, "name", &at)?, built.name);
+        text_changed("mood", word(e, "mood", &at)?, built.mood);
+        for (key, built) in [("titles", built.fonts.titles), ("text", built.fonts.text), ("figures", built.fonts.figures)] {
+            text_changed(&format!("style.fonts.{key}"), word(fonts, key, &format!("{sat}.fonts"))?, built);
+        }
         out.push(BuiltInTheme {
-            id: leak(id),
-            name: leak(&word(e, "name", &at)?),
-            mood: leak(&word(e, "mood", &at)?),
+            id: built.id,
+            name: built.name,
+            mood: built.mood,
             kind,
             halves: [half(Mode::Dark)?, half(Mode::Light)?],
             style: ThemeStyle { backdrop, pattern, panels, glass: real(field(st, "glass", &sat)?, &format!("{sat}.glass"))?, corners: Corners { scale: corner_scale, radii: reference_radii.map(|role, _| values[role as usize]) } },
-            fonts: ThemeFonts { titles: font("titles")?, text: font("text")?, figures: font("figures")? },
+            fonts: built.fonts,
         });
     }
     if out.first().is_none_or(|first| first.kind != ThemeKind::BuiltIn) || out.iter().skip(1).any(|theme| theme.kind == ThemeKind::BuiltIn) {
