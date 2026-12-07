@@ -162,14 +162,7 @@ impl RecordedForms {
         }
         let registrations: Vec<Registration> = datasets.iter().map(|dataset| dataset.registration).collect();
         let driver = Driver::new(&registrations, &facts);
-        RecordedForms {
-            facts,
-            datasets,
-            driver,
-            engaged: engaged::EngagedForm::default(),
-            last: None,
-            resumed: false,
-        }
+        RecordedForms { facts, datasets, driver, engaged: engaged::EngagedForm::default(), last: None, resumed: false }
     }
 
     pub fn keyed_tables(&self) -> Vec<RecordedTable> {
@@ -353,14 +346,18 @@ impl RecordedForms {
                 }
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
-                let (changed, direct) = chain.take_from(&mut **fold);
+                let changed = fold.take_changed(chain.delta_buf());
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
+                        if first || hour.rem_euclid(24) == 23 {
+                            bytes.clear();
+                            fold.take_day(bytes);
+                        }
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
                         let labels = || fold.labels();
-                        chain.hour(tables, fold.shown(), keys, &labels, changed, direct, first)?;
+                        chain.hour(tables, fold.shown(), keys, &labels, changed, first)?;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
@@ -455,9 +452,12 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                match dataset.fold.changed().filter(|_| !hour.first && !self.resumed) {
-                    Some(changed) => carry.changed(tables, changed),
-                    None => carry.hour(tables, dataset.fold.records()),
+                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| dataset.fold.changed_with(put));
+                if !applied {
+                    if hour.first || self.resumed {
+                        let _ = dataset.fold.changed_with(&mut |_, _| {});
+                    }
+                    carry.hour(tables, dataset.fold.records());
                 }
             }
         }

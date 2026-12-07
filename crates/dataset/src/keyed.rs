@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
@@ -175,9 +175,40 @@ pub enum Named {
     CountryAt { part: String, hour: i32, cells: Vec<widget_core::model::Cell> },
 }
 
+#[derive(Debug)]
+pub struct SharedKey {
+    key: NameKey,
+    bytes: OnceLock<Box<[u8]>>,
+}
+
+impl SharedKey {
+    pub fn new(key: NameKey) -> Arc<Self> {
+        Arc::new(Self { key, bytes: OnceLock::new() })
+    }
+
+    pub fn key(&self) -> &NameKey {
+        &self.key
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.get_or_init(|| self.key.bytes().into_boxed_slice())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct HeldKey(Arc<SharedKey>);
+
+impl PartialEq for HeldKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.key == other.0.key
+    }
+}
+
+impl Eq for HeldKey {}
+
 #[derive(Default)]
 pub struct Keyed {
-    keys: Kept<u128, (Arc<str>, NameKey)>,
+    keys: Kept<u128, (Arc<str>, HeldKey)>,
     changed: BTreeSet<RowKey>,
 }
 
@@ -186,27 +217,40 @@ fn row_hash(row: &RowKey) -> u128 {
     u128::from_le_bytes(hash.as_bytes()[..16].try_into().expect("sixteen bytes"))
 }
 
-fn put_keyed((row, key): &(Arc<str>, NameKey), w: &mut Writer) {
+fn put_keyed((row, key): &(Arc<str>, HeldKey), w: &mut Writer) {
     w.str(row);
-    key.put(w);
+    w.bytes.extend_from_slice(key.0.bytes());
 }
 
-fn keyed_of(r: &mut Reader<'_>) -> Result<(Arc<str>, NameKey), CodecError> {
-    Ok((r.str()?, NameKey::take(r)?))
+fn keyed_of(r: &mut Reader<'_>) -> Result<(Arc<str>, HeldKey), CodecError> {
+    Ok((r.str()?, HeldKey(SharedKey::new(NameKey::take(r)?))))
 }
 
 impl Keyed {
     pub fn set(&mut self, row: &RowKey, key: NameKey) {
         let hash = row_hash(row);
-        if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && *was == key) {
+        if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && was.0.key == key) {
             return;
         }
-        self.keys.insert(hash, (Arc::clone(&row.0), key));
+        self.keys.insert(hash, (Arc::clone(&row.0), HeldKey(SharedKey::new(key))));
+        self.changed.insert(row.clone());
+    }
+
+    pub fn set_shared(&mut self, row: &RowKey, key: &Arc<SharedKey>) {
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && (Arc::ptr_eq(&was.0, key) || was.0.key == key.key)) {
+            return;
+        }
+        self.keys.insert(hash, (Arc::clone(&row.0), HeldKey(Arc::clone(key))));
         self.changed.insert(row.clone());
     }
 
     pub fn get(&self, row: &RowKey) -> Option<&NameKey> {
-        self.keys.get(&row_hash(row)).filter(|(held, _)| **held == *row.as_str()).map(|(_, key)| key)
+        self.keys.get(&row_hash(row)).filter(|(held, _)| **held == *row.as_str()).map(|(_, key)| &key.0.key)
+    }
+
+    pub fn get_bytes(&self, row: &RowKey) -> Option<&[u8]> {
+        self.keys.get(&row_hash(row)).filter(|(held, _)| **held == *row.as_str()).map(|(_, key)| key.0.bytes())
     }
 
     pub fn take_changed(&mut self) -> Vec<RowKey> {

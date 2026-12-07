@@ -10,7 +10,51 @@ pub(super) fn format_variable(expression: &str, value: i64) -> String {
     content_reader_localisation::localisation::format_scripted_variable(value, format)
 }
 
+pub(super) enum Numeric {
+    Number(i64),
+    Text(String),
+}
+
 impl<'a> ScriptedText<'a> {
+    pub(super) fn numeric(
+        &self,
+        expression: &str,
+        scopes: &ExpansionScopes<'_, 'a>,
+        start: usize,
+    ) -> Result<Numeric, String> {
+        let operand = expression.split_once('|').map_or(expression, |(operand, _)| operand);
+        let within = |why: String| format!("[?{expression}]: {why}");
+        if let Some((name, age)) = operand.rsplit_once(':').filter(|(_, age)| matches!(*age, "days" | "days_left")) {
+            let evaluator = scopes.evaluator(self, crate::triggers::Temps::Stale).map_err(within)?;
+            let found = evaluator.flag_age(name.as_bytes(), age == "days_left", entries::entry_scopes(scopes, start, false)).map_err(|why| within(why.to_string()))?;
+            return found.map(Numeric::Number).ok_or_else(|| within(format!("the flag {name} is not set on the scope, so the game reads {operand} as a variable, which names no variable")));
+        }
+        if let Some((prefix, property)) = operand.rsplit_once('.')
+            && admission::property(property)?
+        {
+            return self.dispatched(prefix, property, scopes, start).map(Numeric::Text).map_err(within);
+        }
+        self.numeric_value(expression, scopes, start).map(Numeric::Number)
+    }
+
+    fn dispatched(&self, prefix: &str, property: &str, scopes: &ExpansionScopes<'_, 'a>, start: usize) -> Result<String, String> {
+        use crate::triggers::Scope;
+        let evaluator = scopes.evaluator(self, crate::triggers::Temps::Stale)?;
+        let held = evaluator.scoped_scope(prefix.as_bytes(), entries::entry_scopes(scopes, start, false)).map_err(|why| why.to_string())?;
+        scopes.session.replace(Some(evaluator.variable_session()));
+        let object = match held {
+            Some(Scope::Country(slot) | Scope::CountryLeader { country: slot, .. }) => Object::Country(slot),
+            Some(Scope::State(state)) => Object::State(Some(state)),
+            Some(Scope::Character(id)) => Object::Character(id),
+            Some(other) => return Err(format!("{property} of {other:?}: the game dispatches it on a scope kind this reader does not name")),
+            None => match prefix.split('.').next().filter(|head| head.len() == 3).and_then(|tag| self.scopes.country(tag)) {
+                Some(slot) => Object::Country(slot),
+                None => return Ok(String::new()),
+            },
+        };
+        self.property_of(object, property, scopes)?.ok_or_else(|| format!("{property} is no property of that scope this reader gives"))
+    }
+
     pub(super) fn numeric_value(
         &self,
         expression: &str,
@@ -28,11 +72,6 @@ impl<'a> ScriptedText<'a> {
             operand
         };
         let within = |why| format!("[?{expression}]: {why}");
-        if operand.ends_with(":days") || operand.ends_with(":days_left") {
-            return Err(within(
-                "flag-age variable localisation is not reproduced".into(),
-            ));
-        }
         admission::admit(self, operand, scopes, start).map_err(within)?;
         let evaluator = scopes
             .evaluator(self, crate::triggers::Temps::Stale)
@@ -238,6 +277,32 @@ mod tests {
     }
 
     #[test]
+    fn a_property_reads_the_scope_its_variable_holds_and_a_flag_age_reads_the_recorded_flag() {
+        script_game::enter();
+        let (catalogue, _folder, mut frame) = fixture("", "");
+        if let TableView::Complete(TableRows::ScriptVariables(rows)) = &mut *frame.tables[TableId::ScriptVariables.index()] {
+            let sov = 0x4000_0000 | i64::from(u32::from_le_bytes([b'S', b'O', b'V', 0]));
+            rows[0].entries.push(ScriptVariableEntry { name: b"kessen_target".to_vec(), value_raw: sov });
+        }
+        if let TableView::Complete(TableRows::LexicalTokens(rows)) = &mut *frame.tables[TableId::LexicalTokens.index()] {
+            rows.push(replay_data::rows::LexicalTokenRow { token: 900, literal: b"kessen_days".to_vec() });
+        }
+        *frame.tables[TableId::Politics.index()] = TableView::Complete(TableRows::Politics(vec![replay_data::rows::PoliticsRow { country: 200, ..Default::default() }]));
+        *frame.tables[TableId::ScriptFlags.index()] = TableView::Complete(TableRows::ScriptFlags(vec![replay_data::rows::ScriptFlagRow {
+            scope_kind: 1,
+            scope_id: 100,
+            token: 900,
+            set_hour: frame.hour - 24 * 5,
+            value: 1,
+            remaining_days: 23,
+        }]));
+        let text = ScriptedText::new(&frame, &catalogue.localisation, catalogue.scripted_content().unwrap(), 1);
+        assert_eq!(text.expand("[?ROOT.kessen_target.GetName]").as_deref(), Ok("Soviet Union"), "the property applies to the country the variable holds");
+        assert_eq!(text.expand("[?kessen_days:days_left|0]").as_deref(), Ok("23"), "days left are the flag's recorded remaining days");
+        assert_eq!(text.expand("[?kessen_days:days|0]").as_deref(), Ok("5"), "days are whole days since the flag was set");
+    }
+
+    #[test]
     fn missing_runtime_inputs_keep_their_named_refusals() {
         script_game::enter();
         let (catalogue, _folder, mut frame) = fixture("", "");
@@ -257,7 +322,7 @@ mod tests {
             assert!(
                 text.expand("[?flag:days|0]")
                     .unwrap_err()
-                    .contains("flag-age variable localisation")
+                    .contains("the flag flag is not set on the scope")
             );
         }
         *frame.tables[TableId::ScriptVariables.index()] = TableView::Unavailable {
