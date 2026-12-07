@@ -1,7 +1,6 @@
 use crate::gate::{Against, Gate, GateDesign, Ground, Ink, PaletteRules, Pairing, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
-    BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, CONTRAST_RANGE, FOCUS_RING_WIDTH, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH,
-    GLASS_HIGHLIGHT, GLASS_SATURATION, SPRING_OMEGA_SETTLE,
+    BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, CONTRAST_RANGE, FOCUS_RING, GATE, GLASS_FINISH, GLASS_SATURATION, SPRING_OMEGA_SETTLE,
 };
 use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, ModeDesign, Rule, Source};
 use crate::*;
@@ -876,7 +875,7 @@ fn tokens_resolve_for_any_interface_scale_with_device_hairlines() {
             assert_eq!((at.size, at.line_height), (scale.px(was.size), scale.px(was.line_height)), "{role:?}");
             assert!(at.size >= t.type_min_size, "{role:?}");
         }
-        assert_eq!(t.focus_ring.width, t.stroke.get(FOCUS_RING_WIDTH));
+        assert_eq!(t.focus_ring.width, t.stroke.get(FOCUS_RING.width));
         assert_eq!(t.motion, one.motion);
     }
     assert_eq!(s.hairline_centre(10.7), 10.5);
@@ -943,7 +942,7 @@ fn glass_tiers_give_the_renderer_its_recipe() {
     );
     assert_eq!(
         (full.edge, full.edge_width, full.highlight),
-        (t.colour.get(GLASS_EDGE), t.stroke.get(GLASS_EDGE_WIDTH), t.colour.get(GLASS_HIGHLIGHT))
+        (t.colour.get(GLASS_FINISH.edge), t.stroke.get(GLASS_FINISH.edge_width), t.colour.get(GLASS_FINISH.highlight))
     );
     let flat = t.glass(GlassTier::Flat, GlassSurface::Overlay);
     assert_eq!((flat.tint, flat.blur, flat.saturation), (t.colour.get(overlay.flat_tint), 0.0, 1.0));
@@ -1053,7 +1052,7 @@ fn materials_resolve_every_level_from_the_design() {
     for surface in GlassSurface::ALL {
         let spec = surface.spec();
         let (a, b) = (one.material(surface), two.material(surface));
-        assert_eq!((b.blur, b.radius, b.edge_width), (a.blur * 2.0, a.radius * 2.0, two.stroke.get(crate::generated::GLASS_EDGE_WIDTH)), "{surface:?} scales");
+        assert_eq!((b.blur, b.radius, b.edge_width), (a.blur * 2.0, a.radius * 2.0, two.stroke.get(GLASS_FINISH.edge_width)), "{surface:?} scales");
         assert_eq!((b.saturation, b.solid, b.rim, b.flat_tint), (spec.saturation[1], spec.solid, spec.rim, one.colour(spec.flat_tint)), "{surface:?}");
         assert_eq!(b.shadow, two.elevation.get(spec.elevation));
     }

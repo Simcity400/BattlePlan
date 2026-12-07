@@ -385,6 +385,13 @@ impl App {
         &self.pages
     }
 
+    pub fn set_grid(&mut self, grid: GridMetrics) {
+        if self.grid != grid {
+            self.grid = grid;
+            self.changes.count += 1;
+        }
+    }
+
     pub fn set_recording_presets(&mut self, presets: Vec<crate::layout::PresetEntry>) {
         self.changes.count += u64::from(self.pages.set_recording_presets(presets));
     }
