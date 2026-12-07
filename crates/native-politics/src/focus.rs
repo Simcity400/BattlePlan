@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
@@ -100,6 +100,7 @@ struct ProgressTrack {
 #[derive(Clone)]
 struct FocusLook {
     name: TextValue,
+    scripted: bool,
     duration: Result<Option<i64>, String>,
     art: Option<Art>,
 }
@@ -107,6 +108,8 @@ struct FocusLook {
 pub struct Focuses {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
+    hour: i32,
     shown: Shown<(u32, u32)>,
     fields: [usize; 6],
     rows: HashMap<u32, Row>,
@@ -128,19 +131,24 @@ const NONE_KEY: u8 = 1;
 const UNREAD_KEY: u8 = 2;
 const NO_TAG: u8 = 0;
 
-fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
+fn focus_look(names: &Names, definitions: &Definitions, held: (&Scripted, i32), token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
+    let (scripted, hour) = held;
     match definitions.focus_details(token, continuous, tag) {
         Ok(Some(details)) => {
-            let name = names.text(&details.name_key);
+            let name = match tag {
+                Some(tag) => names.text_in(&details.name_key, scripted, Scope::Tag(tag), hour),
+                None => names.text(&details.name_key),
+            };
+            let scripted = names.is_scripted(&details.name_key);
             let short = name.text().map(|t| t.as_str()).unwrap_or(token);
             let art = match details.icon {
                 Ok(Some(sprite)) => Some(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(&sprite, short))),
                 Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
                 Err(why) => Some(widget_core::Art::missing(short, &why)),
             };
-            FocusLook { name, duration: details.duration_fixed5, art }
+            FocusLook { name, scripted, duration: details.duration_fixed5, art }
         }
-        Ok(None) => FocusLook { name: names.text(token), duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) },
+        Ok(None) => FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) },
         Err(why) if !continuous && why == NOT_OPENED => {
             let name = match definitions.focus(token) {
                 Ok(Some(focus)) => names.text(&focus.name_key),
@@ -148,9 +156,9 @@ fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous:
             };
             let short = name.text().map_or(token, |t| t.as_str());
             let art = Some(widget_core::Art::missing(short, &why));
-            FocusLook { name, duration: Ok(None), art }
+            FocusLook { name, scripted: false, duration: Ok(None), art }
         }
-        Err(why) => FocusLook { name: names.text(token), art: Some(widget_core::Art::missing(token, &why)), duration: Err(why) },
+        Err(why) => FocusLook { name: names.text(token), scripted: false, art: Some(widget_core::Art::missing(token, &why)), duration: Err(why) },
     }
 }
 
@@ -163,10 +171,10 @@ fn focus_key(token: &str, continuous: bool, tag: Option<&str>) -> NameKey {
     ])
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (name, art) = match key?.list() {
         [NameKey::Code(FOCUS_KEY), NameKey::Spelling(token), NameKey::Code(continuous), tag] => {
-            let look = focus_look(&facts.names, &facts.definitions, token, *continuous != 0, tag.text());
+            let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
             (look.name, look.art.map_or(Cell::Empty, Cell::Art))
         }
         [NameKey::Code(NONE_KEY)] => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), Cell::Empty),
@@ -245,6 +253,8 @@ impl Focuses {
         Self {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
+            scripted: Arc::clone(&facts.scripted),
+            hour: 0,
             shown: Shown::new(columns()),
             fields: [focus("current"), focus("continuous"), focus("progress"), focus("paused"), focus("completed_count"), fold::column(TableId::CompletedFocuses, "token")],
             rows: HashMap::new(),
@@ -307,8 +317,10 @@ impl Focuses {
         if let Some(found) = self.looked.get(&key) {
             return found.clone();
         }
-        let found = focus_look(&self.names, &self.definitions, token, continuous, tag);
-        self.looked.insert(key, found.clone());
+        let found = focus_look(&self.names, &self.definitions, (&self.scripted, self.hour), token, continuous, tag);
+        if !found.scripted {
+            self.looked.insert(key, found.clone());
+        }
         found
     }
 
@@ -492,6 +504,7 @@ impl Fold for Focuses {
         if at.fresh {
             self.reset();
         }
+        self.hour = at.hour;
         let holders = at.holders();
         let holding = holders.holding();
         if let Some(why) = holding.refused() {
