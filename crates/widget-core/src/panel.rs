@@ -131,6 +131,8 @@ pub struct Panel<F: Family> {
     playing: bool,
     reduced: bool,
     drilling: crate::drill::Drilling,
+    kept_moved: bool,
+    held_jump: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -176,7 +178,17 @@ impl<F: Family> Panel<F> {
             playing: false,
             reduced: false,
             drilling: crate::drill::Drilling::default(),
+            kept_moved: false,
+            held_jump: 0,
         }
+    }
+
+    pub fn take_kept_moved(&mut self) -> bool {
+        std::mem::take(&mut self.kept_moved)
+    }
+
+    pub fn set_jump_hours(&mut self, hours: u32) {
+        self.held_jump = hours;
     }
 
     pub fn next(&self) -> Option<&Valid<F::Model>> {
@@ -184,6 +196,15 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn set_model(&mut self, model: Valid<F::Model>, next: Option<Valid<F::Model>>) -> Option<Valid<F::Model>> {
+        if let Some((hour, kept)) = F::kept(&model) {
+            let before = self.model.as_deref().and_then(F::kept).map(|(h, _)| h);
+            let jump = self.held_jump.max(1);
+            let kept = if crate::pose::jumped(before, Some(hour), jump) { crate::drill::Kept::default() } else { kept.clone() };
+            if kept != self.drilling.kept {
+                self.drilling.kept = kept;
+                self.kept_moved = true;
+            }
+        }
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);
         self.dirty = true;
@@ -633,6 +654,10 @@ impl<F: Family> Panel<F> {
             self.drilling = drilling;
             self.dirty = true;
         }
+    }
+
+    pub fn belongs_to(&self) -> Option<&str> {
+        self.model.as_deref().and_then(F::moved)
     }
 
     pub fn held_options(&self) -> Vec<std::sync::Arc<str>> {

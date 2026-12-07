@@ -384,7 +384,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
-        let split = legend_at::split(body, at, wide, band, st.legend_side_width, st.plot_top_pad);
+        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
         (Some((split.legend, split.at)), split.plot)
     };
     let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };

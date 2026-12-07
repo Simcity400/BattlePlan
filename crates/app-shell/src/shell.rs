@@ -2553,6 +2553,10 @@ impl Shell {
         let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
         let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
+        for (placement, kind) in self.dashboard.moves() {
+            let Some(view) = self.app.pages().placement(placement).filter(|placed| placed.view.kind != kind).map(|placed| app_state::layout::ViewRef { kind, view: placed.view.view.clone() }) else { continue };
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::View(view))));
+        }
         if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }

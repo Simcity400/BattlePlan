@@ -79,6 +79,10 @@ impl Family for TimeChart {
         settle(model, layout, state)
     }
 
+    fn moved(model: &TimeChartModel) -> Option<&str> {
+        model.spec().moved.as_deref()
+    }
+
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);
@@ -236,7 +240,8 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
     match t {
         ChartTarget::Plot => true,
         ChartTarget::Hour(_) => false,
-        ChartTarget::Legend(_) | ChartTarget::LegendMore => legend(t),
+        ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
+        ChartTarget::LegendMore => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
@@ -370,7 +375,11 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
-                Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
+                Some(ChartTarget::Legend(k)) => {
+                    let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));
+                }
+                Some(ChartTarget::Label(k)) => {
                     s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };
                 }
                 Some(ChartTarget::Marker(k)) => {

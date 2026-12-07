@@ -23,7 +23,7 @@ pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
 pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },

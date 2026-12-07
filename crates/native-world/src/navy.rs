@@ -82,7 +82,7 @@ pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INP
 
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES];
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
 pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Option(MEASURE.name)), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
 
 pub struct Measured {

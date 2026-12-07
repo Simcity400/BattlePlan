@@ -36,6 +36,10 @@ fn emit(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
         Mark::Said { key, rect, name, value } => {
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
+        Mark::Outline { key, rect, colour, radius } => out.b.rect(*key, *rect, &widget_core::paint::outline_in(cx, *colour, *radius)),
+        Mark::Toggle { key, rect, name, hidden } => {
+            out.node(widget_core::legend_toggle::node(*key, *rect, name, *hidden));
+        }
         Mark::Shown { .. } | Mark::Own(_) | Mark::Area { .. } => {}
     }
 }
@@ -48,7 +52,7 @@ fn draw(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
             Mark::Area { piece, rect } => {
                 out.area(piece.clone(), *rect);
             }
-            Mark::Said { .. } | Mark::Shown { .. } | Mark::Band { .. } => emit(m, within, cx, out),
+            Mark::Said { .. } | Mark::Shown { .. } | Mark::Band { .. } | Mark::Toggle { .. } => emit(m, within, cx, out),
             drawn => match owner {
                 Some(piece) => {
                     out.owned(piece.clone(), Reach::EXACT, |out| emit(drawn, within, cx, out));

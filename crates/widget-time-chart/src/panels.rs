@@ -1,10 +1,13 @@
+use std::sync::Arc;
+
 use scene_marks::{BandEdges, BandStyle, Color, Key, Node, Point, Rect, RectStyle, Role as NodeRole, ShapedText, Stamp, Tween};
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::Summary;
 use widget_core::model::{Paint, RowKey};
-use widget_core::paint::{LegendEntry, Pattern, legend, legend_rows};
+use widget_core::legend_at::LegendAt;
+use widget_core::paint::{LegendEntry, legend_at, legend_places, legend_rows_at};
 use widget_core::{Art, Domain, Out, Projection};
 
 use crate::axis::value_axis;
@@ -38,7 +41,9 @@ pub struct Panel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelsPlace {
     pub layers: Vec<Layer>,
+    pub entries: Vec<LegendEntry>,
     pub legend: Rect,
+    pub placed: LegendAt,
     pub unit: Option<(Point, String, ShapedText)>,
     pub panels: Vec<Panel>,
     pub top: f32,
@@ -110,16 +115,24 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let spec = model.spec();
     let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
     let layers = layers_of(model, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
-    let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry { label: l.name.clone(), colour: l.colour, hatched: false, dash: None, pattern: Pattern::Solid }).collect();
-    let legend_h = legend_rows(&entries, body.width(), None, cx).len() as f32 * st.legend_height;
-    let legend_rect = Rect::new(body.x0, body.y0, body.x1, body.y0 + legend_h);
+    let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
+    let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
+    let side_w = cx.styles.legend.side_width.min(body.width());
+    let legend_w = if placed == LegendAt::Side { side_w } else { body.width() };
+    let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * st.legend_height;
+    let full = body;
+    let (body, legend_rect) = match placed {
+        LegendAt::Top => (Rect::new(full.x0, full.y0 + legend_h, full.x1, full.y1), Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
+        LegendAt::Bottom => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
+        LegendAt::Side => (Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + st.unit_height, full.x1, (full.y0 + st.unit_height + legend_h).min(full.y1))),
+    };
     let unit_text = match spec.unit.as_deref() {
         Some(unit) => format!("{unit} \u{b7} {SAME_SCALE}"),
         None => SAME_SCALE.to_owned(),
     };
     let unit_shaped = before.as_ref().and_then(|b| b.panels.as_ref()).and_then(|p| p.unit.as_ref()).filter(|(_, t, _)| *t == unit_text).map_or_else(|| cx.shape(&unit_text, st.unit_font, Some(body.width())), |(_, _, s)| s.clone());
-    let unit = Some((Point::new(body.x0, legend_rect.y1), unit_text, unit_shaped));
-    let area = Rect::new(body.x0, legend_rect.y1 + st.unit_height, body.x1, body.y1 - st.panel_axis_height);
+    let unit = Some((Point::new(body.x0, body.y0), unit_text, unit_shaped));
+    let area = Rect::new(body.x0, body.y0 + st.unit_height, body.x1, body.y1 - st.panel_axis_height);
     let window = window_of(model, state.zoom);
     let head = model.covered().saturating_sub(1);
     let order: Vec<(RowKey, f32)> = {
@@ -147,7 +160,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         let parts: Vec<&RowKey> = model.parts_of(key).collect();
         for part in &parts {
             let name = name_of(model.name(part)).drawn;
-            let Some(j) = layer_of(&layers, &name) else { continue };
+            let Some(j) = layer_of(&layers, &name).filter(|&j| !widget_core::legend_toggle::is_hidden(&spec.hidden, &layers[j].0.name)) else { continue };
             let Some(trace) = model.trace(part) else { continue };
             buf.clear();
             trace.buckets(shift, b0, count, &mut buf);
@@ -229,7 +242,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
             [(Point::new(p.plot.x0, y), start.clone(), false), (Point::new(p.plot.x1 - end.width, y), end.clone(), true)]
         })
         .collect();
-    let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), legend: legend_rect, unit, panels, top, top_label, dates, window };
+    let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, unit, panels, top, top_label, dates, window };
     let plot = Rect::new(area.x0, area.y0, area.x1, area.y1);
     let hover = hover(model, state, &place);
     let playback = state.playback.and_then(|p| Some((p, model.offset(p)? as f32))).filter(|(_, at)| *at < head as f32 && *at >= w0);
@@ -280,6 +293,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         playhead: None,
         hidden_ticks: Vec::new(),
         legend: None,
+        placed,
         legend_next: None,
         legend_hidden: None,
         lines: Vec::new(),
@@ -333,10 +347,11 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
     for q in &p.panels {
         out.area(ChartTarget::Plot, Rect::new(q.plot.x0, q.head.y0, q.plot.x1, q.plot.y1));
     }
-    let entries: Vec<LegendEntry> = p.layers.iter().map(|l| LegendEntry { label: l.name.clone(), colour: l.colour, hatched: false, dash: None, pattern: Pattern::Solid }).collect();
+    let places = legend_places(&p.entries, p.legend, None, p.placed, cx);
+    widget_core::legend_toggle::targets(out, Key::of(("tc", "panel-legend-entry")), &p.entries, &places, |id| ChartTarget::Legend(RowKey(id)));
     out.group(Key::of(("tc", "g", "panels")), l.stamps.time, |out| {
         out.still();
-        legend(out, Key::of(("tc", "panel-legend")), p.legend, &entries, None, cx);
+        legend_at(out, Key::of(("tc", "panel-legend")), p.legend, &p.entries, None, p.placed, cx);
         out.still();
         if let Some((at, _, text)) = &p.unit {
             out.b.text(Key::of(("tc", "panel-unit")), Point::new(at.x.round(), (at.y + text.ascent).round()), text, cx.ink(st.unit_ink));
