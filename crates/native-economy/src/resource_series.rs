@@ -3,23 +3,21 @@ use std::sync::Arc;
 use dataset::fold::{HOLDER_TABLES, Hour, In, Input, Seed};
 use dataset::stream::{Kind, Reading, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
-use game_model::resources::{DECIMALS, ResourceRow, balance};
+use game_model::resources::{ResourceRow, screen};
 use replay_data::rows::TableId;
 
 use crate::sub_series::SubSeries;
 
 pub const ABSENT: &str = "CountryResources holds no row of this resource for this country at this hour";
 pub const NOT_RECORDED: &str = "The resource's figures after special projects or its production demand were not recorded at this hour";
-pub const OUT_OF_RANGE: &str = "The recorded resource balance is out of range";
 
-pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed daily net units of the resource after special projects and production lines (recorded in hundred-thousandths)")
-    .label("Net A Day")
-    .unit("Units Per Day")
-    .decimals(DECIMALS);
+pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand, rounded half away from zero")
+    .label("Net")
+    .unit("Units Per Day");
 
 pub static RESOURCE_SERIES: Descriptor = Descriptor {
     name: "economy.resource-series",
-    version: 1,
+    version: 2,
     title: "Resource balance over time",
     shape: Shape::Series,
     key: "(slot << 32) | resource: the holder's slot (the slot of world.holders' rows) and the resource's recorded id (ResourceDefinitions.id, the #id row of economy.resource-names)",
@@ -42,8 +40,7 @@ pub static DATASET: StreamDataset = StreamDataset {
 
 fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Reading {
     let (Some(special_total), Some(production_demand)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Reading::Missing(Arc::from(NOT_RECORDED)) };
-    let net = balance(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }).net;
-    i64::try_from(net).map_or_else(|_| Reading::Missing(Arc::from(OUT_OF_RANGE)), Reading::Value)
+    Reading::Value(screen(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, 0).net)
 }
 
 pub struct ResourceSeries(SubSeries);

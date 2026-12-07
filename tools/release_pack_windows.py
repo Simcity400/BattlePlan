@@ -555,8 +555,10 @@ def build_cargo_binaries(
             cmd.extend([bash_bin, str(cargo_wrapper)])
         else:
             cmd.append(str(cargo_wrapper))
-    else:
+    elif os.environ.get("GITHUB_ACTIONS"):
         cmd.append("cargo")
+    else:
+        cmd.extend([sys.executable, str(Path(__file__).with_name("cargo.py")), "--local"])
     cmd.extend(["build", "--locked", "--message-format=json", "--profile", profile])
     for entry in cargo_entries:
         cmd.extend(["-p", entry["cargo_package"]])
