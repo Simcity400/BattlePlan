@@ -3,8 +3,8 @@ pub use views::army_size::no_breakdown;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::model::Valid;
-use widget_time_chart::{Form, TimeChartModel};
+use widget_data::model::Valid;
+use widget_models::time_chart::{Form, TimeChartModel};
 
 pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..views::army_size::MEASURE };
 

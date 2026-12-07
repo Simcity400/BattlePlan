@@ -6,8 +6,8 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use game_model::resources::{ResourceRow, Screen, screen};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Value};
 
 use crate::resource_defs::ResourceDefs;
 

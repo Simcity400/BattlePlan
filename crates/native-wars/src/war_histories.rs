@@ -7,11 +7,11 @@ use dataset::{ColumnSpec, NAME, State};
 use game_model::war_overview::{self, Ending};
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Art, Text, TextValue, Value};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Art, Text, TextValue, Value};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
 
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};

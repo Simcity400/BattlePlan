@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
-use widget_table::{Icon, TableBuilder, TableModel, TipLine, Who};
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Direction, Format, Reason, Text, TextValue, Value};
+use widget_models::table::{Icon, TableBuilder, TableModel, TipLine, Who};
 
 use crate::decorated::{CASUALTIES, DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
 use crate::division_choices::{DIVISION_CHOICES_DESC, KILLED};

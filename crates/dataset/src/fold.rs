@@ -7,8 +7,8 @@ use replay_data::codec::invalid_static;
 use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
 use replay_columnar::store::Store;
 use scene_style::ColourRole;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Reason, Text, TextValue};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Reason, Text, TextValue};
 
 use crate::source::{Source, StoreInput};
 use crate::{Descriptor, Identities, Instance, State};
@@ -68,7 +68,7 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_core::TextValue {
+    pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_data::TextValue {
         self.names.text_in(key, &self.scripted, scope, hour)
     }
 }
@@ -210,6 +210,10 @@ impl<'a> Hour<'a> {
 
     pub fn resuming(self) -> Self {
         Self { resumed: true, ..self }
+    }
+
+    pub fn whole(self) -> Self {
+        Self { fresh: true, ..self }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {

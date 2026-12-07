@@ -12,7 +12,7 @@ The shell uses a borderless window filling one monitor's physical work area. Sig
 
 `run` owns creation and the Win32 message loop. `window_proc` and `fill` access the live state pointer in `GWLP_USERDATA` only when it is set. The `monitors` callback receives the caller's live vector and only appends monitor handles during synchronous `EnumDisplayMonitors` enumeration. Other threads use a published opaque window handle. `client_size` returns no size when `GetClientRect` fails. `next_monitor`, `hide`, `raise`, and `Shell::drop` tolerate the window disappearing before their Win32 calls. `initial_monitor` and `current_monitor` use the nearest-monitor fallback of `MonitorFromWindow`. `work_area` passes a zero-initialized record to `GetMonitorInfoW` and does not dereference the monitor handle.
 
-Pop-out lifecycle · Owner and commands · [Win32 shell](../../crates/app-shell/src/shell.rs)
+Pop-out lifecycle · Owner and commands · [Win32 shell](../../crates/app-runtime/src/shell.rs)
 
 ## Route controllers through the foreground window owner
 

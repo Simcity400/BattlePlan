@@ -70,6 +70,8 @@ pub const DECLS: &[Decl] = &[
     decl("politics.power-spending", Shape::Total, Carry::None, &[]),
     decl("production.losses", Shape::Total, Carry::None, CATEGORY_DISPLAY),
     decl("production.repairs", Shape::Total, Carry::None, CATEGORY_DISPLAY),
+    decl("economy.trade-totals", Shape::Points, Carry::None, &[]),
+    decl("economy.licence-totals", Shape::Points, Carry::None, &[]),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),

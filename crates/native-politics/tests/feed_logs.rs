@@ -18,8 +18,8 @@ use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, R
 use replay_journal::synthetic::Synthetic;
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -420,7 +420,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
+fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
     let sides = [Side::Read(Arc::new(labels))];
     let beside = Beside::new(view.beside(), &sides);
     let options = view.options(country.map(|c| ("country".to_owned(), OptionValue::Country(Some(c.into()))))).unwrap();
@@ -437,23 +437,23 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its events are child rows");
-    assert_eq!(widget_table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
+    assert_eq!(widget_models::table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
     assert!(["date", "decision"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each decision's name beside its date");
-    let countries = widget_table::exact_text(&model, bridge, model.column("countries").unwrap());
+    let countries = widget_models::table::exact_text(&model, bridge, model.column("countries").unwrap());
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
-    let left = widget_table::exact_text(&model, bridge, model.column("left").unwrap());
+    let left = widget_models::table::exact_text(&model, bridge, model.column("left").unwrap());
     assert!(left.contains("30"), "days left on the timer at the hour: {left}");
-    let cost = widget_table::exact_text(&model, bridge, model.column("cost").unwrap());
+    let cost = widget_models::table::exact_text(&model, bridge, model.column("cost").unwrap());
     assert!(cost.starts_with("50") && cost.contains(" PP, 25") && cost.ends_with(" CP"), "both recorded costs in one Cost cell: {cost}");
     assert!(model.column("pp-cost").is_none() && model.column("cp-cost").is_none());
-    assert_eq!(widget_table::exact_text(&model, bridge, model.column("place").unwrap()), "Riverlands");
-    let info = |model: &widget_table::TableModel, row: usize| match model.rows().cell(row, 0) {
-        widget_table::TableCell::Info(info) => (**info).clone(),
+    assert_eq!(widget_models::table::exact_text(&model, bridge, model.column("place").unwrap()), "Riverlands");
+    let info = |model: &widget_models::table::TableModel, row: usize| match model.rows().cell(row, 0) {
+        widget_models::table::TableCell::Info(info) => (**info).clone(),
         other => panic!("no row info: {other:?}"),
     };
-    let tip = |model: &widget_table::TableModel, row: usize, label: &str| {
+    let tip = |model: &widget_models::table::TableModel, row: usize, label: &str| {
         info(model, row).tips.iter().find(|tip| &*tip.label == label).map(|tip| match &tip.figure {
-            widget_table::TipFigure::Text(TextValue::Known(t)) => t.as_str().to_owned(),
+            widget_models::table::TipFigure::Text(TextValue::Known(t)) => t.as_str().to_owned(),
             other => panic!("{label} is known text: {other:?}"),
         })
     };
@@ -466,11 +466,11 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(native_politics::feed_log_views::parse_subject(&detail.subject), Some((1, 0, position)), "the subject names the occurrence and its position in the log");
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
-    assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
+    assert_eq!(widget_models::table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
     assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
-    assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
+    assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_data::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
-    assert_eq!(widget_table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
+    assert_eq!(widget_models::table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
 
     let page = decisions.page(4, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
@@ -482,22 +482,22 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let page = choices.page(3, all());
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
-    assert_eq!(widget_table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
+    assert_eq!(widget_models::table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
     assert!(["date", "event"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name beside its date");
-    assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
-    assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
-    let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
+    assert_eq!(widget_models::table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
+    assert_eq!(widget_models::table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
+    let choice_countries = widget_models::table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
     let detail = model.rows().info(flood).detail.clone().expect("an event row opens the event window");
     assert_eq!((&*detail.detail, native_politics::feed_log_views::parse_subject(&detail.subject).map(|(born, id, _)| (born, id))), (native_politics::feed_log_views::EVENT_DETAIL, Some((1, 0))));
     assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
-        matches!(&timing, Some(widget_table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
+        matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
         "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
     );
-    assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
-    assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
+    assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_models::table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
+    assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_models::table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
 
     let page = decisions.page(3, all());
     let sides = [Side::Read(Arc::new(labels(&campaign, 3)))];
@@ -505,12 +505,12 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let plain = DECISIONS_VIEW.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap();
     let bare = decisions_table(&plain, &page, &beside, page.hour).unwrap();
     let kind = bare.column("kind").unwrap();
-    assert!((0..bare.len()).all(|row| matches!(bare.rows().cell(row, kind), widget_table::TableCell::Icons(widget_table::Icons::Listed(icons, _)) if icons.is_empty())), "Game artwork switched off leaves the Kind cells empty");
+    assert!((0..bare.len()).all(|row| matches!(bare.rows().cell(row, kind), widget_models::table::TableCell::Icons(widget_models::table::Icons::Listed(icons, _)) if icons.is_empty())), "Game artwork switched off leaves the Kind cells empty");
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let left = model.column("left").unwrap();
-    assert_eq!(model.look(left).kind, widget_table::Kind::Track, "a running timer is drawn as a track");
+    assert_eq!(model.look(left).kind, widget_models::table::Kind::Track, "a running timer is drawn as a track");
     match model.rows().cell(bridge, left) {
-        widget_table::TableCell::Figure(f) => assert!(f.bar.as_ref().and_then(Value::measured).is_some_and(|b| b > Fixed::ZERO && b <= Fixed::from(1i64)), "the track fills by the time already run: {:?}", f.bar),
+        widget_models::table::TableCell::Figure(f) => assert!(f.bar.as_ref().and_then(Value::measured).is_some_and(|b| b > Fixed::ZERO && b <= Fixed::from(1i64)), "the track fills by the time already run: {:?}", f.bar),
         other => panic!("days left is a figure: {other:?}"),
     }
 }

@@ -1,20 +1,19 @@
 mod detail;
-mod facts;
 mod family;
 mod layout;
 mod level;
 mod marks;
-mod model;
 mod mosaic;
 mod parts;
 mod ring;
 
+pub(crate) use widget_models::breakdown::{facts, model};
+
 #[cfg(test)]
 mod tests;
 
-pub use facts::{NOT_RECORDED, share_text};
 pub use family::{Breakdown, back, drill_to, tooltip};
 pub use layout::{BreakdownLayout, BreakdownState, Drilled, ListArea, ListRow, Mark, Size};
 pub use level::{Colour, Level, Piece, Shown, Step};
 pub use marks::{bar_rect, list_key, marks_into};
-pub use model::{BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownSpec, BuildError, Detail, DetailCell, DetailColumn, DetailTable, Form, FORMS, Kind, Outside, PATH, Pair, Who, child_key, col};
+pub use widget_models::breakdown::{BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownSpec, BuildError, Detail, DetailCell, DetailColumn, DetailTable, FORMS, Form, Kind, NOT_RECORDED, Outside, PATH, Pair, Who, child_key, col, share_text};

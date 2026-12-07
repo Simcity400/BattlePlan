@@ -11,8 +11,8 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::naval_losses::{CONVOYS, SHIPS};
 use replay_data::rows::{NavalLossTotalRow, SunkShipEntry, TableId};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::losses::{Count, FIELDS, Holder, LOST, LossTracker, NOT_COUNTING, PERIOD_PARAM, Period, SUNK_BY};
 

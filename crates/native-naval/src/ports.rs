@@ -7,7 +7,7 @@ use dataset::fold::{self, Holder, Holders, Hour, In, Input};
 use dataset::rows::reason;
 use dataset::Names;
 use replay_data::rows::TableId;
-use widget_core::TextValue;
+use widget_data::TextValue;
 
 pub const INPUTS: [Input; 3] = [
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },

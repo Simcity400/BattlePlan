@@ -4,10 +4,10 @@ use dataset::stream_replay::Run;
 use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View, history};
-use widget_core::model::{Paint, Valid};
-use widget_core::value::Direction;
-use widget_core::{Art, Text, TextValue};
-use widget_timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_data::model::{Paint, Valid};
+use widget_data::value::Direction;
+use widget_data::{Art, Text, TextValue};
+use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::subjects::{SUBJECTS, overlord, subject};
 
@@ -210,9 +210,9 @@ mod tests {
     use replay_data::rows::{SubjectRow, TableId, TagNameRow};
     use dataset::stream_out::HistoryOut;
     use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Art, Reason, TextValue};
-    use widget_timeline::{L, R, Shape, pick, run_key};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Art, Reason, TextValue};
+    use widget_models::timeline::{L, R, Shape, pick, run_key};
 
     use super::*;
 
@@ -261,7 +261,7 @@ mod tests {
 
         let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
         let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
-        let n = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+        let n = |v: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::from(v)));
         table.push(RowKey::from("KQA#1@0"), vec![known("Zedland"), Cell::Paint(Paint::Series(1)), Cell::Art(Art::new("flag-chain/1/KQA", "KQA")), known("KQA"), n(1), n(0), Cell::Empty]).unwrap();
         table.push(RowKey::from("KQB#2@0"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag-chain/1/KQB", "KQB")), known("KQB"), n(2), n(0), Cell::Empty]).unwrap();
         let sides = [Side::Read(Arc::new(State::new(table)))];
@@ -296,8 +296,8 @@ mod tests {
         let r19 = model.runs.row(&run_key("o:c:KQA:s:9", &format!("{}@4#4", pair(1, 9)))).expect("one-hour subject 9 run");
         assert_eq!(r12.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Bexmark"));
         assert_eq!(r12.cells[R::Paint.at()], Cell::Paint(Paint::Series(2)));
-        assert_eq!(pick(widget_timeline::SHAPES, &r12.cells[R::Shape.at()]), Some(Shape::Bar));
-        assert_eq!(pick(widget_timeline::SHAPES, &r19.cells[R::Shape.at()]), Some(Shape::Event), "one-hour subject relation draws as an event");
+        assert_eq!(pick(widget_models::timeline::SHAPES, &r12.cells[R::Shape.at()]), Some(Shape::Bar));
+        assert_eq!(pick(widget_models::timeline::SHAPES, &r19.cells[R::Shape.at()]), Some(Shape::Event), "one-hour subject relation draws as an event");
         assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")), "missing subject stays NotRecorded with reason");
 
         let mut stepped = project(&options, &Slice { window: Arc::clone(&window), through: 4 }, &beside, 4).unwrap();

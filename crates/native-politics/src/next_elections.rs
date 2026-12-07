@@ -3,9 +3,9 @@ use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::COUNTRIES;
 use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Column, Table, Valid};
-use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
-use widget_table::TableModel;
+use widget_data::model::{Cell, Column, Table, Valid};
+use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::TableModel;
 
 use crate::elections::ELECTIONS;
 

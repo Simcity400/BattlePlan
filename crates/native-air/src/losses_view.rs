@@ -4,10 +4,10 @@ use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, Drawn, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind, RatioTone};
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
-use widget_time_chart::{Role, TimeChartModel};
+use widget_models::bars::{BarsModel, Bind, RatioTone};
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::choices::{CAUSES, LOSS_CAUSES, LOSS_REGIONS, REGIONS};
 use crate::losses::{ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, TAKEN_COL, TAKEN_PART};
@@ -67,7 +67,7 @@ fn pair_spec(options: &Options) -> PairedSpec {
 }
 
 fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, String> {
-    widget_bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
+    widget_models::bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
 }
 
 fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
@@ -82,8 +82,8 @@ fn breakdown(options: &Options, state: &State, population: &Population, beside: 
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
     linked(state, model)
 }
 

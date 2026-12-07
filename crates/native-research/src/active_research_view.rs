@@ -3,11 +3,11 @@ use dataset::{NAME, State};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
-use widget_core::date::format_day;
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_meter::{MeterBuilder, MeterModel, Who};
+use widget_data::date::format_day;
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::meter::{MeterBuilder, MeterModel, Who};
 
 use crate::slots::{
     COL_ART, COL_BANKED_DAYS, COL_DAYS_LEFT, COL_FOLDER_KEY, COL_FOLDER_NAME, COL_NAME, COL_PROGRESS, COL_READ_HOUR, COL_SLOT, COL_STATUS,
@@ -225,8 +225,8 @@ mod tests {
     use std::sync::Arc;
 
     use views::{OptionValue, Side};
-    use widget_core::model::RowKey;
-    use widget_meter::col;
+    use widget_data::model::RowKey;
+    use widget_models::meter::col;
 
     use super::*;
     use crate::slots::tests::slots_campaign;

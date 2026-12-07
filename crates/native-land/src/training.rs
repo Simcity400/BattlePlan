@@ -6,8 +6,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, 
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSettings, TemplateSubunit};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::division_log::{PlaceTables, resolve_place};
 use crate::division_name;

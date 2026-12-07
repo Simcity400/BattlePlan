@@ -4,9 +4,9 @@ use game_model::resources::{DECIMALS, balance_order};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, COL_RESOURCE, COL_SLOT, FIGURES, RESOURCES};
 use crate::trade_view::chosen_slot;

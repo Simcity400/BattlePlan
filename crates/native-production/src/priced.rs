@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use dataset::Shown;
 use dataset::keyed::Keyed;
-use widget_core::Value;
-use widget_core::model::Cell;
+use widget_data::Value;
+use widget_data::model::Cell;
 
 use crate::tree::{self, CategoryPalette, Id, Part, Sum, Tree};
 

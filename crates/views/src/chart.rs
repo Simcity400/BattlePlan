@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use widget_core::date::HOURS_PER_DAY;
-use widget_core::Fixed;
-use widget_time_chart::{Months, Span, TimeChartBuilder};
+use widget_data::date::HOURS_PER_DAY;
+use widget_data::Fixed;
+use widget_models::time_chart::{Months, Span, TimeChartBuilder};
 
 use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
@@ -65,9 +65,9 @@ pub fn months(options: &Options) -> Option<Months> {
 }
 
 pub const LEGEND: OptionSpec = OptionSpec {
-    name: widget_core::legend_at::OPTION,
+    name: widget_data::legend_at::OPTION,
     label: "Legend",
-    kind: OptionKind::Choice { choices: &[(widget_core::legend_at::TOP, "Top"), (widget_core::legend_at::BOTTOM, "Bottom"), (widget_core::legend_at::SIDE, "Side")], default: widget_core::legend_at::TOP },
+    kind: OptionKind::Choice { choices: &[(widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::TOP },
 };
 
 pub const fn legend_when(when: When) -> OptionSpec {
@@ -80,14 +80,14 @@ pub const fn legend_with(split: &'static str) -> OptionSpec {
 
 pub const LINES_LEGEND: OptionSpec = legend_when(When::off_or_hidden(END_LABELS.name));
 
-pub fn legend_at(options: &Options) -> widget_core::legend_at::LegendAt {
+pub fn legend_at(options: &Options) -> widget_data::legend_at::LegendAt {
     match options.get(LEGEND.name) {
-        Some(OptionValue::Choice(at)) => widget_core::legend_at::LegendAt::of(at),
-        _ => widget_core::legend_at::LegendAt::Top,
+        Some(OptionValue::Choice(at)) => widget_data::legend_at::LegendAt::of(at),
+        _ => widget_data::legend_at::LegendAt::Top,
     }
 }
 
-pub const HIDDEN: OptionSpec = OptionSpec { name: widget_core::legend_toggle::OPTION, label: "Hidden", kind: OptionKind::Keys };
+pub const HIDDEN: OptionSpec = OptionSpec { name: widget_data::legend_toggle::OPTION, label: "Hidden", kind: OptionKind::Keys };
 
 pub fn hidden(options: &Options) -> Vec<Arc<str>> {
     options.rows(HIDDEN.name).to_vec()
@@ -126,7 +126,7 @@ pub struct Asked {
     pub unit: Option<Arc<str>>,
     pub share: Option<bool>,
     pub months: Option<Months>,
-    pub placed: widget_core::legend_at::LegendAt,
+    pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
 }
 

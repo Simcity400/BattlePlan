@@ -18,8 +18,8 @@ use game_model::naval_battle::{
     encode_fleet_side,
 };
 use replay_data::rows::{NavalCombatSideDetails, NavalResultObservationRow, Recorded, SunkShipEntry, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Text, TextValue};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Text, TextValue};
 
 use crate::sinkings_log;
 

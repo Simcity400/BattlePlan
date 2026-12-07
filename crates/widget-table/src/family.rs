@@ -115,12 +115,7 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
     })
 }
 
-pub fn exact_text(model: &TableModel, row: usize, column: usize) -> String {
-    if column == crate::model::INFO || column >= model.columns().len() || row >= model.len() {
-        return String::new();
-    }
-    facts::compose(model, row, column, None).copy()
-}
+pub use widget_models::table::exact_text;
 
 fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
     target.row().and_then(|k| model.rows.position(k))

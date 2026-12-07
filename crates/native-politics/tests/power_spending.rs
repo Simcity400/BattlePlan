@@ -13,9 +13,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, View};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Direction, Fixed, Text, TextValue, Value};
+use widget_models::table::TableCell;
 
 fn capture(campaign: &Campaign, currency: &str) -> BTreeMap<i32, State> {
     let params = POWER_SPENDING.params([("currency", currency)]).unwrap();
@@ -742,7 +742,7 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let item_col = model.columns().iter().position(|c| &*c.key == "item").unwrap();
     assert!(art_col < item_col, "the artwork has its own column before Spent on, as in the old table");
     match model.rows().cell(dec_row, art_col) {
-        TableCell::Icons(widget_table::Icons::Listed(icons, None)) => {
+        TableCell::Icons(widget_models::table::Icons::Listed(icons, None)) => {
             assert_eq!(icons.iter().map(|icon| (icon.art.clone(), icon.name.as_str().to_owned())).collect::<Vec<_>>(), [(dataset::art::text_icon("decision_icon_small", "Decisions"), "Decisions".to_owned())]);
         }
         other => panic!("the category's art is in the Artwork column: {other:?}"),
@@ -849,12 +849,12 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("XXX"));
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
-    assert_eq!(model.spec.0.form, widget_breakdown::Form::Ring);
+    assert_eq!(model.spec.0.form, widget_models::breakdown::Form::Ring);
     assert_eq!((model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), ("Spent", Some("PP")));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
     assert_eq!(model.spec.0.since, None, "spending is carried across loads, so the foot names no start");
     assert_eq!(model.rows.len(), 4);
-    let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert!(title("decisions").is_some_and(|t| t.ends_with("\u{b7} Political Power")), "a category drills to <Category> \u{b7} Political Power: {:?}", title("decisions"));
 
     let zero = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
@@ -867,7 +867,7 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
     assert!(partial.rows.position(&RowKey::from("focus")).is_some());
 
-    assert_eq!(model.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole PP by default");
+    assert_eq!(model.spec.0.format, widget_data::Format::Number(widget_data::NumberFormat::new(0)), "whole PP by default");
     let chosen = |view: &'static View, extra: Vec<(String, OptionValue)>| {
         let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("{} is a breakdown", view.view) };
         let mut options = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
@@ -876,8 +876,8 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     };
     let plain = chosen(&power_spending_breakdown::RING, vec![("labels".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
     assert!(!plain.spec.0.labels);
-    assert_eq!(plain.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(2)));
-    for (view, form, label) in [(&power_spending_breakdown::PARTS, widget_breakdown::Form::Parts, "Parts"), (&power_spending_breakdown::MOSAIC, widget_breakdown::Form::Mosaic, "Mosaic")] {
+    assert_eq!(plain.spec.0.format, widget_data::Format::Number(widget_data::NumberFormat::new(2)));
+    for (view, form, label) in [(&power_spending_breakdown::PARTS, widget_models::breakdown::Form::Parts, "Parts"), (&power_spending_breakdown::MOSAIC, widget_models::breakdown::Form::Mosaic, "Mosaic")] {
         assert_eq!((view.kind, view.label), (power_spending_breakdown::RING.kind, label));
         let other = chosen(view, Vec::new());
         assert_eq!(other.spec.0.form, form);

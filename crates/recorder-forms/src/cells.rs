@@ -1,6 +1,6 @@
-use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
+use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
 use dataset::rows::Population;
-use widget_core::{Bound, Codec, Fixed, Reason, Value};
+use widget_data::{Bound, Codec, Fixed, Reason, Value};
 
 pub const NUMBER: u8 = 0;
 pub const WORD: u8 = 1;

@@ -179,8 +179,8 @@ fn allowed(definitions: &Definitions, archetype: &str, key: Option<&NameKey>) ->
     answer
 }
 
-pub(crate) fn reading(definitions: &Definitions, archetype: &str, key: Option<&NameKey>) -> widget_core::Value {
-    use widget_core::{Fixed, Value};
+pub(crate) fn reading(definitions: &Definitions, archetype: &str, key: Option<&NameKey>) -> widget_data::Value {
+    use widget_data::{Fixed, Value};
     match allowed(definitions, archetype, key) {
         Ok(yes) => Value::known(Fixed::integer(i128::from(yes))),
         Err(why) => Value::NotRecorded(dataset::rows::reason(&why)),

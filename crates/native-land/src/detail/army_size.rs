@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 use dataset::army::PART;
 use dataset::rows::reason;
 use dataset::{ART, COMPOSITION, NAME, PAINT, State, TAG};
-use widget_core::model::{Cell, Paint, RowKey, Table};
-use widget_core::{Art, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey, Table};
+use widget_data::{Art, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub use views::army_size::DETAIL;
 

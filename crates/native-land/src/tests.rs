@@ -6,9 +6,9 @@ use dataset::{Facts, Instance, Names, Registration, State};
 use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
+use widget_models::table::TableCell;
 
 use crate::leaders::{self, ARMY, NAVY};
 
@@ -112,7 +112,7 @@ fn battle_counts_carry_across_a_load() {
     let missed = loaded_leaders(true);
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
-    assert!(matches!(&fought, Value::Partial { value, bound: widget_core::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
+    assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
 }
 
 fn force(name: &str) -> Instance {
@@ -194,12 +194,12 @@ fn a_rank_or_name_the_table_cannot_give_says_why() {
     assert!(matches!(leaders::rank(&names, NAVY, 0), TextValue::NotRecorded(_)), "a navy commander is never a field marshal");
     let person = |name: &'static [u8], token: &'static [u8]| leaders::person(&names, Some(leaders::Person { name, token }));
     assert!(matches!(person(b"", b""), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));
-    assert_eq!(person(b"", b"KZ_unknown"), TextValue::Known(widget_core::Text::new("KZ_unknown").unwrap()), "a name key the recording does not localise shows the key");
+    assert_eq!(person(b"", b"KZ_unknown"), TextValue::Known(widget_data::Text::new("KZ_unknown").unwrap()), "a name key the recording does not localise shows the key");
     assert!(matches!(person(b"", &[0xff, 0xfe]), TextValue::NotRecorded(_)));
-    assert_eq!(person(b"Kazuo Tarnei", b""), TextValue::Known(widget_core::Text::new("Kazuo Tarnei").unwrap()), "a generated commander is named by the name the game stored for it");
+    assert_eq!(person(b"Kazuo Tarnei", b""), TextValue::Known(widget_data::Text::new("Kazuo Tarnei").unwrap()), "a generated commander is named by the name the game stored for it");
 }
 
-fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
+fn program(view: &View) -> views::PerHour<widget_models::table::TableModel> {
     match view.program {
         Program::Table(program) | Program::Stamped(views::Stamped::Table(program)) => program,
         _ => panic!("{} is a table", view.kind),
@@ -240,15 +240,15 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let unread = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let first_unread = unread.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
     assert!(matches!(unread.rows().cell(first_unread, unread.column("won").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the careers the battle counts are not recorded, never zero");
-    let date = |prefix: &str, hour: i32| format!("{prefix} {}", widget_core::date::format_date_time(hour));
+    let date = |prefix: &str, hour: i32| format!("{prefix} {}", widget_data::date::format_date_time(hour));
     let trait_tips: Vec<(String, Option<String>, bool, bool)> = model
         .rows()
         .info(first)
         .tips
         .iter()
         .map(|t| match &t.figure {
-            widget_table::TipFigure::Text(text) => (t.label.to_string(), text.text().map(|n| n.as_str().to_owned()), t.indent, t.divider),
-            widget_table::TipFigure::Value(..) => (t.label.to_string(), None, t.indent, t.divider),
+            widget_models::table::TipFigure::Text(text) => (t.label.to_string(), text.text().map(|n| n.as_str().to_owned()), t.indent, t.divider),
+            widget_models::table::TipFigure::Value(..) => (t.label.to_string(), None, t.indent, t.divider),
         })
         .collect();
     assert_eq!(
@@ -263,10 +263,10 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let alpha = format!("{}/0", handle(1));
     assert_eq!((cell(state, &alpha, "trait-date").value().and_then(Value::measured), cell(state, &alpha, "trait-gain").value().and_then(Value::measured)), (Some(Fixed::ZERO), Some(Fixed::ZERO)), "a trait held before its first sighting is dated at it");
     let skill = model.column("skill").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), widget_core::Direction::Descending)), "sorted by skill, highest first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), widget_data::Direction::Descending)), "sorted by skill, highest first");
     let one = model.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
     match model.rows().cell(one, model.column("traits").unwrap()) {
-        TableCell::Icons(widget_table::Icons::Listed(icons, _)) => assert_eq!(icons.len(), 3, "the trait strip holds every trait the commander holds"),
+        TableCell::Icons(widget_models::table::Icons::Listed(icons, _)) => assert_eq!(icons.len(), 3, "the trait strip holds every trait the commander holds"),
         other => panic!("the traits are a strip of icons: {other:?}"),
     }
     assert!(model.spec().warnings.iter().any(|w| w.contains("scripted condition")), "the table says why commanders are missing: {:?}", model.spec().warnings);
@@ -420,7 +420,7 @@ fn enemy_killed_carries_across_a_load() {
 
     let missed = dataset_fixtures::states(&loaded_divisions(true), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
     let killed = cell(&missed[&19], "1", "enemy-killed").value().cloned().unwrap();
-    assert!(matches!(&killed, Value::Partial { value, bound: widget_core::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
+    assert!(matches!(&killed, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
 }
 
 #[test]
@@ -486,14 +486,14 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     let unread = program(view)(&view.options(Vec::new()).unwrap(), at, &at.population, &views::Beside::NONE, 30).unwrap();
     assert!(matches!(unread.rows().cell(unread.rows().position(&RowKey::from("1")).unwrap(), unread.column("enemy-killed").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the service summaries the kills are not recorded, never zero");
     let medals = model.column("medals").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_core::Direction::Descending)), "most decorated first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_data::Direction::Descending)), "most decorated first");
     let one = model.rows().position(&RowKey::from("1")).unwrap();
     match model.rows().cell(one, model.column("division").unwrap()) {
-        TableCell::Who(who) => assert_eq!(who.note.as_ref().map(widget_core::Text::as_str), Some("Zed Rifles"), "template name is shown as the division's note"),
+        TableCell::Who(who) => assert_eq!(who.note.as_ref().map(widget_data::Text::as_str), Some("Zed Rifles"), "template name is shown as the division's note"),
         other => panic!("expected division who cell: {other:?}"),
     }
     match model.rows().cell(one, model.column("awards").unwrap()) {
-        TableCell::Icons(widget_table::Icons::Listed(icons, _)) => {
+        TableCell::Icons(widget_models::table::Icons::Listed(icons, _)) => {
             assert_eq!(icons.len(), 1);
             assert_eq!((icons[0].name.as_str(), icons[0].count), ("Zorr Star", Some(2)));
         }

@@ -6,7 +6,7 @@ use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Ou
 use crate::facts;
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::level::{self, Piece, Shown, Step, Tree};
-use crate::model::{BreakdownDelta, BreakdownModel, PATH, col};
+use crate::model::{BreakdownDelta, BreakdownModel, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -223,8 +223,7 @@ impl Family for Breakdown {
             Step::Row(key) => Some(key.clone()),
             Step::Other { parent, .. } => parent.clone(),
         });
-        let within = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with(PATH));
-        model.spec.0.holds.iter().filter_map(|hold| hold.held(|open| level.as_ref().is_none_or(|level| within(open.as_str(), level.as_str()) || within(level.as_str(), open.as_str())))).collect()
+        widget_models::breakdown::held_options_at(model, level.as_ref().map(|k| k.as_str()))
     }
 
     fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {

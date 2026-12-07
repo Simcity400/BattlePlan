@@ -9,8 +9,8 @@ use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const CURRENCY: ParamSpec = ParamSpec {
     name: "currency",
@@ -867,7 +867,7 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
     })
 }
 
-fn category_art(cat_id: &str, name: &TextValue) -> Option<widget_core::Art> {
+fn category_art(cat_id: &str, name: &TextValue) -> Option<widget_data::Art> {
     game_model::power_spending::category_icon(cat_id).map(|icon| dataset::art::text_icon(icon, name.text().map_or(cat_id, Text::as_str)))
 }
 

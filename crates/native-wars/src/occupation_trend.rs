@@ -1,9 +1,9 @@
 use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::occupation_trend_race::{DIGITS, RANK, format};
 use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};

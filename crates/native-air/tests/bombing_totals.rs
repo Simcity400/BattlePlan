@@ -11,9 +11,9 @@ use native_air::bombing_totals_view;
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, Family, OptionValue, Program};
-use widget_bars::{Form, col as bars_col};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::bars::{Form, col as bars_col};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
@@ -97,13 +97,13 @@ fn cell<'s>(state: &'s State, key: &str, col: &str) -> &'s Cell {
     state.table.cell(row, col)
 }
 
-fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {
+fn bar_cell<'m>(model: &'m widget_models::bars::BarsModel, key: &str, col: &str) -> &'m Cell {
     let row = model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("bar row {key} missing"));
     let col = model.rows.column(col).unwrap_or_else(|| panic!("bar column {col} missing"));
     model.rows.cell(row, col)
 }
 
-fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
+fn bar_keys(model: &widget_models::bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 

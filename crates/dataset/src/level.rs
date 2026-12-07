@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use timeline::Span;
-use widget_core::model::series::{Summary, flag};
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::series::{Summary, flag};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::stream::{Dark, Decoder, Encoder, Reading, Record};
 use crate::stream_replay::{SeriesEvent, SeriesReplay};
@@ -131,14 +131,14 @@ impl Sum {
     }
 
     pub fn summary(&self) -> Summary {
-        self.summary_at(widget_core::Scale::ONE)
+        self.summary_at(widget_data::Scale::ONE)
     }
 
     pub fn summary_scaled(&self, decimals: u8) -> Summary {
-        self.summary_at(widget_core::Scale::Decimal(decimals))
+        self.summary_at(widget_data::Scale::Decimal(decimals))
     }
 
-    pub fn summary_at(&self, scale: widget_core::Scale) -> Summary {
+    pub fn summary_at(&self, scale: widget_data::Scale) -> Summary {
         let f = |v: i64| scale.plotted(v);
         let flags = self.flags & !VARIED;
         if !self.has_value() {
@@ -224,11 +224,11 @@ impl Held {
         self.missing().map(|_| self.clone())
     }
 
-    pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
-        self.scaled_by(widget_core::Scale::Decimal(decimals))
+    pub fn scaled(&self, decimals: u8) -> Option<widget_data::Fixed> {
+        self.scaled_by(widget_data::Scale::Decimal(decimals))
     }
 
-    pub fn scaled_by(&self, scale: widget_core::Scale) -> Option<widget_core::Fixed> {
+    pub fn scaled_by(&self, scale: widget_data::Scale) -> Option<widget_data::Fixed> {
         match self {
             Held::Value(v) => scale.fixed(*v).ok(),
             Held::AtLeast(..) | Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
@@ -561,7 +561,7 @@ impl LevelBuilder {
 }
 
 fn refused(rule: String) -> CodecError {
-    CodecError::Refused(widget_core::model::Refusal::new(rule))
+    CodecError::Refused(widget_data::model::Refusal::new(rule))
 }
 
 pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>)>; LEVELS.len()], CodecError> {

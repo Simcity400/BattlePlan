@@ -1,5 +1,5 @@
-use widget_core::model::Cell;
-use widget_core::{Text, TextValue};
+use widget_data::model::Cell;
+use widget_data::{Text, TextValue};
 
 use crate::descriptor::{CellKind, ColumnSpec};
 use crate::names::Names;

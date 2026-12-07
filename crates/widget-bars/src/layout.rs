@@ -1835,7 +1835,7 @@ fn place(
             if focused {
                 r.marks.push(Mark::Focus { rect: band });
             }
-            if matches!(spec.form, Form::Net | Form::Paired) && !last {
+            if st.show_row_rules && matches!(spec.form, Form::Net | Form::Paired) && !last {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
             let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));
@@ -1991,9 +1991,15 @@ fn place(
                     let text = cx.shape(&drawn, value_style, None);
                     let label_w = text.width;
                     let end_px = a.px(end.from);
-                    let outside = end_px + st.value_gap + label_w <= g.right;
+                    let fits_outside = end_px + st.value_gap + label_w <= g.right;
+                    let fits_inside = end_px - g.plot_left >= label_w + st.value_inside_pad + st.value_inside_pad;
+                    let put_outside = match st.value_placement {
+                        scene_style::BarsValuePlacement::Auto => fits_outside || !fits_inside,
+                        scene_style::BarsValuePlacement::Outside => true,
+                        scene_style::BarsValuePlacement::Inside => !fits_inside,
+                    };
                     let lead = if f.look == Look::Zero { muted } else { ink };
-                    if outside || end_px - g.plot_left < label_w + st.value_inside_pad + st.value_inside_pad {
+                    if put_outside {
                         let shifted = widget_core::ctx::shifted(text, st.value_gap);
                         let x0 = end_px + st.value_gap;
                         r.text(Some(0), end, shifted, lead, (x0, x0 + label_w));

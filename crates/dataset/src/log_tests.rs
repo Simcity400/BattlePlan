@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use timeline::Span;
-use widget_core::model::Cell;
+use widget_data::model::Cell;
 
 use crate::chart_read::Source;
 use crate::log::{self, Amendment, Birth, Child, Entry, Filter, IndexAdd, LogOut, LogReplay, Run};

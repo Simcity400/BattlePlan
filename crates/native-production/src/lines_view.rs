@@ -2,9 +2,9 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Direction, Format, TextValue, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who, Width};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Direction, Format, TextValue, Value};
+use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who, Width};
 
 use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
@@ -81,8 +81,8 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
 const FACTORIES: &str = "Factories";
 
 fn fraction(percent: &Value) -> Value {
-    let (zero, one) = (widget_core::Fixed::integer(0), widget_core::Fixed::integer(1));
-    match percent.measured().and_then(|p| widget_core::Fixed::new(p.units(), p.scale().checked_add(2)?).ok()) {
+    let (zero, one) = (widget_data::Fixed::integer(0), widget_data::Fixed::integer(1));
+    match percent.measured().and_then(|p| widget_data::Fixed::new(p.units(), p.scale().checked_add(2)?).ok()) {
         Some(f) if f.is_negative() => Value::known(zero),
         Some(f) if f > one => Value::known(one),
         Some(f) => Value::known(f),

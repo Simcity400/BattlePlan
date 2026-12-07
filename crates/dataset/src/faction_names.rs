@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::{Bound, Text, TextValue};
+use widget_data::{Bound, Text, TextValue};
 
 use crate::definitions::{Definitions, Lexicon, TokenOf};
 use crate::fold::In;

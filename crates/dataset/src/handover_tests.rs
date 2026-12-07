@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use timeline::Codec as _;
-use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Fixed, Value};
+use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::{Fixed, Value};
 
 use crate::handover::{self, HISTORY, Kept, LOG, OWN, SERIES, SHOWN, Scalars};
 use crate::log::{Birth, LogOut};
@@ -323,11 +323,11 @@ fn wide(n: u8) -> u128 {
     (u128::from(n) << 120) | u128::from(n) * 7
 }
 
-fn put_number(value: &i64, w: &mut widget_core::model::Writer) {
+fn put_number(value: &i64, w: &mut widget_data::model::Writer) {
     w.i64(*value);
 }
 
-fn number_of(r: &mut widget_core::model::Reader<'_>) -> Result<i64, widget_core::model::CodecError> {
+fn number_of(r: &mut widget_data::model::Reader<'_>) -> Result<i64, widget_data::model::CodecError> {
     r.i64()
 }
 
@@ -505,7 +505,7 @@ fn a_key_removed_and_put_back_before_the_hour_settles_keeps_its_handle() {
     );
     assert_eq!(told(|out| cleared.changed(OWN, out, put_number)), told(|out| edited.changed(OWN, out, put_number)), "and the hour names only the entry whose value changed");
 
-    let put_first = |value: &(i64, u8), w: &mut widget_core::model::Writer| w.i64(value.0);
+    let put_first = |value: &(i64, u8), w: &mut widget_data::model::Writer| w.i64(value.0);
     let mut derived = Kept::<u128, (i64, u8)>::new();
     derived.insert(wide(1), (10, 0));
     derived.settle();

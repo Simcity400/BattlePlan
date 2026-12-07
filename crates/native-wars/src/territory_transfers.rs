@@ -9,8 +9,8 @@ use game_model::peace::{
     ConferenceSpan, Identity, Joins, Outcome, PeaceGovernment, PeaceWarning, SettledAction, SettledSubject, SettledTransfer, Settlement, Tally, TallyRead, TallyStep,
 };
 use replay_data::rows::{SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, TableId};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record, put_why, why_of};
 

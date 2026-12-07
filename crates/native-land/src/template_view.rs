@@ -2,10 +2,10 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, TipLine, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::template::known;

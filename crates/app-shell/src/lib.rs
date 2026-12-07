@@ -1,67 +1,39 @@
-pub mod access;
-pub mod add_widgets;
-pub mod args;
-pub mod arrange;
-pub mod art;
-pub mod brand;
-pub mod catalogue;
-pub mod chrome;
-pub mod components;
-pub mod console;
-pub mod dashboard;
-pub mod data;
-pub mod detect;
-pub mod dev_session;
-pub mod dev_styles;
-pub mod groups;
-pub mod details;
-pub mod export;
-pub mod export_nv12;
-pub mod frame;
-pub mod header;
-pub mod headless;
-pub mod icons;
-pub mod input;
-pub mod instance;
-pub mod io;
-pub mod kept;
-pub mod lane;
-pub mod library_controls;
-pub mod linux_update;
-pub mod map;
-pub mod map_controls;
-pub mod map_gear;
-pub mod map_mods;
-pub mod map_settings;
-pub mod measure;
-pub mod menu;
-pub mod missing;
-pub mod native;
-pub mod passes;
-pub mod pool;
-pub mod popovers;
-pub mod popout;
-pub mod publish;
-pub mod recording_diagnostics;
-#[cfg(windows)]
-pub mod recorder_launch;
+pub use app_base::{
+    access, args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, presets, publish, shield_flag, style, table_choices, theme_file, watch,
+};
+pub use app_details::{io, native, revision};
+pub use app_runtime::{
+    dashboard, data, export_nv, export_nv12, headless, instance, linux_update, measure, passes, script, seen, shell, snapshot, update_host, window,
+};
 #[cfg(target_os = "linux")]
-pub mod reveal;
-pub mod revision;
-pub mod script;
-pub mod seen;
-pub mod settings_page;
-pub mod shell;
-pub mod shield_flag;
-pub mod snapshot;
-pub mod style;
-pub mod table_choices;
-pub mod table_menu;
-pub mod theme_editor;
-pub mod theme_file;
-pub mod theme_library;
-pub mod update_entry;
-pub mod update_host;
-pub mod watch;
-pub mod window;
-pub mod presets;
+pub use app_runtime::reveal;
+#[cfg(windows)]
+pub use app_runtime::recorder_launch;
+pub use app_ui::{
+    add_widgets, arrange, chrome, components, frame, icons, kept, library_controls, map_controls, map_gear, map_mods, menu, popovers, recording_diagnostics, settings_page, table_menu, theme_editor, theme_library, update_entry,
+};
+
+pub mod details {
+    pub use app_details::details::*;
+    pub use app_ui::aircraft;
+}
+
+pub mod export {
+    pub use app_runtime::export::*;
+    pub use app_ui::export_dialog as dialog;
+}
+
+pub fn install() {
+    widget_frame::install();
+    dashboard_host::install();
+    app_details_ui::install();
+    viewer_tooltip::install();
+    app_ui::install();
+}
+
+pub mod entry {
+    pub fn main() -> std::process::ExitCode {
+        crate::install();
+        app_runtime::entry::main()
+    }
+}

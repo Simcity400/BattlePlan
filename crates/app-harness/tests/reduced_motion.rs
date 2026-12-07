@@ -29,6 +29,7 @@ fn rests<F: Family>(panel: &mut Panel<F>, cx: &Ctx<'_>, clock: &Clock) -> bool {
 }
 
 fn every_family() -> Vec<Steps> {
+    widget_frame::install();
     let mut out: Vec<Steps> = Vec::new();
     macro_rules! family {
         ($name:expr, $live:expr, |$l:ident, $cx:ident, $clock:ident| $rest:expr) => {{

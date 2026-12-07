@@ -2,8 +2,8 @@ use dataset::fold::{self, Dataset, Input, Seed, Stored};
 use dataset::rows::reason;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use replay_data::rows::{MarketPool, SharedMarketPool, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 

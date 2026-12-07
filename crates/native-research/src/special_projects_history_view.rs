@@ -6,11 +6,11 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Art, Text, TextValue, Value};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Art, Text, TextValue, Value};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::pieces::pieces;
 use crate::projects::{
@@ -404,9 +404,9 @@ mod tests {
     use dataset::stream::Decoder;
     use dataset::stream_out::HistoryOut;
     use views::{Base, Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_timeline::R;
+    use widget_data::model::{Cell, Column, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
+    use widget_models::timeline::R;
 
     use super::*;
     use crate::projects::{names_columns, project_stream_key, project_stream_lane, reading_key, table_columns};
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!((fact(0, STATE).as_deref(), fact(0, PROGRESS).as_deref(), fact(0, READ)), (Some(IN_PROGRESS), Some("20%"), Some(format_day(2))));
         assert_eq!((fact(1, PROGRESS).as_deref(), fact(1, READ)), (Some("40%"), Some(format_day(6))));
         assert_eq!((span(2), fact(2, STATE).as_deref(), fact(2, PROGRESS).as_deref(), fact(2, READ)), ((Some(16), None), Some(STATE_PAUSED), Some("65%"), None), "a reading with no known start gives no read date");
-        let blank = model.lanes.rows()[0].cells[widget_timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        let blank = model.lanes.rows()[0].cells[widget_models::timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
         assert_eq!(blank.as_deref(), Some(NOT_IN_PROGRESS), "where no run lies the project is not in progress");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
