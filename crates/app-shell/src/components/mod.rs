@@ -1453,6 +1453,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_hover_card_or_text_tooltip_is_not_an_open_popover_so_the_pointer_still_reaches_the_widget_beneath() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(300.0, 30.0));
+        let tip = Tooltip::new("Trickster", None, vec![widget_core::TipRow::new("Reconnaissance", TipValue::Figure("+25.0%".into()))], scene_marks::Rect::new(200.0, 300.0, 500.0, 330.0));
+        for frame in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events: vec![egui::Event::PointerMoved(egui::pos2(260.0, 315.0))], ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, screen);
+                text_tooltip(ui.ctx(), &kit, egui::Id::new("text tooltip"), "Fold", anchor, false);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(!crate::menu::sheets(&ctx).is_empty(), "the hover card is drawn");
+        assert!(!any_popover_open(&ctx), "a hover card or tooltip takes no pointer, so it must not route the next move away from the widgets");
+    }
+
+    #[test]
     fn context_menu_confirm_escape_steps_back_before_closing_and_keys_wrap() {
         let scale = Scale::new(1.0).unwrap();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
