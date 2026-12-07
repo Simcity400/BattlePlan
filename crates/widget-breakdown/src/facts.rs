@@ -6,7 +6,6 @@ pub const NOT_RECORDED_HOUR: &str = "Not recorded at this hour.";
 pub const DETAILS: &str = "Details";
 pub const TOTAL: &str = "Total";
 pub const MORE: &str = "More";
-pub const CLICK: &str = "Click For Its Parts";
 pub const SHARE_OF_TOTAL: &str = "Share Of Total";
 pub const SHARE_OF: &str = "Share Of";
 

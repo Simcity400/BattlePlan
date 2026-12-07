@@ -313,7 +313,7 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
     assert_eq!(tip.title, "1941");
     assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0");
-    assert_eq!(tip.note.as_deref(), Some(crate::months::DRILL_HINT));
+    assert_eq!(tip.note, None, "a hover says no more than the data");
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
     assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");

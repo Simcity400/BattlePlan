@@ -409,10 +409,14 @@ pub struct FootPlan {
     pub dot: Option<String>,
 }
 
+pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value {
+    if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
+}
+
 pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
     let spec = &c.model.spec.0;
     let ink_words = |s: &str| (s.to_owned(), false);
-    let whole = &spec.whole;
+    let whole = shown_whole(c.model, &c.level);
     let mut right = Vec::new();
     let dot = facts::lower(whole).filter(|_| facts::at_least(whole) || matches!(whole, Value::Partial { .. })).map(str::to_owned);
     right.push(ink_words(facts::TOTAL));

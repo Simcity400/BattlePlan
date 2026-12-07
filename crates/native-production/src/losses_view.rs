@@ -57,10 +57,14 @@ struct Cost {
     spent: i128,
 }
 
-fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<(u64, String)>) {
+fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<(u64, String)>, Option<String>) {
     let mut out: HashMap<u64, Cost> = HashMap::new();
     let mut convoy = None;
-    let Some(Side::Read(state)) = beside.of(&PRODUCED_MODELS) else { return (out, convoy) };
+    let state = match beside.of(&PRODUCED_MODELS) {
+        Some(Side::Read(state)) => state,
+        Some(Side::Without(why)) => return (out, convoy, Some(format!("{UNREAD_COSTS}: {why}"))),
+        None => return (out, convoy, Some(UNREAD_COSTS.to_owned())),
+    };
     let t = &state.table;
     let payload = t.column(crate::detail::produced::PAYLOAD.key);
     let (name, type_name) = (t.column(dataset::NAME.key), t.column(crate::detail::produced::TYPE_NAME.key));
@@ -82,8 +86,10 @@ fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<(u64, String)>) {
             }
         }
     }
-    (out, convoy)
+    (out, convoy, None)
 }
+
+pub const UNREAD_COSTS: &str = "Production costs were not read beside these losses";
 
 struct Design {
     key: String,
@@ -145,7 +151,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     };
     let (name_col, value_col, art_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
-    let (costs, convoy) = costs(beside);
+    let (costs, convoy, unread) = costs(beside);
     let cats = categories_of(state);
     let convoy_cat = match beside.of(&PRODUCED_MODELS) {
         Some(Side::Read(models)) => {
@@ -154,8 +160,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
         }
         _ => None,
     };
-    let unknown = || (usize::MAX, "~category".to_owned(), TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), None);
-    let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(unknown, |c| c.parts());
+    let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(|| crate::spending_views::Cat::unknown(None).parts(), |c| c.parts());
     let mut lost: Vec<Lost> = Vec::new();
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
@@ -218,7 +223,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
             (Some(v), _) => v,
             (None, _) => {
                 unpriced_units = unpriced_units.checked_add(l.design.units).unwrap_or(unpriced_units);
-                Value::NotRecorded(reason(NEVER_BUILT))
+                Value::NotRecorded(reason(unread.as_deref().unwrap_or(NEVER_BUILT)))
             }
         };
         let next = first_seen.len();
@@ -252,7 +257,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
                     .map(|(d, v)| {
                         let mut p = Part::new(d.key.clone(), d.who, v);
                         p.count = Some(Value::known(d.units));
-                        if matches!(p.value, Value::NotRecorded(_)) {
+                        if matches!(p.value, Value::NotRecorded(_)) && unread.is_none() {
                             p.note = Some(NEVER_BUILT.to_owned());
                         }
                         p
@@ -277,7 +282,11 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
                     Some(a) => who.art(a),
                     None => who,
                 };
-                vec![Part::new(key, who, sum(&values)).title(format!("{label} Losses")).children(children)]
+                let mut part = Part::new(key.clone(), who, sum(&values)).title(format!("{label} Losses")).children(children);
+                if key == crate::spending_views::UNKNOWN_CATEGORY {
+                    part.note = Some(crate::spending_views::NO_CATEGORY.to_owned());
+                }
+                vec![part]
             })
             .collect()
     };

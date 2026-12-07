@@ -22,8 +22,8 @@ const CHOOSE: &str = "Choose a country to see its bombing damage.";
 const NONE: &str = "The recording holds no bombing damage for";
 const TITLE: &str = "Bombing Damage Breakdown";
 
-const SUFFERED: Look = Look::country(TITLE, "Suffered", CHOOSE, NONE).noun("Building Levels");
-const INFLICTED: Look = Look::country(TITLE, "Inflicted", CHOOSE, NONE).noun("Building Levels");
+const SUFFERED: Look = Look::country(TITLE, "Suffered", CHOOSE, NONE).unit("Building Levels");
+const INFLICTED: Look = Look::country(TITLE, "Inflicted", CHOOSE, NONE).unit("Building Levels");
 
 pub const BOMBING_DAMAGE: &str = "Bombing Damage";
 
