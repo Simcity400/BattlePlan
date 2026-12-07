@@ -14,7 +14,9 @@ python tools/boat.py build --release -p recorder -p collector --out artifacts
 python tools/boat.py headless --script smoke.steps --out captures/boat-shot
 ```
 
-A direct build with `--out` verifies the bundle and individual file checksums and writes the Windows products in the requested directory. Boat compiles named tests with `cargo xwin test --no-run`. The helper downloads the test programs and runs the requested filter on Windows from the package directory. Tests that need paths baked into the executable at compile time need a local build. Running the game, opening the Windows app, attaching the recorder and reading local recordings or captures all stay local. The explicit headless command runs the native sandbox renderer for a Git-visible script and returns `shot.png` and `snapshot.json`.
+A direct build with `--out` verifies the bundle and individual file checksums and writes the Windows products in the requested directory. For both direct and spilled builds, the helper places the pinned `dxcompiler.dll` and `dxil.dll` beside the binaries. It uses CI's shader compiler cache and runs the pinned PowerShell installer on a cache miss (`pwsh` on non-Windows hosts).
+
+Boat compiles named tests with `cargo xwin test --no-run`. The helper downloads the test programs and runs the requested filter on Windows from the package directory. Tests that need paths baked into the executable at compile time need a local build. Running the game, opening the Windows app, attaching the recorder and reading local recordings or captures all stay local. The explicit headless command runs the native sandbox renderer for a Git-visible script and returns `shot.png` and `snapshot.json`.
 
 Clippy and test builds use default sandboxes. Release builds and headless captures use large sandboxes. Lanes reuse sandboxes of the requested size from the same snapshot. They prefer a live sandbox, resume a stopped one or clone the image, then sync the worktree. Each start uses `--no-env`. Only Git-visible source files enter the upload after the game-content checks. Sandbox caches are separate from the local mbx cache.
 
