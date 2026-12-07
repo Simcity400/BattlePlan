@@ -270,7 +270,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             order: vec!["count".into(), "name".into()],
             columns: [("name".to_owned(), crate::table::ColumnChoice { shown: Some(false), names: Some(true), width: Some(120) })].into(),
         }),
-        Change::Settings(placement),
+        Change::Settings(Box::new(placement)),
     ];
     events.extend(changes.map(|change| AppEvent::Frames(FramesEvent::Set(id, change))));
     events.extend([Popover::Settings, Popover::Countries, Popover::Time, Popover::View].map(|popover| AppEvent::Frames(FramesEvent::Open(id, popover))));

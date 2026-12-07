@@ -1251,3 +1251,29 @@ fn fifteen_hundred_chips_place_only_the_visible_window_and_an_unchanged_step_bui
     assert!(bytes > 0 && bytes <= 2048, "one changed chip patched {bytes} bytes");
     assert!(p.scene().last_reconcile().groups_kept >= 40, "the other chips keep their groups: {:?}", p.scene().last_reconcile());
 }
+
+#[test]
+fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
+    b.section("land", text("Land"));
+    b.meter("armour", Who::named("Armour"), known(124), known(200));
+    b.meter("infantry", Who::named("Infantry"), known(80), known(200));
+    b.section("naval", text("Naval"));
+    b.meter("subs", Who::named("Submarines"), known(40), known(200));
+    let m = b.build().unwrap().into_model();
+    let body = Rect::new(0.0, 0.0, 480.0, 400.0);
+    let open = draw_with(&kit, &cx, &m, None, &MeterState::default(), body);
+    assert!(open.layout.visible.iter().any(|p| p.key == RowKey::from("armour")));
+    let mut focused = MeterState::default();
+    focused.list.focus = Some(MeterTarget::Row(RowKey::from("land")));
+    focused.list.keyboard = true;
+    let (state, _) = Meters::reduce(&m, &open.layout, &focused, &widget_core::Input::Key { nav: widget_core::Nav::Activate, mods: widget_core::Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(state.folded, [RowKey::from("land")], "activating a section head folds it");
+    let folded = draw_with(&kit, &cx, &m, None, &state, body);
+    let shown: Vec<&str> = folded.layout.visible.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(shown, ["land", "naval", "subs"], "its meters are not drawn, the next section's are");
+    assert!(folded.layout.extent < open.layout.extent, "and the widget closes up");
+    assert_eq!(MeterState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
+}

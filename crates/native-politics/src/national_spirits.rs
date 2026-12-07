@@ -14,6 +14,7 @@ pub const CHOOSE: &str = "Choose a country to see its national spirits.";
 pub const NONE: &str = "No national spirits at this date.";
 const NO_NAME: &str = "The dataset holds no name for this idea";
 const NO_SINCE: &str = "The dataset holds no start for this holding";
+pub const SECTION: &str = "spirits";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &ACTIVE, params: &[] }, LABELS];
@@ -34,7 +35,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 
 fn since(row: &[Cell]) -> TextValue {
     match (whole(&row[SINCE_AT]).and_then(|hour| i32::try_from(hour).ok()), whole(&row[HELD_BEFORE_AT])) {
-        (Some(hour), Some(_)) => widget_card::named(&format!("Active since {}", format_day(hour))),
+        (Some(hour), Some(_)) => widget_card::named(&format!("Since {}", format_day(hour))),
         _ => TextValue::NotRecorded(reason(NO_SINCE)),
     }
 }
@@ -43,14 +44,16 @@ fn sort_name(value: &TextValue) -> String {
     value.text().map(|text| text.as_str().to_owned()).unwrap_or_default()
 }
 
-fn sub(row: &[Cell]) -> TextValue {
+fn unclassified(row: &[Cell]) -> Option<TextValue> {
     let kind = text(&row[KIND_AT], NO_NAME);
-    if matches!(kind, TextValue::Known(_))
-        && let Some(Cell::Text(desc)) = row.get(ACTIVE_DESCRIPTION_AT)
-    {
-        return desc.clone();
+    (!matches!(kind, TextValue::Known(_))).then_some(kind)
+}
+
+fn description(row: &[Cell]) -> Option<TextValue> {
+    match row.get(ACTIVE_DESCRIPTION_AT) {
+        Some(Cell::Text(desc)) => Some(desc.clone()),
+        _ => None,
     }
-    kind
 }
 
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
@@ -73,9 +76,18 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         .collect();
     spirits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
     let mut builder = CardBuilder::new(hour, "Held", Format::Number(NumberFormat::new(0)));
-    builder.art_shape(ArtShape::Icon);
+    builder.art_shape(ArtShape::Square).strong_titles();
+    if !spirits.is_empty() {
+        builder.section(SECTION, widget_card::named("National Spirits")).tally(widget_card::named(&spirits.len().to_string()));
+    }
     for (_, _, key, row) in &spirits {
-        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).sub(sub(row)).figure("Since", since(row));
+        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).figure("Since", since(row));
+        if let Some(kind) = unclassified(row) {
+            item = item.sub(kind);
+        }
+        if let Some(desc) = description(row) {
+            item = item.tip(desc);
+        }
         if let Some(Cell::Art(art)) = row.get(ACTIVE_ART_AT) {
             item = item.art(art.clone());
         }

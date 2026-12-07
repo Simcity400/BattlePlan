@@ -69,14 +69,21 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
     let choices = spec.kind.choices()?;
     let chosen: Vec<&str> = match options.get(spec.name) {
         Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
         _ => Vec::new(),
     };
+    let single = matches!(spec.kind, views::OptionKind::Row(_));
     Some(match chosen.as_slice() {
+        [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
         [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
+}
+
+pub fn header_replaces_country(view: &ViewRef) -> bool {
+    find(view).is_some_and(views::View::header_replaces_country)
 }
 
 pub fn unoffered(view: &ViewRef, measure: &str) -> Option<&'static str> {
