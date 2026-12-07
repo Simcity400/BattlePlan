@@ -173,6 +173,7 @@ fn make_leader(id: u32, owner: u32, kind: u8, category: i32, character: u32, ski
         skill_level: skill,
         components: [4, 3, 2, 1],
         experience: exp,
+        visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)),
         ..Default::default()
     }
 }
@@ -544,7 +545,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
         dossier_prog(&opts, &career_states[&h], &career_states[&h].population, &beside, h)
     };
 
-    let d25 = run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from(one.as_str()))))]).unwrap();
+    let d25 = run_dossier(25, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let head = |key: &str| d25.head.get(key).clone();
     assert_eq!(head(widget_card::profile::NAME).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"), "the profile head names the commander");
     assert_eq!(head(widget_card::profile::ART), Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")), "beside the portrait");
