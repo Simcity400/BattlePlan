@@ -1,4 +1,4 @@
-use views::common::COUNTRIES;
+use views::common::{COUNTRIES, FOLLOW};
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
 use views::series::LABELS;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
@@ -32,7 +32,7 @@ pub static DEFAULT: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[SHOWN, COUNTRIES, BETWEEN],
+    options: &[SHOWN, FOLLOW, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
