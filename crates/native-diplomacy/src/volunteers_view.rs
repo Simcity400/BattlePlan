@@ -18,7 +18,7 @@ pub const LOOK: FlowLook = FlowLook {
 
 pub const UNIT: &str = "Divisions";
 
-static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: "label", art: None, group: None, choose: "Choose Forces", find: "Find A Force", every: None, unset: views::Unset::Every };
+static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Forces", find: "Find A Force", every: None, unset: views::Unset::Every };
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
