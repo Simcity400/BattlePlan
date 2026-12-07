@@ -1477,6 +1477,8 @@
   "partialDot": 6,
   "partialDotGap": 5,
   "partialMark": "warning",
+  "badgeCentreXRatio": 0.5,
+  "badgeCentreYRatio": 0.367,
   "stateGap": 8,
   "stateRing": 1.5,
   "compactBelow": 520,

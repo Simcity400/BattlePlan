@@ -386,17 +386,16 @@ fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     if let Some(a) = facts.art {
         pen.shows(Field::Art, if unshown(a, cx).is_some() { Shown::Missing } else { Shown::Exact });
     }
-    let centre = rect.centre();
     if v.look.is_missing() {
         let _ = pen.stub(rect, v, false);
-    } else if drawn.is_none() {
+    } else {
+        let sprite = drawn.and_then(|a| widget_core::art::fitted(rect, a, cx));
+        let on = sprite.unwrap_or(rect);
+        let centre = Point::new(on.x0 + on.width() * st.badge_centre_x_ratio, on.y0 + on.height() * if sprite.is_some() { st.badge_centre_y_ratio } else { 0.5 });
         let shaped = cx.shape(&v.drawn, st.badge_font, None);
-        let x = centre.x - f32::midpoint(shaped.width, 0.0);
+        let x = (centre.x - f32::midpoint(shaped.width, 0.0)).round();
         let edge = cx.hairline();
-        let dark = cx.ink(st.badge_edge_ink);
-        for (dx, dy) in [(-edge, 0.0), (edge, 0.0), (0.0, -edge), (0.0, edge + edge)] {
-            pen.text(x + dx, centre.y + dy, shaped.clone(), dark);
-        }
+        pen.text(x + edge, centre.y + edge, shaped.clone(), cx.ink(st.badge_edge_ink));
         pen.text(x, centre.y, shaped, cx.ink(st.badge_face_ink));
     }
     pen.shows(Field::Value, Shown::of(v.look));
