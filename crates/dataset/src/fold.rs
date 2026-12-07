@@ -401,6 +401,10 @@ pub struct Holding {
     version: u64,
 }
 
+pub const ZERO_COUNTRY: u32 = 0;
+
+pub const LINKS: Input = Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true };
+
 pub const HOLDER_TABLES: [Input; 2] = [
     Input { table: TableId::TagHolders, columns: &["tag"], keyed: false },
     Input { table: TableId::TagNames, columns: &["tag"], keyed: true },
@@ -648,6 +652,20 @@ impl Holders {
         self.countries.get(&slot)
     }
 
+    pub fn country_of(&self, links: &In<'_>, id: u32) -> Option<u32> {
+        if let Some(slot) = self.holding.slots_of_id(id).find(|slot| self.countries.contains_key(slot)) {
+            return Some(slot);
+        }
+        let row = links.find(u128::from(id))?;
+        let slot = u32::try_from(links.number(column(TableId::CountryLinks, "canonical_slot"), row)?).ok()?;
+        self.countries.contains_key(&slot).then_some(slot)
+    }
+
+    pub fn placeholder(&self, id: u32) -> bool {
+        let mut slots = self.holding.slots_of_id(id).peekable();
+        slots.peek().is_some() && slots.all(|slot| !self.countries.contains_key(&slot) && self.holding.held(slot))
+    }
+
     pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
         self.countries.keys().copied()
     }
@@ -757,6 +775,7 @@ impl<F: Fold> Fold for Lent<F> {
 
 pub fn country(holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<Country> {
     Some(match holding.holder(slot)? {
+        Holder::One { tag, .. } if !identities.holds_country(tag, hour) => return None,
         Holder::One { tag, shared } => {
             let [name, paint, art] = identities.at(tag, hour).cells();
             let shown = if shared { format!("{tag}#{slot}") } else { tag.to_owned() };

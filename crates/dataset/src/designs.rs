@@ -35,7 +35,7 @@ pub const INPUTS: [Input; 12] = [
 const DEFINITIONS: usize = 0;
 const LEXICAL: usize = 1;
 const APPEARANCE: usize = 2;
-const LINKS: usize = 3;
+pub const LINKS: usize = 3;
 const ICONS: usize = 4;
 
 pub const NOT_NAMED: &str = "The recording does not name this design at this hour";

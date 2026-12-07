@@ -1865,7 +1865,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     let r5 = labeled.table.position(&RowKey::from("KBB#5")).expect("slot 5 takes its labels row key");
     assert_eq!(labeled.table.position(&RowKey::from("#7")), None, "a slot no country holds at this hour is not listed");
     let every = label_every_row(&raw, &beside);
-    let r7 = every.table.position(&RowKey::from("#7")).expect("a data export keeps every recorded row, unheld slot 7 under its #slot key");
+    assert_eq!(every.table.position(&RowKey::from("#7")), None, "a slot no country has held is no country's line, in an export too");
     let name_col = labeled.table.column(dataset::NAME.key).unwrap();
     let paint_col = labeled.table.column(dataset::PAINT.key).unwrap();
     let art_col = labeled.table.column(dataset::ART.key).unwrap();
@@ -1876,7 +1876,17 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     assert_eq!(labeled.table.cell(r3, val_col).value(), Some(&Value::known(Fixed::integer(12))));
     assert_eq!(labeled.table.cell(r5, paint_col), &Cell::Empty, "Paint::Role from labels is never forwarded to bars or timelines");
     assert!(matches!(labeled.table.cell(r5, val_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("not read")));
-    assert!(matches!(every.table.cell(r7, name_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "unheld slot is named missing with reason, never an id");
+    let mut world = held.clone();
+    world.insert(0, Held::Value(99));
+    let every = label_every_row(&state(&PLAIN_DESC, &world), &beside);
+    let r0 = every.table.position(&RowKey::from("#0")).expect("a data export keeps the world's line on slot 0, which is never a country");
+    assert_eq!(every.table.cell(r0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Nukes"), "the world's line is named by its measure");
+    assert_eq!(label_state(&state(&PLAIN_DESC, &world), &beside).table.position(&RowKey::from("#0")), None, "a chart lists countries, not the world's line");
+    let history = [crate::series::HOLDERS];
+    let held_by = [crate::Side::Read(holders_state(&[("KAA", 3, 0, None, "Kandor", 4), ("KCC", 7, 0, Some(20), "Cairhien", 6)]))];
+    let every = label_every_row(&raw, &crate::Beside::new(&history, &held_by));
+    let r7 = every.table.position(&RowKey::from("KCC#7")).expect("a slot whose country has left keeps that country's line in an export");
+    assert_eq!(every.table.cell(r7, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cairhien"), "named by the country that last held the slot");
 
     let mut dark_held = BTreeMap::new();
     dark_held.insert(RECORDED, Held::Dark(Dark::Blind(Arc::from("Nuke table was not read"))));
