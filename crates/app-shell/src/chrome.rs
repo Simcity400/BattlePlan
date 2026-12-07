@@ -615,7 +615,7 @@ impl Chrome {
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, *within);
+                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, *within, shown.pointer);
                     }
                 }
             } else {

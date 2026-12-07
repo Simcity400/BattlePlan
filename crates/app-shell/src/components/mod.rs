@@ -1245,11 +1245,10 @@ pub fn tooltip_origin_above(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor
     egui::pos2(left, top)
 }
 
-pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect) {
+pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect, pointer: Option<egui::Pos2>) {
     let on = kit.floating();
     let c = &on.c;
     let viewport = ctx.content_rect();
-    let pointer = ctx.pointer_hover_pos();
     let shape = crate::menu::Surface {
         id,
         label: "",
@@ -1342,7 +1341,7 @@ pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(
         let events = pointer.map(|(x, y)| egui::Event::PointerMoved(egui::pos2(x, y))).into_iter().collect();
         let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events, ..Default::default() };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
-        let _ = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("look tooltip"), tip, anchor, screen));
+        let _ = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("look tooltip"), tip, anchor, screen, pointer.map(|(x, y)| egui::pos2(x, y))));
     }
     let c = kit.c;
     let painter = crate::menu::paint::Painter { cx, c: &c, s: 1.0 };
@@ -1467,13 +1466,37 @@ mod tests {
         for frame in 0..3 {
             let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events: vec![egui::Event::PointerMoved(egui::pos2(260.0, 315.0))], ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {
-                tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, screen);
+                tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, screen, Some(egui::pos2(260.0, 315.0)));
                 text_tooltip(ui.ctx(), &kit, egui::Id::new("text tooltip"), "Fold", anchor, false);
             });
             out.textures_delta.clear();
         }
         assert!(!crate::menu::sheets(&ctx).is_empty(), "the hover card is drawn");
         assert!(!any_popover_open(&ctx), "a hover card or tooltip takes no pointer, so it must not route the next move away from the widgets");
+    }
+
+    #[test]
+    fn a_hover_card_sits_beside_the_pointer_the_shell_tracks_even_when_the_chrome_never_saw_it_move() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let within = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(900.0, 700.0));
+        let anchor = egui::Rect::from_min_max(egui::pos2(100.0, 400.0), egui::pos2(900.0, 438.0));
+        let pointer = egui::pos2(320.0, 420.0);
+        let tip = Tooltip::new("Conquer (Focus)", None, Vec::new(), scene_marks::Rect::new(100.0, 400.0, 900.0, 438.0));
+        for frame in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, within, Some(pointer)));
+            out.textures_delta.clear();
+        }
+        let sheet = crate::menu::sheets(&ctx).into_iter().next().expect("the hover card is drawn");
+        assert_eq!(sheet.origin.0, pointer.x + styles.chrome.tooltip_offset, "beside the pointer, not at the row's far edge");
+        assert!(sheet.origin.1 < anchor.top(), "above the hovered row");
     }
 
     #[test]
