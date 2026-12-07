@@ -286,8 +286,13 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
             drill.trail.push(into);
         }
     }
+    let chosen_alone = |end: u64| chosen.countries.is_empty() || bare(&labels, end).is_some_and(|tag| chosen.countries.iter().chain(&chosen.follow).any(|c| **c == tag));
     for (side, prefix) in [(Side::Left, "l"), (Side::Right, "r")] {
-        for end in ends(side) {
+        let mut shown = ends(side);
+        if side == Side::Right && drilled.is_none() {
+            shown.extend(flows.unlinked.keys().copied().filter(|&end| chosen_alone(end)));
+        }
+        for end in shown {
             add(&mut b, &format!("{prefix}:{end}"), side, end);
         }
     }

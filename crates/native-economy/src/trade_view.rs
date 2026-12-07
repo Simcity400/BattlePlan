@@ -52,7 +52,7 @@ const FLOW_LOOK: FlowLook = FlowLook {
     legend: true,
 };
 
-static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: "label", art: None, group: None, choose: "Choose Resources", find: "Find A Resource", every: None, unset: views::Unset::Every };
+static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Resources", find: "Find A Resource", every: None, unset: views::Unset::Every };
 
 fn trade_format() -> Format {
     Format::Number(NumberFormat::new(DECIMALS))
