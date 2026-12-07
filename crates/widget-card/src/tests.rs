@@ -1522,6 +1522,83 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
 }
 
 #[test]
+fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the_same_reading_redraws_at_once() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, keys: &[&str]| {
+        let mut b = CardBuilder::new(hour, "Progress", percent());
+        for key in keys {
+            b.item(key, text("Fall Gelb"));
+        }
+        b.build().unwrap()
+    };
+    let slot = |key: &str| crate::layout::Ids::row(&RowKey::from(key)).slot;
+    let run = |to_hour: i32, from: &[&str], to: &[&str], key: &str, reduced: bool| {
+        let mut p = panel((600.0, 400.0));
+        p.set_model(model(HOUR, from), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let before = p.scene().transform(slot(key)).map(|t| t.translate.y);
+        p.set_model(model(to_hour, to), None);
+        p.rebuild(&cx, Fades { enter: 0.0, exit: 1.0 });
+        let clock = Clock { dt: 0.01, fraction: 0.0, interval: 1.0, playing: true, reduced, reset: false };
+        let path = (0..60)
+            .map(|_| {
+                p.pose(&cx, &clock);
+                p.scene().transform(slot(key)).map_or(f32::NAN, |t| t.translate.y)
+            })
+            .collect::<Vec<f32>>();
+        (before, path)
+    };
+    let (_, path) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", false);
+    let (first, settled) = (path[0], path[59]);
+    assert!(first < settled - 1.0, "the newcomer starts above its row: {first} against {settled}");
+    let gap = |at: f32| (settled - at).abs() / (settled - first);
+    assert!(gap(path[19]) > 0.02 && (settled - path[29]).abs() <= 1.0, "the slide settles in about 260 ms, to the pixel: {path:?}");
+    let (_, reduced) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", true);
+    assert_eq!((reduced[0], reduced[59]), (settled, settled), "reduced motion places the newcomer at once");
+    let (_, same) = run(HOUR, &["focus"], &["focus", "new"], "new", false);
+    assert_eq!((same[0], same[59]), (settled, settled), "a new row at the same reading (another commander chosen) is drawn at once");
+    let (was, gone) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", false);
+    let was = was.expect("the row was drawn");
+    assert!(gone[5] > was + 1.0, "a row that leaves slides on towards the end: {was} then {gone:?}");
+    let (_, reduced) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", true);
+    assert!(reduced.iter().all(|y| y.is_nan() || *y == was), "with reduced motion a row that leaves does not slide: {reduced:?}");
+}
+
+#[test]
+fn rows_below_a_folded_section_close_up_over_the_fold_time() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("done", text("Completed"));
+    for i in 0..4 {
+        b.item(&format!("d{i}"), text("Done focus"));
+    }
+    b.section("next", text("Next"));
+    b.item("after", text("Fall Gelb"));
+    let mut p = panel((600.0, 500.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let slot = crate::layout::Ids::row(&RowKey::from("after")).slot;
+    let open = p.scene().transform(slot).unwrap().translate.y;
+    p.set_state(p.state().toggled(&RowKey::from("done")));
+    p.rebuild(&cx, Fades::NONE);
+    let clock = Clock { dt: 0.01, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let path: Vec<f32> = (0..80)
+        .map(|_| {
+            p.pose(&cx, &clock);
+            p.scene().transform(slot).unwrap().translate.y
+        })
+        .collect();
+    let shut = path[79];
+    assert!(shut < open - 1.0, "the row below moves up by the folded body: {open} to {shut}");
+    let gap = |at: f32| (at - shut).abs() / (open - shut);
+    assert!(gap(path[30]) > 0.02 && gap(path[43]) <= 0.02, "the fold closes up in about 400 ms: {path:?}");
+}
+
+#[test]
 fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
     let kit = Kit::new();
     let cx = kit.cx();

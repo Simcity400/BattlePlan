@@ -1919,11 +1919,13 @@ pub enum MotionRole {
     Page,
     Layout,
     Axis,
+    Slide,
+    Fold,
 }
 
 impl MotionRole {
-    pub const COUNT: usize = 12;
-    pub const ALL: [Self; 12] = [Self::Instant, Self::Hover, Self::Press, Self::Digit, Self::Settle, Self::OverlayIn, Self::OverlayOut, Self::Enter, Self::Exit, Self::Page, Self::Layout, Self::Axis];
+    pub const COUNT: usize = 14;
+    pub const ALL: [Self; 14] = [Self::Instant, Self::Hover, Self::Press, Self::Digit, Self::Settle, Self::OverlayIn, Self::OverlayOut, Self::Enter, Self::Exit, Self::Page, Self::Layout, Self::Axis, Self::Slide, Self::Fold];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Instant => "motion-instant",
@@ -1938,6 +1940,8 @@ impl MotionRole {
             Self::Page => "motion-page",
             Self::Layout => "motion-layout",
             Self::Axis => "motion-axis",
+            Self::Slide => "motion-slide",
+            Self::Fold => "motion-fold",
         }
     }
 }
@@ -1956,6 +1960,8 @@ pub struct Motions {
     pub page: Motion,
     pub layout: Motion,
     pub axis: Motion,
+    pub slide: Motion,
+    pub fold: Motion,
 }
 
 impl Motions {
@@ -1973,6 +1979,8 @@ impl Motions {
             MotionRole::Page => self.page,
             MotionRole::Layout => self.layout,
             MotionRole::Axis => self.axis,
+            MotionRole::Slide => self.slide,
+            MotionRole::Fold => self.fold,
         }
     }
 
@@ -1990,6 +1998,8 @@ impl Motions {
             page: f(MotionRole::Page, self.page),
             layout: f(MotionRole::Layout, self.layout),
             axis: f(MotionRole::Axis, self.axis),
+            slide: f(MotionRole::Slide, self.slide),
+            fold: f(MotionRole::Fold, self.fold),
         }
     }
 }
@@ -2007,6 +2017,8 @@ pub(crate) const MOTIONS: Motions = Motions {
     page: Motion { duration_ms: 180, easing: Easing::CubicBezier(CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 }) },
     layout: Motion { duration_ms: 240, easing: Easing::Spring },
     axis: Motion { duration_ms: 320, easing: Easing::Spring },
+    slide: Motion { duration_ms: 260, easing: Easing::Spring },
+    fold: Motion { duration_ms: 400, easing: Easing::Spring },
 };
 
 pub(crate) const SPRING_OMEGA_SETTLE: f32 = 5.8;
@@ -2090,7 +2102,7 @@ pub(crate) const GLASS_SETTING: GlassSetting = GlassSetting { reference: 78.0, m
 pub(crate) const CHROME_GLASS_SETTING: GlassSetting = GlassSetting { reference: 82.4, min: 40.0, max: 100.0, blur_offset: 48.0, surfaces: &[GlassSurface::Chrome] };
 pub(crate) const CORNERS_SETTING: CornersSetting = CornersSetting { reference: 100.0, min: 0.0, max: 200.0, role_max: 28.0 };
 pub const ROUND: f32 = 999.0;
-pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis] };
+pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis, MotionRole::Slide, MotionRole::Fold] };
 
 pub const BUILT_IN_THEMES: [BuiltInTheme; 15] = [
     BuiltInTheme { id: "battleplan", name: "BattlePlan", mood: "Built In", kind: ThemeKind::BuiltIn,
@@ -5724,6 +5736,7 @@ pub struct MeterStyle {
     pub chevron_size: f32,
     pub fold_gap: f32,
     pub chevron_ink: ColourRole,
+    pub fold_motion: MotionRole,
     pub name_font: TypeRole,
     pub sub_font: TypeRole,
     pub figure_font: TypeRole,
@@ -5791,6 +5804,7 @@ impl MeterStyle {
         chevron_size: 14.0,
         fold_gap: 6.0,
         chevron_ink: ColourRole::TextTertiary,
+        fold_motion: MotionRole::Fold,
         name_font: TypeRole::Figure,
         sub_font: TypeRole::Label,
         figure_font: TypeRole::Data,
@@ -5858,6 +5872,7 @@ impl MeterStyle {
             chevron_size: scale.px(d.chevron_size),
             fold_gap: scale.px(d.fold_gap),
             chevron_ink: d.chevron_ink,
+            fold_motion: d.fold_motion,
             name_font: d.name_font,
             sub_font: d.sub_font,
             figure_font: d.figure_font,
@@ -5882,7 +5897,7 @@ impl MeterStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "foldGap", "chevronInk", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
+        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
@@ -5927,6 +5942,7 @@ impl MeterStyle {
             chevron_size: t.real("chevronSize")?,
             fold_gap: t.real("foldGap")?,
             chevron_ink: t.colour("chevronInk")?,
+            fold_motion: t.role("foldMotion", &MotionRole::ALL, MotionRole::name)?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             sub_font: t.role("subFont", &TypeRole::ALL, TypeRole::name)?,
             figure_font: t.role("figureFont", &TypeRole::ALL, TypeRole::name)?,
@@ -6681,6 +6697,8 @@ pub struct CardStyle {
     pub badge_edge_ink: ColourRole,
     pub badge_face_ink: ColourRole,
     pub sub_tertiary_ink: ColourRole,
+    pub slide_motion: MotionRole,
+    pub fold_motion: MotionRole,
 }
 
 impl CardStyle {
@@ -6861,6 +6879,8 @@ impl CardStyle {
         badge_edge_ink: ColourRole::FillInkDark,
         badge_face_ink: ColourRole::FillInkLight,
         sub_tertiary_ink: ColourRole::TextTertiary,
+        slide_motion: MotionRole::Slide,
+        fold_motion: MotionRole::Fold,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -7041,11 +7061,13 @@ impl CardStyle {
             badge_edge_ink: d.badge_edge_ink,
             badge_face_ink: d.badge_face_ink,
             sub_tertiary_ink: d.sub_tertiary_ink,
+            slide_motion: d.slide_motion,
+            fold_motion: d.fold_motion,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7223,6 +7245,8 @@ impl CardStyle {
             badge_edge_ink: t.colour("badgeEdgeInk")?,
             badge_face_ink: t.colour("badgeFaceInk")?,
             sub_tertiary_ink: t.colour("subTertiaryInk")?,
+            slide_motion: t.role("slideMotion", &MotionRole::ALL, MotionRole::name)?,
+            fold_motion: t.role("foldMotion", &MotionRole::ALL, MotionRole::name)?,
         })
     }
 }

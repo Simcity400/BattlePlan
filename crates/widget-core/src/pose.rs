@@ -38,6 +38,14 @@ struct Placing {
     slots: Vec<(Key, Transform)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Sliding {
+    key: Key,
+    to: f32,
+    offset: f32,
+    follower: Follower,
+}
+
 #[derive(Clone, Debug)]
 struct Leaving {
     row: Key,
@@ -78,11 +86,13 @@ pub struct Pose {
     seen: HashSet<Key>,
     ranks: HashMap<Key, Placing>,
     leaving: Vec<Leaving>,
+    sliding: Vec<Sliding>,
     order: HashMap<Key, f32>,
     order_age: f32,
     reordered: bool,
     hour: Option<i32>,
     quick: f32,
+    glide: (f32, f32),
     timing: Option<scene_style::RankCue>,
 }
 
@@ -144,7 +154,7 @@ impl Pose {
         let cue = self.timing?;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let cues = self.ranks.values().filter_map(|p| p.cue).map(|c| if c.age >= fade && c.age < show { show - c.age } else { 0.0 });
-        let leaving = (!self.leaving.is_empty()).then_some(0.0);
+        let leaving = (!self.leaving.is_empty() || !self.sliding.is_empty()).then_some(0.0);
         let quick = (self.quick > 0.0).then_some(0.0);
         cues.chain(leaving).chain(quick).reduce(f32::min)
     }
@@ -171,6 +181,13 @@ impl Pose {
         let rank = tokens.followers.rank_follower;
         let settle = (f64::from(rank.interval_count) * f64::from(clock.interval)).clamp(f64::from(seconds(rank.min_ms)), f64::from(seconds(rank.max_ms))) as f32;
         let spring = Spring::settling_in(if quick { quick_for } else { settle });
+        self.glide.1 = (self.glide.1 - clock.dt).max(0.0);
+        if let Some(asked) = picture.glide
+            && (self.glide.1 <= 0.0 || asked >= self.glide.0)
+        {
+            self.glide = (asked, asked);
+        }
+        let glide = if quick || self.glide.1 <= 0.0 { spring } else { Spring::settling_in(self.glide.0) };
         let axis_tokens = tokens.followers.axis_follower;
         let rules = AxisRules {
             settle: if quick { quick_for } else { tokens.motion.axis.seconds() },
@@ -268,6 +285,9 @@ impl Pose {
 
         let shown_before = !self.ranks.is_empty();
         let mut entering: HashMap<Key, f32> = HashMap::new();
+        if !self.glides.is_empty() && !snap && !jump && !quick {
+            entering.extend(picture.entering.iter().filter(|(key, _)| !self.glides.contains_key(key)).copied());
+        }
         if shown_before && !snap {
             for r in picture.ranked.iter().filter(|r| !self.ranks.contains_key(&r.row)) {
                 let Some(enter) = r.enter else { continue };
@@ -294,7 +314,7 @@ impl Pose {
                 } else if repaint && rows.contains(&m.key) {
                     *f
                 } else {
-                    spring.step(*f, target, clock.dt)
+                    glide.step(*f, target, clock.dt)
                 };
                 moved |= before != *f;
                 seen.insert(m.key);
@@ -318,7 +338,29 @@ impl Pose {
                 posed.insert(m.key, (transform, target, m.offset));
             }
         }
+        if snap || jump || quick {
+            self.sliding.clear();
+        } else {
+            for &(key, to, offset) in &picture.leaving {
+                if !seen.contains(&key)
+                    && !self.sliding.iter().any(|s| s.key == key)
+                    && let Some(&follower) = self.glides.get(&key)
+                {
+                    self.sliding.push(Sliding { key, to, offset, follower });
+                }
+            }
+        }
         self.glides.retain(|k, _| seen.contains(k));
+        self.sliding.retain_mut(|s| {
+            if seen.contains(&s.key) {
+                return false;
+            }
+            s.follower = glide.step(s.follower, s.to, clock.dt);
+            let Some(at) = scene.transform(s.key) else { return false };
+            let alive = scene.set_transform(s.key, Transform { translate: Point::new(at.translate.x, (s.offset + s.follower.position).round()), ..at });
+            moved |= alive;
+            alive && (s.follower.position - s.to).abs() >= 0.5
+        });
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {

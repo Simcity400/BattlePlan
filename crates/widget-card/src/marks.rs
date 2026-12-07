@@ -65,6 +65,8 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     let clip = out.b.clip(body);
     out.b.set_clip(clip);
     out.clock(model.hour);
+    let st = &cx.styles.card;
+    out.glide(cx.tokens.motion.get(if l.folding { st.fold_motion } else { st.slide_motion }).seconds());
     out.node(Node::new(list_key(), Role::List, body).clocked());
     let offset = l.content_top();
     let head = &l.head;
@@ -101,6 +103,9 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     let inset = cx.hairline();
     for p in &l.visible {
         let _ = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.slot.top, offset, glide: true, axis: None, opacity: 1.0 });
+        if l.arrived.contains(&p.ids.slot) {
+            out.entering(p.ids.slot, p.slot.top - p.slot.height);
+        }
         out.group(p.ids.group, p.stamp, |out| {
             let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
             if p.hovered && !p.focused {
@@ -120,6 +125,9 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             };
             out.b.node_in(node, list_key());
         });
+    }
+    for &key in &l.left {
+        out.leaving(key, l.extent, offset);
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
