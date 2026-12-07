@@ -134,10 +134,11 @@ pub mod col {
     pub const CELLS: &str = "cells";
     pub const FACTS: &str = "facts";
     pub const PARTS: &str = "parts";
+    pub const TIE: &str = "tie";
 }
 
 const HEAD_COLUMNS: &[&str] = &[col::NAME, col::ART, col::SHORT];
-const ROW_COLUMNS: &[&str] = &[col::NAME, col::ART, col::SHORT, col::TRAILING, col::MARGIN, col::CAP, col::ABSENT, col::CELLS, col::FACTS, col::PARTS];
+const ROW_COLUMNS: &[&str] = &[col::NAME, col::ART, col::SHORT, col::TRAILING, col::MARGIN, col::CAP, col::ABSENT, col::CELLS, col::FACTS, col::PARTS, col::TIE];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
@@ -294,6 +295,9 @@ fn check_row(spec: &MatrixSpec, columns: &Table<Cell>, row: &Row<MCell>) -> Resu
             return Err(Refusal::new(BLANK_FACT).row(key.clone()).column(column.clone()));
         }
     }
+    if !matches!(at(col::TIE), MCell::Base(Cell::Empty | Cell::Value(_))) {
+        return Err(refuse(WRONG_CELL, key));
+    }
     let MCell::Parts(parts) = at(col::PARTS) else { return Err(refuse(WRONG_CELL, key)) };
     keyed(parts, columns, key)?;
     if !parts.is_empty() && spec.drill.is_none() {
@@ -445,6 +449,10 @@ impl RowMut<'_> {
         self.tip(column, TipFact::Said(text.into()))
     }
 
+    pub fn tie(self, group: u32) -> Self {
+        self.set(col::TIE, MCell::Base(Cell::Value(if group == 0 { Value::Zero } else { Value::known(widget_core::Fixed::integer(i128::from(group))) })))
+    }
+
     pub fn parts(self, column: &str, parts: Vec<Part>) -> Self {
         if let Some((_, key)) = &self.row {
             self.b.parts.entry(key.clone()).or_default().push((column.into(), parts.into()));
@@ -539,6 +547,7 @@ impl MatrixBuilder {
         cells.push(MCell::Entries(Arc::from([])));
         cells.push(MCell::Facts(Arc::from([])));
         cells.push(MCell::Parts(Arc::from([])));
+        cells.push(MCell::Base(Cell::Empty));
         let k = RowKey::from(key);
         match self.rows.push(k.clone(), cells) {
             Ok(i) => RowMut { b: self, row: Some((i, k)) },

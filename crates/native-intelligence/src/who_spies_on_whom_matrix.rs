@@ -196,6 +196,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ends.sort_by(|a, b| busy(b).cmp(&busy(a)).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
     ends.extend(tags.iter().map(|tag| unheld(tag)));
     let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
+    let manual = !options.rows(ORDER.name).is_empty();
+    let tied = views::matrix::ties(&ends, |e| match e.axis {
+        Axis::Held(slot) if !manual => Some(activity.get(&slot).copied().unwrap_or(0) as f64),
+        _ => None,
+    });
     let most = pairs.values().filter_map(Value::measured).map(|v| v.trunc()).max().unwrap_or(0).max(SPIES_FLOOR);
 
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
@@ -210,8 +215,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         b.column(UNKNOWN_COL, Head::new(TextValue::Partial { text: Text::new(UNKNOWN_LABEL).expect("fixed unknown label"), reason: reason(TARGET_MISSING), bound: Bound::Partial }).short("?"));
     }
 
-    for from in &ends {
+    for (from, tie) in ends.iter().zip(&tied) {
         let mut row = b.row(&from.key, from.head.clone());
+        if let Some(t) = tie {
+            row = row.tie(*t);
+        }
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {
                 Some((_, why)) => Value::NotRecorded(reason(why)),

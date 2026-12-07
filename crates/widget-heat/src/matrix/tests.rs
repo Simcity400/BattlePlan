@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use scene_marks::{Fades, Point, Rect, Role};
+use scene_marks::{Fades, Key, Point, Rect, Role};
 use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
@@ -1142,4 +1142,64 @@ fn a_matrix_fits_its_rows_and_add_row_or_ends_on_a_whole_row() {
     assert_eq!(g.ch, st.row_min, "rows stop at their minimum");
     let whole = g.grid.height() / g.ch;
     assert!((whole - whole.round()).abs() < 1e-3 && g.extent_y > g.grid.height(), "the grid ends on a row boundary and scrolls for the rest: {g:?}");
+}
+
+fn ranked(order: &[&str], scores: &[u32]) -> Valid<MatrixModel> {
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    for (i, k) in order.iter().enumerate() {
+        b.column(k, head(k, i));
+    }
+    for (i, k) in order.iter().enumerate() {
+        let mut r = b.row(k, head(k, i)).tie(scores[i]);
+        for to in order.iter().filter(|t| *t != k) {
+            r = r.cell(to, Entry::value(known(10)));
+        }
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn a_rank_change_slides_the_row_and_its_column_together_and_reduced_motion_snaps() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel_of(ranked(&["A", "B", "C"], &[1, 2, 3]), (900.0, 420.0), &cx);
+    p.pose(&cx, &widget_core::Clock::still(0.0));
+    let row_slot = |k: &str| Key::of(("heat-matrix", "row-slot", k));
+    let column_slot = |k: &str| Key::of(("heat-matrix", "column-slot", k));
+    let rest_row = p.scene().transform(row_slot("C")).unwrap().translate.y;
+    let rest_col = p.scene().transform(column_slot("C")).unwrap().translate.x;
+    p.set_model(ranked(&["C", "A", "B"], &[1, 2, 3]), None);
+    p.rebuild(&cx, Fades::NONE);
+    let step = widget_core::Clock { dt: 0.05, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &step);
+    let (mid_row, mid_col) = (p.scene().transform(row_slot("C")).unwrap().translate.y, p.scene().transform(column_slot("C")).unwrap().translate.x);
+    let geo = p.layout().unwrap().geo;
+    let (left_row, left_col) = ((mid_row - rest_row) / geo.ch, (mid_col - rest_col) / geo.cw);
+    assert!(left_row > 0.05 && left_row < 2.0, "C's row is still on its way up from two rows down: {left_row} rows to go");
+    assert!((left_row - left_col).abs() < 0.05, "its column has as far left to go, so the diagonal holds: {left_row} rows, {left_col} columns");
+    for _ in 0..120 {
+        p.pose(&cx, &step);
+    }
+    let settled = (p.scene().transform(row_slot("C")).unwrap().translate.y, p.scene().transform(column_slot("C")).unwrap().translate.x);
+    assert!((settled.0 - rest_row).abs() < 1.0 && (settled.1 - rest_col).abs() < 1.0, "and both settle in the new place: {settled:?}");
+    p.set_model(ranked(&["A", "B", "C"], &[1, 2, 3]), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
+    assert_eq!(p.scene().transform(row_slot("C")).unwrap().translate.y, rest_row, "reduced motion snaps");
+}
+
+#[test]
+fn a_tie_keeps_the_order_already_shown() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel_of(ranked(&["B", "A", "C"], &[1, 2, 3]), (900.0, 420.0), &cx);
+    p.set_model(ranked(&["A", "B", "C"], &[1, 1, 2]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("B"), RowKey::from("A"), RowKey::from("C")], "A and B now tie, so B keeps its place above A");
+    let l = p.layout().unwrap();
+    let m = l.model(p.model().unwrap());
+    assert_eq!(m.columns.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["B", "A", "C"], "on both axes");
+    p.set_model(ranked(&["A", "B", "C"], &[1, 2, 3]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("A"), RowKey::from("B"), RowKey::from("C")], "a real change of rank moves them");
 }

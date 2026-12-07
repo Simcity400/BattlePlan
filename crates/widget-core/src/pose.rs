@@ -68,6 +68,7 @@ impl Ease {
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
+    slides: HashMap<Key, (Follower, Follower)>,
     lengths: HashMap<Key, Follower>,
     eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
@@ -319,6 +320,7 @@ impl Pose {
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
+        moved |= self.slide(picture, scene, snap, spring, clock.dt);
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -341,6 +343,24 @@ impl Pose {
             scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
             scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
+        moved
+    }
+
+    fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, snap: bool, spring: Spring, dt: f32) -> bool {
+        let mut moved = false;
+        let mut kept: HashSet<Key> = HashSet::with_capacity(picture.slides.len());
+        for s in &picture.slides {
+            let rest = (Follower { position: s.at.x, velocity: 0.0 }, Follower { position: s.at.y, velocity: 0.0 });
+            let fresh = s.enter.map_or(rest, |e| (Follower { position: e.x, velocity: 0.0 }, Follower { position: e.y, velocity: 0.0 }));
+            let before = self.slides.get(&s.key).copied().unwrap_or(fresh);
+            let now = if snap { rest } else { (spring.step(before.0, s.at.x, dt), spring.step(before.1, s.at.y, dt)) };
+            moved |= before != now;
+            self.slides.insert(s.key, now);
+            kept.insert(s.key);
+            let at = Point::new((s.offset.x + now.0.position).round(), (s.offset.y + now.1.position).round());
+            scene.set_transform(s.key, Transform { translate: at, scale: Point::new(1.0, 1.0), opacity: s.opacity });
+        }
+        self.slides.retain(|k, _| kept.contains(k));
         moved
     }
 

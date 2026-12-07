@@ -171,6 +171,8 @@ pub struct MatrixLayout {
     pub next_sums: Option<Sums>,
     pub shown: Option<Arc<MatrixModel>>,
     pub order: Vec<RowKey>,
+    pub entered_rows: std::collections::HashSet<RowKey>,
+    pub entered_columns: std::collections::HashSet<Arc<str>>,
     pub drilled: Option<Box<Drilled>>,
 }
 
@@ -670,6 +672,25 @@ pub fn reordered(model: &MatrixModel, order: &[RowKey]) -> Option<MatrixModel> {
     Some(MatrixModel { hour: model.hour, spec: model.spec.clone(), columns, rows })
 }
 
+pub fn held_ties(model: &MatrixModel, before: &[RowKey]) -> Option<MatrixModel> {
+    let at = model.rows.column(col::TIE)?;
+    let tie = |i: usize| model.rows.get(i, at).and_then(|c| c.base().value()).and_then(Value::measured);
+    let was = |k: &RowKey| before.iter().position(|b| b == k).unwrap_or(usize::MAX);
+    let mut order: Vec<usize> = (0..model.rows.len()).collect();
+    let mut start = 0;
+    while start < order.len() {
+        let group = tie(order[start]);
+        let mut end = start + 1;
+        while group.is_some() && end < order.len() && tie(order[end]) == group {
+            end += 1;
+        }
+        order[start..end].sort_by_key(|&i| (was(&model.rows.rows()[i].key), i));
+        start = end;
+    }
+    let keys: Vec<RowKey> = order.into_iter().map(|i| model.rows.rows()[i].key.clone()).collect();
+    reordered(model, &keys)
+}
+
 fn dragged_order(model: &MatrixModel, state: &MatrixState, geo: &Geo) -> Option<Vec<RowKey>> {
     let d = state.drag.as_ref().filter(|d| d.drag.moved)?;
     let mut order: Vec<RowKey> = model.rows.rows().iter().map(|r| r.key.clone()).collect();
@@ -750,7 +771,9 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let st = &cx.styles.heat_matrix;
     let mut previous = previous;
     let drill = drilled(model, state, body, cx, previous.as_mut());
-    let held_order = state.order.as_ref().and_then(|o| reordered(model, o));
+    let seen_rows: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
+    let seen_columns: Option<std::collections::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
+    let held_order = state.order.as_ref().and_then(|o| reordered(model, o)).or_else(|| previous.as_ref().filter(|_| !state.dragging()).and_then(|p| held_ties(model, &p.layout.order)));
     let shown = held_order.map(Arc::new);
     let base = shown.as_deref().unwrap_or(model);
     let fresh = |m: &MatrixModel| (Sums::of(m, cx), false);
@@ -836,7 +859,9 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         }
         visible.push(place_row(&frame, i, cx));
     }
-    let order = m.rows.rows().iter().map(|r| r.key.clone()).collect();
+    let order: Vec<RowKey> = m.rows.rows().iter().map(|r| r.key.clone()).collect();
+    let entered_rows = seen_rows.map(|seen| order.iter().filter(|k| !seen.contains(*k)).cloned().collect()).unwrap_or_default();
+    let entered_columns = seen_columns.map(|seen| m.columns.rows().iter().map(|r| r.key.0.clone()).filter(|k| !seen.contains(k)).collect()).unwrap_or_default();
     MatrixLayout {
         geo,
         scroll_x,
@@ -858,6 +883,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         next_sums,
         shown,
         order,
+        entered_rows,
+        entered_columns,
         drilled: drill,
     }
 }

@@ -276,6 +276,11 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         .collect();
     let wars = crate::casualty_breakdown::pair_wars(beside);
 
+    let manual = !options.rows(ORDER.name).is_empty();
+    let tied = views::matrix::ties(&ends, |e| match e.axis {
+        Axis::Entity(_) if !manual => Some(size(&e.dealt) as f64),
+        _ => None,
+    });
     let mut b = MatrixBuilder::new(hour, scale());
     b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options));
     for (end, head) in ends.iter().zip(&heads) {
@@ -283,6 +288,9 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     }
     for (i, (from, head)) in ends.iter().zip(&heads).enumerate() {
         let mut row = b.row(&from.key, head.clone());
+        if let Some(t) = tied[i] {
+            row = row.tie(t);
+        }
         let absent = match &from.axis {
             Axis::Entity(entity) => read.owners.get(entity).map_or(Value::Zero, |o| o.absent.clone()),
             Axis::Unheld => Value::NotRecorded(reason(UNHELD)),
