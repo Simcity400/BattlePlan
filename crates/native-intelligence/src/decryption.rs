@@ -80,7 +80,7 @@ pub static DECRYPTION: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(COL_FROM, CellKind::Value, "The decrypting country's canonical holder slot, matching the #slot suffix in world.countries").label("Decryptor"),
         ColumnSpec::new(COL_TO, CellKind::Value, "The target country's canonical holder slot on a cipher pair row; empty on an owner coverage row").label("Target"),
-        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Decryption progress in whole percent (1 to 100), matching the game's cipher meter; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row").label("Progress").unit("%"),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Decryption progress in whole percent (0 to 100): 100 times the amount over the threshold, rounded half away from zero as the game rounds it for its cipher meter, whose first frame also stands for 0; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row").label("Progress").unit("%"),
         ColumnSpec::new(COL_STATUS, CellKind::Text, "Broken, Decrypting, Paused, or not recorded naming why when neither threshold nor bonus settles whether the cipher is broken; empty on an owner coverage row").label("Status"),
         ColumnSpec::new(COL_AMOUNT, CellKind::Value, "Recorded raw decryption amount in fixed5 points; empty on an owner coverage row").label("Amount").decimals(FIXED5_SCALE),
         ColumnSpec::new(COL_THRESHOLD, CellKind::Value, "Cipher strength threshold computed from CRYPTO_BASE_CRYPTO_LEVEL, CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE and the target's recorded cryptology strength; not recorded naming why when defines or raid intel inputs are absent").label("Threshold").decimals(FIXED5_SCALE),
@@ -154,7 +154,7 @@ pub fn progress_percent(amount: i64, bonus_active: u8, required: i64) -> Option<
         amount.wrapping_mul(FIXED5_ONE).checked_div(required)?
     };
     let ratio = if bonus_active != 0 { FIXED5_ONE } else { ratio };
-    Some((fixed_round(ratio.wrapping_mul(100)) as i32).clamp(1, 100) as u8)
+    Some((fixed_round(ratio.wrapping_mul(100)) as i32).clamp(0, 100) as u8)
 }
 
 pub fn table_columns() -> Vec<Column> {
