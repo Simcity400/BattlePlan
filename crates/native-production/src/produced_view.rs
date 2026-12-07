@@ -42,6 +42,9 @@ pub const NEW_ONLY: &str = "New Production Only";
 pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
 pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
 pub const DRILL_PATH: &str = "@path";
+pub const HELD_REWORKS: &str = "@reworks";
+pub const NOTHING_CONVERTS: &str = "Nothing Here Is Converted";
+pub const NOTHING_REFITS: &str = "Nothing Here Is Refit";
 
 const IC_UNIT: &str = "IC";
 
@@ -76,6 +79,7 @@ pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&s
         ("period", Some(p)) if p != TOTAL && !typed => Some(w.one_type),
         ("period", Some(p)) if p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
         ("split", None) if designs => Some(ALWAYS_BY_DESIGN),
+        (name, None) if name == w.purpose.name && chosen(HELD_REWORKS).is_some() => Some(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }),
         _ => None,
     }
 }
@@ -131,6 +135,7 @@ fn type_token(types: Option<&State>, key: &str, category: Category) -> Option<u3
 }
 
 pub struct Read2<'p> {
+    pub reworks: bool,
     pub nodes: Vec<Node>,
     pub trail: Vec<Into>,
     pub root: usize,
@@ -206,7 +211,8 @@ pub fn read<'p>(w: &Widget, options: &Options, produced: &'p Produced, beside: &
         (b > 0.0).then(|| Arc::from(percent(a / b)))
     }).flatten();
     let unit = Arc::from(if units { w.unit } else { IC_UNIT });
-    Ok(Read2 { nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
+    let reworks = scope.reworks(&node);
+    Ok(Read2 { reworks, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
 fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
@@ -252,7 +258,8 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
             Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title) }))
         })
         .collect();
-    Drillable { trail: r.trail.clone(), parts, share: r.share.clone() }
+    let held = if r.reworks { Vec::new() } else { vec![Arc::from(HELD_REWORKS)] };
+    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held }
 }
 
 fn total(r: &Read2<'_>) -> Total {

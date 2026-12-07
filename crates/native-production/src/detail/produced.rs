@@ -21,6 +21,12 @@ use crate::organisations::spell_token;
 use crate::spending::{DEFINITIONS_INPUT, stirred};
 
 pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "Recorded equipment type name for a produced model row").label("Type");
+pub const REWORKS: ColumnSpec = ColumnSpec::new(
+    "reworks",
+    CellKind::Value,
+    "1 when the recorded equipment definitions let the design's type be made by converting or refitting other equipment (it or a variant of it has module slots or converts from another type), 0 when they do not",
+)
+.label("Converts Or Refits");
 pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling").label("Type Key");
 pub const FLAGS: ColumnSpec = ColumnSpec::new(
     "flags",
@@ -30,10 +36,10 @@ pub const FLAGS: ColumnSpec = ColumnSpec::new(
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
 
-const COLUMNS: [ColumnSpec; 9] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, FLAGS, PAYLOAD];
+const COLUMNS: [ColumnSpec; 10] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, REWORKS, FLAGS, PAYLOAD];
 
-const NAMED: usize = 7;
-const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
+const NAMED: usize = 8;
+const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
@@ -178,7 +184,13 @@ fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
             let design = design_of_key(names, definitions, design)?;
             let [factory, category, art, token] = design.category_cells(names);
             let (type_name, type_key) = type_look(names, definitions, kind);
-            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key)])
+            let reworks = match type_key.text().map(|key| definitions.equipment_reworkable(key.as_str())) {
+                Some(Ok(Some(can))) => Cell::Value(Value::known(Fixed::integer(i128::from(can)))),
+                Some(Ok(None)) => Cell::Value(Value::NotRecorded(reason("The recording's equipment definitions hold no such equipment type"))),
+                Some(Err(why)) => Cell::Value(Value::NotRecorded(reason(&why))),
+                None => Cell::Value(Value::NotRecorded(reason(TYPE_UNRECORDED))),
+            };
+            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key), reworks])
         }
         _ => None,
     }

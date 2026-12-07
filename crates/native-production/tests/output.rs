@@ -475,24 +475,25 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
 }
 
 type Line = (u8, i64, Option<i64>);
-type Design<'a> = (&'a str, u64, &'a str, &'a str, &'a str, &'a str, &'a [Line]);
+type Design<'a> = (&'a str, u64, &'a str, &'a str, &'a str, &'a str, bool, &'a [Line]);
 
 fn models_table(countries: &[(&str, i64)], designs: &[Design<'_>]) -> State {
-    let keys = ["name", "type-name", "factory", "category", "category-art", "category-key", "type-key", "flags", "payload"];
+    let keys = ["name", "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks", "flags", "payload"];
     let mut table = Table::new(keys.iter().map(|k| Column::new(*k, *k)).collect());
     let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
     for (holder, flags) in countries {
         let flags = Cell::Value(Value::known(Fixed::integer(i128::from(*flags))));
-        table.push(RowKey::new(format!("C/{holder}")), vec![text(holder), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, flags, Cell::Empty]).unwrap();
+        table.push(RowKey::new(format!("C/{holder}")), vec![text(holder), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, flags, Cell::Empty]).unwrap();
     }
-    for (holder, variant, name, kind, category, key, lines) in designs {
+    for (holder, variant, name, kind, category, key, reworks, lines) in designs {
         let rows: Vec<game_model::production_detail::DesignRow> =
             lines.iter().map(|&(purpose, units, spent)| game_model::production_detail::DesignRow { purpose, units, inexact_rows: 0, spent: spent.map(|ic| ic * 100_000), spent_reason: 1 }).collect();
         let payload = game_model::production_detail::encode_design_rows(&rows);
         let factory = if key.contains("ships") { "Dockyards" } else { "Military Factories" };
         let type_key = kind.to_lowercase().replace(' ', "_");
         let one = Cell::Value(Value::known(Fixed::integer(1)));
-        table.push(RowKey::new(format!("M/{holder}/d:{variant}")), vec![text(name), text(kind), text(factory), text(category), Cell::Empty, text(key), text(&type_key), one, text(&payload)]).unwrap();
+        let reworks = Cell::Value(Value::known(Fixed::integer(i128::from(*reworks))));
+        table.push(RowKey::new(format!("M/{holder}/d:{variant}")), vec![text(name), text(kind), text(factory), text(category), Cell::Empty, text(key), text(&type_key), reworks, one, text(&payload)]).unwrap();
     }
     State { table, missing: None, population: dataset::rows::Population::default() }
 }
@@ -505,11 +506,11 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let state = models_table(
         &[("KQA#0", 1), ("KQB#1", 1 | 4)],
         &[
-            ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, &[(1, 10, Some(100)), (2, 0, Some(20))]),
-            ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, &[(1, 25, Some(50))]),
-            ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", &[(1, 300, Some(30))]),
-            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", &[(1, 1, Some(300))]),
-            ("KQB#1", 5, "Zq-5", "Heavy Tread", "Zeqq Treads", ARMOR, &[(1, 4, Some(40))]),
+            ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 10, Some(100)), (2, 0, Some(20))]),
+            ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, true, &[(1, 25, Some(50))]),
+            ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &[(1, 300, Some(30))]),
+            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300))]),
+            ("KQB#1", 5, "Zq-5", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 4, Some(40))]),
         ],
     );
     let race = &produced_view::RACE;
@@ -564,10 +565,25 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err().as_deref(), Some("This recording has no Panther."), "a rooted widget whose part is gone says so by its last-known name");
     assert!(project_at(&at(&[&armor, "t:panther"], 1, &[])).is_ok(), "below the root a part that is gone steps back to the deepest level that exists");
 
+    let held = |m: &Valid<widget_bars::BarsModel>| m.spec.0.drill.as_ref().unwrap().held.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let light = project_at(&at(&[&armor, "t:light_tread"], 0, &[])).unwrap();
+    assert_eq!((labels(&light), held(&light)), (vec!["New Production".to_owned(), "Conversions".to_owned()], Vec::new()), "a type the definitions let convert shows Conversions, empty until something converts");
+    let carbine = project_at(&at(&["c:interface_category_land", "t:zeqq_carbine"], 0, &[])).unwrap();
+    assert_eq!((labels(&carbine), held(&carbine)), (vec!["New Production".to_owned()], vec![produced_view::HELD_REWORKS.to_owned()]), "a type that cannot be converted has New Production alone, and Count Conversions is held");
+
     let ships = &produced_view::SHIPS_RACE;
     let Program::BarsAt(project_ships) = ships.program else { panic!("expected bars per hour") };
     let m = project_ships(&ships.options([]).unwrap(), &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
     assert_eq!((labels(&m), total(&m)), (vec!["Zeqq Hulls".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
+    let hull = ships.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("c:interface_category_capital_ships"), Arc::from("t:big_hull")], root: 0, label: None }));
+    let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!(labels(&m), ["New Ships"], "a hull without module slots cannot be refit, so it has no Refits part");
+    let refits = |path: &str| produced_view::greyed("ships-produced", "refits", None, &|name: &str| match name {
+        produced_view::DRILL_PATH => Some(path.to_owned()),
+        produced_view::HELD_REWORKS => held(&m).first().cloned(),
+        _ => None,
+    });
+    assert_eq!(refits("c:interface_category_capital_ships/t:big_hull"), Some(produced_view::NOTHING_REFITS));
 
     let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
     assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));

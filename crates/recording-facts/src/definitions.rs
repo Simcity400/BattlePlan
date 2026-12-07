@@ -1076,6 +1076,10 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
+    pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
+        Ok(self.equipment(from)?.reworkable(archetype))
+    }
+
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
         let orders = loaded(&self.air_orders, || {
@@ -1499,6 +1503,10 @@ mod source {
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_category(&*self.content, token)
+        }
+
+        fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+            self.decoded.equipment_reworkable(&*self.content, archetype)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

@@ -532,6 +532,8 @@ pub trait Hosted: Send {
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
+    fn held(&self) -> Vec<Arc<str>>;
+
     fn drilling(&self) -> widget_core::Drilling;
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling);
@@ -1365,6 +1367,10 @@ where
 
     fn drilling(&self) -> widget_core::Drilling {
         self.panel.drilling().clone()
+    }
+
+    fn held(&self) -> Vec<Arc<str>> {
+        self.panel.held_options()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {

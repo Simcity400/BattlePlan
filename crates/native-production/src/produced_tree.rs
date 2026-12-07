@@ -8,7 +8,7 @@ use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, P
 use widget_core::model::Cell;
 use widget_core::{Art, Fixed, Text, TextValue, Value};
 
-use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, TYPE_KEY, TYPE_NAME};
+use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, REWORKS, TYPE_KEY, TYPE_NAME};
 use crate::tree::{SCALE, Sum};
 
 pub const MISSED: &str = "A load missed hours, so every total is at least its amount.";
@@ -79,6 +79,7 @@ pub struct Kind {
     pub category: Category,
     pub key: Arc<str>,
     pub name: TextValue,
+    pub reworks: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +148,7 @@ impl Produced {
         let column = |key: &str| t.column(key).ok_or_else(|| format!("{} lacks its {key} column", crate::detail::produced::PRODUCED_MODELS.name));
         let (name, type_name, type_key, flags, payload) = (column(dataset::NAME.key)?, column(TYPE_NAME.key)?, column(TYPE_KEY.key)?, column(FLAGS.key)?, column(PAYLOAD.key)?);
         let (category, category_art, category_key) = (column(categories::CATEGORY.key)?, column(categories::CATEGORY_ART.key)?, column(categories::CATEGORY_KEY.key)?);
+        let reworks = t.column(REWORKS.key);
         let mut out = Produced { countries: Vec::new(), kinds: Vec::new(), designs: Vec::new(), leaves: Vec::new(), uncategorised: false, category_names: HashMap::new() };
         let mut country_at: HashMap<&str, usize> = HashMap::new();
         let mut kind_at: HashMap<(Category, Arc<str>), usize> = HashMap::new();
@@ -182,10 +184,14 @@ impl Produced {
                 (text_value(t.cell(row, category), NO_NAME), art)
             });
             let key: Arc<str> = Arc::from(text(t.cell(row, type_key)).unwrap_or(""));
+            let can = reworks.and_then(|c| t.cell(row, c).value()).and_then(Value::measured).map(|v| !v.is_zero());
             let kind = *kind_at.entry((cat, Arc::clone(&key))).or_insert_with(|| {
-                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE) });
+                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE), reworks: None });
                 out.kinds.len() - 1
             });
+            if let Some(can) = can {
+                out.kinds[kind].reworks = Some(out.kinds[kind].reworks.unwrap_or(false) || can);
+            }
             let design = out.designs.len();
             out.designs.push(Design { variant, name: text_value(t.cell(row, name), NO_NAME), country, kind });
             let rows = text(t.cell(row, payload)).map_or(Ok(Vec::new()), decode_design_rows)?;
@@ -445,6 +451,22 @@ impl Scope<'_> {
         self.counting.conversions || leaf.purpose == Purpose::New
     }
 
+    pub fn reworks(&self, node: &Node) -> bool {
+        let p = self.produced;
+        let converted = p.leaves.iter().any(|l| l.purpose == Purpose::Conversions && p.holds(node, self.counting.factory, l) && self.in_scope(p.designs[l.design].country));
+        converted || p.kinds.iter().enumerate().any(|(k, kind)| kind.reworks == Some(true) && self.covers(node, k))
+    }
+
+    fn covers(&self, node: &Node, kind: usize) -> bool {
+        let p = self.produced;
+        match node {
+            Node::Top => p.kinds[kind].category.factory() == self.counting.factory,
+            Node::Category(c) => p.kinds[kind].category == *c,
+            Node::Kind(k) | Node::Purpose(k, _) => *k == kind,
+            Node::Other(members) => members.contains(&kind),
+        }
+    }
+
     pub fn whole(&self, node: &Node) -> Value {
         let p = self.produced;
         let leaves = p.leaves.iter().filter(|l| self.counted(l) && p.holds(node, self.counting.factory, l) && self.in_scope(p.designs[l.design].country));
@@ -476,6 +498,13 @@ impl Scope<'_> {
             *sizes.entry(child).or_default() += size;
         }
         let mut children: Vec<(Node, i128)> = order.into_iter().map(|n| (n.clone(), sizes[&n])).collect();
+        if let Node::Kind(k) = node
+            && self.counting.conversions
+            && p.kinds[*k].reworks == Some(true)
+            && !children.iter().any(|(n, _)| matches!(n, Node::Purpose(_, Purpose::Conversions)))
+        {
+            children.push((Node::Purpose(*k, Purpose::Conversions), 0));
+        }
         match node {
             Node::Top => children.sort_by_key(|(n, _)| match n {
                 Node::Category(c) => *c,
