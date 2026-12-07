@@ -897,6 +897,7 @@
    "flagGap",
    "flagRadius",
    "marginGap",
+   "marginMaxWidth",
    "figureDigits",
    "ownDot",
    "removeSize",

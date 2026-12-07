@@ -133,6 +133,7 @@ pub struct Geo {
     pub top: f32,
     pub grid: Rect,
     pub margin: Option<Rect>,
+    pub margin_compact: bool,
     pub cw: f32,
     pub ch: f32,
     pub gutter: f32,
@@ -155,6 +156,7 @@ pub struct MatrixLayout {
     pub scroll_x: f32,
     pub scroll_y: f32,
     pub cols: (usize, usize),
+    pub compact: Vec<bool>,
     pub rows_window: (usize, usize),
     pub census: Census,
     pub next_census: Option<Census>,
@@ -308,6 +310,7 @@ pub struct Sums {
     art_rows: usize,
     names: BTreeMap<u32, usize>,
     margins: BTreeMap<u32, usize>,
+    margins_full: BTreeMap<u32, usize>,
     art_cols: bool,
 }
 
@@ -322,7 +325,7 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
     }
 }
 
-pub fn figure(v: &Value, format: &widget_core::Format, cx: &Ctx<'_>) -> String {
+pub fn figure(v: &Value, format: &widget_core::Format, compact: bool, cx: &Ctx<'_>) -> String {
     let short = match (format, v.measured()) {
         (widget_core::Format::Number(n), Some(x)) if n.percent == widget_core::format::Percent::No => {
             let digits = u32::try_from(x.trunc().unsigned_abs().to_string().len()).unwrap_or(u32::MAX);
@@ -331,23 +334,26 @@ pub fn figure(v: &Value, format: &widget_core::Format, cx: &Ctx<'_>) -> String {
         }
         _ => format.clone(),
     };
-    legend::compact_text(v, &short).0
+    if compact || v.measured().is_none() {
+        return legend::compact_text(v, &short).0;
+    }
+    widget_core::format::format_value(v, &short, &widget_core::format::FormatOptions::default()).map_or_else(|_| legend::compact_text(v, &short).0, |f| f.drawn)
 }
 
-pub fn margin_text(m: &MatrixModel, i: usize, cx: &Ctx<'_>) -> Option<String> {
+pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<String> {
     let rf = facts::row(m, i);
     let mg = m.spec.0.margin.as_ref()?;
     match (&rf.margin, &rf.cap, &rf.trailing) {
         (_, _, Some(t)) => Some(t.drawn.clone()),
-        (Some(f), Some(c), None) => Some(format!("{} / {}", figure(f.value(), &mg.format, cx), figure(c.value(), &mg.format, cx))),
-        (Some(f), None, None) => Some(figure(f.value(), &mg.format, cx)),
+        (Some(f), Some(c), None) => Some(format!("{} / {}", figure(f.value(), &mg.format, compact, cx), figure(c.value(), &mg.format, compact, cx))),
+        (Some(f), None, None) => Some(figure(f.value(), &mg.format, compact, cx)),
         (None, _, None) => None,
     }
 }
 
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
-        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
         for i in 0..model.rows.len() {
             s.row(model, i, true, cx);
         }
@@ -367,8 +373,11 @@ impl Sums {
         }
         let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font));
         bump(&mut self.names, name.max(0.0).to_bits(), add);
-        if let Some(t) = margin_text(m, i, cx) {
+        if let Some(t) = margin_text(m, i, true, cx) {
             bump(&mut self.margins, cx.text.width(&t, &cx.ty(st.margin_font)).max(0.0).to_bits(), add);
+        }
+        if let Some(t) = margin_text(m, i, false, cx) {
+            bump(&mut self.margins_full, cx.text.width(&t, &cx.ty(st.margin_font)).max(0.0).to_bits(), add);
         }
     }
 
@@ -436,10 +445,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flags = sums.flags() && !tiny;
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let gutter = (flag_part + Sums::widest(&sums.names).ceil() + st.pad).min(name_width(size, cx)).min(fits(plot.width()));
+    let margin_compact = Sums::widest(&sums.margins_full) > st.margin_max_width;
     let margin_w = match (&spec.margin, tiny) {
         (Some(m), false) => {
             let head = cx.text.width(&m.header, &cx.ty(st.head_font));
-            Sums::widest(&sums.margins).max(head).ceil() + st.margin_gap
+            Sums::widest(if margin_compact { &sums.margins } else { &sums.margins_full }).max(head).ceil() + st.margin_gap
         }
         _ => 0.0,
     };
@@ -468,6 +478,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         top: plot.y0,
         grid: Rect::new(grid_x0, grid_y0, grid_x1, grid_y1),
         margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, plot.x1, grid_y1)),
+        margin_compact,
         cw,
         ch,
         gutter,
@@ -551,14 +562,26 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
     }
 }
 
-fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
+fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &Ctx<'_>) -> bool {
+    let st = &cx.styles.heat_matrix;
+    let room = fits(cw - st.cell_gap - st.cell_text_pad);
+    (rows.0..rows.1).all(|i| {
+        let cf = facts::cell(m, i, column);
+        match &cf.said {
+            Said::Figure(f) if !cf.own && !cf.empty && f.value().measured().is_some() => cx.text.width(&figure(f.value(), &m.spec.0.scale.format, false, cx), &cx.ty(st.cell_font)) <= room,
+            _ => true,
+        }
+    })
+}
+
+fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, census: &Census, compact: bool, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
         return None;
     }
     let max_w = fits(rect.width() - st.cell_text_pad);
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
-    let text = figure(f.value(), &m.spec.0.scale.format, cx);
+    let text = figure(f.value(), &m.spec.0.scale.format, compact, cx);
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font
     } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
@@ -580,6 +603,7 @@ struct Frame<'a> {
     cols: (usize, usize),
     census: &'a Census,
     next_census: Option<&'a Census>,
+    compact: &'a [bool],
 }
 
 fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
@@ -618,7 +642,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
         let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
-        let label = cell_label(&cf, &look, rect, m, f.census, cx);
+        let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(c - f.cols.0).copied().unwrap_or(true), cx);
         let col_name = facts::column_head(m, c).name.drawn;
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
@@ -626,7 +650,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     }
     let margin = g.margin.map(|r| {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);
-        let text = margin_text(m, i, cx).map(|s| {
+        let text = margin_text(m, i, g.margin_compact, cx).map(|s| {
             let t = cx.fit_whole(&s, st.margin_font, fits(r.width()));
             (r.x1 - t.width, t)
         });
@@ -741,10 +765,11 @@ pub fn parts_state(state: &MatrixState) -> BreakdownState {
     s
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Context {
     geo: Geo,
     cols: (usize, usize),
+    compact: Vec<bool>,
 }
 
 pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> MatrixLayout {
@@ -825,7 +850,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         None => legend::Placed::default(),
     };
     let add = Some((geo.rows_extent, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
-    let ctx = Context { geo, cols };
+    let compact: Vec<bool> = (cols.0..cols.1).map(|c| !full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx)).collect();
+    let ctx = Context { geo, cols, compact: compact.clone() };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
     let mut keep_ctx = false;
@@ -833,7 +859,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let mut prev_next = None;
     if let Some(p) = previous.filter(|_| reuse) {
         let pl = p.layout;
-        let same_ctx = Context { geo: pl.geo, cols: pl.cols } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
+        let same_ctx = Context { geo: pl.geo, cols: pl.cols, compact: pl.compact.clone() } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
         keep_ctx = same_ctx && p.model.spec == model.spec && pl.columns == columns;
         if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.legend_marks == legend_marks {
             stamps.0 = pl.chrome;
@@ -846,7 +872,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_model = Some(p.model);
         prev_next = p.next;
     }
-    let frame = Frame { model: m, next, geo: &geo, cols, census: &census, next_census: next_census.as_ref() };
+    let frame = Frame { model: m, next, geo: &geo, cols, census: &census, next_census: next_census.as_ref(), compact: &compact };
     let mut visible = Vec::with_capacity(rows_window.1 - rows_window.0);
     for i in rows_window.0..rows_window.1 {
         let key = &m.rows.rows()[i].key;
@@ -875,6 +901,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         scroll_x,
         scroll_y,
         cols,
+        compact,
         rows_window,
         census,
         next_census,
