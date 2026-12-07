@@ -5381,6 +5381,9 @@ pub struct HeatLanesStyle {
     pub partial_tab_gap: f32,
     pub legend_step_width: f32,
     pub hover_mark_opacity: f32,
+    pub score_column: f32,
+    pub score_column_gap: f32,
+    pub score_min: f32,
     pub date_chip_font: TypeRole,
     pub date_chip_height: f32,
     pub date_chip_pad: f32,
@@ -5447,6 +5450,9 @@ impl HeatLanesStyle {
         partial_tab_gap: 5.0,
         legend_step_width: 14.0,
         hover_mark_opacity: 1.0,
+        score_column: 3.0,
+        score_column_gap: 1.0,
+        score_min: 48.0,
         date_chip_font: TypeRole::Micro,
         date_chip_height: 19.0,
         date_chip_pad: 7.0,
@@ -5513,6 +5519,9 @@ impl HeatLanesStyle {
             partial_tab_gap: scale.px(d.partial_tab_gap),
             legend_step_width: scale.px(d.legend_step_width),
             hover_mark_opacity: d.hover_mark_opacity,
+            score_column: scale.px(d.score_column),
+            score_column_gap: scale.px(d.score_column_gap),
+            score_min: scale.px(d.score_min),
             date_chip_font: d.date_chip_font,
             date_chip_height: scale.px(d.date_chip_height),
             date_chip_pad: scale.px(d.date_chip_pad),
@@ -5539,7 +5548,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendSideWidth", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "partialTabGap", "legendStepWidth", "hoverMarkOpacity", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "legendRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendSideWidth", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "partialTabGap", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "legendRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
@@ -5581,6 +5590,9 @@ impl HeatLanesStyle {
             partial_tab_gap: t.real("partialTabGap")?,
             legend_step_width: t.real("legendStepWidth")?,
             hover_mark_opacity: t.real("hoverMarkOpacity")?,
+            score_column: t.real("scoreColumn")?,
+            score_column_gap: t.real("scoreColumnGap")?,
+            score_min: t.real("scoreMin")?,
             date_chip_font: t.role("dateChipFont", &TypeRole::ALL, TypeRole::name)?,
             date_chip_height: t.real("dateChipHeight")?,
             date_chip_pad: t.real("dateChipPad")?,

@@ -96,6 +96,25 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     }
 }
 
+fn scored(hour: i32, drilled: bool) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+    b.scored("Air Score");
+    b.lane("10", LaneHead::named("English Channel"));
+    b.run("10", s, Some(s + 47), level(known(70)));
+    b.score("10", s, Some(s + 47), known(3_896), known(1_200));
+    b.score("10", s + 72, if hour > 119 { Some(s + 119) } else { None }, known(400), unread());
+    if hour > 119 {
+        b.score("10", s + 120, None, known(900), known(0));
+    }
+    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority") };
+    match drilled {
+        true => b.drill(widget_core::Drillable { trail: vec![channel], ..widget_core::Drillable::default() }).ships(known(0), known(452)),
+        false => b.drill(widget_core::Drillable { parts: vec![(Arc::from("10"), channel)], ..widget_core::Drillable::default() }),
+    };
+    b.build().unwrap()
+}
+
 #[test]
 fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     let a = convoy(119);
@@ -108,6 +127,17 @@ fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
     assert_eq!(m, b);
     assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b);
+    for drilled in [false, true] {
+        let (a, b) = (scored(119, drilled), scored(140, drilled));
+        let d = a.diff(&b);
+        assert!(d.scores.reset.is_none() && d.spec.is_none(), "advancing the hour appends scores and closes the open one");
+        assert_eq!((d.scores.appended.len(), d.scores.cells.len()), (1, 1));
+        let mut m = a;
+        m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
+        assert_eq!(m, b);
+        assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b, "scores, ships and the drill survive the codec");
+        assert_eq!(b.spec.0.drilled(), drilled);
+    }
 }
 
 #[test]
@@ -145,6 +175,18 @@ fn the_builder_refuses_runs_a_lane_cannot_draw_by_name() {
     b.category(Category::new("x", "X", Some(Paint::Role(scene_style::ColourRole::Accent))));
     assert_eq!(rule(b), crate::scale::ROLE_PAINT);
     assert_eq!(rule(LanesBuilder::new(s - 1, window(), Scale::sequential(Format::Integer))), crate::lanes::model::WINDOW);
+    let mut b = base();
+    b.score("a", s, None, known(1), known(2));
+    assert_eq!(rule(b), crate::lanes::model::UNSCORED, "scores name their unit");
+    let mut b = base();
+    b.scored("Air Score").score("a", s, Some(s + 50), known(1), known(2)).score("a", s + 40, None, known(3), known(4));
+    assert_eq!(rule(b), crate::lanes::model::OVERLAP, "one lane holds one score at an hour");
+    let mut b = base();
+    b.scored("Air Score").score("zz", s, None, known(1), known(2));
+    assert_eq!(rule(b), crate::lanes::model::UNKNOWN_LANE);
+    let mut b = base();
+    b.scored(" ");
+    assert_eq!(rule(b), crate::lanes::model::UNSCORED);
 }
 
 #[test]
@@ -1142,4 +1184,41 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
     assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
+}
+
+#[test]
+fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and_ships() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let top = scored(140, false);
+    let d = draw::<HeatLanes>(&kit, &top, None, &LanesState::default(), body(640.0, 260.0));
+    assert!(d.layout.detail.is_none(), "the top level draws no detail");
+    let rect = d.layout.lane_rect(&top, &RowKey::from("10")).unwrap();
+    let hit = Some(Hit { target: LaneTarget::Lane(RowKey::from("10")), rect, local: Point::new(0.0, 0.0) });
+    let mut state = LanesState::default();
+    let mut drilled = Vec::new();
+    for input in [Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, Input::Release { at: rect.centre(), over: hit, button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&top, &d.layout, &state, &input, &cx);
+        state = next;
+        drilled.extend(intents);
+    }
+    assert!(matches!(&drilled[..], [Intent::Drill(into)] if &*into.title == "English Channel Air Superiority" && into.ids == [Arc::from("10")]), "a click on a lane drills into its region: {drilled:?}");
+    let hover = (s + 10, d.layout.geo.x(s + 10));
+    let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
+    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+
+    let m = scored(140, true);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    let detail = d.layout.detail.as_ref().expect("a drilled region draws its scores");
+    assert_eq!(detail.peak.as_ref().map(|(.., said)| said.as_str()), Some("Peak 3,896"), "one scale for both sides, named by its peak");
+    assert!(detail.columns.iter().all(|c| c.friendly.to.y1 == detail.mid && c.enemy.to.y0 == detail.mid), "friendly rises and enemy falls from one line");
+    let tallest = detail.columns.iter().map(|c| c.friendly.to.height()).fold(0.0f32, f32::max);
+    assert!((tallest - detail.plot.height() / 2.0).abs() < 0.5, "the peak fills its half");
+    assert_eq!(detail.missing.len(), 1, "the unrecorded enemy score is hatched");
+    assert_eq!(detail.ships.as_ref().map(|(.., said)| said.clone()), Some(format!("Ships At {}: 0 Own · 452 Enemy", widget_core::date::format_day(m.hour))));
+    assert!(d.layout.add.is_none(), "a drilled region adds no region");
+    assert_eq!(d.layout.placed(&RowKey::from("10")).unwrap().remove, Rect::default(), "and cannot be removed");
+    assert_eq!(HeatLanes::drillable(&m).map(|d| d.trail.len()), Some(1));
 }
