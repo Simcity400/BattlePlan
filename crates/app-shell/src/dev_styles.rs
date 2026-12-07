@@ -11,7 +11,7 @@ pub const NOTICE: &str = "dev styles";
 const QUIET: Duration = Duration::from_millis(25);
 
 pub enum News {
-    Design { result: Result<scene_style::live::Design, String>, saved: Option<SystemTime> },
+    Design { result: Result<Box<scene_style::live::Design>, String>, saved: Option<SystemTime> },
     Theme { result: Result<app_state::settings::Theme, String>, saved: Option<SystemTime> },
 }
 
@@ -30,9 +30,9 @@ fn saved(paths: &[PathBuf]) -> Option<SystemTime> {
     paths.iter().filter_map(|path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok()).max()
 }
 
-fn read_design(folder: &Path) -> Result<scene_style::live::Design, String> {
+fn read_design(folder: &Path) -> Result<Box<scene_style::live::Design>, String> {
     let read = |name: &str| std::fs::read_to_string(folder.join(name)).map_err(|error| format!("{}: {error}", folder.join(name).display()));
-    scene_style::live::read(&read(TOKENS)?, &read(STYLES)?)
+    scene_style::live::read(&read(TOKENS)?, &read(STYLES)?).map(Box::new)
 }
 
 impl DevStyles {
