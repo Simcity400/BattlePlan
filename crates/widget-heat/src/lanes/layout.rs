@@ -53,6 +53,7 @@ pub struct LanesState {
     pub at: Option<Point>,
     pub drag: Option<Drag>,
     pub order: Option<Vec<RowKey>>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -311,7 +312,7 @@ fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
     let unit = spec.scale.unit.as_deref().filter(|_| ends.is_none()).map(str::to_owned);
-    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true }
+    Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true, open: false }
 }
 
 pub struct Said2 {
@@ -765,7 +766,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
             said_at(model, &runs, &census, cx)
         })
         .collect();
-    let legend = legend_of(model, &census, cx);
+    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
     let mut geo = geometry(model, body, &legend, &saids, cx);
     geo.start = axis_start(model, &census);
     let mut order = display_order(model, state);

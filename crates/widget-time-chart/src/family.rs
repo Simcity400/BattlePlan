@@ -290,7 +290,6 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
-    s.legend_from = s.legend_from.take().filter(|k| line(k) && model.role(k) != crate::model::Role::Tail);
     s.over = s.over.take().filter(|t| drawn(l, t));
     let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
     s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
@@ -374,7 +373,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Release { over, button: Button::Primary, .. } => {
             let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
-                Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
+                Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
                 Some(ChartTarget::Legend(k)) => {
                     let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));

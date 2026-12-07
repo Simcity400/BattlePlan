@@ -2905,3 +2905,62 @@ fn a_mark_that_appears_inside_another_starts_from_the_span_it_names_and_reduced_
     assert!(started[0] > 40.0 && started[2] > 40.0, "the new mark starts where the span it came from was and is on its way out of it: {started:?}");
     assert_eq!(run(Clock { reduced: true, ..tick }), [0.0; 4], "reduced motion draws it in place at once");
 }
+
+#[test]
+fn a_phased_mark_widens_over_one_motion_then_splits_over_the_next_with_its_colour_easing_from_the_one_it_came_from() {
+    use crate::out::{Eased, Phases};
+    let k = kit();
+    let (row, old, new) = (scene_marks::Key::of("row"), scene_marks::Key::of("old"), scene_marks::Key::of("new"));
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let parent = Rect::new(60.0, 2.0, 100.0, 8.0);
+    let child = Rect::new(10.0, 2.0, 50.0, 8.0);
+    let whole = Rect::new(0.0, 2.0, 100.0, 8.0);
+    let m = &k.tokens.motion;
+    let phases = Phases { via: whole.to_array(), tint: [0.5, -0.25, 0.0], tint_first: false, first: m.widen, second: m.split };
+    let build = |drilled: bool| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        if drilled {
+            out.eased(Eased::rect(new, row, Tween::from(child)).entering(Some(parent)).phased(Some(phases)));
+            out.b.rect(new.child("rect"), child, &fill);
+        } else {
+            out.eased(Eased::rect(old, row, Tween::from(parent)));
+            out.b.rect(old.child("rect"), parent, &fill);
+        }
+        out.finish()
+    };
+    let slot = |scene: &Scene| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == 10.0).expect("the new mark is drawn").1;
+    let dt = 1.0 / 100.0;
+    let frames = |reduced: bool, n: usize| {
+        let tick = Clock { dt, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced, reset: false };
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let (b, p) = build(false);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let mut seen = Vec::new();
+        for i in 0..n {
+            let (b, p) = build(true);
+            if i == 0 {
+                scene.reconcile(b, Fades::NONE);
+            }
+            pose.apply(&p, &tick, &k.tokens, &mut scene);
+            let s = slot(&scene);
+            seen.push((s.nudge, s.tint));
+        }
+        seen
+    };
+    let (widen, split) = (m.widen.seconds(), m.split.seconds());
+    let seen = frames(false, 50);
+    let at = |t: f32| seen[(t / dt).round() as usize - 1];
+    let (lanes, tint) = at(widen * 0.5);
+    let drawn = |n: [f32; 4]| [child.x0 + n[0], child.x1 + n[2]];
+    assert!(drawn(lanes)[0] < parent.x0 && drawn(lanes)[1] > parent.x1 - 1.0 && drawn(lanes)[0] > whole.x0, "half way through the first motion the part is widening from its old span to the whole bar: {:?}", drawn(lanes));
+    assert_eq!(tint, phases.tint, "its colour is still the part it came from");
+    let (lanes, _) = at(widen);
+    assert!((drawn(lanes)[0] - whole.x0).abs() < 1.0 && (drawn(lanes)[1] - whole.x1).abs() < 1.0, "at the end of the first motion it fills the bar: {:?}", drawn(lanes));
+    let (_, tint) = at(widen + split * 0.5);
+    assert!(tint[0] > 0.0 && tint[0] < 0.5 && tint[1] < 0.0 && tint[1] > -0.25, "half way through the second its colour is between: {tint:?}");
+    assert_eq!(at(widen + split + 2.0 * dt), ([0.0; 4], [0.0; 3]), "after both motions it is its own span and colour");
+    assert_eq!(frames(true, 1)[0], ([0.0; 4], [0.0; 3]), "reduced motion draws it in place and in its colour at once");
+}

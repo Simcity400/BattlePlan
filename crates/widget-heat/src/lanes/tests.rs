@@ -1145,6 +1145,40 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
 }
 
 #[test]
+fn more_opens_the_legend_to_every_category_each_one_hideable_and_fewer_folds_it_back() {
+    use widget_core::{Button, Hit, Input};
+    use widget_core::legend_toggle::MORE_ID;
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let names: Vec<String> = (0..24).map(|i| format!("Weather Kind {i}")).collect();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+    for (i, n) in names.iter().enumerate() {
+        b.category(Category::new(&format!("c{i}"), n, Some(Paint::Series(u8::try_from(i % 8).unwrap()))));
+    }
+    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Category("c0".into()));
+    let m = b.build().unwrap();
+    let at = |state: &LanesState| draw::<HeatLanes>(&kit, &m, None, state, body(420.0, 260.0));
+    let press = |state: &LanesState, id: &str| {
+        let d = at(state);
+        let (rect, ..) = d.layout.legend_marks.hits.iter().find(|(_, h, _)| &**h == id).cloned().expect("the entry is a target");
+        let hit = Some(Hit { target: LaneTarget::Legend(Arc::from(id)), rect, local: Point::new(0.0, 0.0) });
+        let (st, _) = HeatLanes::reduce(&m, &d.layout, state, &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+        HeatLanes::reduce(&m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx)
+    };
+    let shut = at(&LanesState::default());
+    let ids = |d: &crate::kit_tests::Drawn<HeatLanes>| d.layout.legend_marks.hits.iter().map(|(_, h, _)| h.clone()).collect::<Vec<Arc<str>>>();
+    assert!(ids(&shut).iter().any(|h| &**h == MORE_ID) && ids(&shut).len() < names.len(), "a full legend folds behind +N More");
+    let (open, intents) = press(&LanesState::default(), MORE_ID);
+    assert!(open.legend_open && intents.is_empty(), "More opens the legend and changes no option");
+    let opened = at(&open);
+    assert!((0..names.len()).all(|i| ids(&opened).iter().any(|h| **h == *format!("c{i}"))), "every category is in the opened legend, each one a toggle");
+    assert!(opened.scene.semantics().iter().any(|n| n.role == Role::Button && n.name == widget_core::paint::FEWER), "and Fewer folds it");
+    let (shut_again, _) = press(&open, MORE_ID);
+    assert!(!shut_again.legend_open, "Fewer folds it back");
+}
+
+#[test]
 fn a_lane_that_becomes_active_slides_in_at_the_top_on_the_lifted_plate_and_reduced_motion_snaps() {
     use widget_core::Clock;
     let kit = Kit::new();

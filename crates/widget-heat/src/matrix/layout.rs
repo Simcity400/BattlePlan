@@ -43,6 +43,7 @@ impl MatrixTarget {
 pub struct MatrixState {
     pub list: ListState<MatrixTarget>,
     pub scroll_x: f32,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -473,7 +474,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
         entries.push(Entry::key(own, Sample::Outline(cx.ink(st.own_line))));
     }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
-    Legend { states: legend::states(&census.seen, false), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries, states_last: false }
+    Legend { states: legend::states(&census.seen, false), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries, states_last: false, open: false }
 }
 
 fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
@@ -732,7 +733,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let prior = previous.map(|p| (p, held, next_held));
     let census = sums.tally.census(&model.spec.0.scale);
     let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
-    let legend = legend_of(model, &census, cx);
+    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
     let geo = geometry(model, body, &legend, &sums, cx);
     let viewport = (geo.grid.width(), geo.grid.height());
     let scroll_x = clamp(state.scroll_x, 0.0, fits(geo.extent_x - viewport.0));

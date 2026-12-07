@@ -42,12 +42,14 @@ impl Family for Bars {
             list.focus.clone_from(&state.list.focus);
         }
         let mut sort = state.sort;
+        let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {
             match e {
                 ListEvent::Activate(BarTarget::Head(head)) => {
-                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort }, head);
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open }, head);
                 }
+                ListEvent::Activate(BarTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
                 ListEvent::Activate(BarTarget::Legend(id)) => {
                     let ids = layout.legend.as_ref().map(|(_, entries)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
@@ -75,7 +77,7 @@ impl Family for Bars {
                 }
             }
         }
-        (BarsState { list, sort }, intents)
+        (BarsState { list, sort, legend_open }, intents)
     }
 
     fn total(model: &BarsModel) -> Option<&widget_core::frame::Total> {
@@ -109,7 +111,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {

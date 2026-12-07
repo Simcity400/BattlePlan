@@ -69,7 +69,7 @@ pub struct ChartState {
     pub drag: Option<Drag>,
     pub focused: bool,
     pub over: Option<ChartTarget>,
-    pub legend_from: Option<RowKey>,
+    pub legend_open: bool,
     pub playback: Option<i32>,
     pub exact: Option<Exactly>,
     pub drill: Option<i32>,
@@ -338,7 +338,6 @@ pub struct ChartLayout {
     pub hidden_ticks: Vec<i32>,
     pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(ChartTarget, Rect)>)>,
     pub placed: LegendAt,
-    pub legend_next: Option<RowKey>,
     pub legend_hidden: Option<Shown>,
     pub lines: Vec<LinePlace>,
     pub stack_key: u64,
@@ -733,71 +732,60 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let side_gap = cx.styles.legend.entry_gap;
     let legend_space = if placed == LegendAt::Side { (side_w, body.height()) } else { (body.width(), body.height()) };
     let legend_note = if placed == LegendAt::Side { None } else { note };
-    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<RowKey>, Option<Shown>) {
+    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<Shown>) {
         let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
         let n = all.len();
         if n == 0 {
-            return (Vec::new(), Vec::new(), 0.0, None, None);
+            return (Vec::new(), Vec::new(), 0.0, None);
         }
-        let from = state.legend_from.as_ref().and_then(|k| all.iter().position(|x| *x == k)).unwrap_or(0);
-        let order: Vec<&RowKey> = all[from..].iter().chain(&all[..from]).copied().collect();
-        let mut entries: Vec<LegendEntry> = order.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden)).collect();
-        let mut targets: Vec<ChartTarget> = order.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
+        let mut entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden)).collect();
+        let mut targets: Vec<ChartTarget> = all.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, legend_note, placed, cx).len();
         let room = if placed == LegendAt::Side { legend_space.1 } else { f32::midpoint(legend_space.1, 0.0) };
         let most = ((room / st.legend_height).floor() as usize).max(1);
-        let mut next = None;
-        let mut hidden = None;
         let short = usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1);
-        if spec.months.is_some() && narrow && n > short + 1 {
-            entries.truncate(short);
-            let said = crate::facts::hidden(n - short);
-            entries.push(LegendEntry { hatched: true, ..LegendEntry::new(said.drawn, Color::TRANSPARENT) });
-            hidden = Some(Shown::of(said.look));
-            targets.truncate(short);
+        let folds = spec.months.is_some() && narrow && n > short + 1 || rows(&entries) > most;
+        let mut hidden = None;
+        if folds && state.legend_open {
+            entries.push(widget_core::paint::legend_fewer());
             targets.push(ChartTarget::LegendMore);
-            next = Some(all[(from + short) % n].clone());
-        } else if rows(&entries) > most {
-            let more = |count: usize| {
-                let said = crate::facts::hidden(count);
-                (LegendEntry { hatched: true, ..LegendEntry::new(said.drawn, Color::TRANSPARENT) }, Shown::of(said.look))
-            };
+        } else if folds {
             let fits = |shown: usize| {
                 let mut e = entries[..shown].to_vec();
-                e.push(more(n - shown).0);
+                e.push(widget_core::paint::legend_more(n - shown));
                 rows(&e) <= most
             };
-            let (mut lo, mut hi) = (1usize, n - 1);
+            let mut lo = if spec.months.is_some() && narrow { short.min(n - 1) } else { 1 };
+            let mut hi = if spec.months.is_some() && narrow { lo } else { n - 1 };
             while lo < hi {
                 let mid = lo.midpoint(hi + 1);
                 if fits(mid) { lo = mid } else { hi = mid - 1 }
             }
             entries.truncate(lo);
-            let (entry, shown) = more(n - lo);
-            entries.push(entry);
-            hidden = Some(shown);
+            entries.push(widget_core::paint::legend_more(n - lo));
+            hidden = Some(Shown::of(crate::facts::hidden(n - lo).look));
             targets.truncate(lo);
             targets.push(ChartTarget::LegendMore);
-            next = Some(all[(from + lo) % n].clone());
         }
-        let h = rows(&entries).min(most) as f32 * st.legend_height;
-        (targets, entries, h, next, hidden)
+        let cap = if state.legend_open { ((legend_space.1 / st.legend_height).floor() as usize).max(1) } else { most };
+        let h = rows(&entries).min(cap) as f32 * st.legend_height;
+        (targets, entries, h, hidden)
     };
     let lead = if unit_row { st.unit_height } else { st.plot_pad_top };
     let shows_legend = spec.legend || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
-    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_from.clone());
+    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
         .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state))
-        .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_next.clone(), p.layout.legend_hidden)));
-    let (legend_keys, entries, legend_h, legend_next, legend_hidden, mut carried) = match carried {
-        Some(((rect, entries, hits), next, hidden)) => (Vec::new(), entries, rect.height(), next, hidden, Some(hits)),
+        .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
+    let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
+        Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
         None if shows_legend => {
             let listed: Vec<RowKey> = model.listed().filter(|k| model.role(k) != Role::Part).cloned().collect();
-            let (k, e, h, n, hidden) = legend_for(&listed);
-            (k, e, h, n, hidden, None)
+            let (k, e, h, hidden) = legend_for(&listed);
+            (k, e, h, hidden, None)
         }
-        None => (Vec::new(), Vec::new(), 0.0, None, None, None),
+        None => (Vec::new(), Vec::new(), 0.0, None, None),
     };
     let shown_legend = !entries.is_empty();
     let full = body;
@@ -1328,7 +1316,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         hidden_ticks: Vec::new(),
         legend,
         placed,
-        legend_next,
         legend_hidden,
         lines,
         stack_key,

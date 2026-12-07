@@ -1914,12 +1914,14 @@ pub enum MotionRole {
     Exit,
     Page,
     Layout,
+    Widen,
+    Split,
     Axis,
 }
 
 impl MotionRole {
-    pub const COUNT: usize = 12;
-    pub const ALL: [Self; 12] = [Self::Instant, Self::Hover, Self::Press, Self::Digit, Self::Settle, Self::OverlayIn, Self::OverlayOut, Self::Enter, Self::Exit, Self::Page, Self::Layout, Self::Axis];
+    pub const COUNT: usize = 14;
+    pub const ALL: [Self; 14] = [Self::Instant, Self::Hover, Self::Press, Self::Digit, Self::Settle, Self::OverlayIn, Self::OverlayOut, Self::Enter, Self::Exit, Self::Page, Self::Layout, Self::Widen, Self::Split, Self::Axis];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Instant => "motion-instant",
@@ -1933,6 +1935,8 @@ impl MotionRole {
             Self::Exit => "motion-exit",
             Self::Page => "motion-page",
             Self::Layout => "motion-layout",
+            Self::Widen => "motion-widen",
+            Self::Split => "motion-split",
             Self::Axis => "motion-axis",
         }
     }
@@ -1951,6 +1955,8 @@ pub struct Motions {
     pub exit: Motion,
     pub page: Motion,
     pub layout: Motion,
+    pub widen: Motion,
+    pub split: Motion,
     pub axis: Motion,
 }
 
@@ -1968,6 +1974,8 @@ impl Motions {
             MotionRole::Exit => self.exit,
             MotionRole::Page => self.page,
             MotionRole::Layout => self.layout,
+            MotionRole::Widen => self.widen,
+            MotionRole::Split => self.split,
             MotionRole::Axis => self.axis,
         }
     }
@@ -1985,6 +1993,8 @@ impl Motions {
             exit: f(MotionRole::Exit, self.exit),
             page: f(MotionRole::Page, self.page),
             layout: f(MotionRole::Layout, self.layout),
+            widen: f(MotionRole::Widen, self.widen),
+            split: f(MotionRole::Split, self.split),
             axis: f(MotionRole::Axis, self.axis),
         }
     }
@@ -2002,6 +2012,8 @@ pub(crate) const MOTIONS: Motions = Motions {
     exit: Motion { duration_ms: 160, easing: Easing::CubicBezier(CubicBezier { x1: 0.4, y1: 0.0, x2: 1.0, y2: 1.0 }) },
     page: Motion { duration_ms: 180, easing: Easing::CubicBezier(CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 }) },
     layout: Motion { duration_ms: 240, easing: Easing::Spring },
+    widen: Motion { duration_ms: 200, easing: Easing::CubicBezier(CubicBezier { x1: 0.33, y1: 1.0, x2: 0.68, y2: 1.0 }) },
+    split: Motion { duration_ms: 160, easing: Easing::CubicBezier(CubicBezier { x1: 0.33, y1: 1.0, x2: 0.68, y2: 1.0 }) },
     axis: Motion { duration_ms: 320, easing: Easing::Spring },
 };
 
@@ -2086,7 +2098,7 @@ pub(crate) const GLASS_SETTING: GlassSetting = GlassSetting { reference: 78.0, m
 pub(crate) const CHROME_GLASS_SETTING: GlassSetting = GlassSetting { reference: 82.4, min: 40.0, max: 100.0, blur_offset: 48.0, surfaces: &[GlassSurface::Chrome] };
 pub(crate) const CORNERS_SETTING: CornersSetting = CornersSetting { reference: 100.0, min: 0.0, max: 200.0, role_max: 28.0 };
 pub const ROUND: f32 = 999.0;
-pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis] };
+pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Widen, MotionRole::Split, MotionRole::Axis] };
 
 pub const BUILT_IN_THEMES: [BuiltInTheme; 15] = [
     BuiltInTheme { id: "battleplan", name: "BattlePlan", mood: "Built In", kind: ThemeKind::BuiltIn,
@@ -3989,7 +4001,6 @@ pub struct BarsStyle {
     pub bar_radius_cap_ratio: f32,
     pub comfortable_max_count: u32,
     pub fill_row_max: f32,
-    pub value_inside_below: f32,
     pub value_inside_pad: f32,
     pub partial_tab_gap: f32,
     pub ordered_name_max: f32,
@@ -4165,7 +4176,6 @@ impl BarsStyle {
         bar_radius_cap_ratio: 0.3333,
         comfortable_max_count: 10,
         fill_row_max: 88.0,
-        value_inside_below: 300.0,
         value_inside_pad: 6.0,
         partial_tab_gap: 5.0,
         ordered_name_max: 320.0,
@@ -4336,7 +4346,6 @@ impl BarsStyle {
             bar_radius_cap_ratio: d.bar_radius_cap_ratio,
             comfortable_max_count: d.comfortable_max_count,
             fill_row_max: scale.px(d.fill_row_max),
-            value_inside_below: scale.px(d.value_inside_below),
             value_inside_pad: scale.px(d.value_inside_pad),
             partial_tab_gap: scale.px(d.partial_tab_gap),
             ordered_name_max: scale.px(d.ordered_name_max),
@@ -4466,7 +4475,7 @@ impl BarsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankWidth", "rankCueWidth", "rankCueSize", "flagW", "flagH", "flagGap", "nameWidth", "valueGap", "racePlotRatio", "raceNameMin", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftPadX", "liftRadius", "rankMotion", "axisMotion", "padBottom", "captionHeight", "axisHeight", "axisMinHeight", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "minBar", "barRadiusCapRatio", "comfortableMaxCount", "fillRowMax", "valueInsideBelow", "valueInsidePad", "partialTabGap", "orderedNameMax", "orderedNameRatio", "orderedNameRoomRatio", "orderedNameRoomMin", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutIcon", "readoutIconGap", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareRowHeight", "shareBarHeight", "shareNameNarrow", "shareNameMin", "shareNameMax", "shareNameRatio", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "shareUnitHeight", "partCount", "otherPartMark", "stackedRowHeight", "stackedBarHeight", "stackedReadoutMinWidth", "stackedNameNarrowBelow", "stackedNameNarrow", "stackedNameMax", "stackedNameRatio", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "footHeight", "footFont", "columnsBelow", "shortBelow", "pairedRowHeight", "pairedBarHeight", "pairedNameShort", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedNameNarrow", "pairedNameMin", "pairedNameMax", "pairedNameRatio", "pairedOutline", "splitNarrowBelow", "splitNameNarrow", "splitNameMin", "splitNameMax", "splitNameRatio", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitMinPlot", "splitValueInset", "stackedPairNarrowBelow", "stackedPairRowHeight", "stackedPairBarHeight", "stackedPairNameNarrow", "stackedPairNameMin", "stackedPairNameMax", "stackedPairNameRatio", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netRowHeight", "netBarHeight", "netNameNarrow", "netNameMin", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netNameMax", "netNameRatio", "netGap", "artSize", "netArtSize", "flagRadius", "nameSampleCount", "hoverBand", "selectedBand", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needMark", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont"])?;
+        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankWidth", "rankCueWidth", "rankCueSize", "flagW", "flagH", "flagGap", "nameWidth", "valueGap", "racePlotRatio", "raceNameMin", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftPadX", "liftRadius", "rankMotion", "axisMotion", "padBottom", "captionHeight", "axisHeight", "axisMinHeight", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "minBar", "barRadiusCapRatio", "comfortableMaxCount", "fillRowMax", "valueInsidePad", "partialTabGap", "orderedNameMax", "orderedNameRatio", "orderedNameRoomRatio", "orderedNameRoomMin", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutIcon", "readoutIconGap", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareRowHeight", "shareBarHeight", "shareNameNarrow", "shareNameMin", "shareNameMax", "shareNameRatio", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "shareUnitHeight", "partCount", "otherPartMark", "stackedRowHeight", "stackedBarHeight", "stackedReadoutMinWidth", "stackedNameNarrowBelow", "stackedNameNarrow", "stackedNameMax", "stackedNameRatio", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "footHeight", "footFont", "columnsBelow", "shortBelow", "pairedRowHeight", "pairedBarHeight", "pairedNameShort", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedNameNarrow", "pairedNameMin", "pairedNameMax", "pairedNameRatio", "pairedOutline", "splitNarrowBelow", "splitNameNarrow", "splitNameMin", "splitNameMax", "splitNameRatio", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitMinPlot", "splitValueInset", "stackedPairNarrowBelow", "stackedPairRowHeight", "stackedPairBarHeight", "stackedPairNameNarrow", "stackedPairNameMin", "stackedPairNameMax", "stackedPairNameRatio", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netRowHeight", "netBarHeight", "netNameNarrow", "netNameMin", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netNameMax", "netNameRatio", "netGap", "artSize", "netArtSize", "flagRadius", "nameSampleCount", "hoverBand", "selectedBand", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needMark", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -4509,7 +4518,6 @@ impl BarsStyle {
             bar_radius_cap_ratio: t.real("barRadiusCapRatio")?,
             comfortable_max_count: t.whole("comfortableMaxCount")?,
             fill_row_max: t.real("fillRowMax")?,
-            value_inside_below: t.real("valueInsideBelow")?,
             value_inside_pad: t.real("valueInsidePad")?,
             partial_tab_gap: t.real("partialTabGap")?,
             ordered_name_max: t.real("orderedNameMax")?,

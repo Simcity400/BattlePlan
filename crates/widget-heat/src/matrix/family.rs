@@ -87,6 +87,9 @@ impl Family for HeatMatrix {
         if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
+        if events.iter().any(|e| matches!(e, ListEvent::Activate(MatrixTarget::Legend(id)) if widget_core::legend_toggle::is_more(id))) {
+            s.legend_open = !s.legend_open;
+        }
         let intents = events
             .into_iter()
             .filter_map(|e| match e {
@@ -128,7 +131,7 @@ impl Family for HeatMatrix {
 
     fn settle(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState) -> MatrixState {
         let g = &layout.geo;
-        MatrixState { list: state.list.settled(&layout.rows(model)), scroll_x: state.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)) }
+        MatrixState { list: state.list.settled(&layout.rows(model)), scroll_x: state.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)), legend_open: state.legend_open }
     }
 
     fn pinned(state: &MatrixState, target: &MatrixTarget) -> bool {

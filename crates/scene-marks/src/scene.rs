@@ -1128,7 +1128,7 @@ impl Scene {
                 phase: st.wave.map_or(0.0, |w| w.phase),
                 nudge: st.nudge.by,
                 shade: st.nudge.shade,
-                pad: [0.0; 3],
+                tint: st.nudge.tint,
             },
             None => SlotRecord::IDENTITY,
         }

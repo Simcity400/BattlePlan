@@ -385,7 +385,13 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError
         Measure::Shares { whole, parts } | Measure::Stacked { whole, parts } => (whole, parts),
         _ => return Ok(None),
     };
-    let hidden: Vec<usize> = part_columns(table, parts)?.into_iter().filter(|&c| widget_core::legend_toggle::is_hidden(&bind.hidden, &format!("{}{}", crate::model::col::PART, table.columns()[c].key))).collect();
+    let columns = part_columns(table, parts)?;
+    let other = folded(table, &columns);
+    let hidden: Vec<usize> = columns
+        .iter()
+        .copied()
+        .filter(|c| widget_core::legend_toggle::is_hidden(&bind.hidden, &format!("{}{}", crate::model::col::PART, table.columns()[*c].key)) || other.contains(c) && widget_core::legend_toggle::is_hidden(&bind.hidden, widget_core::legend_toggle::OTHER_ID))
+        .collect();
     if hidden.is_empty() {
         return Ok(None);
     }
@@ -402,6 +408,17 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError
         shown.push(row.key.clone(), cells).map_err(|_| BindError::Build(BuildError::DuplicateKey(row.key.clone())))?;
     }
     Ok(Some(shown))
+}
+
+fn folded(table: &Table, columns: &[usize]) -> Vec<usize> {
+    let kept = usize::try_from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).bars.part_count).unwrap_or(usize::MAX);
+    if columns.len() <= kept + 1 {
+        return Vec::new();
+    }
+    let total = |c: usize| (0..table.len()).filter_map(|i| table.cell(i, c).value().and_then(Value::measured)).map(|f| f.approx_f64().max(0.0)).sum::<f64>();
+    let mut ranked: Vec<(usize, f64)> = columns.iter().map(|&c| (c, total(c))).collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.into_iter().skip(kept).map(|(c, _)| c).collect()
 }
 
 const HIDDEN_OVERFLOW: &str = "The figures left after hiding parts could not be summed.";

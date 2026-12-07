@@ -1201,7 +1201,7 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
     let (snappy, smooth, cinematic) = (at(ChartMotion::Snappy), at(ChartMotion::Smooth), at(ChartMotion::Cinematic));
     assert_eq!(Appearance::REFERENCE.chart_motion, ChartMotion::Smooth);
     assert_eq!(smooth, Tokens::resolve(Theme::dark(), Scale::ONE));
-    let chart = [MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis];
+    let chart = [MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Widen, MotionRole::Split, MotionRole::Axis];
     for role in MotionRole::ALL {
         let (s, m, c) = (snappy.motion.get(role), smooth.motion.get(role), cinematic.motion.get(role));
         assert_eq!((s.easing, c.easing), (m.easing, m.easing), "{role:?} keeps its easing");

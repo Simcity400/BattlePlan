@@ -50,19 +50,45 @@ struct Leaving {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+struct Phased {
+    from: scene_marks::Lanes,
+    phases: crate::out::Phases,
+    age: f32,
+}
+
+impl Phased {
+    fn at(&self, to: scene_marks::Lanes) -> (scene_marks::Lanes, f32, bool) {
+        let (first, second) = (self.phases.first.seconds(), self.phases.second.seconds());
+        let lerp = |a: scene_marks::Lanes, b: scene_marks::Lanes, k: f32| -> scene_marks::Lanes { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k) };
+        let tint_first = self.phases.tint_first;
+        if self.age < first {
+            let k = self.phases.first.progress(self.age);
+            return (lerp(self.from, self.phases.via, k), if tint_first { 1.0 - k } else { 1.0 }, false);
+        }
+        let k = self.phases.second.progress(self.age - first);
+        (lerp(self.phases.via, to, k), if tint_first { 0.0 } else { 1.0 - k }, self.age >= first + second)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Ease {
     to: [Follower; scene_marks::NUDGE_LANES],
     shade: Follower,
+    phased: Option<Phased>,
 }
 
 impl Ease {
     fn at(to: scene_marks::Lanes, shade: f32) -> Self {
         let rest = |position: f32| Follower { position, velocity: 0.0 };
-        Self { to: to.map(rest), shade: rest(shade) }
+        Self { to: to.map(rest), shade: rest(shade), phased: None }
     }
 
     fn nudge(&self, to: scene_marks::Lanes, shade: f32) -> Nudge {
-        Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade }
+        let tint = self.phased.map_or(scene_marks::UNTINTED, |p| {
+            let (_, k, _) = p.at(to);
+            p.phases.tint.map(|t| t * k)
+        });
+        Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade, tint }
     }
 }
 
@@ -404,9 +430,16 @@ impl Pose {
         for e in &picture.eased {
             let (to, shade) = e.at(clock.fraction);
             let before = self.eases.get(&e.key).copied();
-            let from = before.or_else(|| e.enter.filter(|_| shown && !snap).map(|enter| Ease::at(enter, shade)));
+            let arriving = before.is_none() && shown && !snap;
+            let from = before.or_else(|| e.enter.filter(|_| arriving).map(|enter| Ease { phased: e.phases.map(|phases| Phased { from: enter, phases, age: 0.0 }), ..Ease::at(enter, shade) }));
             let now = match from {
-                Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt) },
+                Some(Ease { phased: Some(p), .. }) if !snap => {
+                    let p = Phased { age: p.age + clock.dt, ..p };
+                    let (lanes, _, done) = p.at(to);
+                    let rest = |position: f32| Follower { position, velocity: 0.0 };
+                    Ease { to: lanes.map(rest), shade: rest(shade), phased: (!done).then_some(p) }
+                }
+                Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt), phased: None },
                 _ => Ease::at(to, shade),
             };
             moved |= before != Some(now);

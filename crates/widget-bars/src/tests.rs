@@ -1478,7 +1478,7 @@ fn top_n_ends_at_the_last_included_row() {
 }
 
 #[test]
-fn italys_value_inside_its_army_size_bar_is_light_ink_in_both_themes() {
+fn at_the_narrowest_size_every_race_figure_fits_beside_its_bar() {
     let italy = Paint::Recorded(scene_marks::Color::rgba(0x20, 0x51, 0x20, 255));
     for mode in [Mode::Dark, Mode::Light] {
         let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
@@ -1492,10 +1492,13 @@ fn italys_value_inside_its_army_size_bar_is_light_ink_in_both_themes() {
         b.ranked();
         let m = b.build().unwrap();
         let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(10.0, 0.0, 250.0, 300.0), &cx);
-        assert!(l.geo.value_inside, "{mode:?}: below valueInsideBelow the figures sit inside their bars");
+        for row in &l.visible {
+            let ends = row.labels.iter().map(|r| r.x1).fold(0.0f32, f32::max);
+            assert!(ends <= l.geo.right + 0.5, "{mode:?}: {}'s figure ends at {ends}, inside the widget's right edge {}", row.key.as_str(), l.geo.right);
+        }
         let row = l.visible.iter().find(|p| p.key.as_str() == "ITA#16").unwrap();
         let ink = row.marks.iter().find_map(|m| if let Mark::Text { axis: Some(0), text, ink, .. } = m { (glyph_string(text) == "2.95M").then_some(*ink) } else { None });
-        assert_eq!(ink, Some(cx.ink(ColourRole::FillInkLight)), "{mode:?}: Italy's figure, drawn inside its dark green bar, is light like every other bar's");
+        assert_eq!(ink, Some(cx.ink(styles.bars.primary_ink)), "{mode:?}: the figure sits beside its bar in the value ink, the track shrunk to leave it room");
     }
 }
 
@@ -1704,7 +1707,8 @@ fn finite(m: &Mark) -> bool {
         Mark::Bar { rect: r, .. } | Mark::Hatched { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
-        Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } | Mark::From(r) => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
+        Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } | Mark::From(crate::layout::Drill { from: r, .. }) => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
+        Mark::Leaving => true,
         Mark::Shown { .. } | Mark::Own(_) => true,
     }
 }
@@ -1812,13 +1816,13 @@ fn a_partial_figure_is_a_plain_number_wherever_it_is_drawn() {
         }
         b.build().unwrap()
     };
-    let inside = kit.styles.bars.value_inside_below - 20.0;
+    let narrowest = kit.styles.bars.short_below - 20.0;
     let cases: Vec<(&str, Box<dyn Fn(Value) -> Valid<BarsModel>>, f32, &str)> = vec![
         ("net value", Box::new(move |v| net(v, known(1))), 640.0, "value"),
         ("net in", Box::new(move |v| net(known(3), v)), 640.0, "in"),
         ("split side", Box::new(split), 640.0, "ours"),
         ("stacked-pair side", Box::new(pair), 640.0, "left"),
-        ("race with an inside label", Box::new(move |v| race(v, false)), inside, "value"),
+        ("race at its narrowest", Box::new(move |v| race(v, false)), narrowest, "value"),
         ("race beside its readout", Box::new(move |v| race(v, true)), 900.0, "value"),
         ("share label", Box::new(|v| shares_of(known(100), v, known(50))), 600.0, "part:a share"),
     ];
@@ -1831,7 +1835,6 @@ fn a_partial_figure_is_a_plain_number_wherever_it_is_drawn() {
         assert_eq!(at(partial(17)), Some(Shown::Exact), "{what}: a partial 17 is a plain number");
         assert_eq!(at(known(17)), Some(Shown::Exact), "{what}: an exact 17 is shown as exact");
     }
-    assert!(layout_of(&kit, &race(known(1), false), None, inside, 200.0).geo.value_inside);
 }
 
 #[test]
@@ -2444,7 +2447,7 @@ fn row_drawing(m: &BarsModel, key: &str) -> (Vec<Mark>, Vec<Rect>) {
     let p = l.placed(&RowKey::from(key)).expect("row placed");
     let area = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().any(|r| r.width() > 0.0 && r.height() > 0.0);
     let drawn = |m: &&Mark| match m {
-        Mark::Shown { .. } | Mark::Own(_) | Mark::From(_) => false,
+        Mark::Shown { .. } | Mark::Own(_) | Mark::From(_) | Mark::Leaving => false,
         Mark::Bar { rect, .. } | Mark::Outline { rect, .. } => area(rect),
         _ => true,
     };
@@ -3064,7 +3067,63 @@ fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_name
 }
 
 #[test]
-fn a_part_drilled_into_splits_from_where_it_was_and_merges_back_into_it_on_the_way_out() {
+fn a_drill_whose_parts_are_not_named_under_the_part_still_widens_from_it_and_closes_back_into_it() {
+    use crate::layout::Drill;
+    use widget_core::drill::{Drillable, Into};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let into = |ids: &[&str]| Into { ids: ids.iter().map(|i| Arc::from(*i)).collect(), name: Arc::from("Part"), title: Arc::from("Part Produced") };
+    let model = |parts: &[(&str, i64)], trail: &[&[&str]]| {
+        let specs: Vec<PartSpec> = parts.iter().enumerate().map(|(i, (k, _))| PartSpec::new(*k, k.to_uppercase(), Paint::Series(u8::try_from(i).unwrap()))).collect();
+        let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &specs);
+        b.scale_max(Fixed::integer(100));
+        b.row("r", who("Region", 7), known(parts.iter().map(|(_, v)| v).sum())).parts(parts.iter().map(|(k, v)| (Arc::from(*k), known(*v))));
+        let mut m = b.build().unwrap().into_model();
+        let path: Vec<&str> = trail.last().map(|t| t.to_vec()).unwrap_or_default();
+        let parts = parts.iter().map(|(k, _)| (Arc::from(format!("part:{k}")), into(&[path.as_slice(), &[k]].concat()))).collect();
+        m.spec.0.drill = Some(Drillable { trail: trail.iter().map(|t| into(t)).collect(), parts, share: None, held: Vec::new(), moved: None });
+        m
+    };
+    let body = canvas(&kit, 600.0, 200.0);
+    let state = BarsState::default();
+    let from = |l: &BarsLayout, part: &str| {
+        let mut owner: Option<Arc<str>> = None;
+        l.visible[0].marks.iter().find_map(|m| match m {
+            Mark::Own(t) => {
+                owner = t.as_ref().and_then(|t| if let BarTarget::Part(_, k) = t { Some(k.clone()) } else { None });
+                None
+            }
+            Mark::From(d) if owner.as_deref() == Some(part) => Some(*d),
+            _ => None,
+        })
+    };
+    let purposes = model(&[("new", 70), ("conv", 30)], &[]);
+    let designs = model(&[("d1", 40), ("d2", 30)], &[&["new"]]);
+    let top = Bars::layout(&purposes, None, &state, body, &cx);
+    let opened = Bars::relayout(&designs, None, &state, body, &cx, widget_core::Previous { model: &purposes, next: None, state: &state, body, layout: top.clone() });
+    assert!(from(&opened, "part:d1").is_some_and(|d: Drill| !d.out), "a design widens out of the purpose it was drilled from: {:?}", from(&opened, "part:d1"));
+    let back = Bars::relayout(&purposes, None, &state, body, &cx, widget_core::Previous { model: &designs, next: None, state: &state, body, layout: opened });
+    assert!(from(&back, "part:new").is_some_and(|d: Drill| d.out), "and the purpose closes back over its designs");
+    assert!(from(&back, "part:conv").is_some_and(|d: Drill| d.out && d.from.width() == 0.0), "while its sibling grows back from the bar's end");
+}
+
+#[test]
+fn a_split_race_hover_lists_the_parts_its_bar_holds_not_the_parts_at_nothing() {
+    let kit = Kit::new();
+    let specs = [PartSpec::new("v4", "V4", Paint::Series(0)), PartSpec::new("kv1", "KV-1", Paint::Series(1)), PartSpec::new("none", "Unknown", Paint::Series(2))];
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &specs);
+    b.row("SOV", who("Soviet Union", 1), known(30)).parts([(Arc::from("v4"), known(0)), (Arc::from("kv1"), known(30)), (Arc::from("none"), Value::NotRecorded(reason("Not read")))]);
+    let m = b.build().unwrap().into_model();
+    let l = Bars::layout(&m, None, &BarsState::default(), canvas(&kit, 600.0, 200.0), &kit.cx());
+    let tip = crate::family::tooltip(&m, &l, &BarTarget::Row(RowKey::from("SOV"))).unwrap();
+    let labels: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    assert!(labels.contains(&"KV-1") && !labels.contains(&"V4"), "another country's design at nothing is not listed: {labels:?}");
+    assert!(labels.contains(&"Unknown"), "a part not recorded is still said: {labels:?}");
+}
+
+#[test]
+fn a_drilled_part_widens_to_its_bar_then_splits_into_its_parts_colours_and_closes_back_into_its_place_on_the_way_out() {
+    use crate::layout::Drill;
     let kit = Kit::new();
     let cx = kit.cx();
     let model = |parts: &[(&str, i64)]| {
@@ -3076,40 +3135,67 @@ fn a_part_drilled_into_splits_from_where_it_was_and_merges_back_into_it_on_the_w
     };
     let body = canvas(&kit, 600.0, 200.0);
     let state = BarsState::default();
-    let spans = |l: &BarsLayout| -> Vec<(Option<Arc<str>>, Rect)> {
-        let mut owner = None;
-        let mut out = Vec::new();
+    let owned = |l: &BarsLayout| -> Vec<(Arc<str>, Option<Drill>, bool, Rect, scene_marks::Color)> {
+        let mut out: Vec<(Arc<str>, Option<Drill>, bool, Rect, scene_marks::Color)> = Vec::new();
+        let (mut owner, mut drill, mut leaving) = (None, None, false);
         for m in &l.visible[0].marks {
             match m {
-                Mark::Own(Some(BarTarget::Part(_, k))) => owner = Some(k.clone()),
-                Mark::Own(_) => owner = None,
-                Mark::From(r) => out.push((owner.clone(), *r)),
+                Mark::Own(t) => {
+                    owner = t.as_ref().and_then(|t| if let BarTarget::Part(_, k) = t { Some(k.clone()) } else { None });
+                    (drill, leaving) = (None, false);
+                }
+                Mark::From(d) => drill = Some(*d),
+                Mark::Leaving => leaving = true,
+                Mark::Bar { rect, colour, .. } => out.extend(owner.clone().map(|k| (k, drill, leaving, rect.from, *colour))),
                 _ => {}
             }
         }
         out
     };
-    let rect_of = |l: &BarsLayout, part: &str| -> Rect {
-        let mut owner: Option<Arc<str>> = None;
-        l.visible[0].marks.iter().find_map(|m| match m {
-            Mark::Own(t) => {
-                owner = t.as_ref().and_then(|t| if let BarTarget::Part(_, k) = t { Some(k.clone()) } else { None });
-                None
-            }
-            Mark::Bar { rect, .. } if owner.as_deref() == Some(part) => Some(rect.from),
-            _ => None,
-        }).expect("the part is drawn")
+    let part = |l: &BarsLayout, key: &str| owned(l).into_iter().find(|p| &*p.0 == key).expect("the part is drawn");
+    let rgb = |c: scene_marks::Color| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+    let tint = |from: scene_marks::Color, to: scene_marks::Color| {
+        let (a, b) = (rgb(from), rgb(to));
+        std::array::from_fn::<f32, 3, _>(|i| a[i] - b[i])
     };
     let top = model(&[("x", 70), ("y", 30)]);
     let top_l = Bars::layout(&top, None, &state, body, &cx);
     let drilled = model(&[("x/a", 40), ("x/b", 30)]);
-    let previous = || widget_core::Previous { model: &top, next: None, state: &state, body, layout: Bars::layout(&top, None, &state, body, &cx) };
-    let drilled_l = Bars::relayout(&drilled, None, &state, body, &cx, previous());
-    let from = spans(&drilled_l);
-    let x = rect_of(&top_l, "part:x");
-    assert_eq!(from, [(Some(Arc::from("part:x/a")), x), (Some(Arc::from("part:x/b")), x)], "each part of the drilled part starts inside the span it had");
+    let drilled_l = Bars::relayout(&drilled, None, &state, body, &cx, widget_core::Previous { model: &top, next: None, state: &state, body, layout: Bars::layout(&top, None, &state, body, &cx) });
+    let (x, y) = (part(&top_l, "part:x"), part(&top_l, "part:y"));
+    let (a, b) = (part(&drilled_l, "part:x/a"), part(&drilled_l, "part:x/b"));
+    let bar = Rect::new(a.3.x0, a.3.y0, b.3.x1.max(a.3.x1), a.3.y1);
+    assert_eq!(a.1, Some(Drill { from: x.3, via: bar, tint: tint(x.4, a.4), out: false }), "a part of the drilled part widens from the span it had to the whole bar, in its colour, then splits into its own");
+    assert_eq!(b.1, Some(Drill { from: x.3, via: bar, tint: tint(x.4, b.4), out: false }));
+    let gone = part(&drilled_l, "part:y");
+    assert!(gone.2 && gone.3.width() == 0.0 && gone.3.x0 == bar.x1 && gone.4 == y.4, "the sibling the drill leaves squeezes to the bar end it was nearer, in its colour: {:?}", gone.3);
+    assert_eq!(gone.1, Some(Drill { from: y.3, via: gone.3, tint: scene_marks::UNTINTED, out: false }), "while the drilled part widens");
+    let hovered = Bars::relayout(&drilled, None, &state, body, &cx, widget_core::Previous { model: &drilled, next: None, state: &state, body, layout: drilled_l.clone() });
+    assert!(part(&hovered, "part:y").2, "a layout while it leaves keeps it leaving");
     let back = Bars::relayout(&top, None, &state, body, &cx, widget_core::Previous { model: &drilled, next: None, state: &state, body, layout: drilled_l });
-    let merged = spans(&back);
-    let (a, b) = (rect_of(&Bars::layout(&drilled, None, &state, body, &cx), "part:x/a"), rect_of(&Bars::layout(&drilled, None, &state, body, &cx), "part:x/b"));
-    assert_eq!(merged, [(Some(Arc::from("part:x")), Rect::new(a.x0.min(b.x0), a.y0, a.x1.max(b.x1), a.y1))], "on the way out the part grows from the span its parts held; a sibling with no history snaps in");
+    let (x2, y2) = (part(&back, "part:x"), part(&back, "part:y"));
+    let closing = Rect::new(a.3.x0.min(b.3.x0), a.3.y0, a.3.x1.max(b.3.x1), a.3.y1);
+    assert_eq!(x2.1, Some(Drill { from: closing, via: closing, tint: tint(a.4, x2.4), out: true }), "on the way out the part takes its colour from its largest part where its parts were, then closes into its place");
+    let end = Rect::new(top_l.visible[0].marks.iter().fold(0.0f32, |m, k| if let Mark::Bar { rect, .. } = k { m.max(rect.from.x1) } else { m }), y.3.y0, 0.0, y.3.y1);
+    assert_eq!(y2.1, Some(Drill { from: Rect::new(end.x0, end.y0, end.x0, end.y1), via: Rect::new(end.x0, end.y0, end.x0, end.y1), tint: [0.0; 3], out: true }), "its sibling grows back from the bar end once the part has its colour");
+    assert!(!y2.2, "the sibling is back, not leaving");
+
+    let mut p = panel(&kit, (600.0, 200.0));
+    let tinted = |p: &widget_core::Panel<Bars>| p.scene().draw_list().iter().any(|(_, s)| s.tint != scene_marks::UNTINTED);
+    p.set_model(widget_core::model::Valid::new(top).unwrap(), None);
+    p.rebuild(&cx, scene_marks::Fades::NONE);
+    p.pose(&cx, &widget_core::Clock::still(0.0));
+    let y_mid = p.layout().unwrap().row_rect(0).centre().y;
+    let on_x = (0..600).map(|k| Point::new(k as f32, y_mid)).find(|&at| matches!(p.over(at), Some(widget_core::Target::Body(BarTarget::Part(_, k))) if &*k == "part:x")).expect("part x under the pointer");
+    let _ = p.pointer_move(&cx, on_x);
+    p.rebuild(&cx, scene_marks::Fades::NONE);
+    p.set_model(widget_core::model::Valid::new(drilled).unwrap(), None);
+    p.rebuild(&cx, scene_marks::Fades::NONE);
+    let tick = widget_core::Clock { dt: 1.0 / 60.0, reset: false, ..widget_core::Clock::still(0.0) };
+    p.pose(&cx, &tick);
+    assert!(tinted(&p), "in a panel, with the pointer on the part it drilled, which a settle then lets go, the drilled parts still arrive widening in its colour");
+    for _ in 0..30 {
+        p.pose(&cx, &tick);
+    }
+    assert!(!tinted(&p), "and end in their own colours");
 }

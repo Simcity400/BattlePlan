@@ -124,6 +124,7 @@ impl Family for Breakdown {
                     next.path.truncate(usize::from(depth).max(state.root));
                     next.list = widget_core::ListState::default();
                 }
+                ListEvent::Activate(Piece::Legend(k)) if widget_core::legend_toggle::is_more(k.as_str()) => next.legend_open = !next.legend_open,
                 ListEvent::Activate(Piece::Legend(k)) => {
                     let ids = crate::mosaic::toggled_ids(&layout.level);
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, k.as_str()));

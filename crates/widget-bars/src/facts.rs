@@ -332,7 +332,7 @@ impl Facts<'_> {
             Shape::Race { value, target, shortfall, parts } => {
                 rows.push(row_of(value));
                 rows.extend(target.iter().chain(shortfall).map(row_of));
-                for p in parts {
+                for p in parts.iter().filter(|p| p.count.text().look != Look::Zero) {
                     part_rows(p, &mut rows);
                 }
             }
