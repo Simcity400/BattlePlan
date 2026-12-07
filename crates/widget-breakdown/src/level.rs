@@ -12,6 +12,7 @@ pub const OPENS: f64 = 2.0 / 3.0;
 pub const CLOSES: f64 = 0.62;
 pub const SMALL: usize = 3;
 pub const PALETTE: u8 = 7;
+pub const OPEN_COLOURS: usize = 2;
 pub const JUMP_HOURS: u32 = 96;
 
 pub const OTHER: &str = "Other";
@@ -240,10 +241,6 @@ impl Palette {
         Some(self.take(slot))
     }
 
-    fn next(&mut self, given: usize) -> u8 {
-        self.first().unwrap_or_else(|| u8::try_from(given % usize::from(PALETTE)).unwrap_or(0))
-    }
-
     fn left(&self) -> usize {
         self.used.iter().filter(|u| !**u).count()
     }
@@ -322,23 +319,16 @@ fn base_of(whole: &Value, parts: &[Value]) -> Option<f64> {
     (total <= w * (1.0 + 1e-9)).then_some(w)
 }
 
-fn colour_of(t: &Table, i: usize, memory: &Memory<'_>, palette: &mut Palette, assigned: &mut Vec<(RowKey, u8)>) -> Colour {
+fn dealt(t: &Table, i: usize) -> bool {
+    !matches!(paint_of(t, i), Some(Paint::Recorded(_) | Paint::Series(_)))
+}
+
+fn colour_of(t: &Table, i: usize, held: &[(RowKey, u8)]) -> Colour {
     match paint_of(t, i) {
-        Some(Paint::Recorded(c)) => return Colour::Recorded(c),
-        Some(Paint::Series(n)) => return Colour::Slot(n % PALETTE),
-        _ => {}
+        Some(Paint::Recorded(c)) => Colour::Recorded(c),
+        Some(Paint::Series(n)) => Colour::Slot(n % PALETTE),
+        _ => held.iter().find(|(k, _)| *k == t.rows()[i].key).map_or(Colour::Other, |(_, s)| Colour::Slot(*s)),
     }
-    let key = &t.rows()[i].key;
-    if let Some((_, slot)) = memory.colours.iter().find(|(k, _)| k == key)
-        && palette.free(*slot)
-    {
-        let s = palette.take(*slot);
-        assigned.push((key.clone(), s));
-        return Colour::Slot(s);
-    }
-    let s = palette.next(assigned.len());
-    assigned.push((key.clone(), s));
-    Colour::Slot(s)
 }
 
 fn reserve(t: &Table, rows: &[usize], palette: &mut Palette) {
@@ -347,6 +337,32 @@ fn reserve(t: &Table, rows: &[usize], palette: &mut Palette) {
             palette.take(n);
         }
     }
+}
+
+fn remembered(t: &Table, rows: &[usize], memory: &Memory<'_>, palette: &mut Palette, held: &mut Vec<(RowKey, u8)>) {
+    for &i in rows.iter().filter(|&&i| dealt(t, i)) {
+        let key = &t.rows()[i].key;
+        if let Some((_, slot)) = memory.colours.iter().find(|(k, _)| k == key)
+            && palette.free(*slot)
+        {
+            held.push((key.clone(), palette.take(*slot)));
+        }
+    }
+}
+
+fn fresh(t: &Table, rows: &[usize], palette: &mut Palette, held: &mut Vec<(RowKey, u8)>) {
+    for &i in rows.iter().filter(|&&i| dealt(t, i)) {
+        let key = &t.rows()[i].key;
+        if held.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        let slot = palette.first().unwrap_or_else(|| u8::try_from(held.len() % usize::from(PALETTE)).unwrap_or(0));
+        held.push((key.clone(), slot));
+    }
+}
+
+fn unheld(t: &Table, rows: &[usize], held: &[(RowKey, u8)]) -> usize {
+    rows.iter().filter(|&&i| dealt(t, i) && !held.iter().any(|(k, _)| *k == t.rows()[i].key)).count()
 }
 
 fn row_shown(m: &BreakdownModel, tree: &Tree, i: usize, base: Option<f64>, colour: Colour) -> Shown {
@@ -428,30 +444,20 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
     })
 }
 
-fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, limit: usize, colours: Option<&mut Palette>, memory: &Memory<'_>, assigned: &mut Vec<(RowKey, u8)>) -> Vec<Shown> {
+fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&[(RowKey, u8)]>) -> Vec<Shown> {
     let t = &m.rows;
     let Some(i) = of.row else { return Vec::new() };
-    let kids = &tree.kids[i];
-    if kids.is_empty() {
+    if tree.kids[i].is_empty() {
         return Vec::new();
     }
     let parent = amount(&of.value).filter(|v| *v > 0.0);
     let base = level_base.or(parent);
-    let (keep, strict) = match &colours {
-        Some(p) => (limit.min(p.left()).max(1), true),
-        None => (limit.max(1).min(TOP), false),
-    };
-    let cut = split(t, kids, keep, strict);
     let mut out = Vec::with_capacity(cut.shown.len() + 2);
-    let mut palette = colours;
     for (n, &k) in cut.shown.iter().enumerate() {
-        let colour = match palette.as_deref_mut() {
-            Some(p) => colour_of(t, k, memory, p, assigned),
-            None => of.colour,
-        };
+        let colour = held.map_or(of.colour, |held| colour_of(t, k, held));
         let mut s = row_shown(m, tree, k, base, colour);
         s.within = share(amount(&s.value), parent);
-        if palette.is_none() {
+        if held.is_none() {
             s.shade = Some(Shade { base: of.colour, step: u8::try_from(n % 7).unwrap_or(0) });
         }
         out.push(s);
@@ -488,61 +494,59 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
     let base = base_of(&whole, &values);
     let cut = split(t, &rows, TOP, false);
+    let parent_key = parent.map(|p| t.rows()[p].key.clone());
+    let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
+    let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
+
     let mut palette = Palette::new();
     reserve(t, &cut.shown, &mut palette);
-    let mut assigned = Vec::new();
-    let mut parts: Vec<Shown> = Vec::with_capacity(cut.shown.len() + 3);
-    for &i in &cut.shown {
-        let colour = colour_of(t, i, memory, &mut palette, &mut assigned);
-        parts.push(row_shown(m, tree, i, base, colour));
+    let mut held = Vec::new();
+    remembered(t, &cut.shown, memory, &mut palette, &mut held);
+    let spare = palette.left().saturating_sub(unheld(t, &cut.shown, &held));
+    let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
+        let s = share(amount(&value_of(t, i)), base);
+        let was = memory.opened.contains(&t.rows()[i].key);
+        tree.kids[i].len() >= 2 && s.is_some_and(|s| s >= OPENS || (was && s >= CLOSES))
+    });
+    let dominant = dominant.filter(|_| spare >= OPEN_COLOURS);
+    let open_cut = dominant.map(|d| split(t, &tree.kids[d], room.sub_rows.saturating_sub(level_parts).max(2).min(spare), true));
+    if let Some(c) = &open_cut {
+        remembered(t, &c.shown, memory, &mut palette, &mut held);
     }
-    let parent_key = parent.map(|p| t.rows()[p].key.clone());
+    fresh(t, &cut.shown, &mut palette, &mut held);
+    if let Some(c) = &open_cut {
+        fresh(t, &c.shown, &mut palette, &mut held);
+    }
+
+    let mut parts: Vec<Shown> = Vec::with_capacity(level_parts);
+    for &i in &cut.shown {
+        parts.push(row_shown(m, tree, i, base, colour_of(t, i, &held)));
+    }
     if !cut.other.is_empty() {
-        parts.push(other_shown(t, &cut.other, base, parent_key.clone(), from + cut.shown.len()));
+        parts.push(other_shown(t, &cut.other, base, parent_key, from + cut.shown.len()));
     }
     for &i in &cut.rest {
         parts.push(row_shown(m, tree, i, base, Colour::Other));
     }
-    if resolved.other.is_none()
-        && let Some(u) = unaccounted(&whole, &values, base, parent_key)
-    {
-        parts.push(u);
-    }
+    parts.extend(missing);
     let mut opened = Vec::new();
-    let dominant = parts.iter().position(|p| {
-        let Some(i) = p.row else { return false };
-        if tree.kids[i].len() < 2 {
-            return false;
-        }
-        let Some(s) = p.share else { return false };
-        let was = memory.opened.contains(&t.rows()[i].key);
-        s >= OPENS || (was && s >= CLOSES)
-    });
-    let level_parts = parts.len();
-    for at in 0..parts.len() {
-        let dominant_here = dominant == Some(at);
-        if dominant_here {
-            let mut free = Palette::new();
-            for p in &parts {
-                if let Colour::Slot(s) = p.colour {
-                    free.take(s);
-                }
-            }
-            let limit = room.sub_rows.saturating_sub(level_parts).max(2);
-            let snapshot = parts[at].clone();
-            let own = own_parts(m, tree, &snapshot, base, limit, Some(&mut free), memory, &mut assigned);
-            parts[at].own = own;
-            parts[at].open = true;
-            parts[at].listed = true;
-            if let Some(i) = parts[at].row {
+    for p in &mut parts {
+        let Some(i) = p.row else { continue };
+        let snapshot = p.clone();
+        match &open_cut {
+            Some(c) if dominant == Some(i) => {
+                p.own = own_parts(m, tree, &snapshot, base, c, Some(&held));
+                p.open = true;
+                p.listed = true;
                 opened.push(t.rows()[i].key.clone());
             }
-        } else {
-            let snapshot = parts[at].clone();
-            parts[at].own = own_parts(m, tree, &snapshot, base, TOP, None, memory, &mut Vec::new());
-            parts[at].listed = room.small && level_parts <= SMALL && !parts[at].own.is_empty();
+            _ => {
+                p.own = own_parts(m, tree, &snapshot, base, &split(t, &tree.kids[i], TOP, false), None);
+                p.listed = room.small && level_parts <= SMALL && !p.own.is_empty();
+            }
         }
     }
+    let assigned = held;
     distinguish(t, &mut parts);
     for p in &mut parts {
         distinguish(t, &mut p.own);
@@ -587,10 +591,6 @@ pub fn merge(old: &[(RowKey, u8)], new: &[(RowKey, u8)]) -> Vec<(RowKey, u8)> {
     let mut out: Vec<(RowKey, u8)> = map.into_iter().map(|(k, s)| (k.clone(), s)).collect();
     out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     out
-}
-
-pub fn path_names(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>)> {
-    crumbs(m, tree, path).into_iter().map(|(name, row, _)| (name, row)).collect()
 }
 
 pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>, usize)> {

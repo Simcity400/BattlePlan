@@ -9069,6 +9069,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: replay_data::rows::OutputPurpose::New,
+                    conversion: None,
                 };
                 ticks
             ];
@@ -9229,6 +9230,7 @@ mod tests {
                     spending: None,
                     exact: true,
                     purpose: replay_data::rows::OutputPurpose::New,
+                    conversion: None,
                 };
                 ticks
             ];

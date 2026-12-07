@@ -38,7 +38,13 @@ impl Family for TimeChart {
         layout::relayout(model, next, state, body, cx, previous)
     }
 
-    fn marks(model: &TimeChartModel, layout: &ChartLayout, _: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+        if let Some(year) = state.root.filter(|year| !years_of(model).contains(year)) {
+            let text = format!("{year} {}", months::NOT_IN_RECORDING);
+            let said = widget_core::states::Nothing { said: Some(&text), ranked: false };
+            widget_core::states::nothing("time-chart", model.hour(), &said, layout.body, cx, out);
+            return;
+        }
         marks::marks(model, layout, cx, out);
     }
 
@@ -87,7 +93,22 @@ impl Family for TimeChart {
         })
     }
 
+    fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
+        state.drill.map(|year| vec![format!("{}{year}", months::YEAR)]).unwrap_or_default()
+    }
+
+    fn rooted(state: &ChartState, root: &[String]) -> ChartState {
+        let year = root.iter().find_map(|t| t.strip_prefix(months::YEAR)).and_then(|y| y.parse::<i32>().ok());
+        if state.root == year && (year.is_none() || state.drill == year) {
+            return state.clone();
+        }
+        ChartState { root: year, drill: year.or(state.drill), ..state.clone() }
+    }
+
     fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
+        if state.root.is_some() {
+            return None;
+        }
         state.drill.map(|year| widget_core::Drill { title: None, suffix: format!(" {} {year}", months::IN), parent: None, path: vec![year.to_string()] })
     }
 
@@ -259,8 +280,13 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.legend_from = s.legend_from.take().filter(|k| line(k) && model.role(k) != crate::model::Role::Tail);
     s.over = s.over.take().filter(|t| drawn(l, t));
     let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
-    s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year));
+    s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
     s
+}
+
+fn years_of(model: &TimeChartModel) -> std::ops::RangeInclusive<i32> {
+    let (first, last) = (model.first(), model.hour());
+    game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0
 }
 
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
@@ -276,7 +302,7 @@ fn drill(s: &mut ChartState, hour: i32) {
 }
 
 pub fn leave(state: &ChartState) -> ChartState {
-    ChartState { drill: None, pinned: None, cursor: None, hover: None, ..state.clone() }
+    ChartState { drill: state.root, pinned: None, cursor: None, hover: None, ..state.clone() }
 }
 
 fn month_step(m: &MonthsPlace, from: i32, forward: bool) -> Option<i32> {
@@ -652,10 +678,9 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
             Some(total) => Value::known(total),
             None => unread(MONTH_TOTAL_UNREAD),
         };
-        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model))).strong());
+        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref())).strong());
     }
-    let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
-    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))
+    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
 }
 
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
@@ -694,7 +719,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             (None, Some(exact_read)) => read_sum(model, exact_read, &said, h),
             (None, None) => stack_sum(model, &said, h),
         };
-        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
+        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
     }
     let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
     for ((key, _), row) in ordered {

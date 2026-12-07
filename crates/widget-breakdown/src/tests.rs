@@ -116,6 +116,58 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     assert_eq!(seen.len(), own.len(), "no colour repeats");
     assert_eq!(own.len(), usize::from(level::PALETTE) - 2, "as many parts as free colours");
     assert!(matches!(l.parts[0].own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
+
+    let crowded = |siblings: usize| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.whole(known(1000));
+        b.part("big", plain("Big"), known(900));
+        for i in 0..4 {
+            b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(100 - i));
+        }
+        for i in 0..siblings {
+            b.part(&format!("s{i}"), plain(&format!("Small {i}")), known(20));
+        }
+        b.build().unwrap()
+    };
+    let opened = |siblings: usize| {
+        let l = level_of(&crowded(siblings), &[], &[]);
+        let own = &l.parts[0].own;
+        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none()).count(), matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })))
+    };
+    assert_eq!(opened(4), (true, 2, true), "two free colours open it, and the parts beyond them go into Other");
+    assert_eq!(opened(5), (false, 0, false), "with one free colour it stays closed, its parts in shades of its colour");
+}
+
+#[test]
+fn a_part_appearing_mid_playback_takes_a_colour_no_open_part_is_showing() {
+    let model = |new: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.whole(known(1000));
+        b.part("big", plain("Big"), known(900));
+        for i in 0..9 {
+            b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(100 - i));
+        }
+        b.part("small", plain("Small"), known(if new { 50 } else { 100 }));
+        if new {
+            b.part("new", plain("New"), known(50));
+        }
+        b.build().unwrap()
+    };
+    let before = model(false);
+    let tree = Tree::of(&before.rows);
+    let room = Room { sub_rows: 12, small: true };
+    let first = level::level(&before, &tree, &[], &Memory { colours: &[], opened: &[] }, &room);
+    let after = model(true);
+    let tree = Tree::of(&after.rows);
+    let next = level::level(&after, &tree, &[], &Memory { colours: &first.assigned, opened: &first.opened }, &room);
+    let colours = |l: &level::Level| -> Vec<(Piece, Colour)> { l.parts.iter().chain(l.parts.iter().flat_map(|p| &p.own)).filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| (s.piece.clone(), s.colour)).collect() };
+    let was = colours(&first);
+    let now = colours(&next);
+    let new = now.iter().find(|(p, _)| *p == row("new")).map(|(_, c)| *c).unwrap();
+    assert!(!now.iter().any(|(p, c)| *p != row("new") && *c == new), "the new part's colour is shown nowhere else: {now:?}");
+    for (piece, colour) in now.iter().filter(|(p, _)| *p != row("new")) {
+        assert_eq!(was.iter().find(|(p, _)| p == piece).map(|(_, c)| c), Some(colour), "{piece:?} keeps its colour");
+    }
 }
 
 #[test]
@@ -311,9 +363,20 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("naval", plain("Naval"), known(147_649));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let said: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
-    assert_eq!(said, ["Total \u{2265} 1,882,135 IC Lost"]);
+    assert_eq!(said, ["Total \u{2265} 1,882,135 IC"]);
     let tip = crate::tooltip(p.model().unwrap(), p.layout().unwrap(), &Piece::Whole).unwrap();
     assert!(tip.rows.iter().any(|r| matches!(&r.value, widget_core::TipValue::Text(t) if t.contains("no recorded production cost"))));
+
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
+    b.title("Casualties").unit("Casualties").whole(known(1_390_517));
+    b.part("war", plain("Spanish Civil War"), known(1_390_517));
+    let model = b.build().unwrap();
+    let feet = |w: f32| -> Vec<String> {
+        let p = panel(&kit, model.clone(), (w, 320.0));
+        p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect()
+    };
+    assert_eq!(feet(640.0), ["Total 1,390,517 Casualties"], "the foot says the unit, never the verb");
+    assert_eq!(feet(200.0), ["Total 1.39M Casualties"], "a tiny widget still says Total");
 }
 
 #[test]
@@ -448,4 +511,35 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     let _ = p.release(&cx, top, widget_core::Button::Primary);
     p.rebuild(&cx, Fades::NONE);
     assert!(p.state().path.is_empty(), "the widget title steps back to the top");
+}
+
+#[test]
+fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_when_the_part_is_gone() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut source = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    click(&mut source, &kit, &row("land"));
+    click(&mut source, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
+    let (root, title) = source.drilled_root().expect("a drilled widget can become its own widget");
+    assert_eq!(title, "Heavy Tank Spending");
+    assert_eq!(root.last().map(String::as_str), Some("n:Heavy Tank"), "the part's name rides along for an honest message; the keys are ids");
+    let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    p.set_root(&root);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().level.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["New Production", "Conversions"], "the widget opens at its root");
+    assert!(p.drill().is_none(), "no back button at its own root");
+    let total: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
+    assert_eq!(total, ["Total 300 IC"], "the foot totals the part shown, not the whole it was drilled from");
+    let _ = p.key(&cx, Nav::Escape, Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().path.len(), 2, "Escape never steps above the root");
+    let mut b = BreakdownBuilder::new(11, Form::Parts, "Used", Format::Integer);
+    b.whole(known(500));
+    b.part("land", plain("Land"), known(500));
+    b.child("land", "medium", plain("Medium Tank"), known(300));
+    b.child("land", "light", plain("Light Tank"), known(200));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().missing_root.as_deref(), Some("Heavy Tank Is Not In This Recording"), "never the parent shown silently");
+    assert!(p.semantics().iter().any(|n| n.name.contains("Heavy Tank Is Not In This Recording")));
 }
