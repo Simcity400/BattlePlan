@@ -653,8 +653,10 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     assert_eq!(tile_at(&fresh_71, 71), Some(Tile::Level(Value::known(Fixed::from_i64(8_100, 2).unwrap()))));
 
     let enter_gains = played.extend(&mut source, 73);
-    assert!(superiority_timeline::step(&opts, &played.slice(73), &beside, &mut stepped, &enter_gains, 73).is_err(), "entering lane triggers clean re-projection");
+    superiority_timeline::step(&opts, &played.slice(73), &beside, &mut stepped, &enter_gains, 73).unwrap();
     let fresh_73 = superiority_timeline::project(&opts, &played.slice(73), &beside, 73).unwrap();
+    assert_eq!(stepped.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8", "7"], "while playing, a region active for the first time enters at the top and the others keep their places");
+    assert_eq!(stepped.runs, fresh_73.runs, "and its readings are a fresh projection's");
     let lane_keys_73: Vec<&str> = fresh_73.lanes.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(lane_keys_73, ["7", "8"]);
     let r8_tile = fresh_73
@@ -673,11 +675,16 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     let pinned_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(far)))];
     let pinned_beside = Beside::new(TIMELINE.beside(), &pinned_sides);
     let pinned_opts = TIMELINE
-        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30"), Arc::from("8")])), ("top".to_owned(), OptionValue::Count(Some(1)))])
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30"), Arc::from("8")]))])
         .unwrap();
     let pinned = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
     let pinned_keys: Vec<&str> = pinned.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(pinned_keys, ["30", "8", "7"], "the chosen regions come first, in the order chosen, beside the most active regions they leave room for");
+    assert_eq!(pinned_keys, ["30", "8"], "once picked, the widget shows exactly the chosen regions, in the order chosen");
+    let by_hand = TIMELINE
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("laneOrder".to_owned(), OptionValue::Rows(vec![Arc::from("8")]))])
+        .unwrap();
+    let dragged = superiority_timeline::project(&by_hand, &played.slice(73), &beside, 73).unwrap();
+    assert_eq!(dragged.lanes.rows().first().map(|r| r.key.as_str()), Some("8"), "a lane dragged to the top stays there; the rest of the default set follows");
     assert_eq!(pinned.lanes.cell(0, name_col), &known("Far Coast"), "a chosen region without activity is named from the recording's strategic regions");
     assert!(pinned.runs.rows().filter_map(|r| r.cells.first()).all(|run| run.lane != RowKey::from("30")), "and holds no run: no activity, never zero");
     let mut pinned_stepped = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
@@ -778,8 +785,9 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     superiority_sides_timeline::step(&opts, &played.slice(71), &beside, &mut stepped, &gains, 71).unwrap();
     assert_eq!(*stepped, *superiority_sides_timeline::project(&opts, &played.slice(71), &beside, 71).unwrap(), "a step equals a fresh projection");
     let enter = played.extend(&mut source, 73);
-    assert!(superiority_sides_timeline::step(&opts, &played.slice(73), &beside, &mut stepped, &enter, 73).is_err(), "an entering lane projects again");
+    superiority_sides_timeline::step(&opts, &played.slice(73), &beside, &mut stepped, &enter, 73).unwrap();
     let fresh = superiority_sides_timeline::project(&opts, &played.slice(73), &beside, 73).unwrap();
+    assert_eq!(stepped.lanes.rows().first().map(|r| r.key.as_str()), Some("9"), "an entering lane slides in at the top while playing");
     assert!(matches!(tile_at(&fresh, "9", 73), Some(Tile::Level(Value::NotRecorded(why))) if why.as_str().contains("unrecorded scores")), "a region whose sides are not all known is not recorded, never a guess");
 
     let only_lone = SIDES_TIMELINE.options([("sides".to_owned(), OptionValue::Rows(vec![Arc::from("c:KQC")]))]).unwrap();

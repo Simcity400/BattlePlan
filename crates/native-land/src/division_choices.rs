@@ -655,11 +655,17 @@ impl DivisionChoices {
             } else {
                 prev.last_seen.clone()
             };
-            let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen;
+            let kills = at.input(KILLS);
+            let killed = match &prev.killed {
+                Value::NotRecorded(_) if kills.complete() => killed(&self.bank, &kills, self.kills, id),
+                held => held.clone(),
+            };
+            let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen || prev.killed != killed;
             if changed && let Some(prev) = self.remembered.get_mut(&id) {
                 prev.serving = 0;
                 prev.removed = removed;
                 prev.last_seen = last_seen;
+                prev.killed = killed;
             }
             if (changed || force_write)
                 && let Some(prev) = self.remembered.get(&id)

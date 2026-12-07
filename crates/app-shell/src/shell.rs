@@ -2490,7 +2490,8 @@ impl Shell {
                     Some(views::Side::Read(state)) if state.missing.is_none() => views::choices::listed(choices, &state),
                     _ => Vec::new(),
                 };
-                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()));
+                let shown = self.dashboard.lanes_shown(placement.id);
+                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()), shown);
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }
@@ -4433,6 +4434,12 @@ impl Shell {
                     self.detail_modal = Some(crate::chrome::FailureDetail { title, detail: technical });
                     self.redraw = true;
                 }
+                IntentAction::Rows(option, keys) => {
+                    if let Some(placement) = placement {
+                        let value = app_state::layout::OptionValue::Rows(keys.iter().map(|key| key.to_string()).collect());
+                        self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_owned(), value))));
+                    }
+                }
                 IntentAction::ChromeOnly => {}
             }
         }
@@ -5526,6 +5533,7 @@ enum IntentAction {
     OpenIconMenu { at: Option<(i32, i32)> },
     Retry,
     ShowDetails(String),
+    Rows(&'static str, Vec<Arc<str>>),
     ChromeOnly,
 }
 
@@ -5539,6 +5547,8 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
         Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
         Intent::Announce(text) => IntentAction::Announce(text),
+        Intent::Drill(_) => IntentAction::ChromeOnly,
+        Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
         Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
         Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
         Intent::Control(control) => match control {
@@ -5547,7 +5557,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
             FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
-            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) => IntentAction::ChromeOnly,
+            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
