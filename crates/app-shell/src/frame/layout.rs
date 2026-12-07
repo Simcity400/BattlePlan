@@ -581,7 +581,7 @@ impl Builder<'_> {
                 right.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
                 right.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
             }
-            super::PageActions::Arranging { .. } => {
+            super::PageActions::Arranging { dirty, .. } => {
                 right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
                 right.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
                 right.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
@@ -590,11 +590,11 @@ impl Builder<'_> {
                     Kind::Control(Ctl::Discard, Skin::plain(Hover::Fill, c.bar_chip_radius)),
                     vec![self.text(crate::arrange::DISCARD, c.bar_chip_font, Ink::Danger)],
                 ));
-                let done = el(
-                    Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
-                    Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)),
-                    vec![self.icon(Icon::Check, c.bar_icon_size, Ink::Tint), self.text(crate::arrange::DONE, c.bar_chip_font, Ink::Tint)],
-                );
+                let mut label = vec![self.icon(Icon::Check, c.bar_icon_size, Ink::Tint), self.text(crate::arrange::DONE, c.bar_chip_font, Ink::Tint)];
+                if dirty {
+                    label.push(el(Style { size: sq(c.dirty_dot_size, c.dirty_dot_size), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(super::Dot::Unsaved), vec![]));
+                }
+                let done = el(Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) }, Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)), label);
                 let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
                 let menu = el(centred(c.bar_chip_height, c.bar_chip_height), Kind::Control(Ctl::DoneMenu, Skin::plain(Hover::Fill, c.bar_chip_radius)), vec![self.icon(Icon::ChevronDown, c.side_chev_size, Ink::Tint)]);
                 right.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
@@ -1376,7 +1376,7 @@ mod tests {
     #[test]
     fn editing_shows_add_reset_discard_and_done_with_its_menu_and_keeps_the_timeline_and_zoom() {
         let mut m = model(Location::Analytics, 3, 3, false);
-        m.bar.page_actions = crate::frame::PageActions::Arranging { reset: false };
+        m.bar.page_actions = crate::frame::PageActions::Arranging { reset: false, dirty: true };
         let l = laid(&m, (1600.0, 900.0), &Scroll::default());
         let order: Vec<Rect> = [Ctl::AddWidget, Ctl::ResetLayout, Ctl::Discard, Ctl::Done, Ctl::DoneMenu].iter().map(|ctl| l.rect_of(*ctl).unwrap_or_else(|| panic!("{ctl:?} is shown while editing"))).collect();
         assert!(order.windows(2).all(|pair| pair[0].x1 <= pair[1].x0 + 0.5), "add, reset, discard, done and its menu run left to right");
@@ -1384,6 +1384,8 @@ mod tests {
             assert!(l.find(gone).is_none(), "{gone:?} gives way while editing");
         }
         assert!(l.find(Ctl::ZoomIn).is_some() && l.line.is_some(), "the timeline and its zoom stay, dimmed");
+        let done = l.rect_of(Ctl::Done).expect("done");
+        assert!(l.items.iter().any(|p| p.kind == Kind::Dot(crate::frame::Dot::Unsaved) && p.rect.x0 >= done.x0 && p.rect.x1 <= done.x1), "an unsaved draft puts its dot inside Done");
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
     }

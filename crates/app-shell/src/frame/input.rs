@@ -513,7 +513,7 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
         Ctl::Play => transport.is_some_and(|t| t.can_play),
         Ctl::Speed => transport.is_some_and(|t| t.open),
         Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
-        Ctl::ResetLayout => model.bar.page_actions == PageActions::Arranging { reset: true },
+        Ctl::ResetLayout => matches!(model.bar.page_actions, PageActions::Arranging { reset: true, .. }),
         _ => model.bar.page_actions.held_back(ctl).is_none(),
     }
 }

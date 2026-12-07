@@ -325,3 +325,37 @@ fn a_modal_that_asks_for_the_whole_window_gets_it_and_a_popover_keeps_its_edges(
     let menu = sheets.iter().find(|sheet| sheet.id == Id::new("test menu")).expect("the menu is a sheet");
     assert!(menu.laid.size.0 <= 1200.0 - kit.c.popover_edge - kit.c.popover_edge, "a sized-to-content popover still stays off the edges");
 }
+
+#[test]
+fn a_hint_sits_right_aligned_on_its_label_line_at_every_menu_width_and_the_label_gives_way_first() {
+    let (ctx, kit) = (ctx(), kit());
+    let id = Id::new("hinted menu");
+    let rows = [Id::new("rename"), Id::new("long")];
+    for (at, width) in [kit.c.widget_menu_min_width, 200.0, 280.0].into_iter().enumerate() {
+        let frame = |time: f64| {
+            ctx.run_ui(input(time, Vec::new()), |ui| {
+                let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+                let _ = popover(ui.ctx(), &kit, PopoverConfig::new(id, anchor, "Hinted").width(width), |m| {
+                    m.item_as(rows[0], &MenuItem::new("Rename Page…").hint("F2"));
+                    m.item_as(rows[1], &MenuItem::new("A Label Long Enough To Run Past Any Narrow Menu").hint("F2"));
+                });
+            })
+            .textures_delta
+            .clear();
+            sheets(&ctx).into_iter().find(|sheet| sheet.id == id).expect("the menu is shown")
+        };
+        frame(at as f64);
+        let sheet = frame(at as f64 + 0.1);
+        for row in rows {
+            let rect = sheet.laid.get(row).expect("the row").rect;
+            let texts: Vec<(String, scene_marks::Rect)> = sheet.laid.items.iter().filter_map(|placed| match &placed.kind {
+                Kind::Text { text, .. } if placed.rect.y0 >= rect.y0 - 0.5 && placed.rect.y1 <= rect.y1 + 0.5 && placed.rect.x0 >= rect.x0 - 0.5 => Some((text.clone(), placed.rect)),
+                _ => None,
+            }).collect();
+            let hint = texts.iter().find(|(text, _)| text == "F2").map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{width}: the hint is laid in its row: {texts:?}"));
+            let label = texts.iter().find(|(text, _)| text != "F2").map(|(_, rect)| *rect).expect("the label");
+            assert!((hint.centre().y - label.centre().y).abs() < 1.0, "{width}: the hint shares the label's line: {hint:?} {label:?}");
+            assert!(label.x1 <= hint.x0 + 0.5 && rect.x1 - hint.x1 <= kit.c.menu_row_pad_x + 0.5, "{width}: the hint sits at the row's right end after the label: {label:?} {hint:?} in {rect:?}");
+        }
+    }
+}

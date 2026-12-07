@@ -25,7 +25,7 @@ pub const THIS_CAMPAIGN: &str = "This Campaign";
 pub const CURRENT_CAMPAIGN: &str = "Current Campaign";
 pub const OPEN_CAMPAIGNS: &str = "Open";
 pub const OPEN_ANOTHER: &str = "Open Another Recording";
-pub const FIND_RECORDING: &str = "Find a recording";
+pub const FIND_RECORDING: &str = "Find A Recording";
 pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
 pub const ALL_OPEN: &str = "Every recording in your folder is already open.";
 pub const READING_FOLDER: &str = "Reading your recordings folder…";
@@ -85,7 +85,7 @@ pub fn keep(ctx: &egui::Context, id: Id, text: &str) {
     ctx.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageAction {
     Rename,
     MoveUp,
@@ -102,38 +102,9 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     };
     let label = document.pages[index].label.clone();
     let delete_title = format!("Delete “{label}”?");
-    let only_page = document.pages.len() <= 1;
-    let entries = [
-        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
-        (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
-        (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= document.pages.len())),
-        (
-            PageAction::Delete,
-            MenuItem::new(DELETE_PAGE)
-                .icon(Icon::Trash)
-                .danger(true)
-                .disabled(only_page)
-                .hint(if only_page { "Keep at least one page" } else { "" })
-                .confirm(Confirmation { title: &delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }),
-        ),
-        (
-            PageAction::Reset,
-            MenuItem::new(RESET_PAGES)
-                .icon(Icon::Refresh)
-                .danger(true)
-                .confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset All Pages" }),
-        ),
-    ];
+    let entries = page_menu(index, document.pages.len(), &delete_title);
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
-    let items: Vec<MenuItem<'_>> = entries
-        .into_iter()
-        .map(|(_, mut item)| {
-            if item.hint == Some("") {
-                item.hint = None;
-            }
-            item
-        })
-        .collect();
+    let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
     if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         let page = page.clone();
@@ -151,6 +122,20 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
+}
+
+pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
+
+fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction, MenuItem<'_>)> {
+    let only_page = count <= 1;
+    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE });
+    vec![
+        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
+        (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
+        (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= count)),
+        (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
+        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset All Pages" })),
+    ]
 }
 
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
@@ -638,6 +623,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
         search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
         art: row.art.as_ref().map(|art| &art.handle),
         leading_icon: None,
+        note: None,
         selected,
         is_unset: false,
     }
@@ -1137,7 +1123,7 @@ fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Opti
     (response.changed() && next != current).then_some(OptionValue::Count(next))
 }
 
-pub const NUMBER_UNSET: &str = "Empty fits the data";
+pub const NUMBER_UNSET: &str = "Empty Fits The Data";
 
 fn number_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
     let current = match value {
@@ -1938,6 +1924,21 @@ pub(crate) mod tests {
 
     fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn the_page_menu_holds_moves_at_the_ends_and_delete_on_the_only_page_with_its_reason() {
+        let held = |index: usize, count: usize| page_menu(index, count, "Delete?").into_iter().filter(|(_, item)| item.disabled).map(|(action, item)| (action, item.hint)).collect::<Vec<_>>();
+        assert_eq!(held(0, 3), [(PageAction::MoveUp, None)], "the first page cannot move up");
+        assert_eq!(held(2, 3), [(PageAction::MoveDown, None)], "the last page cannot move down");
+        assert_eq!(held(1, 3), [], "a middle page holds nothing");
+        assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
+        assert_eq!(page_menu(0, 3, "")[0].1.hint, Some("F2"), "Rename shows its key");
+    }
+
+    #[test]
+    fn the_reset_layout_confirmation_is_one_line() {
+        assert_eq!(RESET_DETAIL.matches(". ").count() + usize::from(RESET_DETAIL.ends_with('.')), 1, "one sentence: {RESET_DETAIL}");
     }
 
     #[test]
