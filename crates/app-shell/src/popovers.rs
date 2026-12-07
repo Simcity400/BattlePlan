@@ -960,6 +960,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             let shown: Vec<(&str, &str)> = choices.iter().map(|name| (name.as_str(), labelled.iter().find(|(known, _)| known == name).map_or(name.as_str(), |(_, label)| *label))).collect();
             let lookup = |name: &str| match chosen.get(name) {
                 Some(OptionValue::Choice(c)) => Some(c.clone()),
+                Some(OptionValue::Toggle(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
                 _ => None,
             };
             let greyed: Vec<Option<&'static str>> = shown.iter().map(|(name, _)| greyed(view, &option.name, Some(name), &lookup)).collect();
@@ -968,6 +969,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
         OptionKind::Toggle { default } => {
             let lookup = |name: &str| match chosen.get(name) {
                 Some(OptionValue::Choice(c)) => Some(c.clone()),
+                Some(OptionValue::Toggle(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
                 _ => None,
             };
             match greyed(view, &option.name, None, &lookup) {

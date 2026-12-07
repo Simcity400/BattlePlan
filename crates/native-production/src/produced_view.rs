@@ -45,6 +45,9 @@ pub const DRILL_PATH: &str = "@path";
 pub const HELD_REWORKS: &str = "@reworks";
 pub const NOTHING_CONVERTS: &str = "Nothing Here Is Converted";
 pub const NOTHING_REFITS: &str = "Nothing Here Is Refit";
+pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
+pub const IC_WITH_REFITS: &str = "IC With Refits Only";
+pub const SPLIT_CATEGORY: &str = "Not By Category For This Type";
 
 const IC_UNIT: &str = "IC";
 
@@ -57,10 +60,11 @@ pub struct Widget {
     pub purpose: OptionSpec,
     pub one_type: &'static str,
     pub new_only: &'static str,
+    pub series_only: &'static str,
 }
 
-pub static EQUIPMENT: Widget = Widget { kind: "equipment-produced", title: "Equipment Produced", factory: Factory::Military, unit: "Units", count: COUNT, purpose: CONVERSIONS, one_type: ONE_TYPE, new_only: NEW_ONLY };
-pub static SHIPS: Widget = Widget { kind: "ships-produced", title: "Ships Produced", factory: Factory::Dockyards, unit: "Ships", count: SHIPS_COUNT, purpose: REFITS, one_type: ONE_SHIP_TYPE, new_only: NEW_SHIPS_ONLY };
+pub static EQUIPMENT: Widget = Widget { kind: "equipment-produced", title: "Equipment Produced", factory: Factory::Military, unit: "Units", count: COUNT, purpose: CONVERSIONS, one_type: ONE_TYPE, new_only: NEW_ONLY, series_only: IC_WITH_CONVERSIONS };
+pub static SHIPS: Widget = Widget { kind: "ships-produced", title: "Ships Produced", factory: Factory::Dockyards, unit: "Ships", count: SHIPS_COUNT, purpose: REFITS, one_type: ONE_SHIP_TYPE, new_only: NEW_SHIPS_ONLY, series_only: IC_WITH_REFITS };
 
 pub fn widget(kind: &str) -> Option<&'static Widget> {
     [&EQUIPMENT, &SHIPS].into_iter().find(|w| w.kind == kind)
@@ -78,6 +82,7 @@ pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&s
         ("count", Some(UNITS)) if converted => Some(w.new_only),
         ("period", Some(p)) if p != TOTAL && !typed => Some(w.one_type),
         ("period", Some(p)) if p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
+        ("period", Some(p)) if p != TOTAL && (chosen("count").as_deref() == Some(UNITS) || chosen(w.purpose.name).as_deref() == Some("off")) => Some(w.series_only),
         ("split", None) if designs => Some(ALWAYS_BY_DESIGN),
         (name, None) if name == w.purpose.name && chosen(HELD_REWORKS).is_some() => Some(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }),
         _ => None,
@@ -223,13 +228,19 @@ fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
     }
 }
 
+fn series_exact(types: Option<&State>, key: &str, category: Category) -> Option<u32> {
+    let token = type_token(types, key, category)?;
+    let own = token_lookup(types)(&token.to_string()).and_then(|(_, c)| c);
+    own.is_none_or(|c| c == category).then_some(token)
+}
+
 fn periodic(r: &mut Read2<'_>, options: &Options, series: &State, beside: &Beside<'_>) {
-    if options.choice(PERIOD.name) == TOTAL {
+    if options.choice(PERIOD.name) == TOTAL || r.counting.units || !r.counting.conversions {
         return;
     }
     let Node::Kind(k) = r.level.node else { return };
     let kind = &r.produced.kinds[k];
-    let Some(token) = type_token(types_state(beside), &kind.key, kind.category) else { return };
+    let Some(token) = series_exact(types_state(beside), &kind.key, kind.category) else { return };
     let t = &series.table;
     let (Some(part), Some(amount)) = (t.column(series::PART), t.column(AMOUNT.key)) else { return };
     let mut rows = Vec::new();
@@ -470,10 +481,16 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
     let token = match path.last().map(|id| &**id) {
         Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
+        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && (options.choice("count") == UNITS || !options.toggle_or(w.purpose.name, true)) => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
         Some(id) if id.starts_with(produced_tree::TYPE) => {
             let key = id.strip_prefix(produced_tree::TYPE).unwrap_or_default();
-            type_token(types_state(beside), key, category.unwrap_or(if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }))
+            let types = types_state(beside);
+            match category {
+                Some(category) if type_token(types, key, category).is_some() && series_exact(types, key, category).is_none() => return held(SPLIT_CATEGORY),
+                Some(category) => type_token(types, key, category),
+                None => type_token(types, key, if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }),
+            }
         }
         _ => return held(w.one_type),
     };

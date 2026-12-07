@@ -590,6 +590,18 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     assert_eq!(held(&format!("{armor}/t:heavy_tread"), "count", Some("units")), None);
     assert_eq!(held(&format!("{armor}/t:heavy_tread/p:conversions"), "count", Some("units")), Some(produced_view::NEW_ONLY));
     assert_eq!(held(&format!("{armor}/t:heavy_tread/p:new"), "split", None), Some(produced_view::ALWAYS_BY_DESIGN));
+    let typed = format!("{armor}/t:heavy_tread");
+    let period = |count: &str, conversions: &str| {
+        produced_view::greyed("equipment-produced", "period", Some("week"), &|name: &str| match name {
+            produced_view::DRILL_PATH => Some(typed.clone()),
+            "count" => Some(count.to_owned()),
+            "conversions" => Some(conversions.to_owned()),
+            _ => None,
+        })
+    };
+    assert_eq!(period("ic", "on"), None, "a period at one type reads production.produced, which matches produced-models' IC with conversions counted");
+    assert_eq!(period("units", "on"), Some(produced_view::IC_WITH_CONVERSIONS), "the series' units count converted units, which Units leaves out");
+    assert_eq!(period("ic", "off"), Some(produced_view::IC_WITH_CONVERSIONS), "the series without refits still counts conversions");
 }
 
 #[test]
