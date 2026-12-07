@@ -74,6 +74,13 @@ impl Skills {
         Ok(self.components.get(&(component, category, level)))
     }
 
+    pub fn components(&self) -> Result<impl Iterator<Item = (Component, i32, i32, &Modifiers)>, &'static str> {
+        if self.unavailable {
+            return Err("the component skill table is unavailable");
+        }
+        Ok(self.components.iter().map(|(&(component, category, level), modifiers)| (component, category, level, modifiers)))
+    }
+
     pub fn next_required_experience(&self, level: i32, category: i32) -> Option<Option<i32>> {
         if self.unavailable || !(0..4).contains(&category) {
             return None;

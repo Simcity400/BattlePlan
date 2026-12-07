@@ -35,6 +35,56 @@ pub struct LeaderTrait {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifierAmount {
+    pub name: String,
+    pub value: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModifierBlock {
+    pub values: Vec<ModifierAmount>,
+    pub tooltips: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatAdjuster {
+    pub key: String,
+    pub attack: i64,
+    pub defence: i64,
+    pub movement: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubUnitValues {
+    pub adjuster: StatAdjuster,
+    pub block: ModifierBlock,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaderTraitValues {
+    pub token: String,
+    pub trait_type: Option<String>,
+    pub sprite: Option<String>,
+    pub override_tooltips: Vec<String>,
+    pub custom_tooltips: Vec<String>,
+    pub blocks: [ModifierBlock; 4],
+    pub adjusters: Vec<StatAdjuster>,
+    pub sub_units: Vec<SubUnitValues>,
+    pub skills: [(&'static str, i32); 6],
+    pub proximity_offset: i32,
+    pub experience_factors: Vec<ModifierAmount>,
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderSkillValues {
+    pub category: i32,
+    pub skill: &'static str,
+    pub level: i32,
+    pub block: ModifierBlock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
     pub name_key: String,
     pub icon: Option<String>,
@@ -419,6 +469,18 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn equipment_can_refit(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn equipment_type_icon(&self, _archetype: &str, _tag: Option<&str>) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -572,6 +634,14 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -737,6 +807,18 @@ impl Definitions {
         self.source()?.equipment_category(token)
     }
 
+    pub fn can_refit(&self, token: &str) -> Result<bool, String> {
+        self.source()?.equipment_can_refit(token)
+    }
+
+    pub fn can_convert(&self, token: &str) -> Result<bool, String> {
+        self.source()?.equipment_can_convert(token)
+    }
+
+    pub fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
+        self.source()?.equipment_reworkable(archetype)
+    }
+
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
         self.source()?.equipment_type_icon(archetype, tag)
     }
@@ -895,6 +977,14 @@ impl Definitions {
 
     pub fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
         self.source()?.factory_buildings()
+    }
+
+    pub fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
+        self.source()?.leader_trait_values()
+    }
+
+    pub fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
+        self.source()?.leader_skill_values()
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {

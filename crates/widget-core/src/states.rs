@@ -80,6 +80,11 @@ pub fn stamp_slots(hour: i32, cx: &Ctx<'_>) -> Option<crate::date::DateSlots> {
     crate::date::date_slots(hour, true, true, gap, |_, text| width(text))
 }
 
+pub fn date_stamp_band(tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) -> f32 {
+    let inset = tokens.space.get(SpaceRole::Lg);
+    tokens.type_scale.get(STAMP_ROLE).line_height + styles.frame.plate_pad + styles.frame.plate_pad + inset + inset
+}
+
 pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let label = crate::date::format_date_time(hour);

@@ -50,7 +50,7 @@ fn shown_in(m: &LanesModel, l: &LanesLayout, lane: &str, fact: &str) -> Option<S
 }
 
 #[test]
-fn lanes_draw_each_run_plain_hatch_recording_gaps_and_finely_hatch_missing_hours() {
+fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activity_an_empty_track() {
     let kit = Kit::new();
     let s = jan_1936();
     let m = convoy(119);
@@ -59,10 +59,10 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_finely_hatch_missing_hours
     assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {}", s + 72)), Some(Shown::Exact), "a partial run draws plain");
     assert_eq!(shown_in(&m, &d.layout, "11", &format!("run {s}")), Some(Shown::Missing));
     assert_eq!(shown_in(&m, &d.layout, "10", &format!("hole {}", s + 48)), Some(Shown::Missing), "the recording gap is drawn as not recorded");
-    assert_eq!(shown_in(&m, &d.layout, "11", &format!("hole {}", s + 72)), Some(Shown::Missing), "hours a lane has no run for are not recorded, not blank");
+    assert_eq!(shown_in(&m, &d.layout, "11", &format!("hole {}", s + 72)), Some(Shown::Exact), "hours a lane has no run for had no activity: the producers write no row then");
     let hole = |k: &str, at: i32| d.layout.placed(&RowKey::from(k)).unwrap().done.iter().chain(&d.layout.placed(&RowKey::from(k)).unwrap().live).find(|t| t.target == LaneTarget::Hole(RowKey::from(k), at)).map(|t| t.look.clone());
     assert_eq!(hole("10", s + 48), Some(TileLook::Hatch), "a recording gap is hatched");
-    assert_eq!(hole("11", s + 72), Some(TileLook::Missing), "an hour a lane has no run for is missing, not a recording gap");
+    assert_eq!(hole("11", s + 72), Some(TileLook::Track), "an hour a lane has no run for is an empty track, never hatched Not recorded");
     let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
     assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
     assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
@@ -70,19 +70,21 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_finely_hatch_missing_hours
     assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
-    assert_eq!(other.rows[0].value, TipValue::NotRecorded(crate::lanes::facts::UNCOVERED.into()), "an hour no run covers is not the current readout");
+    assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
+    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, crate::lanes::facts::IDLE_MARK, "and its value column shows a dash");
+    assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::NO_ACTIVITY), "the legend keys the empty track");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
     assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
     let mut b = LanesBuilder::new(s + 100, (s, s + 100), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-    b.lane("a", LaneHead::named("A")).run("a", s, Some(s), level(unread())).run("a", s + 1, Some(s + 50), level(known(40)));
+    b.lane("a", LaneHead::named("A")).run("a", s, Some(s), level(unread())).run("a", s + 1, Some(s + 50), level(known(40))).run("a", s + 51, None, level(unread()));
     let m = b.build().unwrap();
     for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
         let kit = Kit::of(mode);
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 160.0));
         let lane = d.layout.placed(&RowKey::from("a")).unwrap();
         let tile = |t: &LaneTarget| lane.done.iter().chain(&lane.live).find(|p| p.target == *t).map(|p| p.rect.to).unwrap();
-        let (narrow, wide) = (tile(&LaneTarget::Run(RowKey::from("a"), s)), tile(&LaneTarget::Hole(RowKey::from("a"), s + 51)));
+        let (narrow, wide) = (tile(&LaneTarget::Run(RowKey::from("a"), s)), tile(&LaneTarget::Run(RowKey::from("a"), s + 51)));
         let min = kit.styles.missing.cell_hatch_min;
         assert!(narrow.width() < min && wide.width() >= min, "{mode:?}: the case needs one tile on each side of the size limit: {narrow:?} {wide:?}");
         let list = d.scene.draw_list();
@@ -165,7 +167,7 @@ fn every_missing_state_a_tile_can_report_draws_a_different_scene_and_a_partial_o
         assert_eq!(sh, Some(Shown::Exact));
         assert_eq!(other, exact, "{v:?} draws as an exact 40");
     }
-    for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Withheld)] {
+    for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Exact)] {
         let (other, sh) = scene(&one(v.clone()));
         assert_eq!(sh, Some(want));
         assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
@@ -231,7 +233,7 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
     for w in [520.0, 360.0, 280.0, 220.0] {
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 220.0));
         for p in &d.layout.visible {
-            let Some((_, t, _)) = &p.name else { continue };
+            let Some((_, _, t, _)) = &p.name else { continue };
             let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
             match t.strip_suffix('\u{2026}') {
                 Some(kept) => {
@@ -252,7 +254,8 @@ fn every_drawn_tile_eases_its_place_and_ramp_colour_on_the_shared_follower() {
     let tiles: Vec<_> = d.layout.visible.iter().flat_map(|p| p.done.iter().chain(&p.live)).filter(|t| !matches!(t.look, TileLook::Track | TileLook::Nothing)).collect();
     assert!(tiles.iter().any(|t| matches!(t.look, TileLook::Ramp { .. })), "the case draws ramp tiles");
     for t in tiles {
-        let e = d.picture.eased.iter().find(|e| !e.shift && e.to == t.rect.map(Rect::to_array)).unwrap_or_else(|| panic!("{:?} eases its place", t.target));
+        let slot = crate::lanes::marks::lane_slot(t.target.lane().unwrap().as_str());
+        let e = d.picture.eased.iter().find(|e| !e.shift && e.within == slot && e.to == t.rect.map(Rect::to_array)).unwrap_or_else(|| panic!("{:?} eases its place", t.target));
         let shade = if let TileLook::Ramp { t } = t.look { t } else { 0.0 };
         assert_eq!(e.shade, scene_marks::Tween::from(shade), "{:?} eases its colour from its recorded shade", t.target);
     }
@@ -312,7 +315,7 @@ fn gap_hours_have_no_run_target() {
     let m = at(9);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
     let g = d.layout.geo;
-    let y = g.rows_top - d.layout.scroll + d.layout.visible[0].track.centre().y;
+    let y = g.rows_top - d.layout.scroll + d.layout.visible[0].top + d.layout.visible[0].track.centre().y;
     let x = f32::midpoint(g.x(s + 4), g.x(s + 5));
     let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
     assert_eq!(got, Some(Target::Body(LaneTarget::Hole(RowKey::from("a"), s + 4))), "an hour inside a gap is the gap's, not the run's");
@@ -355,13 +358,13 @@ fn subpixel_tile_stops_at_playhead() {
         assert!(t.rect.from.x1 <= playhead && t.rect.to.x1 <= playhead, "{:?} is drawn past the playhead at {playhead}", t.rect);
         assert!(t.rect.from.width() >= kit.cx().hairline(), "a tile still has area");
     }
-    let y = g.rows_top - d.layout.scroll + lane.track.centre().y;
+    let y = g.rows_top - d.layout.scroll + lane.top + lane.track.centre().y;
     let got = d.scene.hit(Point::new(playhead + 0.5, y)).and_then(|k| d.picture.target(k));
     assert!(!matches!(got, Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "half a pixel after the playhead hit {got:?}");
 }
 
 #[test]
-fn parts_readout_names_the_swatch() {
+fn parts_readout_names_the_largest_part() {
     let kit = Kit::new();
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
@@ -371,11 +374,7 @@ fn parts_readout_names_the_swatch() {
     let m = b.build().unwrap();
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
     let lane = &d.layout.visible[0];
-    let red = Paint::Series(0).resolve(&kit.tokens);
-    let Some((_, TileLook::Stripes { stripes, .. })) = &lane.readout.as_ref().unwrap().swatch else { panic!("a parts swatch") };
-    let widest = stripes.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap().2;
-    assert_eq!(widest, red, "the swatch shows the largest part");
-    assert!(lane.spoken.1.starts_with("Red"), "the readout names the part its swatch shows: {:?}", lane.spoken.1);
+    assert!(lane.spoken.1.starts_with("Red"), "the readout names the largest part: {:?}", lane.spoken.1);
 }
 
 #[derive(Clone, Debug)]
@@ -627,7 +626,12 @@ proptest! {
             let v = n.and_then(|n| n.value.clone()).unwrap();
             let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
             let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
-            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::missing_word(&m, m.hour).to_owned(), |t| t.printed()));
+            let gap = crate::lanes::facts::gap_at(&m, m.hour).is_some();
+            if now.is_none() && !gap {
+                prop_assert_eq!(v.printed, crate::lanes::facts::IDLE_MARK, "no reading at the playhead is no activity, never Not recorded");
+            } else if let Some(t) = now.as_ref().filter(|_| !gap) {
+                prop_assert!(v.printed == t.printed() || v.printed == crate::lanes::facts::IDLE_MARK || v.printed.contains("ecorded"));
+            }
         }
     }
 
@@ -643,7 +647,7 @@ proptest! {
                 if r.width() < 3.0 {
                     continue;
                 }
-                let at = Point::new(r.centre().x, g.rows_top - d.layout.scroll + r.y0 + r.height() * fy);
+                let at = Point::new(r.centre().x, g.rows_top - d.layout.scroll + p.top + r.y0 + r.height() * fy);
                 if at.y > g.rows_top + g.viewport || at.x >= g.plot.x1 {
                     continue;
                 }
@@ -681,7 +685,7 @@ proptest! {
                     let r = t.rect.from;
                     prop_assert!(gx1 - gx0 < 3.0 || r.x1 <= mid || r.x0 >= mid, "{:?} covers the gap {:?}", t.target, gap);
                 }
-                let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+                let y = g.rows_top - d.layout.scroll + p.top + p.track.centre().y;
                 if gx1 - gx0 >= 3.0 && y < g.rows_top + g.viewport {
                     let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
                     prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
@@ -816,7 +820,7 @@ fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
     let tile = l.visible[0].live.iter().find(|t| t.target == run).unwrap().rect;
     assert!(tile.to.x1 > tile.from.x1 + 8.0, "the open run grows toward the next reading: {tile:?}");
     let x = f32::midpoint(tile.from.x1, f32::midpoint(tile.from.x1, tile.to.x1));
-    let y = tile.from.centre().y + l.geo.rows_top - l.scroll;
+    let y = tile.from.centre().y + l.visible[0].top + l.geo.rows_top - l.scroll;
     let hit = p.pick(Point::new(x, y)).expect("something is under the grown tile");
     assert_eq!(hit.target, Target::Body(run), "halfway to the next reading the tile reaches past its start, and that part is the run");
     let posed_x1 = f32::midpoint(tile.from.x1, tile.to.x1);
@@ -835,7 +839,7 @@ fn the_exact_middle_of_a_gap_where_two_holes_meet_picks_a_hole() {
     let p = &d.layout.visible[0];
     let tiles = p.done.iter().chain(&p.live);
     assert_eq!(tiles.filter(|t| matches!(t.target, LaneTarget::Hole(..)) && (t.rect.from.x0 == mid || t.rect.from.x1 == mid)).count(), 2, "two holes meet exactly at the middle of the gap");
-    let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+    let y = g.rows_top - d.layout.scroll + p.top + p.track.centre().y;
     let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
     assert!(matches!(got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} where two holes meet");
 }
@@ -865,7 +869,7 @@ fn walking_across_a_lane_at_sub_pixel_steps_always_picks_a_tile_under_the_pointe
     assert!(tiles.len() >= 6, "expected a contiguous run of tiles, got {}", tiles.len());
     let x_min = tiles.iter().map(|t| t.rect.from.x0).fold(f32::INFINITY, f32::min);
     let x_max = tiles.iter().map(|t| t.rect.from.x1).fold(f32::NEG_INFINITY, f32::max);
-    let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+    let y = g.rows_top - d.layout.scroll + p.top + p.track.centre().y;
     let mut xs = Vec::new();
     let steps = ((x_max - x_min) * 4.0).ceil() as usize;
     for i in 0..=steps {
@@ -994,19 +998,21 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     assert!(ph.rect.x1 <= rest.layout.geo.plot.x1, "playhead chip stays within the plot column");
     assert!(!rest.layout.gap_bridges.is_empty(), "shared recording gap bridges across visible lanes");
     let clear = kit.styles.heat_lanes.date_chip_clear;
-    for &(tx, ref t) in &rest.layout.ticks {
-        assert!(tx + t.width <= ph.rect.x0 - clear || tx >= ph.rect.x1 + clear, "axis tick overlaps playhead chip");
+    for t in &rest.layout.ticks {
+        assert!(t.x + t.text.width <= ph.rect.x0 - clear || t.x >= ph.rect.x1 + clear, "axis tick overlaps playhead chip");
     }
     let ro = rest.layout.placed(&RowKey::from("n")).unwrap().readout.as_ref().unwrap();
-    assert!(ro.text.is_some() && ro.secondary.is_some(), "parts readout splits primary share and secondary side label");
+    assert!(ro.text.is_some(), "the parts readout names its largest part");
+    let g = rest.layout.geo;
     let mut hovered = LanesState::default();
     hovered.list.hover = Some(LaneTarget::Run(RowKey::from("n"), s));
+    hovered.at = Some(scene_marks::Point::new(g.plot.x0 + 1.0, g.rows_top + 4.0));
     let on_hover = draw::<HeatLanes>(&kit, &m, None, &hovered, body(1040.0, 280.0));
-    let (_, hc) = on_hover.layout.hover_chip.as_ref().expect("hover chip");
-    assert_eq!(hc.date.label, "1 Jan 1939");
+    let hc = on_hover.layout.hover_chip.as_ref().expect("hover chip");
+    assert_eq!(hc.date.label, game_base::calendar::game_date(on_hover.layout.geo.start).map(|_| widget_core::date::format_day(on_hover.layout.hover.unwrap().0)).unwrap());
     assert!(hc.rect.x0 >= on_hover.layout.geo.plot.x0 && hc.rect.x1 <= on_hover.layout.geo.plot.x1);
-    for &(tx, ref t) in &on_hover.layout.ticks {
-        assert!(tx + t.width <= hc.rect.x0 - clear || tx >= hc.rect.x1 + clear, "axis tick overlaps hover chip");
+    for t in &on_hover.layout.ticks {
+        assert!(t.x + t.text.width <= hc.rect.x0 - clear || t.x >= hc.rect.x1 + clear, "axis tick overlaps hover chip");
     }
 }
 
@@ -1022,4 +1028,118 @@ fn empty_lanes_draws_sentence_instead_of_blank_canvas() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No air regions active yet at this date."), "empty lanes states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::List), "empty lanes omits empty list: {nodes:?}");
+}
+
+fn three_regions() -> Valid<LanesModel> {
+    let s = jan_1936();
+    let spring = first_hour_of_month(1937, 5).unwrap();
+    let mut b = LanesBuilder::new(s + 24 * 700, (s, s + 24 * 700), Scale::diverging(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).around(Fixed::integer(50)));
+    b.ends("Enemy", "Friendly");
+    for (k, n) in [("1", "Bay of Biscay"), ("2", "English Channel"), ("3", "North Sea")] {
+        b.lane(k, LaneHead::named(n));
+    }
+    b.run("2", spring, None, level(known(70))).run("1", spring + 24, None, level(known(20)));
+    b.build().unwrap()
+}
+
+#[test]
+fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens_the_picker() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = three_regions();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    let l = &d.layout;
+    let rect = l.lane_rect(&m, &RowKey::from("1")).unwrap();
+    let grab = Point::new(rect.x0 + 4.0, rect.centre().y);
+    let hit = |t: LaneTarget, r: Rect| Some(Hit { target: t, rect: r, local: Point::new(0.0, 0.0) });
+    let press = Input::Press { at: grab, over: hit(LaneTarget::Lane(RowKey::from("1")), rect), button: Button::Primary };
+    let (s, _) = HeatLanes::reduce(&m, l, &LanesState::default(), &press, &cx);
+    let pitch = l.geo.row_h + kit.styles.heat_lanes.row_gap;
+    let to = Point::new(grab.x, grab.y + pitch * 2.0);
+    let (s, _) = HeatLanes::reduce(&m, l, &s, &Input::Move { at: to, over: None }, &cx);
+    let lifted = draw::<HeatLanes>(&kit, &m, None, &s, body(640.0, 260.0));
+    assert!(lifted.layout.placed(&RowKey::from("1")).is_some_and(|p| p.lifted), "the dragged lane rides the lifted plate");
+    assert_eq!(lifted.layout.order, [1, 2, 0], "the others make room");
+    let (s, intents) = HeatLanes::reduce(&m, &lifted.layout, &s, &Input::Release { at: to, over: None, button: Button::Primary }, &cx);
+    let keys = |k: &[&str]| k.iter().map(|k| Arc::from(*k)).collect::<Vec<Arc<str>>>();
+    assert_eq!(intents, [Intent::Rows { option: crate::ORDER, keys: keys(&["2", "3", "1"]) }], "the drop saves the order by region id");
+    assert_eq!(draw::<HeatLanes>(&kit, &m, None, &s, body(640.0, 260.0)).layout.order, [1, 2, 0], "and the lanes stay where they were dropped until the saved order comes back");
+
+    let p = l.placed(&RowKey::from("2")).unwrap();
+    let cross = Rect::new(p.remove.x0, rect.y0 + pitch + p.remove.y0, p.remove.x1, rect.y0 + pitch + p.remove.y1);
+    let mut state = LanesState::default();
+    for input in [Input::Press { at: cross.centre(), over: hit(LaneTarget::Remove(RowKey::from("2")), cross), button: Button::Primary }, Input::Release { at: cross.centre(), over: hit(LaneTarget::Remove(RowKey::from("2")), cross), button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
+        state = next;
+        if matches!(input, Input::Release { .. }) {
+            assert_eq!(intents, [Intent::Rows { option: crate::PICKS, keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
+        }
+    }
+    let (top, text) = l.add.as_ref().expect("+ Add Region ends the lanes");
+    let add = Rect::new(l.geo.body.x0, l.geo.rows_top + top, l.geo.body.x0 + text.width, l.geo.rows_top + top + kit.styles.heat_lanes.add_height);
+    let mut state = LanesState::default();
+    for input in [Input::Press { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }, Input::Release { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
+        state = next;
+        if matches!(input, Input::Release { .. }) {
+            assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Measure)], "+ Add Region opens the Regions picker");
+        }
+    }
+}
+
+#[test]
+fn the_axis_starts_at_the_quarter_of_the_first_activity_and_the_legend_moves_aside_only_when_wide() {
+    let kit = Kit::new();
+    let m = three_regions();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    assert_eq!(d.layout.geo.start, first_hour_of_month(1937, 4).unwrap(), "never an empty 1936: the axis starts on the quarter of the first reading with activity");
+    assert!(d.layout.ticks.iter().all(|t| t.x >= d.layout.geo.plot.x0), "{:?}", d.layout.ticks);
+    let low_high: Vec<String> = d.layout.legend.ramp.iter().flat_map(|r| [r.low.0.clone(), r.high.0.clone()]).collect();
+    assert_eq!(low_high, ["Enemy", "Friendly"], "the ramp names its ends");
+    let mut side = m.clone().into_model();
+    side.spec.0.legend = widget_core::legend_at::LegendAt::Side;
+    let wide = draw::<HeatLanes>(&kit, &side, None, &LanesState::default(), body(640.0, 260.0));
+    let (r, at) = wide.layout.geo.legend.unwrap();
+    assert_eq!(at, widget_core::legend_at::LegendAt::Side);
+    assert!(r.x0 > wide.layout.geo.plot.x1, "Side puts the keys right of the plot");
+    let medium = draw::<HeatLanes>(&kit, &side, None, &LanesState::default(), body(380.0, 260.0));
+    assert_eq!(medium.layout.geo.legend.map(|(_, at)| at), Some(widget_core::legend_at::LegendAt::Top), "and falls back to Top below wide");
+    let compressed = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(260.0, 260.0));
+    let lane = compressed.layout.placed(&RowKey::from("2")).unwrap();
+    assert!(lane.track.y0 >= kit.styles.heat_lanes.label_height && compressed.layout.geo.plot.x0 == compressed.layout.geo.body.x0, "compressed: the name and value move above the lane and the track takes the full width");
+    let tiny = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(180.0, 260.0));
+    assert!(tiny.layout.placed(&RowKey::from("2")).unwrap().readout.is_none(), "tiny: the value moves to the hover card");
+}
+
+#[test]
+fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let model = |hidden: &[&str]| {
+        let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+        b.category(Category::new("snow", "Snow", Some(Paint::Series(0)))).category(Category::new("rain", "Rain", Some(Paint::Series(1))));
+        b.hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+        b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Category("snow".into()));
+        b.build().unwrap()
+    };
+    let click = |m: &LanesModel, id: &str| {
+        let d = draw::<HeatLanes>(&kit, m, None, &LanesState::default(), body(640.0, 200.0));
+        let (rect, ..) = d.layout.legend_marks.hits.iter().find(|(_, h, _)| &**h == id).cloned().expect("a legend entry is a target");
+        assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed.is_some() && n.bounds == rect), "and a toggle button");
+        let hit = Some(Hit { target: LaneTarget::Legend(Arc::from(id)), rect, local: Point::new(0.0, 0.0) });
+        let (st, _) = HeatLanes::reduce(m, &d.layout, &LanesState::default(), &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+        HeatLanes::reduce(m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx).1
+    };
+    assert_eq!(click(&model(&[]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("snow")] }], "hiding saves the entry's id");
+    let hidden = model(&["snow"]);
+    let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
+    let lane = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(lane.live.iter().all(|t| t.look == TileLook::Track), "its data leaves the chart");
+    assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
+    assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
+    assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
+    assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
 }

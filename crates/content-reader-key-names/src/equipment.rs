@@ -132,7 +132,6 @@ fn single_value_field(keyword: &[u8]) -> bool {
             | b"interface_overview_category_index"
             | b"is_archetype"
             | b"is_buildable"
-            | b"is_convertable"
             | b"is_frame"
             | b"lend_lease_cost"
             | b"manpower"
@@ -507,6 +506,7 @@ pub struct Equipment {
     pub module_count_limits: Vec<ModuleCountLimit>,
     pub upgrades: Vec<Vec<u8>>,
     pub can_convert_from: Vec<Vec<u8>>,
+    pub is_convertable: Option<bool>,
     pub interface_category: Vec<u8>,
     pub sprite: Vec<u8>,
     pub model: Vec<u8>,
@@ -566,6 +566,7 @@ impl Equipment {
             module_count_limits: Vec::new(),
             upgrades: Vec::new(),
             can_convert_from: Vec::new(),
+            is_convertable: None,
             interface_category: Vec::new(),
             sprite: Vec::new(),
             model: Vec::new(),
@@ -723,6 +724,11 @@ impl Database {
 
     pub fn named(&self, name: impl AsRef<[u8]>) -> Option<&Equipment> {
         self.get(name).map(|at| &self.equipment[at])
+    }
+
+    pub fn reworkable(&self, name: impl AsRef<[u8]>) -> Option<bool> {
+        let at = self.get(name)?;
+        Some(self.equipment.iter().enumerate().any(|(i, kind)| (i == at || kind.archetype == Some(at)) && (!kind.module_slots.is_empty() || !kind.can_convert_from.is_empty())))
     }
 
     pub fn technology_child(
@@ -916,6 +922,7 @@ impl Database {
                 equipment.module_count_limits.clear();
                 equipment.upgrades.clear();
                 equipment.can_convert_from.clear();
+                equipment.is_convertable = None;
                 equipment.interface_category.clear();
                 equipment.sprite.clear();
                 equipment.air_map_icon_frame = 0;
@@ -952,6 +959,11 @@ impl Database {
                 b"carrier_capable" => {
                     if let Some(value) = content_reader_parser::parser::read_bool(text) {
                         self.equipment[at].carrier_capable = value;
+                    }
+                }
+                b"is_convertable" => {
+                    if let Some(value) = content_reader_parser::parser::read_bool(text) {
+                        self.equipment[at].is_convertable = Some(value);
                     }
                 }
                 b"is_archetype" => {

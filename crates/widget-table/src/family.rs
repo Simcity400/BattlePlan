@@ -53,6 +53,14 @@ impl Family for TableFamily {
         state.list.hover.clone()
     }
 
+    fn total(model: &TableModel) -> Option<&widget_core::frame::Total> {
+        model.spec().total.as_ref()
+    }
+
+    fn drillable(model: &TableModel) -> Option<&widget_core::Drillable> {
+        model.spec().drill.as_ref()
+    }
+
     fn hovered(state: &TableState, hover: Option<TableTarget>) -> TableState {
         let mut state = state.clone();
         state.list.hover = hover;
@@ -193,7 +201,10 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
     match target {
         TableTarget::Head(c) => {
             let _ = l;
-            s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c);
+            match model.spec().drill.as_ref().and_then(|d| d.part(c)) {
+                Some(into) => intents.push(Intent::Drill(into.clone())),
+                None => s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c),
+            }
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}

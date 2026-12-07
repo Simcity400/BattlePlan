@@ -567,6 +567,14 @@ fn the_territory_share_is_each_countrys_part_of_the_world_with_the_land_no_count
     assert_eq!(model.spec.0.unit.as_deref(), Some("States"));
     let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys.last(), Some(&crate::territory_share::REST_OF_WORLD), "by default the top ten and the remainder: {keys:?}");
+    let top_one = |follow: &str| {
+        let options = crate::territory_share::SHARE.options([("top".to_owned(), views::OptionValue::Count(Some(1))), ("follow".to_owned(), views::OptionValue::Country(Some(std::sync::Arc::from(follow))))]).unwrap();
+        let model = crate::territory_share::share_with(&options, &all, &views::Beside::NONE, 9).unwrap();
+        let value = model.rows.column(widget_breakdown::col::VALUE).unwrap();
+        model.rows.rows().iter().map(|row| (row.key.as_str().to_owned(), row.cells[value].value().and_then(widget_core::Value::exact).map(Fixed::units))).collect::<Vec<_>>()
+    };
+    assert_eq!(top_one("KCC"), owned(&[("KAA#1", Some(6)), ("KCC#4", Some(2)), (crate::territory_share::REST_OF_WORLD, Some(4))]), "the selected country ranked outside the top is drawn after it, before the rest of the world");
+    assert_eq!(top_one("KAA"), owned(&[("KAA#1", Some(6)), (crate::territory_share::REST_OF_WORLD, Some(6))]), "inside the top it keeps its rank and is not drawn twice");
     let occupied = crate::territory_share::SHARE.options([("rule".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("occupied")))]).unwrap();
     let model = crate::territory_share::share_with(&occupied, &all, &views::Beside::NONE, 9).unwrap();
     assert_eq!(&*model.spec.0.label, "Occupied");

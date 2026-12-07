@@ -581,6 +581,28 @@ pub fn format_share(share: Fixed) -> Result<String, FormatError> {
     format_share_ratio(share.units(), denominator)
 }
 
+pub fn format_part_share(share: f64) -> String {
+    let pct = share * 100.0;
+    if pct <= 0.0 {
+        "0%".to_owned()
+    } else if pct >= 99.995 {
+        "100%".to_owned()
+    } else if pct >= 99.5 {
+        ">99%".to_owned()
+    } else if pct >= 10.0 {
+        format!("{}%", pct.round().min(99.0))
+    } else if pct >= 1.0 {
+        let tenths = (pct * 10.0).round() / 10.0;
+        if tenths >= 10.0 { "10%".to_owned() } else { format!("{tenths:.1}%") }
+    } else {
+        "<1%".to_owned()
+    }
+}
+
+pub fn format_whole_percent(fraction: f64) -> String {
+    format!("{:.0}%", (fraction * 100.0).clamp(0.0, 999.0))
+}
+
 pub fn format_progress(fraction: Fixed) -> String {
     progress_points(&Decimal::of(fraction).shifted(2))
 }

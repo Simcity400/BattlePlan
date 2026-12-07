@@ -19,6 +19,7 @@ pub static BATCHES: &[Batch] = &[
     Batch { datasets: native_naval::DATASETS, views: native_naval::VIEWS },
     Batch { datasets: native_economy::DATASETS, views: native_economy::VIEWS },
     Batch { datasets: native_production::DATASETS, views: native_production::VIEWS },
+    Batch { datasets: native_production::detail::QUERIES, views: &[] },
     Batch { datasets: native_politics::DATASETS, views: native_politics::VIEWS },
     Batch { datasets: native_intelligence::DATASETS, views: native_intelligence::VIEWS },
     Batch { datasets: native_wars::DATASETS, views: native_wars::VIEWS },
