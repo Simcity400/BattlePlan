@@ -188,6 +188,27 @@ pub struct Tick {
 }
 
 #[derive(Clone, Debug)]
+pub struct DrillMotion {
+    pub leaving: Vec<(PlacedLane, f32)>,
+    pub leaving_detail: Option<(crate::lanes::scores::Detail, Stamp)>,
+    pub entering: Vec<RowKey>,
+    pub grow: Option<Rect>,
+    pub shift: f32,
+    pub clip: Rect,
+    pub detail_stamp: Stamp,
+}
+
+impl DrillMotion {
+    fn at_rest(shift: f32, clip: Rect, detail_stamp: Stamp) -> Self {
+        Self { leaving: Vec::new(), leaving_detail: None, entering: Vec::new(), grow: None, shift, clip, detail_stamp }
+    }
+}
+
+fn lane_keys(m: &LanesModel) -> Vec<&RowKey> {
+    m.lanes.rows().iter().map(|r| &r.key).collect()
+}
+
+#[derive(Clone, Debug)]
 pub struct LanesLayout {
     pub geo: Geo,
     pub scroll: f32,
@@ -208,6 +229,7 @@ pub struct LanesLayout {
     pub add: Option<(f32, ShapedText)>,
     pub scores: Index,
     pub detail: Option<crate::lanes::scores::Detail>,
+    pub drill: DrillMotion,
     pub playhead: Tween<f32>,
     pub chrome: Stamp,
     pub overlay: Stamp,
@@ -805,8 +827,10 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let mut old: HashMap<RowKey, PlacedLane> = HashMap::new();
     let mut prior: Option<(&LanesModel, bool)> = None;
     let mut prev_index: Option<Index> = None;
+    let mut was: Option<(bool, f32, f32, Option<crate::lanes::scores::Detail>, DrillMotion, bool)> = None;
     if let Some(p) = previous {
-        let pl = p.layout;
+        let mut pl = p.layout;
+        was = Some((p.model.spec.0.drilled(), pl.geo.rows_top, pl.scroll, pl.detail.take(), pl.drill, lane_keys(p.model) == lane_keys(model)));
         let same_ctx = pl.geo == geo && pl.census == census && p.model.spec == model.spec;
         if same_ctx && pl.legend_marks == legend_marks && pl.ticks == ticks && pl.playhead_chip == playhead_chip {
             chrome = pl.chrome;
@@ -853,6 +877,28 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let add = (!drilled).then(|| (geo.lanes_extent + st.row_gap, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
     let next_scores = next.map(|n| Index::of_scores(n, None));
     let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
+    let clip = Rect::new(geo.body.x0, geo.rows_top, geo.body.x1, geo.axis.y0);
+    let mut drill = DrillMotion::at_rest(clip.height(), clip, Stamp::fresh());
+    if let Some((was_drilled, rows_top, prev_scroll, prev_detail, carried, same_lanes)) = was {
+        if prev_detail.is_some() && prev_detail == detail {
+            drill.detail_stamp = carried.detail_stamp;
+        }
+        if was_drilled == drilled && same_lanes {
+            drill = DrillMotion { shift: clip.height(), clip, detail_stamp: drill.detail_stamp, ..carried };
+        } else if !was_drilled && drilled {
+            drill.leaving = old.into_values().filter(|l| l.section.is_none() && model.lanes.position(&l.key).is_none()).map(|l| {
+                let y = rows_top + l.top - prev_scroll;
+                (l, y)
+            }).collect();
+            drill.leaving.sort_by(|a, b| a.1.total_cmp(&b.1));
+        } else if was_drilled && !drilled {
+            drill.leaving_detail = prev_detail.map(|d| (d, Stamp::fresh()));
+            drill.entering = visible.iter().map(|p| p.key.clone()).collect();
+        }
+    }
+    if drilled {
+        drill.grow = model.lanes.rows().first().and_then(|r| visible.iter().find(|p| p.key == r.key)).map(|p| Rect::new(geo.body.x0, geo.rows_top + p.top - scroll, geo.body.x1, geo.rows_top + p.top - scroll + p.height));
+    }
     LanesLayout {
         geo,
         scroll,
@@ -873,6 +919,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         add,
         scores,
         detail,
+        drill,
         playhead,
         chrome,
         overlay,
