@@ -181,6 +181,10 @@ impl SeriesOut {
         self.held.keys().copied()
     }
 
+    pub fn keys_range(&self, range: std::ops::RangeInclusive<u64>) -> impl Iterator<Item = u64> + '_ {
+        self.held.range(range).map(|(&key, _)| key)
+    }
+
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         if std::mem::take(&mut self.out.checkpoint) {
             self.seed(out);

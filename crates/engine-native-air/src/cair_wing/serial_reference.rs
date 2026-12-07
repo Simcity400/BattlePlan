@@ -196,6 +196,8 @@ pub(super) fn walk_projected(
                                         cumulative: None,
                                         group_handle: None,
                                         replacement_setting: None,
+                                        pool_definition: None,
+                                        raid_reference_raw: None,
                                     },
                                 );
                                 if map_needs {

@@ -870,6 +870,13 @@ pub struct PowerSpending {
     population: Option<Population>,
     told: Scalars,
     keyed: Keyed,
+    prune_keys: bool,
+    cov_synced: bool,
+    cov_slots: BTreeSet<u32>,
+    covered_now: HashSet<u32>,
+    cov_unplaced: u32,
+    last_spend_gap: Option<String>,
+    last_gain_gap: Option<String>,
 }
 
 impl PowerSpending {
@@ -889,6 +896,13 @@ impl PowerSpending {
             population: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            prune_keys: false,
+            cov_synced: false,
+            cov_slots: BTreeSet::new(),
+            covered_now: HashSet::new(),
+            cov_unplaced: 0,
+            last_spend_gap: None,
+            last_gain_gap: None,
         }
     }
 
@@ -921,6 +935,13 @@ impl PowerSpending {
         self.refused = false;
         self.population = None;
         self.keyed.clear();
+        self.prune_keys = false;
+        self.cov_synced = false;
+        self.cov_slots.clear();
+        self.covered_now.clear();
+        self.cov_unplaced = 0;
+        self.last_spend_gap = None;
+        self.last_gain_gap = None;
     }
 
     fn follow_parties(&mut self, parties: &In<'_>) {
@@ -1016,6 +1037,8 @@ impl PowerSpending {
         self.population = None;
         self.refused = true;
         self.keyed.clear();
+        self.prune_keys = false;
+        self.cov_synced = false;
     }
 
     fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
@@ -1455,6 +1478,7 @@ impl PowerSpending {
                 for id in old {
                     self.shown.remove(id);
                 }
+                self.prune_keys = true;
             }
             return;
         };
@@ -1463,6 +1487,7 @@ impl PowerSpending {
                 for id in old {
                     self.shown.remove(id);
                 }
+                self.prune_keys = true;
             }
             return;
         };
@@ -1598,6 +1623,7 @@ impl PowerSpending {
             for &id in old {
                 if !next_ids.contains(&id) {
                     self.shown.remove(id);
+                    self.prune_keys = true;
                 }
             }
         }
@@ -1644,72 +1670,89 @@ impl Fold for PowerSpending {
             None
         };
 
-        let mut active_slots: BTreeSet<u32> = self.holders.keys().copied().collect();
-        let mut seen_this_hour: BTreeSet<u32> = BTreeSet::new();
-        let mut covered_now: BTreeSet<u32> = BTreeSet::new();
-        if holders.holding().refused().is_none() {
-            active_slots.extend(holders.slots());
-        }
-        for (_, key) in coverage.rows() {
-            let slot = key as u32;
-            active_slots.insert(slot);
-            seen_this_hour.insert(slot);
-        }
+        let holders_changed = holders.whole() || holders.renamed() || !holders.changed().is_empty();
+        let cov_dirty = !self.cov_synced
+            || !coverage.quiet()
+            || coverage.moved
+            || holders_changed
+            || spend_table_gap != self.last_spend_gap
+            || gain_table_gap != self.last_gain_gap;
 
-        let cov_col = if self.currency == PowerCurrency::Political as u8 { self.fields.cov[0] } else { self.fields.cov[1] };
+        if cov_dirty {
+            let mut active_slots: BTreeSet<u32> = self.holders.keys().copied().collect();
+            self.cov_slots.clear();
+            self.covered_now.clear();
+            if holders.holding().refused().is_none() {
+                active_slots.extend(holders.slots());
+            }
+            for (_, key) in coverage.rows() {
+                let slot = key as u32;
+                active_slots.insert(slot);
+                self.cov_slots.insert(slot);
+            }
 
-        for slot in active_slots {
-            let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
-            let (mut covered, mut why) = match coverage.find(u128::from(slot)) {
-                Some(row_slot) => {
-                    let ok = coverage.number(cov_col, row_slot) == Some(1);
-                    if ok {
-                        (true, None)
-                    } else {
-                        let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
-                        let extra = coverage.text(self.fields.cov[3], row_slot);
-                        (false, Some(coverage_reason(code, extra)))
+            let cov_col = if self.currency == PowerCurrency::Political as u8 { self.fields.cov[0] } else { self.fields.cov[1] };
+
+            for slot in active_slots {
+                let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
+                let (mut covered, mut why) = match coverage.find(u128::from(slot)) {
+                    Some(row_slot) => {
+                        let ok = coverage.number(cov_col, row_slot) == Some(1);
+                        if ok {
+                            (true, None)
+                        } else {
+                            let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
+                            let extra = coverage.text(self.fields.cov[3], row_slot);
+                            (false, Some(coverage_reason(code, extra)))
+                        }
                     }
+                    None if !held && spend_table_gap.is_none() => continue,
+                    None => (false, Some(COVERAGE_NOT_RECORDED.to_owned())),
+                };
+                if let Some(ref gap) = spend_table_gap {
+                    covered = false;
+                    why = Some(gap.clone());
                 }
-                None if !held && spend_table_gap.is_none() => continue,
-                None => (false, Some(COVERAGE_NOT_RECORDED.to_owned())),
-            };
-            if let Some(ref gap) = spend_table_gap {
-                covered = false;
-                why = Some(gap.clone());
-            }
-            if covered {
-                covered_now.insert(slot);
-            }
-            let dirty = self.touch_coverage(slot, |hs| {
-                let mut dirty = false;
                 if covered {
-                    if !hs.seen_covered {
-                        hs.seen_covered = true;
-                        hs.pending_reason = None;
+                    self.covered_now.insert(slot);
+                }
+                let dirty = self.touch_coverage(slot, |hs| {
+                    let mut dirty = false;
+                    if covered {
+                        if !hs.seen_covered {
+                            hs.seen_covered = true;
+                            hs.pending_reason = None;
+                            dirty = true;
+                        }
+                    } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
                         dirty = true;
                     }
-                } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
-                    dirty = true;
-                }
-                if let Some(ref gap) = gain_table_gap {
-                    if hs.record_gain_gap(gap) {
+                    if let Some(ref gap) = gain_table_gap {
+                        if hs.record_gain_gap(gap) {
+                            dirty = true;
+                        }
+                    } else if covered && !hs.gained.seen {
+                        hs.gained.seen = true;
+                        hs.lost_at_cap.seen = true;
                         dirty = true;
                     }
-                } else if covered && !hs.gained.seen {
-                    hs.gained.seen = true;
-                    hs.lost_at_cap.seen = true;
-                    dirty = true;
+                    dirty
+                });
+                if dirty {
+                    self.dirty.insert(slot);
                 }
-                dirty
-            });
-            if dirty {
-                self.dirty.insert(slot);
             }
+            self.cov_unplaced = self.cov_slots.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+            self.last_spend_gap = spend_table_gap;
+            self.last_gain_gap = gain_table_gap;
+            self.cov_synced = true;
         }
 
-        if payments.complete() {
-            for (row_slot, key) in payments.rows() {
+        let mut extra_unplaced: BTreeSet<u32> = BTreeSet::new();
+
+        if payments.complete() && (payments.whole || payments.moved || !payments.quiet()) {
+            let pay_rows = if payments.whole || payments.moved { payments.rows() } else { payments.touched() };
+            for (row_slot, key) in pay_rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1720,8 +1763,10 @@ impl Fold for PowerSpending {
                 if count_payments <= 0 {
                     continue;
                 }
-                seen_this_hour.insert(holder);
-                if !covered_now.contains(&holder) {
+                if !self.cov_slots.contains(&holder) && holders.country(holder).is_none() {
+                    extra_unplaced.insert(holder);
+                }
+                if !self.covered_now.contains(&holder) {
                     if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
@@ -1747,8 +1792,9 @@ impl Fold for PowerSpending {
             }
         }
 
-        if days.complete() {
-            for (row_slot, key) in days.rows() {
+        if days.complete() && (days.whole || days.moved || !days.quiet()) {
+            let day_rows = if days.whole || days.moved { days.rows() } else { days.touched() };
+            for (row_slot, key) in day_rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1764,8 +1810,10 @@ impl Fold for PowerSpending {
                 if count_payments <= 0 && credits > 0 {
                     continue;
                 }
-                seen_this_hour.insert(holder);
-                if !covered_now.contains(&holder) {
+                if !self.cov_slots.contains(&holder) && holders.country(holder).is_none() {
+                    extra_unplaced.insert(holder);
+                }
+                if !self.covered_now.contains(&holder) {
                     if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
@@ -1791,8 +1839,9 @@ impl Fold for PowerSpending {
             }
         }
 
-        if gains.complete() {
-            for (row_slot, key) in gains.rows() {
+        if gains.complete() && (gains.whole || gains.moved || !gains.quiet()) {
+            let gain_rows = if gains.whole || gains.moved { gains.rows() } else { gains.touched() };
+            for (row_slot, key) in gain_rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1807,7 +1856,9 @@ impl Fold for PowerSpending {
                 if count_days <= 0 && unknown_days <= 0 && unmatched <= 0 && gained_raw == Some(0) && capped_raw == Some(0) {
                     continue;
                 }
-                seen_this_hour.insert(holder);
+                if !self.cov_slots.contains(&holder) && holders.country(holder).is_none() {
+                    extra_unplaced.insert(holder);
+                }
                 let exact = unknown_days <= 0 && unmatched <= 0;
                 self.touch_coverage(holder, |hs| {
                     hs.gained.add(gained_raw, exact, GAIN_NOT_RECORDED);
@@ -1823,13 +1874,16 @@ impl Fold for PowerSpending {
             return;
         }
 
-        if self.refused || holders.whole() || holders.renamed() {
+        let holders_whole = holders.whole() || (holders.renamed() && holders.changed().is_empty());
+        if self.refused || holders_whole {
             self.refused = false;
             self.shown.refuse(None);
             self.dirty.extend(self.holders.keys().copied());
             self.dirty.extend(self.emitted.keys().copied());
-        } else {
+            self.prune_keys = true;
+        } else if !holders.changed().is_empty() {
             self.dirty.extend(holders.changed().iter().copied());
+            self.prune_keys = true;
         }
 
         let dirty: Vec<u32> = std::mem::take(&mut self.dirty).into_iter().collect();
@@ -1837,7 +1891,7 @@ impl Fold for PowerSpending {
             self.sync_slot(slot, holders);
         }
 
-        let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+        let unplaced = self.cov_unplaced + extra_unplaced.len() as u32;
         let unresolved = holders.holding().unresolved();
         let next_pop = Population {
             unplaced,
@@ -1864,7 +1918,11 @@ impl Fold for PowerSpending {
         self.holders.settle();
         self.ordinal_meta.settle();
         let taken = self.shown.take(out);
-        self.prune();
+        if std::mem::take(&mut self.prune_keys) {
+            self.prune();
+        } else {
+            self.keyed.settle();
+        }
         taken
     }
 
@@ -1872,7 +1930,11 @@ impl Fold for PowerSpending {
         self.holders.settle();
         self.ordinal_meta.settle();
         let settled = self.shown.settle();
-        self.prune();
+        if std::mem::take(&mut self.prune_keys) {
+            self.prune();
+        } else {
+            self.keyed.settle();
+        }
         settled
     }
 
@@ -1911,7 +1973,10 @@ impl Fold for PowerSpending {
         }
         self.holders.import(HOLDERS, records, holder_of)?;
         self.ordinal_meta.import(ORDINALS, records, resolved_of)?;
-        self.keyed.import(records)
+        self.keyed.import(records)?;
+        self.cov_synced = false;
+        self.prune_keys = false;
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

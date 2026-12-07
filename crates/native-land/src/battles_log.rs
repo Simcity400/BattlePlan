@@ -580,26 +580,74 @@ impl Stream for BattlesLog {
             .filter(|&&(_, result_only, _)| !result_only)
             .map(|&(combat, _, start)| (combat, start))
             .collect();
+        let refresh_all = at.fresh
+            || battles.whole
+            || battles.moved
+            || combats.whole
+            || combats.moved
+            || sides.whole
+            || sides.moved
+            || progress.whole
+            || progress.moved
+            || links.whole
+            || links.moved
+            || !links.quiet()
+            || stats.whole
+            || stats.moved
+            || !stats.quiet();
+        let mut touched_combats: HashSet<u64> = HashSet::new();
+        if !refresh_all {
+            if !battles.quiet() {
+                for (_, key) in battles.touched() {
+                    touched_combats.insert(key as u64);
+                }
+            }
+            if !combats.quiet() {
+                for (_, key) in combats.touched().into_iter().chain(combats.deleted().iter().copied()) {
+                    touched_combats.insert(key as u64);
+                }
+            }
+            if !sides.quiet() {
+                for (_, key) in sides.touched().into_iter().chain(sides.deleted().iter().copied()) {
+                    touched_combats.insert(key as u64);
+                }
+            }
+            if !progress.quiet() {
+                for (_, key) in progress.touched().into_iter().chain(progress.deleted().iter().copied()) {
+                    touched_combats.insert(key as u64);
+                }
+            }
+        }
         for (&(combat, start), &row) in &current_live {
             if ended_this_hour.contains(&(combat, start)) {
                 continue;
             }
+            let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
+            let tracked = tracked_key(battle_key);
+            let already_named = self.tracked.get(&tracked).is_some_and(|h| !h.ended && h.named.is_some());
+            if !refresh_all && already_named && !touched_combats.contains(&combat) {
+                continue;
+            }
             let combat_row = combats.complete().then(|| combats.find(u128::from(combat))).flatten();
-            let province = combat_row.and_then(|r| combats.number(self.fields.combat_province, r)).and_then(|v| u32::try_from(v).ok());
-            let place_tables = PlaceTables {
-                holding: &self.holding,
-                links: &links,
-                link_col: self.fields.link,
-                provinces: &provinces,
-                province_state_col: self.fields.province_state,
-                province_names: &province_names,
-                province_name_col: self.fields.province_name,
-                states: &states,
-                state_owner_country_col: self.fields.state_owner_country,
-                state_custom_col: self.fields.state_custom,
-                state_owner_col: self.fields.state_owner,
+            let query = if already_named {
+                None
+            } else {
+                let province = combat_row.and_then(|r| combats.number(self.fields.combat_province, r)).and_then(|v| u32::try_from(v).ok());
+                let place_tables = PlaceTables {
+                    holding: &self.holding,
+                    links: &links,
+                    link_col: self.fields.link,
+                    provinces: &provinces,
+                    province_state_col: self.fields.province_state,
+                    province_names: &province_names,
+                    province_name_col: self.fields.province_name,
+                    states: &states,
+                    state_owner_country_col: self.fields.state_owner_country,
+                    state_custom_col: self.fields.state_custom,
+                    state_owner_col: self.fields.state_owner,
+                };
+                place_query(province, &place_tables)
             };
-            let query = place_query(province, &place_tables);
             let div_a = combat_row
                 .and_then(|r| distinct_u64(combats.u64s(self.fields.combat_attackers, r)))
                 .or_else(|| battles.number(self.fields.battle_peak_a, row).and_then(|v| u32::try_from(v).ok()));
@@ -640,8 +688,6 @@ impl Stream for BattlesLog {
                 (None, None, None, None)
             };
 
-            let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
-            let tracked = tracked_key(battle_key);
             let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),

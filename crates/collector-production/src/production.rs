@@ -198,6 +198,17 @@ impl Capacities {
     }
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
+struct SharedVariantDailyCache {
+    stats: Vec<cequipment_variant::StatsRow>,
+    organisation_holds: Vec<DesignHeld>,
+    part_pool: Vec<variant_parts::VariantPart>,
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+static SHARED_VARIANT_DAILY: std::sync::Mutex<Option<SharedVariantDailyCache>> =
+    std::sync::Mutex::new(None);
+
 pub struct Variants {
     baseline_admitted: bool,
     nested_bytes: usize,
@@ -332,6 +343,16 @@ impl Variants {
             .max(self.definition_bytes.first.len());
         self.definitions.release();
         self.modules.release();
+        #[cfg(not(any(test, feature = "test-support")))]
+        if self.organisations_complete && !self.stats.rows.is_empty() {
+            if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
+                *slot = Some(SharedVariantDailyCache {
+                    stats: std::mem::take(&mut self.stats.rows),
+                    organisation_holds: std::mem::take(&mut self.organisation_holds),
+                    part_pool: std::mem::take(&mut self.part_pool),
+                });
+            }
+        }
         self.stats.release();
         self.upgrades.release();
         self.definition_bytes.release();
@@ -351,11 +372,31 @@ impl Variants {
         self.daily_released = true;
     }
 
+    pub(super) fn rehydrate_daily_holds(&mut self, full: bool) {
+        #[cfg(not(any(test, feature = "test-support")))]
+        if full {
+            if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
+                *slot = None;
+            }
+        } else if !self.organisations_complete
+            && let Ok(mut slot) = SHARED_VARIANT_DAILY.lock()
+            && let Some(cached) = slot.take()
+        {
+            self.stats.rows = cached.stats;
+            self.organisation_holds = cached.organisation_holds;
+            self.part_pool = cached.part_pool;
+            self.organisations_complete = true;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let _ = full;
+    }
+
     fn rehydrate_daily(&mut self) {
         if !self.daily_released {
             return;
         }
         self.daily_released = false;
+        self.rehydrate_daily_holds(false);
         crate::table_capture::grow_vec(&mut self.definitions.rows, self.last_capacity.rows[3]);
         crate::table_capture::grow_vec(&mut self.modules.rows, self.last_capacity.rows[4]);
         crate::table_capture::grow_vec(&mut self.stats.rows, self.last_capacity.rows[5]);
@@ -550,17 +591,6 @@ impl Variants {
                 self.fail(reason, hour, true);
             }
         }
-        self.nested_bytes = self
-            .definitions
-            .rows
-            .iter()
-            .map(|r| {
-                rows::NativeValue::heap_bytes(r.design.as_ref())
-                    + r.source_links.as_ref().map_or(0, |links| {
-                        links.direct.capacity() * std::mem::size_of::<usize>()
-                    })
-            })
-            .sum();
         mark(VariantPhase::Snapshot, joined, qpc());
         if let Outcome::Rows { len } = outcome
             && [
@@ -611,6 +641,17 @@ impl Variants {
 
     pub fn settle_owned(&mut self) {
         self.canonicalize_definitions();
+        self.nested_bytes = self
+            .definitions
+            .rows
+            .iter()
+            .map(|r| {
+                rows::NativeValue::heap_bytes(r.design.as_ref())
+                    + r.source_links.as_ref().map_or(0, |links| {
+                        links.direct.capacity() * std::mem::size_of::<usize>()
+                    })
+            })
+            .sum();
     }
 
     fn canonicalize_definitions(&mut self) {
@@ -816,6 +857,10 @@ pub(super) fn release_stat_cache() {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             std::collections::HashMap::new();
     }
+    #[cfg(not(any(test, feature = "test-support")))]
+    if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
+        *slot = None;
+    }
 }
 
 fn prune_stat_cache(registry: &[cequipment_variant::RegistryRow]) {
@@ -926,14 +971,16 @@ impl cequipment_variant::OrganisationCarry for DesignCarry<'_> {
     }
     fn read(&mut self, index: usize, source: &cequipment_variant::RegistryRow) {
         let held = &mut self.held[index];
-        if held.did_read {
+        let next_token = if held.did_read {
             self.read_count += 1;
+            held.observed.filter(|token| {
+                Some(*token)
+                    == collector_observers::world_input_changes::design_mio(source.pointer())
+            })
         } else {
             self.carried_count += 1;
-        }
-        let next_token = held.observed.filter(|token| {
-            Some(*token) == collector_observers::world_input_changes::design_mio(source.pointer())
-        });
+            held.observed
+        };
         held.reference = source.id;
         held.pointer = source.pointer();
         held.token = next_token;
@@ -962,7 +1009,12 @@ impl cequipment_variant::OrganisationCarry for DesignCarry<'_> {
         if def.identity.id != source.id || !std::sync::Arc::ptr_eq(&cached.design, &def.design) {
             return None;
         }
-        let token = collector_observers::world_input_changes::design_mio(source.pointer())?;
+        let token = self
+            .held
+            .get(source_index)
+            .filter(|h| h.pointer == source.pointer() && h.reference == source.id)
+            .and_then(|h| h.token)
+            .or_else(|| collector_observers::world_input_changes::design_mio(source.pointer()))?;
         if token != cached.mio_token {
             return None;
         }

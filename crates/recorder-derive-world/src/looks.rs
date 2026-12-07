@@ -68,6 +68,7 @@ pub struct Looks {
     open: HashMap<(u32, u32), u32>,
     facts: HashMap<Vec<u8>, u32>,
     epochs: u32,
+    cached_views: [Option<replay_frame::frame::SharedView>; TABLES.len()],
 }
 
 fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, key: u128, mask: u64) -> io::Result<Option<R>> {
@@ -95,13 +96,29 @@ impl Looks {
         Ok(out)
     }
 
-    fn looks(&mut self, hour: &Hour<'_>) -> io::Result<Vec<(u32, Look)>> {
-        let frame = replay_frame::frame::stored_frame(
-            TABLES.iter().map(|&table| (table, hour.table(table))),
-            (hour.branch, hour.hour),
-            CaptureMode::Full,
-            FormatVersion::CURRENT.version(),
-        )?;
+    fn looks(&mut self, hour: &Hour<'_>, whole: bool) -> io::Result<Vec<(u32, Look)>> {
+        let format = FormatVersion::CURRENT.version();
+        let mut views: [replay_frame::frame::SharedView; replay_data::rows::TABLE_COUNT] =
+            std::array::from_fn(|_| replay_frame::frame::not_selected());
+        for (slot, &table) in TABLES.iter().enumerate() {
+            let changes = hour.changes(table);
+            let stale = whole || self.cached_views[slot].is_none() || changes.present || changes.whole;
+            if stale {
+                let held = hour.table(table);
+                self.cached_views[slot] = Some(
+                    replay_frame::frame::cells_view(table, &held, held.status(), held.view(), CaptureMode::Full, format)?.into(),
+                );
+            }
+            if let Some(view) = &self.cached_views[slot] {
+                views[table.index()] = view.clone();
+            }
+        }
+        let frame = replay_frame::frame::DecodedFrame {
+            branch: hour.branch,
+            hour: hour.hour,
+            tables: views,
+            metrics: Default::default(),
+        };
         let (operands, built) = CountryNames::recorded_operands(&frame);
         let mut out = Vec::new();
         for (number, slot, id) in Self::holders(hour)? {
@@ -174,7 +191,7 @@ impl Writer for Looks {
             return Ok(());
         }
         let known = WHOLE.iter().all(|&table| hour.complete(table));
-        let looks = if known { self.looks(hour)? } else { Vec::new() };
+        let looks = if known { self.looks(hour, whole)? } else { Vec::new() };
         let mut now: BTreeSet<(u32, u32)> = BTreeSet::new();
         if !known {
             now.insert((TagHolderRow::UNKNOWN, 0));

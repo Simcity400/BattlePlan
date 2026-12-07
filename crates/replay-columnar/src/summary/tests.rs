@@ -431,13 +431,12 @@ fn hour_log(changes: &crate::section::Changes) -> crate::store::TableHour {
         for (&slot, &mask) in slots.iter().zip(masks) {
             let mut rest = mask;
             while rest != 0 {
-                log.written.push((slot, rest.trailing_zeros() as u16));
+                log.note_written(slot, rest.trailing_zeros() as u16);
                 rest &= rest - 1;
             }
         }
     }
-    log.written.sort_unstable();
-    log.written.dedup();
+    log.settle_written();
     log
 }
 
@@ -474,14 +473,19 @@ impl Cells for Grid {
 fn grid_log(keys: u32, width: usize, at: i32) -> crate::store::TableHour {
     let mut log = crate::store::TableHour::default();
     for slot in (0..keys).filter(|&slot| (slot as i32 + at) % 24 == 0) {
-        log.written.extend((0..width as u16).map(|column| (slot, column)));
+        for column in 0..width as u16 {
+            log.note_written(slot, column);
+        }
     }
+    log.settle_written();
     log
 }
 
 fn grid_step(grid: &mut Grid, log: &crate::store::TableHour) {
-    for &(slot, column) in &log.written {
-        grid.values[slot as usize * grid.width + usize::from(column)] += i64::from(slot % 13) * 1_000 + i64::from(column) - 3;
+    for (column, slots) in log.written_columns() {
+        for &slot in slots {
+            grid.values[slot as usize * grid.width + usize::from(column)] += i64::from(slot % 13) * 1_000 + i64::from(column) - 3;
+        }
     }
 }
 

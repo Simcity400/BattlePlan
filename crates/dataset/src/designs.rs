@@ -235,7 +235,7 @@ impl Designs {
                 return Changed { all: true, variants: Vec::new() };
             };
             if holders_changed {
-                if holders.whole() || holders.renamed() {
+                if holders.whole() || (holders.renamed() && holders.changed().is_empty()) {
                     dirty_slots = None;
                 } else if let Some(slots) = dirty_slots.as_mut() {
                     slots.extend(holders.changed().iter().copied());

@@ -14,7 +14,7 @@ pub const CYCLE_HOURS: u64 = 7 * 24;
 
 pub const TAIL_BUDGET: u64 = 8 << 20;
 
-pub const THREADS: usize = 4;
+pub const THREADS: usize = 8;
 
 pub const CHAINS: &[&str] = &[RECORDS];
 

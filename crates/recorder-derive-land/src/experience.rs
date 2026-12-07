@@ -37,6 +37,7 @@ type Amounts = [i64; 3];
 struct Country {
     reads: VecDeque<(i32, Amounts)>,
     runs: VecDeque<(i32, Amounts)>,
+    last_written: Option<(Option<[i128; 3]>, Option<[i128; 3]>)>,
 }
 
 #[derive(Default)]
@@ -232,7 +233,10 @@ impl Writer for Experience {
                 (true, _) => (None, gained(&mut country.runs, at)),
                 (false, _) => (None, None),
             };
-            out.set(TableId::CountryExperienceDaily, key, cells(change, gain));
+            if country.last_written != Some((change, gain)) {
+                country.last_written = Some((change, gain));
+                out.set(TableId::CountryExperienceDaily, key, cells(change, gain));
+            }
         }
         self.countries.retain(|_, country| !country.reads.is_empty() || !country.runs.is_empty());
         Ok(())

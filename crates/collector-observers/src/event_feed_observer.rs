@@ -444,8 +444,31 @@ pub(crate) fn writer_cut_holds(cut: u64) -> bool {
     writer_cut() == Some(cut)
 }
 
+#[derive(Clone, Copy)]
+struct DecisionSites {
+    singleton: Option<usize>,
+    status_vtable: Option<usize>,
+    country_vtable: Option<usize>,
+    admission_override: Option<usize>,
+}
+
+impl DecisionSites {
+    fn resolve(base: usize) -> Self {
+        Self {
+            singleton: engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
+            status_vtable: engine_sites::at(base, engine_decisions::cdecision_status::VTABLE_RVA),
+            country_vtable: engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+            admission_override: engine_sites::at(
+                base,
+                engine_decisions::decision_runtime::ADMISSION_OVERRIDE_RVA,
+            ),
+        }
+    }
+}
+
 struct Owner {
     base: usize,
+    decision_sites: DecisionSites,
     serial: u64,
     armed: AtomicBool,
     busy: AtomicU64,
@@ -456,6 +479,7 @@ struct Owner {
     taken: [AtomicU64; 2],
     seal_loss_count: AtomicU64,
     seal_loss_publication: AtomicU64,
+    staged_epoch: AtomicU64,
     store: UnsafeCell<Store>,
 }
 const NO_SEAL: u64 = u64::MAX;
@@ -464,8 +488,10 @@ unsafe impl Sync for Owner {}
 
 impl Owner {
     fn new(base: usize, store: Store) -> Arc<Self> {
+        crate::event_feed_history::decisions::discard_power_updates();
         Arc::new(Self {
             base,
+            decision_sites: DecisionSites::resolve(base),
             serial: OWNERS.fetch_add(1, Ordering::Relaxed),
             armed: AtomicBool::new(false),
             busy: AtomicU64::new(0),
@@ -476,6 +502,7 @@ impl Owner {
             taken: [const { AtomicU64::new(0) }; 2],
             seal_loss_count: AtomicU64::new(0),
             seal_loss_publication: AtomicU64::new(0),
+            staged_epoch: AtomicU64::new(store.staged_epoch()),
             store: UnsafeCell::new(store),
         })
     }
@@ -493,11 +520,31 @@ impl Owner {
         role: Role,
         apply: impl FnOnce(&mut Store) -> T,
     ) -> Result<T, &'static str> {
-        self.access_mode(role, apply, false, false)
+        self.access_mode(
+            role,
+            |store| {
+                if decisions::has_pending_pass() {
+                    decisions::flush_pending_passes(self, store);
+                }
+                apply(store)
+            },
+            false,
+            false,
+        )
     }
 
     fn observe_candidate<T>(&self, apply: impl FnOnce(&mut Store) -> T) -> Result<T, &'static str> {
-        self.access_mode(Role::DecisionWriter, apply, false, true)
+        self.access_mode(
+            Role::DecisionWriter,
+            |store| {
+                if decisions::has_pending_pass() {
+                    decisions::flush_pending_passes(self, store);
+                }
+                apply(store)
+            },
+            false,
+            true,
+        )
     }
 
     fn wait_candidate(&self, mut word: u64) {
@@ -748,7 +795,15 @@ impl Owner {
             if take_missed {
                 self.take_missed(store, phase);
             }
-            apply(store)
+            if crate::event_feed_history::decisions::power_updates_pending() >= 1024 {
+                store.decisions.drain_power_updates();
+            }
+            let out = apply(store);
+            let staged_epoch = store.staged_epoch();
+            if self.staged_epoch.load(Ordering::Relaxed) != staged_epoch {
+                self.staged_epoch.store(staged_epoch, Ordering::Release);
+            }
+            out
         }));
         match result {
             Ok(value) => {
@@ -1043,10 +1098,8 @@ pub(crate) fn stage_witness(token: u64, witness: crate::event_feed_history::Witn
     }
 }
 pub(crate) fn staging_epoch() -> Option<u64> {
-    let owner = unsafe { SHARED.load(Ordering::SeqCst).as_ref() }?;
-    owner
-        .observe(Role::Staging, |store| store.staged_epoch())
-        .ok()
+    let owner = unsafe { SHARED.load(Ordering::Acquire).as_ref() }?;
+    Some(owner.staged_epoch.load(Ordering::Acquire))
 }
 pub(crate) fn take_staged(
     token: u64,
@@ -1540,6 +1593,15 @@ fn seal_hour(output: &mut Snapshot, hour: i32, partial: bool, during: impl FnOnc
 /// Caller must be the originating spool resolving a confirmed publication receipt for this session.
 pub unsafe fn accepted(pack: &crate::event_feed_history::Prepared) -> std::io::Result<()> {
     resolve(pack.publication(), true);
+    Ok(())
+}
+
+/// # Safety
+/// Caller must be the originating spool resolving a confirmed publication receipt for this session.
+pub unsafe fn accepted_receipt(
+    receipt: crate::event_feed_history::PublicationReceipt,
+) -> std::io::Result<()> {
+    resolve(receipt.publication(), true);
     Ok(())
 }
 

@@ -596,6 +596,7 @@ fn conversion_check_counts_and_names_an_injected_difference() {
         since: Some(3),
         same_scopes: true,
         changed: vec![3],
+        seed_only: Vec::new(),
     };
     let outcome = capture.variables.outcome;
     let baselines = shared_baselines(&run.encoder, run.hour, false);

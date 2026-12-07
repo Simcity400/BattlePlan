@@ -15,7 +15,7 @@ use replay_data::rows::{
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-use crate::organisations::{known_text, spell_token, stirred};
+use crate::organisations::{known_text, spell_token};
 use crate::tree::{self, Id, Part, Tree};
 
 pub const SOURCE: ParamSpec = ParamSpec {
@@ -530,9 +530,14 @@ pub struct Losses {
     unplaced: BTreeSet<Pair>,
     uses: HashMap<u32, BTreeSet<u32>>,
     used: HashMap<u32, Vec<u32>>,
+    token_uses: HashMap<u32, BTreeSet<u32>>,
+    token_used: HashMap<u32, Vec<u32>>,
     wakes: BTreeSet<(i32, u32)>,
     records: Records,
     keyed: Keyed,
+    prune_keys: bool,
+    design_parts: HashMap<u32, Part>,
+    type_parts: HashMap<u32, Part>,
 }
 
 impl Losses {
@@ -559,9 +564,14 @@ impl Losses {
             unplaced: BTreeSet::new(),
             uses: HashMap::new(),
             used: HashMap::new(),
+            token_uses: HashMap::new(),
+            token_used: HashMap::new(),
             wakes: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
             keyed: Keyed::default(),
+            prune_keys: false,
+            design_parts: HashMap::new(),
+            type_parts: HashMap::new(),
         }
     }
 
@@ -577,8 +587,12 @@ impl Losses {
         self.totals.clear();
         self.uses.clear();
         self.used.clear();
+        self.token_uses.clear();
+        self.token_used.clear();
         self.wakes.clear();
         self.designs.forget();
+        self.design_parts.clear();
+        self.type_parts.clear();
         self.whole = true;
         self.records = Records { reset: true, dirty: BTreeSet::new() };
     }
@@ -588,10 +602,13 @@ impl Losses {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.design_parts.clear();
+        self.type_parts.clear();
         self.emitted.clear();
         self.unplaced.clear();
         self.refused = true;
         self.keyed.clear();
+        self.prune_keys = false;
     }
 
     fn ingest_ships(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
@@ -833,7 +850,7 @@ impl Losses {
         }
     }
 
-    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
+    fn type_part(&mut self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>, tokens: &mut Vec<u32>) -> Part {
         let token = handle
             .filter(|_| defs.complete())
             .and_then(|h| defs.find(u128::from(h)))
@@ -843,20 +860,31 @@ impl Losses {
         if token == 0 {
             return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
         }
+        tokens.push(token);
+        if let Some(cached) = self.type_parts.get(&token) {
+            return cached.clone();
+        }
         let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
-        match spell_token(lexical, self.fields.literal, token) {
+        let part = match spell_token(lexical, self.fields.literal, token) {
             Ok(Some(spelled)) => Part::looked(code, key, &self.names, &spelled),
             Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
             Err(why) => Part::missing(code, key, &why),
-        }
+        };
+        self.type_parts.insert(token, part.clone());
+        part
     }
 
     fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Part {
-        if let Some(&handle) = self.variant_handles.get(&variant) {
+        if let Some(cached) = self.design_parts.get(&variant) {
+            return cached.clone();
+        }
+        let part = if let Some(&handle) = self.variant_handles.get(&variant) {
             Part::designed(u64::from(variant) + 1, format!("v{variant}"), self.designs.design_keyed(at, holders, handle))
         } else {
             Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED)
-        }
+        };
+        self.design_parts.insert(variant, part.clone());
+        part
     }
 
     fn cause_part(&self, cause: Cause) -> Part {
@@ -882,10 +910,13 @@ impl Losses {
             }
         }
         self.shown.clear();
+        self.prune_keys = true;
         self.emitted.clear();
         self.unplaced.clear();
         self.uses.clear();
         self.used.clear();
+        self.token_uses.clear();
+        self.token_used.clear();
         self.wakes.clear();
         for from in [self.run_cov.counted_from, self.run_cov.withheld_from].into_iter().flatten() {
             if from > at.hour {
@@ -923,20 +954,23 @@ impl Losses {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let mut shown_ids = Vec::new();
         let mut variants = Vec::new();
+        let mut tokens = Vec::new();
         if let Some(country) = country.filter(|_| !ids.is_empty()) {
-            let tree = self.tree(at, ctx, slot, &ids, &mut variants);
+            let tree = self.tree(at, ctx, slot, &ids, &mut variants, &mut tokens);
             tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
         }
         for id in old {
             if shown_ids.binary_search(&id).is_err() {
                 self.shown.remove(id);
+                self.prune_keys = true;
             }
         }
         if !shown_ids.is_empty() {
             self.emitted.insert(slot, shown_ids);
         }
         self.track(slot, variants);
+        self.track_tokens(slot, tokens);
     }
 
     fn track(&mut self, slot: u32, mut variants: Vec<u32>) {
@@ -958,7 +992,26 @@ impl Losses {
         }
     }
 
-    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
+    fn track_tokens(&mut self, slot: u32, mut tokens: Vec<u32>) {
+        tokens.sort_unstable();
+        tokens.dedup();
+        for token in self.token_used.remove(&slot).unwrap_or_default() {
+            if let Some(slots) = self.token_uses.get_mut(&token) {
+                slots.remove(&slot);
+                if slots.is_empty() {
+                    self.token_uses.remove(&token);
+                }
+            }
+        }
+        for &token in &tokens {
+            self.token_uses.entry(token).or_default().insert(slot);
+        }
+        if !tokens.is_empty() {
+            self.token_used.insert(slot, tokens);
+        }
+    }
+
+    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>, tokens: &mut Vec<u32>) -> Tree {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
         let mut tree = Tree::default();
@@ -993,7 +1046,7 @@ impl Losses {
                     if let Some(v) = variant {
                         variants.push(v);
                         let handle = self.variant_handles.get(&v).copied();
-                        let tpart = self.type_part(&defs, &lexical, handle);
+                        let tpart = self.type_part(&defs, &lexical, handle, tokens);
                         let dpart = self.design_part(at, holders, v);
                         tree.add(&[ship_part.clone(), tpart, dpart], &val);
                     } else {
@@ -1064,7 +1117,7 @@ impl Losses {
                 let cpart = self.cause_part(cause);
                 if let Some(v) = variant {
                     let handle = self.variant_handles.get(&v).copied();
-                    let tpart = self.type_part(&defs, &lexical, handle);
+                    let tpart = self.type_part(&defs, &lexical, handle, tokens);
                     let dpart = self.design_part(at, holders, v);
                     tree.add(&[cpart, tpart, dpart], &val);
                 } else {
@@ -1206,34 +1259,53 @@ impl Fold for Losses {
             return self.refuse(&why);
         }
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
+        let holders_whole = holders.whole() || (holders.renamed() && holders.changed().is_empty());
         let whole = std::mem::take(&mut self.whole)
             || self.refused
             || at.fresh
-            || held
+            || holders_whole
             || design_changes.all
             || dirty.all
             || totals.whole
             || totals.moved
             || defs.whole
             || defs.moved
-            || stirred(&lexical);
+            || lexical.whole
+            || lexical.moved;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
         let ctx = self.context(at.hour);
         if whole {
+            self.design_parts.clear();
+            self.type_parts.clear();
             self.build_whole(at, &ctx, &defs, &totals);
         } else {
+            if !holders.changed().is_empty() {
+                self.prune_keys = true;
+                self.design_parts.clear();
+            }
+            dirty.slots.extend(holders.changed().iter().copied());
             let mut variants = self.handles_delta(&defs);
             variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
             for variant in variants {
+                self.design_parts.remove(&variant);
                 if let Some(slots) = self.uses.get(&variant) {
                     dirty.slots.extend(slots.iter().copied());
                 }
             }
+            if !lexical.quiet() {
+                for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
+                    let token = key as u32;
+                    self.type_parts.remove(&token);
+                    if let Some(slots) = self.token_uses.get(&token) {
+                        dirty.slots.extend(slots.iter().copied());
+                    }
+                }
+            }
             self.index_delta(&totals, &mut dirty);
-            if dirty.slots.is_empty() {
+            if dirty.slots.is_empty() && !held {
                 return;
             }
             for slot in std::mem::take(&mut dirty.slots) {
@@ -1250,14 +1322,18 @@ impl Fold for Losses {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        if std::mem::take(&mut self.prune_keys) {
+            tree::kept_to_shown(&mut self.keyed, &self.shown);
+        }
         self.keyed.settle();
         taken
     }
 
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        if std::mem::take(&mut self.prune_keys) {
+            tree::kept_to_shown(&mut self.keyed, &self.shown);
+        }
         self.keyed.settle();
         settled
     }

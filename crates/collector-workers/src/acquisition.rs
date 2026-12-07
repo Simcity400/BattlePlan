@@ -1173,7 +1173,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             } != 0
                 && frequency > 0
             {
-                (frequency as u64 / 100_000).max(1)
+                (frequency as u64 / 200_000).max(1)
             } else {
                 0
             }
@@ -1445,7 +1445,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         {
             return;
         }
-        let (prev_regulars, clear_away) = {
+        let (prev_regulars, prev_priority, clear_away) = {
             let state = self.shared.lock();
             let current_away = self.shared.away.load(Ordering::Acquire).checked_sub(1);
             let next_away = crate::cpu_sets::away_covers(current_away, target.saturating_add(1))
@@ -1453,6 +1453,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
                 .flatten();
             let clear_away = current_away.is_some() && next_away.is_none();
             let prev_regulars = self.shared.regulars.load(Ordering::Acquire);
+            let prev_priority = self.shared.priority.load(Ordering::Acquire);
             self.pace(
                 state,
                 target,
@@ -1460,18 +1461,25 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
                 true,
                 next_away,
             );
-            (prev_regulars, clear_away)
+            (prev_regulars, prev_priority, clear_away)
         };
-        if let Ok(threads) = self.threads.try_lock() {
+        let needs_priority = prev_priority != THREAD_PRIORITY_ABOVE_NORMAL;
+        if (needs_priority || clear_away)
+            && let Ok(threads) = self.threads.try_lock()
+        {
             let limit = prev_regulars.min(target).min(threads.len());
             for thread in threads.iter().take(limit) {
                 if !self.shared.called_up.load(Ordering::Acquire) {
                     break;
                 }
                 let handle = thread.as_raw_handle();
-                // SAFETY: a live worker handle owned by `threads`, held through these calls.
-                if unsafe { SetThreadPriority(handle.cast(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
-                    PRIORITY_REFUSALS.fetch_add(1, Ordering::Relaxed);
+                if needs_priority {
+                    // SAFETY: a live worker handle owned by `threads`, held through these calls.
+                    if unsafe { SetThreadPriority(handle.cast(), THREAD_PRIORITY_ABOVE_NORMAL) }
+                        == 0
+                    {
+                        PRIORITY_REFUSALS.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 if clear_away {
                     // SAFETY: `thread` is a live collector worker handle owned by `threads`.
@@ -1481,21 +1489,37 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             if clear_away {
                 self.shared.away_cleared.fetch_add(1, Ordering::Release);
             }
-            self.shared.hurried.fetch_add(1, Ordering::Release);
+            if needs_priority {
+                self.shared.hurried.fetch_add(1, Ordering::Release);
+            }
         }
     }
     pub fn beside_pace(&self, regulars: usize, game: Option<u32>) {
+        self.beside_pace_with_priority(regulars, THREAD_PRIORITY_NORMAL, game);
+    }
+    pub fn beside_pace_confined(&self, regulars: usize, game: Option<u32>) {
+        let regulars = regulars.max(1);
+        let priority = if game.is_some()
+            && crate::cpu_sets::away_covers(game, regulars.saturating_add(1))
+        {
+            THREAD_PRIORITY_ABOVE_NORMAL
+        } else {
+            THREAD_PRIORITY_NORMAL
+        };
+        self.beside_pace_with_priority(regulars, priority, game);
+    }
+    fn beside_pace_with_priority(&self, regulars: usize, priority: i32, game: Option<u32>) {
         let regulars = regulars.max(1);
         let away = game.map_or(0, |processor| processor.saturating_add(1));
         if !self.shared.called_up.load(Ordering::Acquire)
             && self.shared.regulars.load(Ordering::Acquire) == regulars
-            && self.shared.priority.load(Ordering::Acquire) == THREAD_PRIORITY_NORMAL
+            && self.shared.priority.load(Ordering::Acquire) == priority
             && self.shared.away.load(Ordering::Acquire) == away
         {
             return;
         }
         let state = self.shared.lock();
-        self.pace(state, regulars, THREAD_PRIORITY_NORMAL, false, game);
+        self.pace(state, regulars, priority, false, game);
     }
     fn pace(
         &self,
@@ -2085,25 +2109,6 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
                 .unwrap_or_else(|error| error.into_inner());
             continue;
         }
-        let hurry = shared.hurried.load(Ordering::Acquire);
-        if hurry != hurried {
-            hurried = hurry;
-            priority = THREAD_PRIORITY_ABOVE_NORMAL;
-        }
-        let cleared = shared.away_cleared.load(Ordering::Acquire);
-        if cleared != away_cleared {
-            away_cleared = cleared;
-            away = crate::cpu_sets::AwayFromGame::default();
-        }
-        let wanted = shared.priority.load(Ordering::Acquire);
-        if wanted != priority {
-            priority = wanted;
-            if unsafe { SetThreadPriority(GetCurrentThread(), wanted) } == 0 {
-                PRIORITY_REFUSALS.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        // SAFETY: This thread is a collector-owned acquisition worker applying the pool's affinity policy.
-        unsafe { away.follow(shared.away.load(Ordering::Acquire).checked_sub(1)) };
         if let Some(claim) = state.take_ready(&shared, None) {
             let relay = if state.ready.is_empty() {
                 shared.burst_peers.store(0, Ordering::Release);
@@ -2121,6 +2126,25 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
                 shared.observer.relaying_work();
                 shared.work_ready.notify_one();
             }
+            let hurry = shared.hurried.load(Ordering::Acquire);
+            if hurry != hurried {
+                hurried = hurry;
+                priority = THREAD_PRIORITY_ABOVE_NORMAL;
+            }
+            let cleared = shared.away_cleared.load(Ordering::Acquire);
+            if cleared != away_cleared {
+                away_cleared = cleared;
+                away = crate::cpu_sets::AwayFromGame::default();
+            }
+            let wanted = shared.priority.load(Ordering::Acquire);
+            if wanted != priority {
+                priority = wanted;
+                if unsafe { SetThreadPriority(GetCurrentThread(), wanted) } == 0 {
+                    PRIORITY_REFUSALS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            // SAFETY: This thread is a collector-owned acquisition worker applying the pool's affinity policy.
+            unsafe { away.follow(shared.away.load(Ordering::Acquire).checked_sub(1)) };
             shared.execute(claim, false, false);
             state = shared.lock();
         } else {
@@ -2187,7 +2211,7 @@ fn allowed_cpus() -> Option<usize> {
 }
 
 fn worker_count_for_topology(available: usize) -> usize {
-    available.saturating_sub(1).clamp(1, MAX_WORKERS)
+    available.saturating_sub(2).clamp(1, MAX_WORKERS)
 }
 
 #[cfg(test)]

@@ -229,25 +229,27 @@ impl NativeReads {
                 * std::mem::size_of::<((u64, usize), VariantObservation)>()
     }
     #[expect(clippy::too_many_arguments, reason = "internal preparation staging")]
-    pub fn capture(
+    pub fn capture_checked(
         &mut self,
         memory: &impl Memory,
         base: usize,
         state: usize,
         store: &Store,
+        can_settle_owned: bool,
+        is_admitted: bool,
         seed: &DivisionSeed,
         selection: Selection,
         block: Option<(usize, bool)>,
         province_context: Option<(u32, usize)>,
     ) {
         self.membership_observation = None;
-        if !store.can_settle_owned() {
+        if !can_settle_owned {
             self.incomplete();
         }
-        let Some(store) = store.admitted() else {
+        if !is_admitted {
             self.incomplete();
             return;
-        };
+        }
         if let Some((_, Ok(country))) = selection.country {
             if let Some(accumulator) = country.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR) {
                 self.capture_root(
@@ -335,19 +337,20 @@ impl NativeReads {
             return;
         }
         let identity = (kind, owner);
-        if self.root_indices.contains_key(&identity) {
-            if kind == 0 {
-                self.last_country_root = Some(owner);
-            } else {
-                self.last_commander_root = Some((kind, owner));
-            }
-            return;
-        }
-        if engine_allocation::advisory(|| {
-            engine_allocation::reserve_map(&mut self.root_indices, 1)
-        })
-        .is_err()
+        if self.root_indices.len() == self.root_indices.capacity()
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve_map(&mut self.root_indices, 1)
+            })
+            .is_err()
         {
+            if self.root_indices.contains_key(&identity) {
+                if kind == 0 {
+                    self.last_country_root = Some(owner);
+                } else {
+                    self.last_commander_root = Some((kind, owner));
+                }
+                return;
+            }
             self.incomplete();
             return;
         }
@@ -356,7 +359,10 @@ impl NativeReads {
         } else {
             self.last_commander_root = Some((kind, owner));
         }
-        let index_slot = self.root_indices.entry(identity).or_default();
+        let index_slot = match self.root_indices.entry(identity) {
+            std::collections::hash_map::Entry::Occupied(_) => return,
+            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(RootObservation::default()),
+        };
         let held = store.roots.get(&identity);
         let hint = held.map_or(usize::MAX, |held| held.slot);
         let acquired = changes::register_at(receiver, hint);
@@ -550,18 +556,22 @@ impl NativeReads {
         if self.last_state == Some((id, country)) {
             return;
         }
-        if self.states.contains_key(&(id, country)) {
-            self.last_state = Some((id, country));
-            return;
-        }
-        if engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.states, 1))
-            .is_err()
+        if self.states.len() == self.states.capacity()
+            && engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.states, 1))
+                .is_err()
         {
+            if self.states.contains_key(&(id, country)) {
+                self.last_state = Some((id, country));
+                return;
+            }
             self.incomplete();
             return;
         }
         self.last_state = Some((id, country));
-        let state_slot = self.states.entry((id, country)).or_default();
+        let state_slot = match self.states.entry((id, country)) {
+            std::collections::hash_map::Entry::Occupied(_) => return,
+            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(StateObservation::default()),
+        };
         let held = store.states.get(&(id, country));
         let hint = held.map_or(usize::MAX, |held| held.slot);
         let acquired = operands::state_register_at(id, hint);

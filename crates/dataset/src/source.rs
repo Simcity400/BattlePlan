@@ -140,6 +140,7 @@ pub struct StoreInput {
     table: TableId,
     index: usize,
     columns: Vec<usize>,
+    column_map: Vec<u16>,
     keyed: bool,
     anew: bool,
     resumed: bool,
@@ -170,21 +171,32 @@ impl StoreInput {
 
     fn state_hour(&mut self, store: &Store, whole: bool, resumed: bool) {
         let Some(hour) = store.log().tables.get(self.index) else { return };
+        if !whole && !resumed && !hour.present && !hour.whole {
+            return;
+        }
         let Some(state) = store.table_state(self.index) else { return };
         self.anew = whole || resumed || hour.whole;
         self.resumed = resumed && !whole && !hour.whole;
-        self.inserted.extend(hour.inserted.iter().copied().filter(|&slot| state.live().get(slot)));
-        self.inserted.sort_unstable();
-        self.inserted.dedup();
-        self.deleted.extend_from_slice(&hour.deleted);
-        for &(slot, column) in &hour.written {
-            if let Ok(at) = self.columns.binary_search(&usize::from(column)) {
-                self.written[at].push(slot);
+        if !hour.inserted.is_empty() {
+            self.inserted.extend(hour.inserted.iter().copied().filter(|&slot| state.live().get(slot)));
+            if self.inserted.len() > 1 && !self.inserted.windows(2).all(|pair| pair[0] < pair[1]) {
+                self.inserted.sort_unstable();
+                self.inserted.dedup();
             }
         }
-        for slots in &mut self.written {
-            slots.sort_unstable();
-            slots.dedup();
+        self.deleted.extend_from_slice(&hour.deleted);
+        for (column, slots) in hour.written_columns() {
+            if let Some(&at) = self.column_map.get(usize::from(column))
+                && at != u16::MAX
+            {
+                let dest = &mut self.written[usize::from(at)];
+                let had = !dest.is_empty();
+                dest.extend_from_slice(slots);
+                if had && dest.len() > 1 {
+                    dest.sort_unstable();
+                    dest.dedup();
+                }
+            }
         }
         self.witnessed.extend_from_slice(&hour.witnessed);
     }
@@ -251,11 +263,17 @@ impl StoreInputs {
                 let log = store.logs().get(index).copied().unwrap_or(false).then(|| {
                     Box::new(LogMirror { cells: TableState::new(store.kinds(index)), slots: BTreeMap::new(), view: Vec::new() })
                 });
+                let max_col = columns.last().copied().map_or(0, |c| c + 1);
+                let mut column_map = vec![u16::MAX; max_col];
+                for (at, &col) in columns.iter().enumerate() {
+                    column_map[col] = at as u16;
+                }
                 StoreInput {
                     table: *table,
                     index,
                     written: vec![Vec::new(); columns.len()],
                     columns,
+                    column_map,
                     keyed: *keyed,
                     anew: false,
                     resumed: false,

@@ -257,11 +257,32 @@ pub struct Seat<'a> {
     pub slot: &'a str,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct CountryCtx {
     slot: u32,
     tag: String,
     appearance: Result<(String, String, String), String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CountryNoteInput {
+    token: String,
+    seat: Option<String>,
+    first_seat: Option<String>,
+    read: AuxRead,
+    ctx: CountryCtx,
+    shared: bool,
+}
+
+impl CountryNoteInput {
+    fn matches(&self, token: &str, seat: Option<&str>, first_seat: Option<&str>, read: &AuxRead, ctx: &CountryCtx, shared: bool) -> bool {
+        self.shared == shared
+            && self.token == token
+            && self.seat.as_deref() == seat
+            && self.first_seat.as_deref() == first_seat
+            && self.read == *read
+            && self.ctx == *ctx
+    }
 }
 
 struct Aux<'a> {
@@ -806,7 +827,7 @@ enum Mode {
     Held,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum NameRowKey {
     Canonical(u32),
     Country { tag: [u8; 16], hash: u32, idea: u32, character: Option<u32> },
@@ -932,7 +953,9 @@ pub struct IdeaTable {
     character_fields: [usize; 2],
     lexical_field: usize,
     aux_ready: [bool; 3],
-    looks: HashMap<(String, Option<String>), Look>,
+    looks: HashMap<(String, Option<String>), Arc<Look>>,
+    canonical_written: HashMap<u32, (bool, Option<String>)>,
+    country_seen: HashMap<NameRowKey, CountryNoteInput>,
     tokens: HashMap<u32, String>,
     shared: BTreeSet<u32>,
     newly_shared: BTreeSet<u32>,
@@ -1118,6 +1141,8 @@ impl IdeaTable {
             lexical_field: fold::column(TableId::LexicalTokens, LEXICAL_FIELDS[0]),
             aux_ready: [false; 3],
             looks: HashMap::new(),
+            canonical_written: HashMap::new(),
+            country_seen: HashMap::new(),
             tokens: HashMap::new(),
             shared: BTreeSet::new(),
             newly_shared: BTreeSet::new(),
@@ -1147,6 +1172,8 @@ impl IdeaTable {
         self.shown_held.refuse(None);
         self.book.forget();
         self.aux_ready = [false; 3];
+        self.canonical_written.clear();
+        self.country_seen.clear();
         self.tokens.clear();
         self.shared.clear();
         self.newly_shared.clear();
@@ -1169,13 +1196,13 @@ impl IdeaTable {
         self.mode = mode;
     }
 
-    fn canonical_look(&mut self, token: &str, seat: Option<&str>) -> Look {
+    fn canonical_look(&mut self, token: &str, seat: Option<&str>) -> Arc<Look> {
         let key = (token.to_owned(), seat.map(str::to_owned));
         if let Some(found) = self.looks.get(&key) {
-            return found.clone();
+            return Arc::clone(found);
         }
-        let found = look(&self.names, &self.definitions, token, seat);
-        self.looks.insert(key, found.clone());
+        let found = Arc::new(look(&self.names, &self.definitions, token, seat));
+        self.looks.insert(key, Arc::clone(&found));
         found
     }
 
@@ -1205,38 +1232,67 @@ impl IdeaTable {
             self.tokens.insert(idea, token.to_owned());
             self.records.dirty.insert(token_key(idea));
         }
+        let is_shared = self.shared.contains(&idea);
         let first_seat = seat.and_then(|_| self.book.first_seat(token)).map(str::to_owned);
-        let canonical = self.canonical_look(token, first_seat.as_deref());
-        if self.shared.contains(&idea) {
-            let cells = name_cells(TextValue::NotRecorded(reason(SHARED_KEY)), &shared_look());
-            let row = RowKey::new(format!("#{idea}"));
-            self.keyed.set(&row, NameKey::List(vec![NameKey::Code(SHARED_ROW)]));
-            self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
+        let mut canonical_cached: Option<Arc<Look>> = None;
+        if is_shared {
+            if !matches!(self.canonical_written.get(&idea), Some((true, _))) {
+                let cells = name_cells(TextValue::NotRecorded(reason(SHARED_KEY)), &shared_look());
+                let row = RowKey::new(format!("#{idea}"));
+                self.keyed.set(&row, NameKey::List(vec![NameKey::Code(SHARED_ROW)]));
+                self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
+                self.canonical_written.insert(idea, (true, None));
+            }
         } else if first || seat.is_some() {
-            let cells = name_cells(canonical.name.clone(), &canonical);
-            let row = RowKey::new(format!("#{idea}"));
-            self.keyed.set(&row, look_key(token, first_seat.as_deref(), &AuxRead::default(), None, false));
-            self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
+            let already = matches!(
+                self.canonical_written.get(&idea),
+                Some((false, was_seat)) if was_seat.as_deref() == first_seat.as_deref()
+            );
+            if !already {
+                let canonical = self.canonical_look(token, first_seat.as_deref());
+                let cells = name_cells(canonical.name.clone(), &canonical);
+                let row = RowKey::new(format!("#{idea}"));
+                self.keyed.set(&row, look_key(token, first_seat.as_deref(), &AuxRead::default(), None, false));
+                self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
+                self.canonical_written.insert(idea, (false, first_seat.clone()));
+                canonical_cached = Some(canonical);
+            }
         }
         if let Some(ctx) = ctx {
             let char_id = seat.and_then(|s| s.character);
+            let seat_slot = seat.map(|s| s.slot);
             let (tag, hash) = tag_key(&ctx.tag);
             let key = NameRowKey::Country { tag, hash, idea, character: char_id };
             if !self.written.insert(key) {
                 return;
             }
             let read = aux_read(seat, Some(aux));
-            let specific = look_of(&self.names, &self.definitions, token, seat.map(|seat| seat.slot), &read, Some(ctx));
-            if specific != canonical || self.overrides.contains(&key) {
+            if self.country_seen.get(&key).is_some_and(|seen| seen.matches(token, seat_slot, first_seat.as_deref(), &read, ctx, is_shared)) {
+                return;
+            }
+            let canonical = canonical_cached.unwrap_or_else(|| self.canonical_look(token, first_seat.as_deref()));
+            let specific = look_of(&self.names, &self.definitions, token, seat_slot, &read, Some(ctx));
+            if specific != *canonical || self.overrides.contains(&key) {
                 let row_key = match char_id {
                     None => RowKey::new(format!("{}/{idea}", ctx.tag)),
                     Some(cid) => RowKey::new(format!("{}/{idea}@{cid}", ctx.tag)),
                 };
                 let cells = name_cells(self.name_of(idea, &specific), &specific);
-                self.keyed.set(&row_key, look_key(token, seat.map(|seat| seat.slot), &read, Some(ctx), self.shared.contains(&idea)));
+                self.keyed.set(&row_key, look_key(token, seat_slot, &read, Some(ctx), is_shared));
                 self.shown_names.set(key, row_key, cells);
                 self.overrides.insert(key);
             }
+            self.country_seen.insert(
+                key,
+                CountryNoteInput {
+                    token: token.to_owned(),
+                    seat: seat_slot.map(str::to_owned),
+                    first_seat,
+                    read,
+                    ctx: ctx.clone(),
+                    shared: is_shared,
+                },
+            );
         }
     }
 
@@ -1292,7 +1348,12 @@ impl IdeaTable {
             for token in &self.book.moved {
                 countries.extend(self.book.seated(token));
             }
-            let tags: BTreeSet<String> = countries.iter().filter_map(|&id| held_tag(holders, id)).map(|(_, tag)| tag).collect();
+            let mut tags: BTreeSet<String> = countries.iter().filter_map(|&id| held_tag(holders, id)).map(|(_, tag)| tag).collect();
+            for &id in &countries {
+                if let Some(old_tag) = self.tagged.get(&id) {
+                    tags.insert(old_tag.clone());
+                }
+            }
             for tag in tags {
                 countries.extend(self.by_tag.get(&tag).into_iter().flatten().copied());
             }
@@ -1599,18 +1660,30 @@ impl Fold for IdeaTable {
             self.shown_held.refuse(None);
             self.records.dirty.insert(HEADER);
         }
-        let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
+        let holders_whole = holders.whole() || (holders.renamed() && holders.changed().is_empty());
+        let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole() || !holders.changed().is_empty();
         self.seen = holding.version();
         if !changed.any() && !holders_changed && !was_refused && reread.is_empty() {
             return;
         }
         match self.mode {
             Mode::Names => {
+                let all = changed.all || holders_whole;
+                if !all && holders_changed {
+                    for &slot in holders.changed() {
+                        reread.extend(holding.ids_of_slot(slot));
+                    }
+                    for (&id, old_tag) in &self.tagged {
+                        if held_tag(holders, id).as_ref().map(|(_, t)| t.as_str()) != Some(old_tag.as_str()) {
+                            reread.insert(id);
+                        }
+                    }
+                }
                 let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
-                self.names_hour(holders, &appearance, &aux, &changed, changed.all || holders_changed, reread);
+                self.names_hour(holders, &appearance, &aux, &changed, all, reread);
             }
             Mode::Held => {
-                let whole = changed.all || was_refused || holders.renamed() || holders.whole();
+                let whole = changed.all || was_refused || holders_whole;
                 self.held_hour(at, &changed, whole, reread);
             }
         }

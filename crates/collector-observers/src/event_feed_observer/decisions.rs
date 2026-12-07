@@ -1,17 +1,304 @@
 use super::*;
 use replay_data::event_feed_rows::decisions::{DecisionChange, Operation};
+use std::cell::{Cell, RefCell};
+
+#[derive(Clone, Copy)]
+struct CachedStatus {
+    state: usize,
+    country_ptr: usize,
+    owner: native::CountryIdentity,
+    slot_addr: usize,
+}
+
+#[derive(Default)]
+struct PtrHasher(u64);
+impl std::hash::Hasher for PtrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0 ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+#[derive(Default)]
+struct StatusCache {
+    generation: u64,
+    base: usize,
+    entries: std::collections::HashMap<usize, CachedStatus, std::hash::BuildHasherDefault<PtrHasher>>,
+    countries:
+        std::collections::HashMap<usize, CachedStatus, std::hash::BuildHasherDefault<PtrHasher>>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingPass {
+    status: usize,
+    container: u8,
+    ordinal: u32,
+    flushed: bool,
+    anchor: Option<PassAnchor>,
+}
+
+struct PendingPassStack {
+    len: usize,
+    items: [PendingPass; 8],
+}
+
+impl PendingPassStack {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            items: [PendingPass {
+                status: 0,
+                container: 0,
+                ordinal: 0,
+                flushed: false,
+                anchor: None,
+            }; 8],
+        }
+    }
+}
+
+std::thread_local! {
+    static STATUS_CACHE: RefCell<StatusCache> = RefCell::new(StatusCache::default());
+    static PENDING_PASS_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static PENDING_PASSES: RefCell<PendingPassStack> = const { RefCell::new(PendingPassStack::new()) };
+}
+
+#[inline(always)]
+pub(super) fn has_pending_pass() -> bool {
+    PENDING_PASS_DEPTH.get() != 0
+}
+
+#[cold]
+pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
+    let sites = owner.decision_sites;
+    let Some(generation) = observed(owner, store) else {
+        PENDING_PASSES.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            let len = stack.len;
+            for item in &mut stack.items[..len] {
+                item.flushed = true;
+            }
+        });
+        PENDING_PASS_DEPTH.set(0);
+        return;
+    };
+    if !store.decisions.matches(generation) {
+        PENDING_PASSES.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            let len = stack.len;
+            for item in &mut stack.items[..len] {
+                item.flushed = true;
+            }
+        });
+        PENDING_PASS_DEPTH.set(0);
+        return;
+    }
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let mut to_flush = [(0_usize, 0_u8, 0_u32, 0_usize); 8];
+    let mut count = 0_usize;
+    PENDING_PASSES.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        let len = stack.len;
+        for (idx, item) in stack.items[..len].iter_mut().enumerate() {
+            if !item.flushed {
+                item.flushed = true;
+                to_flush[count] = (item.status, item.container, item.ordinal, idx);
+                count += 1;
+            }
+        }
+    });
+    PENDING_PASS_DEPTH.set(0);
+    for &(status, container, ordinal, idx) in &to_flush[..count] {
+        match prefetch_status_world(&memory, owner.base, sites, generation, status, false) {
+            Ok(sw) => {
+                let anchor = PassAnchor {
+                    country: sw.country,
+                    owner: sw.owner,
+                    hour: sw.hour,
+                    generation,
+                };
+                match store.decision_marker_resolved(
+                    &memory,
+                    owner.base,
+                    generation,
+                    sw.country,
+                    sw.owner,
+                    || Ok(sw.hour),
+                    None,
+                    DecisionChange {
+                        operation: Operation::PassBegin,
+                        container,
+                        ordinal,
+                        flags: 0,
+                        political_power: None,
+                    },
+                ) {
+                    Ok(()) => {
+                        PENDING_PASSES.with(|stack| {
+                            let mut stack = stack.borrow_mut();
+                            if idx < stack.len {
+                                stack.items[idx].anchor = Some(anchor);
+                            }
+                        });
+                    }
+                    Err(reason) => {
+                        store.decisions.invalidate();
+                        store.reject(reason);
+                    }
+                }
+            }
+            Err(reason) => {
+                store.decisions.invalidate();
+                store.reject(reason);
+            }
+        }
+    }
+    if count != 0 {
+        script_demands(store);
+    }
+}
+
+pub enum PassGuard {
+    Deferred(usize),
+    Immediate(Option<PassAnchor>),
+}
+
+#[inline]
+pub fn pass_begin_deferred(status: usize, container: u8, ordinal: u32) -> PassGuard {
+    let pushed = PENDING_PASSES.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.len < stack.items.len() {
+            let idx = stack.len;
+            stack.items[idx] = PendingPass {
+                status,
+                container,
+                ordinal,
+                flushed: false,
+                anchor: None,
+            };
+            stack.len = idx + 1;
+            Some(idx)
+        } else {
+            None
+        }
+    });
+    match pushed {
+        Some(idx) => {
+            PENDING_PASS_DEPTH.set(PENDING_PASS_DEPTH.get() + 1);
+            PassGuard::Deferred(idx)
+        }
+        None => PassGuard::Immediate(pass_begin(status, container, ordinal)),
+    }
+}
+
+#[inline]
+pub fn pass_end_deferred(status: usize, container: u8, ordinal: u32, guard: PassGuard) {
+    match guard {
+        PassGuard::Deferred(idx) => {
+            let popped = PENDING_PASSES.with(|stack| {
+                let mut stack = stack.borrow_mut();
+                debug_assert_eq!(stack.len, idx + 1);
+                let item = stack.items[idx];
+                stack.len = idx;
+                item
+            });
+            if !popped.flushed {
+                let depth = PENDING_PASS_DEPTH.get();
+                if depth > 0 {
+                    PENDING_PASS_DEPTH.set(depth - 1);
+                }
+                pass_quiet(status, container, ordinal);
+            } else {
+                pass_end(status, container, popped.anchor);
+            }
+        }
+        PassGuard::Immediate(anchor) => pass_end(status, container, anchor),
+    }
+}
+
+pub fn pass_cancel_deferred(guard: PassGuard) {
+    if let PassGuard::Deferred(idx) = guard {
+        let flushed = PENDING_PASSES.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.len == idx + 1 {
+                let flushed = stack.items[idx].flushed;
+                stack.len = idx;
+                flushed
+            } else {
+                true
+            }
+        });
+        if !flushed {
+            let depth = PENDING_PASS_DEPTH.get();
+            if depth > 0 {
+                PENDING_PASS_DEPTH.set(depth - 1);
+            }
+        }
+    }
+}
+
+fn pass_quiet(status: usize, container: u8, ordinal: u32) {
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
+        store.decision_marker_resolved(
+            memory,
+            base,
+            generation,
+            sw.country,
+            sw.owner,
+            || Ok(sw.hour),
+            None,
+            DecisionChange {
+                operation: Operation::PassBegin,
+                container,
+                ordinal,
+                flags: 0,
+                political_power: None,
+            },
+        )?;
+        store.decision_marker_resolved(
+            memory,
+            base,
+            generation,
+            sw.country,
+            sw.owner,
+            || Ok(sw.hour),
+            None,
+            DecisionChange {
+                operation: Operation::PassEnd,
+                container,
+                ordinal: 0,
+                flags: 0,
+                political_power: None,
+            },
+        )?;
+        Ok(true)
+    });
+}
 fn access_raw(
     candidate: bool,
     observe: impl FnOnce(
         &mut Store,
         &engine_native_memory::memory::LiveMemory,
         usize,
+        DecisionSites,
         u64,
     ) -> Result<bool, &'static str>,
 ) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
         return;
     };
+    let sites = owner.decision_sites;
     let publish = |store: &mut Store| {
         let Some(generation) = observed(owner, store) else {
             return;
@@ -20,7 +307,7 @@ fn access_raw(
             return;
         }
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-        match observe(store, &memory, owner.base, generation) {
+        match observe(store, &memory, owner.base, sites, generation) {
             Ok(false) => return,
             Ok(true) => {}
             Err(reason) => {
@@ -46,7 +333,7 @@ fn access(
         u64,
     ) -> Result<(), &'static str>,
 ) {
-    access_raw(candidate, |store, memory, base, generation| {
+    access_raw(candidate, |store, memory, base, _sites, generation| {
         let world = native::provenance::World::new(memory, base)?;
         observe(store, &world, memory, base, generation)?;
         Ok(true)
@@ -86,6 +373,8 @@ struct StatusWorld<'a, M: Memory> {
 fn prefetch_status_world<'a, M: Memory>(
     memory: &'a M,
     base: usize,
+    sites: DecisionSites,
+    generation: u64,
     status: usize,
     need_rebuild: bool,
 ) -> Result<StatusWorld<'a, M>, &'static str> {
@@ -95,13 +384,92 @@ fn prefetch_status_world<'a, M: Memory>(
         Some(country_vtable_expected),
         Some(country_addr),
     ) = (
-        engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
-        engine_sites::at(base, engine_decisions::cdecision_status::VTABLE_RVA),
-        engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+        sites.singleton,
+        sites.status_vtable,
+        sites.country_vtable,
         status.checked_add(engine_decisions::cdecision_status::COUNTRY),
     ) {
+        let cached = STATUS_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            (cache.generation == generation && cache.base == base)
+                .then(|| cache.entries.get(&status).copied())
+                .flatten()
+        });
+        if let Some(cached) = cached
+            && let (
+                Some(hour_addr),
+                Some(id_addr),
+                Some(target_addr),
+                Some(seed_addr),
+                Some(override_addr),
+            ) = (
+                cached
+                    .state
+                    .checked_add(engine_native::cgame_state::CURRENT_HOUR),
+                cached.country_ptr.checked_add(engine_native::ccountry::ID),
+                cached
+                    .country_ptr
+                    .checked_add(engine_native::ccountry::SURRENDER_TARGET),
+                if need_rebuild {
+                    cached
+                        .state
+                        .checked_add(engine_native::cgame_state::CAMPAIGN_SEED)
+                } else {
+                    Some(0)
+                },
+                if need_rebuild {
+                    sites.admission_override
+                } else {
+                    Some(0)
+                },
+            )
+        {
+            #[inline(always)]
+            unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
+                if !engine_native_memory::memory::is_canonical_range(
+                    addr,
+                    core::mem::size_of::<T>(),
+                ) {
+                    return None;
+                }
+                Some(unsafe { core::ptr::read_unaligned(addr as *const T) })
+            }
+            // SAFETY: `prefetch_status_world` is only invoked from live game-thread hooks.
+            let hit_ok = unsafe {
+                live_read::<u64>(singleton_addr) == Some(cached.state as u64)
+                    && live_read::<u64>(status) == Some(status_vtable_expected as u64)
+                    && live_read::<u64>(country_addr) == Some(cached.country_ptr as u64)
+                    && live_read::<u64>(cached.country_ptr) == Some(country_vtable_expected as u64)
+                    && live_read::<u32>(id_addr) == Some(cached.owner.reference)
+                    && live_read::<u32>(target_addr) == Some(cached.owner.instance)
+                    && live_read::<u64>(cached.slot_addr) == Some(cached.country_ptr as u64)
+            };
+            if hit_ok
+                && let Some(hour) = unsafe { live_read::<i32>(hour_addr) }
+            {
+                let rebuild = if need_rebuild {
+                    match unsafe {
+                        live_read::<i32>(seed_addr).zip(live_read::<u8>(override_addr))
+                    } {
+                        Some((seed, ov)) => Some((seed, i32::from(ov != 0))),
+                        None => return Err("decision rebuild fields unreadable"),
+                    }
+                } else {
+                    None
+                };
+                let world =
+                    native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
+                return Ok(StatusWorld {
+                    world,
+                    country: cached.country_ptr,
+                    owner: cached.owner,
+                    hour,
+                    rebuild,
+                });
+            }
+        }
         let override_addr = if need_rebuild {
-            engine_sites::at(base, engine_decisions::decision_runtime::ADMISSION_OVERRIDE_RVA)
+            sites.admission_override
         } else {
             Some(0)
         };
@@ -229,11 +597,40 @@ fn prefetch_status_world<'a, M: Memory>(
                             )?;
                             let reference = u32::from_le_bytes(id_bytes);
                             let instance = u32::from_le_bytes(target_bytes);
-                            let (_, owner) = world.verify_country_identity(
+                            let (resolved_country, owner) = world.verify_country_identity(
                                 country_ptr,
                                 reference,
                                 instance,
                             )?;
+                            if let Some(slot_addr) =
+                                countries_arr.element(resolved_country.canonical_slot, 8)
+                            {
+                                STATUS_CACHE.with(|cache| {
+                                    let mut cache = cache.borrow_mut();
+                                    if cache.generation != generation || cache.base != base {
+                                        cache.entries.clear();
+                                        cache.countries.clear();
+                                        cache.generation = generation;
+                                        cache.base = base;
+                                    }
+                                    let entry = CachedStatus {
+                                        state,
+                                        country_ptr,
+                                        owner,
+                                        slot_addr,
+                                    };
+                                    if cache.entries.len() < 1024
+                                        || cache.entries.contains_key(&status)
+                                    {
+                                        cache.entries.insert(status, entry);
+                                    }
+                                    if cache.countries.len() < 1024
+                                        || cache.countries.contains_key(&country_ptr)
+                                    {
+                                        cache.countries.insert(country_ptr, entry);
+                                    }
+                                });
+                            }
                             let hour = i32::from_le_bytes(hour_bytes);
                             let rebuild = need_rebuild.then(|| {
                                 (
@@ -286,6 +683,8 @@ fn prefetch_status_world<'a, M: Memory>(
 fn prefetch_country_world<'a, M: Memory>(
     memory: &'a M,
     base: usize,
+    sites: DecisionSites,
+    generation: u64,
     country_ptr: usize,
 ) -> Result<StatusWorld<'a, M>, &'static str> {
     if country_ptr == 0 {
@@ -297,11 +696,52 @@ fn prefetch_country_world<'a, M: Memory>(
         Some(id_addr),
         Some(target_addr),
     ) = (
-        engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA),
-        engine_sites::at(base, engine_native::ccountry::VTABLE_RVA),
+        sites.singleton,
+        sites.country_vtable,
         country_ptr.checked_add(engine_native::ccountry::ID),
         country_ptr.checked_add(engine_native::ccountry::SURRENDER_TARGET),
     ) {
+        let cached = STATUS_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            (cache.generation == generation && cache.base == base)
+                .then(|| cache.countries.get(&country_ptr).copied())
+                .flatten()
+        });
+        if let Some(cached) = cached
+            && let Some(hour_addr) = cached
+                .state
+                .checked_add(engine_native::cgame_state::CURRENT_HOUR)
+        {
+            #[inline(always)]
+            unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
+                if !engine_native_memory::memory::is_canonical_range(
+                    addr,
+                    core::mem::size_of::<T>(),
+                ) {
+                    return None;
+                }
+                Some(unsafe { core::ptr::read_unaligned(addr as *const T) })
+            }
+            // SAFETY: `prefetch_country_world` is only invoked from live game-thread hooks.
+            let hit_ok = unsafe {
+                live_read::<u64>(singleton_addr) == Some(cached.state as u64)
+                    && live_read::<u64>(country_ptr) == Some(country_vtable_expected as u64)
+                    && live_read::<u32>(id_addr) == Some(cached.owner.reference)
+                    && live_read::<u32>(target_addr) == Some(cached.owner.instance)
+                    && live_read::<u64>(cached.slot_addr) == Some(country_ptr as u64)
+            };
+            if hit_ok && let Some(hour) = unsafe { live_read::<i32>(hour_addr) } {
+                let world =
+                    native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
+                return Ok(StatusWorld {
+                    world,
+                    country: country_ptr,
+                    owner: cached.owner,
+                    hour,
+                    rebuild: None,
+                });
+            }
+        }
         let mut state_bytes = [0_u8; 8];
         let mut country_vtable = [0_u8; 8];
         let mut id_bytes = [0_u8; 4];
@@ -353,8 +793,34 @@ fn prefetch_country_world<'a, M: Memory>(
                     )?;
                     let reference = u32::from_le_bytes(id_bytes);
                     let instance = u32::from_le_bytes(target_bytes);
-                    let (_, owner) =
+                    let (resolved_country, owner) =
                         world.verify_country_identity(country_ptr, reference, instance)?;
+                    if let Some(slot_addr) =
+                        countries_arr.element(resolved_country.canonical_slot, 8)
+                    {
+                        STATUS_CACHE.with(|cache| {
+                            let mut cache = cache.borrow_mut();
+                            if cache.generation != generation || cache.base != base {
+                                cache.entries.clear();
+                                cache.countries.clear();
+                                cache.generation = generation;
+                                cache.base = base;
+                            }
+                            if cache.countries.len() < 1024
+                                || cache.countries.contains_key(&country_ptr)
+                            {
+                                cache.countries.insert(
+                                    country_ptr,
+                                    CachedStatus {
+                                        state,
+                                        country_ptr,
+                                        owner,
+                                        slot_addr,
+                                    },
+                                );
+                            }
+                        });
+                    }
                     let hour = i32::from_le_bytes(hour_bytes);
                     return Ok(StatusWorld {
                         world,
@@ -380,8 +846,8 @@ fn prefetch_country_world<'a, M: Memory>(
 }
 
 pub fn instance(status: usize, pointer: usize, container: u8, operation: Operation, flags: u8) {
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, false)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
         store.decision_selected_source_resolved(
             &sw.world,
             memory,
@@ -406,11 +872,11 @@ pub fn instance(status: usize, pointer: usize, container: u8, operation: Operati
     });
 }
 pub fn write(pointer: usize, state: Option<i32>, days: Option<i32>) {
-    access_raw(false, |store, memory, base, generation| {
+    access_raw(false, |store, memory, base, sites, generation| {
         let Some(slot) = store.decisions.find(pointer) else {
             return Ok(false);
         };
-        let sw = prefetch_country_world(memory, base, slot.owner)?;
+        let sw = prefetch_country_world(memory, base, sites, generation, slot.owner)?;
         store.decision_selected_source_resolved(
             &sw.world,
             memory,
@@ -429,11 +895,11 @@ pub fn write(pointer: usize, state: Option<i32>, days: Option<i32>) {
     });
 }
 pub fn cut(pointer: usize) {
-    access_raw(false, |store, memory, base, generation| {
+    access_raw(false, |store, memory, base, sites, generation| {
         let Some(slot) = store.decisions.find(pointer) else {
             return Ok(false);
         };
-        let sw = prefetch_country_world(memory, base, slot.owner)?;
+        let sw = prefetch_country_world(memory, base, sites, generation, slot.owner)?;
         store.decision_selected_source_resolved(
             &sw.world,
             memory,
@@ -452,9 +918,9 @@ pub fn cut(pointer: usize) {
     });
 }
 pub fn retire(pointer: usize, swap: bool, visited: bool) {
-    access_raw(false, |store, memory, base, generation| {
+    access_raw(false, |store, memory, base, sites, generation| {
         if let Some(slot) = store.decisions.find(pointer) {
-            let sw = prefetch_country_world(memory, base, slot.owner)?;
+            let sw = prefetch_country_world(memory, base, sites, generation, slot.owner)?;
             store.decision_retire_resolved(
                 &sw.world,
                 memory,
@@ -477,8 +943,8 @@ pub fn retire(pointer: usize, swap: bool, visited: bool) {
     });
 }
 pub fn finalize_candidates(status: usize) {
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, true)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, true)?;
         store.decision_marker_resolved(
             memory,
             base,
@@ -515,12 +981,78 @@ pub fn finalize_candidates(status: usize) {
         Ok(true)
     });
 }
+#[derive(Clone, Copy)]
+pub struct PassAnchor {
+    country: usize,
+    owner: native::CountryIdentity,
+    hour: i32,
+    generation: u64,
+}
+pub fn pass_begin(status: usize, container: u8, ordinal: u32) -> Option<PassAnchor> {
+    let mut resolved = None;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
+        store.decision_marker_resolved(
+            memory,
+            base,
+            generation,
+            sw.country,
+            sw.owner,
+            || Ok(sw.hour),
+            None,
+            DecisionChange {
+                operation: Operation::PassBegin,
+                container,
+                ordinal,
+                flags: 0,
+                political_power: None,
+            },
+        )?;
+        resolved = Some(PassAnchor {
+            country: sw.country,
+            owner: sw.owner,
+            hour: sw.hour,
+            generation,
+        });
+        Ok(true)
+    });
+    resolved
+}
+pub fn pass_end(status: usize, container: u8, anchor: Option<PassAnchor>) {
+    access_raw(false, |store, memory, base, sites, generation| {
+        let (country, owner, hour) = if let Some(anchor) = anchor
+            && anchor.generation == generation
+        {
+            (anchor.country, anchor.owner, anchor.hour)
+        } else {
+            let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
+            (sw.country, sw.owner, sw.hour)
+        };
+        store.decision_marker_resolved(
+            memory,
+            base,
+            generation,
+            country,
+            owner,
+            || Ok(hour),
+            None,
+            DecisionChange {
+                operation: Operation::PassEnd,
+                container,
+                ordinal: 0,
+                flags: 0,
+                political_power: None,
+            },
+        )?;
+        Ok(true)
+    });
+}
 pub fn marker(status: usize, operation: Operation, container: u8, ordinal: u32, flags: u8) {
     if operation == Operation::Rebuild && container != 3 {
         return;
     }
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, operation == Operation::Rebuild)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, operation == Operation::Rebuild)?;
         store.decision_marker_resolved(
             memory,
             base,
@@ -541,8 +1073,8 @@ pub fn marker(status: usize, operation: Operation, container: u8, ordinal: u32, 
     });
 }
 pub fn random(status: usize, definition: usize, target: u32) {
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, false)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
         store.decision_random_resolved(
             memory,
             base,
@@ -558,8 +1090,8 @@ pub fn random(status: usize, definition: usize, target: u32) {
 }
 
 pub fn taken_erase(status: usize, definition: usize, ordinal: Option<u32>, swap: bool) {
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, false)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
         let mut flags = if swap {
             replay_data::event_feed_rows::decisions::SWAP
         } else {
@@ -599,50 +1131,43 @@ pub fn candidates(
     if items.is_empty() {
         return;
     }
-    access_raw(true, |store, memory, base, generation| {
-        const HEADER_BATCH: usize = 32;
-        const STRIDE: usize = engine_native_memory::msvc_string::STRIDE;
-        const TOKEN_FIELDS: [engine_native_memory::memory::RecordField; 1] =
-            [engine_native_memory::memory::RecordField {
-                source_offset: engine_decisions::cdecision::TOKEN,
-                destination_offset: 0,
-                len: STRIDE,
-            }];
-        const TOKEN_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
-            engine_native_memory::memory::RecordLayout::new(&TOKEN_FIELDS, STRIDE)
-                .expect("valid token layout");
-        let sw = prefetch_status_world(memory, base, status, false)?;
-        let mut pointers = [0_usize; HEADER_BATCH];
-        let mut raw_headers = [0_u8; HEADER_BATCH * STRIDE];
-        for chunk in items.chunks(HEADER_BATCH) {
-            let copied = if chunk.len() > 1 {
-                for (slot, &(definition, _, _)) in pointers[..chunk.len()].iter_mut().zip(chunk) {
-                    *slot = definition;
-                }
-                memory.copy_records(
-                    engine_native_memory::memory::RecordSources::Pointers(&pointers[..chunk.len()]),
-                    &TOKEN_LAYOUT,
-                    &mut raw_headers[..chunk.len() * STRIDE],
-                )
-            } else {
-                0
-            };
-            for (index, &(definition, target, root)) in chunk.iter().enumerate() {
-                let token = if index < copied {
-                    let header: [u8; STRIDE] = raw_headers
-                        [index * STRIDE..(index + 1) * STRIDE]
-                        .try_into()
-                        .unwrap();
-                    engine_native_memory::msvc_string::Descriptor::from_header(
-                        memory,
-                        definition + engine_decisions::cdecision::TOKEN,
-                        header,
-                    )?
+    struct DecisionTokenCache {
+        generation: u64,
+        base: usize,
+        entries: std::collections::HashMap<
+            usize,
+            engine_native_memory::msvc_string::Descriptor,
+            std::hash::BuildHasherDefault<PtrHasher>,
+        >,
+    }
+    thread_local! {
+        static DECISION_TOKENS: std::cell::RefCell<DecisionTokenCache> = std::cell::RefCell::new(DecisionTokenCache {
+            generation: 0,
+            base: 0,
+            entries: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::default()),
+        });
+    }
+    access_raw(true, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
+        DECISION_TOKENS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.generation != generation || cache.base != base {
+                cache.entries.clear();
+                cache.generation = generation;
+                cache.base = base;
+            }
+            for &(definition, target, root) in items {
+                let token = if let Some(&cached) = cache.entries.get(&definition) {
+                    cached
                 } else {
-                    engine_native_memory::msvc_string::Descriptor::read(
+                    let read = engine_native_memory::msvc_string::Descriptor::read(
                         memory,
                         definition + engine_decisions::cdecision::TOKEN,
-                    )?
+                    )?;
+                    if cache.entries.len() < 8192 {
+                        cache.entries.insert(definition, read);
+                    }
+                    read
                 };
                 store.decision_key_resolved(
                     &sw.world,
@@ -662,8 +1187,8 @@ pub fn candidates(
                     Some(root),
                 )?;
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     });
 }
 pub fn candidate(status: usize, kind: u8, definition: usize, target: u32, root: u32) {
@@ -706,11 +1231,11 @@ pub fn flags_committed(pointer: usize, ignored: Option<(bool, bool)>, removed: O
     let Some((ignored, removed)) = committed_flags(ignored, removed) else {
         return;
     };
-    access_raw(false, |store, memory, base, generation| {
+    access_raw(false, |store, memory, base, sites, generation| {
         let Some(slot) = store.decisions.find(pointer) else {
             return Ok(false);
         };
-        let sw = prefetch_country_world(memory, base, slot.owner)?;
+        let sw = prefetch_country_world(memory, base, sites, generation, slot.owner)?;
         let flags = if ignored == Some(true) {
             replay_data::event_feed_rows::decisions::IGNORED
         } else {
@@ -750,8 +1275,8 @@ pub fn flags_committed(pointer: usize, ignored: Option<(bool, bool)>, removed: O
 
 pub fn activated(status: usize, pointer: usize, container: u8, state: i32, days: i32) -> bool {
     let mut recorded = false;
-    access_raw(false, |store, memory, base, generation| {
-        let sw = prefetch_status_world(memory, base, status, false)?;
+    access_raw(false, |store, memory, base, sites, generation| {
+        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
         store.decision_selected_source_resolved(
             &sw.world,
             memory,
@@ -779,7 +1304,7 @@ pub fn write_result(
     source: replay_data::event_feed_rows::EventFeedSource,
 ) -> bool {
     let mut recorded = false;
-    access_raw(false, |store, memory, base, generation| {
+    access_raw(false, |store, memory, base, sites, generation| {
         let Some(slot) = store
             .decisions
             .find(pointer)
@@ -787,7 +1312,7 @@ pub fn write_result(
         else {
             return Ok(false);
         };
-        let sw = prefetch_country_world(memory, base, slot.owner)?;
+        let sw = prefetch_country_world(memory, base, sites, generation, slot.owner)?;
         recorded = store.decision_result_resolved(
             &sw.world,
             memory,
@@ -806,29 +1331,23 @@ pub fn write_result(
     recorded
 }
 
-pub fn political_balance(pointer: usize, reference: u32, instance: u32, before: i64, after: i64) {
-    if SHARED.load(Ordering::SeqCst).is_null() {
+pub fn political_balance(pointer: usize, reference: u32, _instance: u32, before: i64, after: i64) {
+    let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
+        return;
+    };
+    if retained() || !owner.armed.load(Ordering::Acquire) {
         return;
     }
-    let mut flight = crate::script_event_observer::Flight::enter();
-    if let Some(owner) = unsafe { SHARED.load(Ordering::SeqCst).as_ref() } {
-        let _ = owner.observe(Role::PoliticalBalance, |store| {
-            let Some(generation) = observed(owner, store) else {
-                return;
-            };
-            if store.decisions.matches(generation) {
-                store.decisions.power_update(
-                    pointer,
-                    reference,
-                    instance,
-                    before,
-                    after,
-                    crate::event_feed_history::decisions::POWER_EPOCH.load(Ordering::Acquire),
-                );
-            }
-        });
+    let Some(generation) = crate::world_lifetime::token() else {
+        return;
+    };
+    writer_moved();
+    let epoch = crate::event_feed_history::decisions::POWER_EPOCH.load(Ordering::Acquire);
+    if !crate::event_feed_history::decisions::enqueue_power_update(
+        generation, pointer, reference, before, after, epoch,
+    ) {
+        political_balance_lost();
     }
-    flight.returned();
 }
 
 pub fn political_balance_lost() {

@@ -7,12 +7,15 @@ pub struct ProjectDispatch<'a> {
 pub struct ProjectPart {
     ordinal: usize,
     owners: Vec<u32>,
+    countries: Vec<engine_native_memory::country_identity::Country>,
+    use_countries: bool,
     projects: Vec<nproject_cproject::Row>,
     history: Vec<nproject_sproject_history::Row>,
     outcomes: (Outcome, Outcome),
     census_error: Option<&'static str>,
     runtime: runtime::Runtime,
     acquire_runtime: bool,
+    force_runtime: bool,
     runtime_phase: bool,
     acquired: bool,
     runtime_done: bool,
@@ -20,6 +23,8 @@ pub struct ProjectPart {
 impl ProjectPart {
     pub(super) fn allocated_bytes(&self) -> usize {
         self.owners.capacity() * size_of::<u32>()
+            + self.countries.capacity()
+                * size_of::<engine_native_memory::country_identity::Country>()
             + self.projects.capacity() * size_of::<nproject_cproject::Row>()
             + self.history.capacity() * size_of::<nproject_sproject_history::Row>()
             + self.runtime.allocated_bytes()
@@ -27,12 +32,15 @@ impl ProjectPart {
 
     fn reset(&mut self) {
         self.owners.clear();
+        self.countries.clear();
+        self.use_countries = false;
         self.projects.clear();
         self.history.clear();
         self.outcomes = (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 });
         self.census_error = None;
         self.runtime.clear();
         self.acquire_runtime = false;
+        self.force_runtime = false;
         self.runtime_phase = false;
         self.acquired = false;
         self.runtime_done = false;
@@ -46,22 +54,34 @@ impl ProjectPart {
                 memory,
                 base,
                 &self.projects[..self.outcomes.0.len()],
-                true,
+                self.force_runtime,
                 false,
                 None,
             );
+            self.runtime.decode();
             self.runtime_done = true;
             return;
         }
         self.acquired = false;
-        let report = nproject_cproject::walk_partition(
-            memory,
-            base,
-            game_state,
-            engine_native_memory::walk::Buffer::Growing(&mut self.projects),
-            engine_native_memory::walk::Buffer::Growing(&mut self.history),
-            &mut |id| self.owners.binary_search(&id).is_ok(),
-        );
+        let report = if self.use_countries {
+            nproject_cproject::walk_partition_countries(
+                memory,
+                base,
+                game_state,
+                &self.countries,
+                engine_native_memory::walk::Buffer::Growing(&mut self.projects),
+                engine_native_memory::walk::Buffer::Growing(&mut self.history),
+            )
+        } else {
+            nproject_cproject::walk_partition(
+                memory,
+                base,
+                game_state,
+                engine_native_memory::walk::Buffer::Growing(&mut self.projects),
+                engine_native_memory::walk::Buffer::Growing(&mut self.history),
+                &mut |id| self.owners.binary_search(&id).is_ok(),
+            )
+        };
         self.outcomes = report.outcomes;
         self.census_error = report.census_error;
         self.acquired = true;
@@ -146,21 +166,22 @@ impl Acquired {
                 .map_err(|_| "project row join allocation failed")?;
             engine_allocation::reserve(history, history_count)
                 .map_err(|_| "project history join allocation failed")?;
-            let (held, pending) = self
+            let (owners, pending) = self
                 .parts
                 .iter()
                 .filter(|part| part.acquire_runtime)
-                .try_fold((0usize, 0usize), |(held, pending), part| {
-                    let (more_held, more_pending) = part.runtime.cold_counts();
+                .try_fold((0usize, 0usize), |(owners, pending), part| {
+                    let (_, more_pending) = part.runtime.cold_counts();
                     Ok::<_, &'static str>((
-                        held.checked_add(more_held)
+                        owners
+                            .checked_add(part.runtime.owner_count())
                             .ok_or("project runtime join count overflow")?,
                         pending
                             .checked_add(more_pending)
                             .ok_or("project runtime join count overflow")?,
                     ))
                 })?;
-            runtime.reserve_cold(held, pending)?;
+            runtime.reserve_cold(owners, pending)?;
             for part in &mut self.parts {
                 projects.extend(part.projects.drain(..part.outcomes.0.len()));
                 history.extend(part.history.drain(..part.outcomes.1.len()));
@@ -212,12 +233,50 @@ pub(super) fn capture(
     _base: usize,
     _state: usize,
     read: &[(u32, u32)],
-    empty_runtime: bool,
+    selected_countries: Option<&[engine_native_memory::country_identity::Country]>,
+    runtime: &mut runtime::Runtime,
+    force_full: bool,
     dispatch: Option<ProjectDispatch<'_>>,
     pool: &mut Vec<ProjectPart>,
 ) -> Option<Acquired> {
     let dispatch = dispatch.filter(|dispatch| dispatch.lanes > 1 && read.len() >= 8)?;
     let parts = engine_allocation::advisory(|| {
+        if let Some(countries) = selected_countries {
+            if countries.len() < 2 {
+                return None;
+            }
+            let width = countries.len().div_ceil(dispatch.lanes);
+            let mut parts = engine_allocation::vec(countries.len().div_ceil(width)).ok()?;
+            for (ordinal, chunk) in countries.chunks(width).enumerate() {
+                let mut part = pool.pop().unwrap_or_else(|| ProjectPart {
+                    ordinal,
+                    owners: Vec::new(),
+                    countries: Vec::new(),
+                    use_countries: false,
+                    projects: Vec::new(),
+                    history: Vec::new(),
+                    outcomes: (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 }),
+                    census_error: None,
+                    runtime: runtime::Runtime::default(),
+                    acquire_runtime: false,
+                    force_runtime: false,
+                    runtime_phase: false,
+                    acquired: false,
+                    runtime_done: false,
+                });
+                part.reset();
+                part.ordinal = ordinal;
+                part.use_countries = true;
+                engine_allocation::reserve(&mut part.countries, chunk.len()).ok()?;
+                part.countries.extend_from_slice(chunk);
+                engine_allocation::reserve(&mut part.owners, chunk.len()).ok()?;
+                part.owners.extend(chunk.iter().map(|c| c.id));
+                part.owners.sort_unstable();
+                part.owners.dedup();
+                parts.push(part);
+            }
+            return Some(parts);
+        }
         let owners = engine_allocation::collect_vec(
             read.chunk_by(|a, b| a.0 == b.0).map(|group| group[0].0),
         )
@@ -231,12 +290,15 @@ pub(super) fn capture(
             let mut part = pool.pop().unwrap_or_else(|| ProjectPart {
                 ordinal,
                 owners: Vec::new(),
+                countries: Vec::new(),
+                use_countries: false,
                 projects: Vec::new(),
                 history: Vec::new(),
                 outcomes: (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 }),
                 census_error: None,
                 runtime: runtime::Runtime::default(),
                 acquire_runtime: false,
+                force_runtime: false,
                 runtime_phase: false,
                 acquired: false,
                 runtime_done: false,
@@ -273,25 +335,44 @@ pub(super) fn capture(
             failure: None,
         });
     }
-    let valid = engine_allocation::advisory(|| {
-        let mut keys = Vec::new();
-        for part in &parts {
-            engine_allocation::reserve(&mut keys, part.outcomes.0.len()).ok()?;
-            keys.extend(
-                part.projects[..part.outcomes.0.len()]
-                    .iter()
-                    .map(|row| (row.key(), row.source_pointer)),
-            );
-        }
-        keys.sort_unstable();
-        if keys.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return None;
-        }
-        keys.sort_unstable_by_key(|entry| entry.1);
-        Some(!keys.windows(2).any(|pair| pair[0].1 == pair[1].1))
-    });
-    let unique_stores = valid.unwrap_or(false);
-    if empty_runtime && unique_stores && prepare_runtime(&mut parts) {
+    let total_rows: usize = parts.iter().map(|part| part.outcomes.0.len()).sum();
+    let was_empty = runtime.is_empty();
+    let parallel_runtime = parts.len() >= 2
+        && (was_empty
+            || (total_rows >= 64
+                && runtime.pending_is_empty()
+                && (force_full
+                    || runtime.quiet_misses_at_least(
+                        parts.iter().map(|part| &part.projects[..part.outcomes.0.len()]),
+                        collector_observers::project_variable_changes::global_quiet(),
+                        64,
+                    ))));
+    let unique_stores = if parallel_runtime {
+        engine_allocation::advisory(|| {
+            let mut keys = Vec::new();
+            for part in &parts {
+                engine_allocation::reserve(&mut keys, part.outcomes.0.len()).ok()?;
+                keys.extend(
+                    part.projects[..part.outcomes.0.len()]
+                        .iter()
+                        .map(|row| (row.key(), row.source_pointer)),
+                );
+            }
+            keys.sort_unstable();
+            if keys.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return None;
+            }
+            keys.sort_unstable_by_key(|entry| entry.1);
+            Some(!keys.windows(2).any(|pair| pair[0].1 == pair[1].1))
+        })
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    if parallel_runtime
+        && unique_stores
+        && prepare_runtime(&mut parts, runtime, force_full || was_empty)
+    {
         parts = match (dispatch.acquire)(parts) {
             Ok(parts) => parts,
             Err(reason) => return Some(Acquired::refused(reason)),
@@ -313,30 +394,60 @@ pub(super) fn capture(
         failure: None,
     })
 }
-fn prepare_runtime(parts: &mut [ProjectPart]) -> bool {
-    let Some(mut rows) = engine_allocation::advisory(|| {
-        engine_allocation::collect_vec(
-            parts
-                .iter()
-                .flat_map(|part| &part.projects[..part.outcomes.0.len()]),
-        )
-        .ok()
-    }) else {
+fn prepare_runtime(
+    parts: &mut [ProjectPart],
+    runtime: &mut runtime::Runtime,
+    force_runtime: bool,
+) -> bool {
+    let mut to_register: Vec<(usize, u32, u32)> = Vec::new();
+    {
+        let reader = collector_observers::project_variable_changes::stamp_reader();
+        for part in parts.iter() {
+            for row in &part.projects[..part.outcomes.0.len()] {
+                let Some(store) = row.source_pointer.checked_add(nproject_cproject::VARIABLES)
+                else {
+                    return false;
+                };
+                let already = reader
+                    .as_ref()
+                    .and_then(|r| r.stamps(store, row.owner, row.local_id))
+                    .is_some();
+                if !already {
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve(&mut to_register, 1)
+                    })
+                    .is_err()
+                    {
+                        return false;
+                    }
+                    to_register.push((store, row.owner, row.local_id));
+                }
+            }
+        }
+    }
+    if to_register.len() > 1 {
+        to_register.sort_unstable_by_key(|&(_, owner, local_id)| (owner, local_id));
+    }
+    if !collector_observers::project_variable_changes::register_batch(&to_register) {
         return false;
-    };
-    rows.sort_unstable_by_key(|row| row.key());
-    for row in rows {
-        let Some(store) = row.source_pointer.checked_add(nproject_cproject::VARIABLES) else {
-            return false;
-        };
-        if collector_observers::project_variable_changes::register(store, row.owner, row.local_id)
-            .is_none()
-        {
-            return false;
+    }
+    if !runtime.is_empty() {
+        for i in 0..parts.len() {
+            let res = engine_allocation::advisory(|| {
+                let part = &mut parts[i];
+                runtime.take_owners(&part.owners, &mut part.runtime)
+            });
+            if res.is_err() {
+                for restored in &mut parts[..=i] {
+                    let _ = runtime.append_cold(&mut restored.runtime);
+                }
+                return false;
+            }
         }
     }
     for part in parts {
         part.acquire_runtime = true;
+        part.force_runtime = force_runtime;
         part.runtime_phase = true;
     }
     true
@@ -386,6 +497,7 @@ mod tests {
                     lanes,
                     acquire: &mut acquire,
                 }),
+                None,
             );
             captured.decode_owned();
             let [_, projects, history, ..] = captured.tables();
