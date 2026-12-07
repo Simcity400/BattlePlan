@@ -551,7 +551,8 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     assert_eq!(head(widget_card::profile::LINE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("10 Battles \u{b7} 7 Won \u{b7} 2 Lost"), "under the skills, the battles fought, won and lost");
     let looks: Vec<(&str, widget_card::HeroLook)> = d25.spec.0.heroes.iter().map(|h| (&*h.label, h.look)).collect();
     assert_eq!(looks, [("Skill", widget_card::HeroLook::Badge), ("Attack", widget_card::HeroLook::Skill), ("Defense", widget_card::HeroLook::Skill), ("Planning", widget_card::HeroLook::Skill), ("Logistics", widget_card::HeroLook::Skill)], "the skill badge, then the four skills");
-    assert!(d25.rows.position(&RowKey::from(career_views::EXPERIENCE_ROW)).is_some(), "experience is a meter row");
+    assert_eq!(d25.head.get(widget_card::profile::METER), &Cell::Key(RowKey::from(widget_card::profile::METER_KEY)), "experience is the profile head's meter, beside the stats");
+    assert!(d25.meters.rows.position(&RowKey::from(widget_card::profile::METER_KEY)).is_some());
     let keys: Vec<&str> = d25.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let traits = keys.iter().position(|k| *k == career_views::TRAITS_SECTION).expect("a Traits section");
     let training = keys.iter().position(|k| *k == career_views::TRAINING_SECTION).expect("a Trait Experience section");

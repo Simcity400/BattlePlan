@@ -44,6 +44,11 @@ pub trait Loader: Send + Sync {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
+
+    fn glyphs(&self, font: &str, text: &str) -> Result<Image, Unavailable> {
+        let _ = (font, text);
+        Err(unavailable("This loader reads no game fonts"))
+    }
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
@@ -60,6 +65,8 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
             dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
             dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
             dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
+            dataset::art::Handle::Glyphs { font, text } => loader.glyphs(font, text),
+            dataset::art::Handle::Alpha { permille, inner } => dispatch(loader, inner, size).map(|image| lifted(image, permille)),
         },
     };
     let icon = drawn.or_else(|missing| {
@@ -70,6 +77,13 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
     })?;
     let natural = [icon.width, icon.height];
     Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(contained(natural, size)) } else { icon })
+}
+
+fn lifted(mut image: Image, permille: u32) -> Image {
+    for alpha in image.rgba.iter_mut().skip(3).step_by(4) {
+        *alpha = u8::try_from((u32::from(*alpha) * permille / 1000).min(u32::from(u8::MAX))).unwrap_or(u8::MAX);
+    }
+    image
 }
 
 fn contained([width, height]: ArtSize, [room_w, room_h]: ArtSize) -> ArtSize {
@@ -178,6 +192,12 @@ impl Loader for Installed {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         decode_resolution(self.in_scope(|| resolve_text_icon(catalogue, name, edge)))
+    }
+
+    fn glyphs(&self, font: &str, text: &str) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        let image = self.in_scope(|| dashboard_base::catalogue::glyph_image(catalogue, font, text)).map_err(|error| unavailable(format!("The game font {font} could not draw {text:?}: {error}")))?;
+        Ok(Image { name: format!("{font}:{text}"), width: image.width, height: image.height, rgba: image.pixels, fallback: None })
     }
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {

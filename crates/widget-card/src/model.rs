@@ -49,7 +49,9 @@ pub mod profile {
     pub const STATE: &str = "profile.state";
     pub const STATE_MARK: &str = "profile.state.mark";
     pub const LINE: &str = "profile.line";
-    pub const ALL: &[&str] = &[ART, NAME, SUB, SUB_ART, STATE, STATE_MARK, LINE];
+    pub const METER: &str = "profile.meter";
+    pub const METER_KEY: &str = "profile";
+    pub const ALL: &[&str] = &[ART, NAME, SUB, SUB_ART, STATE, STATE_MARK, LINE, METER];
 }
 
 pub mod tip {
@@ -179,6 +181,7 @@ pub struct Hero {
     pub change: Option<Format>,
     pub look: HeroLook,
     pub art: Option<Art>,
+    pub numeral: Option<Art>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -536,6 +539,7 @@ pub fn check_scalar(spec: &CardSpec, key: &str, cell: &Cell) -> Result<(), Build
                 Cell::Int(code) => StateMark::of(*code).is_some(),
                 other => matches!(other, Cell::Empty),
             },
+            profile::METER => matches!(cell, Cell::Key(_) | Cell::Empty),
             _ => matches!(cell, Cell::Text(_) | Cell::Empty),
         };
         return if fits { Ok(()) } else { Err(BuildError::ProfileCell(Arc::from(key))) };
@@ -573,8 +577,14 @@ fn meter_heading(meters: &MeterModel, i: usize) -> bool {
     meters.rows.column(widget_meter::col::SECTION).is_some_and(|c| !matches!(meters.rows.cell(i, c), Cell::Empty))
 }
 
-pub fn check_links(rows: &Table, meters: &MeterModel) -> Result<(), BuildError> {
+pub fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
     let mut placed: HashSet<&RowKey> = HashSet::new();
+    if let Cell::Key(k) = head.get(profile::METER) {
+        if meters.rows.position(k).is_none() {
+            return Err(BuildError::MeterMissing(k.clone()));
+        }
+        placed.insert(k);
+    }
     if let Some(c) = rows.column(col::METER) {
         for (i, r) in rows.rows().iter().enumerate() {
             if let Cell::Key(k) = rows.cell(i, c) {
@@ -606,7 +616,7 @@ pub fn check(m: &CardModel) -> Result<(), Refusal> {
         check_row(spec, m.hour, m.rows.columns(), r)?;
     }
     m.meters.check()?;
-    check_links(&m.rows, &m.meters)?;
+    check_links(&m.rows, &m.head, &m.meters)?;
     Ok(())
 }
 
@@ -835,10 +845,12 @@ struct Profile {
     sub_art: Option<Art>,
     state: Option<(StateMark, TextValue)>,
     line: Option<TextValue>,
+    meter: bool,
 }
 
 pub struct ProfileMut<'a> {
     profile: &'a mut Profile,
+    meters: &'a mut MeterBuilder,
 }
 
 impl ProfileMut<'_> {
@@ -866,6 +878,12 @@ impl ProfileMut<'_> {
         self.profile.line = Some(text);
         self
     }
+
+    pub fn meter(self, label: &str, value: Value, max: Value) -> Self {
+        let _ = self.meters.meter(profile::METER_KEY, Who::named(label), value, max);
+        self.profile.meter = true;
+        self
+    }
 }
 
 impl HeroMut<'_> {
@@ -876,6 +894,11 @@ impl HeroMut<'_> {
 
     pub fn art(self, art: Art) -> Self {
         self.hero.0.art = Some(art);
+        self
+    }
+
+    pub fn numeral(self, art: Art) -> Self {
+        self.hero.0.numeral = Some(art);
         self
     }
 
@@ -975,11 +998,11 @@ impl CardBuilder {
 
     pub fn profile(&mut self, name: TextValue) -> ProfileMut<'_> {
         let profile = self.profile.insert(Profile { name: Some(name), ..Profile::default() });
-        ProfileMut { profile }
+        ProfileMut { profile, meters: &mut self.meters }
     }
 
     pub fn hero(&mut self, key: &str, label: &str, format: Format, value: Value) -> HeroMut<'_> {
-        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None, look: HeroLook::Figure, art: None }, value, None));
+        self.heroes.push((Hero { key: Arc::from(key), label: Arc::from(label), format, change: None, look: HeroLook::Figure, art: None, numeral: None }, value, None));
         HeroMut { hero: self.heroes.last_mut().expect("just pushed"), tips: &mut self.tips }
     }
 
@@ -1111,6 +1134,9 @@ impl CardBuilder {
                 head.set(profile::STATE, Cell::Text(words));
             }
             put(&mut head, profile::LINE, p.line.map(Cell::Text));
+            if p.meter {
+                head.set(profile::METER, Cell::Key(RowKey::from(profile::METER_KEY)));
+            }
         }
         for (h, value, then) in heroes {
             head.set(h.key.clone(), Cell::Value(value));
@@ -1152,6 +1178,7 @@ impl Codec for Hero {
         w.opt(&self.change, |w, f| f.encode(w));
         w.u8(tag(HERO_LOOKS, &self.look));
         w.opt(&self.art, |w, a| a.encode(w));
+        w.opt(&self.numeral, |w, a| a.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1162,6 +1189,7 @@ impl Codec for Hero {
             change: r.opt(Format::decode)?,
             look: pick(HERO_LOOKS, r)?,
             art: r.opt(Art::decode)?,
+            numeral: r.opt(Art::decode)?,
         })
     }
 }

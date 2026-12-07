@@ -159,6 +159,7 @@ pub struct HeroFacts<'a> {
     pub label: &'a str,
     pub look: HeroLook,
     pub art: Option<&'a Art>,
+    pub numeral: Option<&'a Art>,
     pub value: Fact<'a>,
     pub then: Option<Fact<'a>>,
     pub change: Option<Change>,
@@ -171,12 +172,13 @@ pub struct ProfileFacts<'a> {
     pub sub_art: Option<&'a Art>,
     pub state: Option<(StateMark, &'a TextValue)>,
     pub line: Option<&'a TextValue>,
+    pub meter: Option<&'a widget_core::model::RowKey>,
 }
 
 pub fn profile_of(head: &Scalars) -> Option<ProfileFacts<'_>> {
     let name = head.get(profile::NAME).text()?;
     let state = head.get(profile::STATE_MARK).int().and_then(StateMark::of).zip(head.get(profile::STATE).text());
-    Some(ProfileFacts { art: head.get(profile::ART).art(), name, sub: head.get(profile::SUB).text(), sub_art: head.get(profile::SUB_ART).art(), state, line: head.get(profile::LINE).text() })
+    Some(ProfileFacts { art: head.get(profile::ART).art(), name, sub: head.get(profile::SUB).text(), sub_art: head.get(profile::SUB_ART).art(), state, line: head.get(profile::LINE).text(), meter: head.get(profile::METER).key() })
 }
 
 impl ProfileFacts<'_> {
@@ -207,7 +209,7 @@ pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts
         }
         _ => None,
     };
-    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), value, then, change }
+    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), numeral: h.numeral.as_ref(), value, then, change }
 }
 
 fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {

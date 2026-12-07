@@ -40,6 +40,7 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
             Mark::Ring { rect, width, ink } => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(f32::midpoint(rect.width(), 0.0)).stroke(*width, *ink)),
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
+            Mark::Emblem { rect, art: a } => widget_core::art::emblem(out, k, *rect, a, cx),
             Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, k, *rect, *icon, *ink),
             Mark::Wedge { area, ink } => out.b.area(k, *area, &AreaPaint::Solid(*ink)),
             Mark::Flip(Some((about, vertical))) => {

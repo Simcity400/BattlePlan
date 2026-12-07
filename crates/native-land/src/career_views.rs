@@ -52,8 +52,10 @@ const DOSSIER_READS: &[Read] = &[
 ];
 
 pub const TRAITS_SECTION: &str = "traits";
+pub const BADGE_FONT: &str = "hoi_30header";
+pub const BADGE_ALPHA_PERMILLE: u32 = 1540;
 pub const TRAINING_SECTION: &str = "training";
-pub const EXPERIENCE_ROW: &str = "experience";
+
 
 const TIMELINE_READS: &[Read] = &[
     Read { dataset: &LEADER_COMMANDS, params: &[] },
@@ -261,8 +263,14 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_card::SUB_JOIN)),
         _ => TextValue::NotRecorded(cell_value(t.cell(row, fought_c), "Battle counts were not recorded").reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
     };
+    let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
+    let req = xp_whole_value(&cell_value(t.cell(row, req_c), "Experience needed for the next skill level was not recorded"));
+    let skill = whole_i64(t.cell(row, skill_c));
+    let max_skill = whole_i64(t.cell(row, max_skill_c));
+    let top = matches!((skill, max_skill), (Some(s), Some(m)) if s >= m);
     {
-        let mut profile = b.profile(cell_text(t.cell(row, name_c), "Commander name was not recorded")).sub(sub).line(battles);
+        let (value, max) = if top && xp.measured().is_some() { (xp.clone(), xp.clone()) } else { (xp.clone(), req.clone()) };
+        let mut profile = b.profile(cell_text(t.cell(row, name_c), "Commander name was not recorded")).sub(sub).line(battles).meter("Experience", value, max);
         if let Cell::Art(portrait) = t.cell(row, art_c) {
             profile = profile.art(portrait.clone());
         }
@@ -272,10 +280,6 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         let _ = profile;
     }
 
-    let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
-    let req = xp_whole_value(&cell_value(t.cell(row, req_c), "Experience needed for the next skill level was not recorded"));
-    let skill = whole_i64(t.cell(row, skill_c));
-    let max_skill = whole_i64(t.cell(row, max_skill_c));
     let experience_text = match (xp.measured().and_then(|f| i64::try_from(f.trunc()).ok()), req.measured().and_then(|f| i64::try_from(f.trunc()).ok())) {
         (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped(x), grouped(r))),
         (Some(x), None) => known_text(&grouped(x)),
@@ -284,7 +288,10 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     {
         let mut badge = b.hero("skill", "Skill", Format::Integer, cell_value(t.cell(row, skill_c), "Commander skill was not recorded")).look(HeroLook::Badge);
         if let Some(art) = skill_sprite(leaders, 0) {
-            badge = badge.art(art);
+            badge = badge.art(dataset::art::alpha(BADGE_ALPHA_PERMILLE, &art));
+        }
+        if let Some(level) = skill {
+            badge = badge.numeral(dataset::art::glyphs(BADGE_FONT, &level.to_string()));
         }
         let maximum = max_skill.map_or_else(|| TextValue::NotRecorded(reason("The maximum skill was not recorded")), |m| known_text(&m.to_string()));
         let _ = badge.tip_row(named("Maximum"), maximum, Tone::Default).tip_row(named("Experience"), experience_text, Tone::Default);
@@ -302,11 +309,6 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         let _ = hero;
     }
 
-    let top = matches!((skill, max_skill), (Some(s), Some(m)) if s >= m);
-    {
-        let item = b.item(EXPERIENCE_ROW, named("Experience"));
-        let _ = if top && xp.measured().is_some() { item.meter(xp.clone(), xp).tip(named(AT_HIGHEST)) } else { item.meter(xp, req) };
-    }
 
     let mut held = Vec::new();
     let mut training = Vec::new();
