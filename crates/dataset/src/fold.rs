@@ -117,6 +117,11 @@ pub trait Fold: Send {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn settle_day(&mut self) {
+        let mut bytes = Vec::new();
+        let _ = self.take_day(&mut bytes);
+    }
+
     fn fault(&self) -> Option<&str>;
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {

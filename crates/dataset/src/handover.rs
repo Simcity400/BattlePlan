@@ -324,8 +324,10 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         if !self.fresh.is_empty() {
             return false;
         }
+        let mut w = Writer::default();
         for (key, (_, value)) in self.map.iter().filter(|(key, (_, value))| keep(key, value)) {
-            out(self::key(part, Self::stable(key)), Self::record(key, value, &put).as_slice());
+            Self::put_record(key, value, &put, &mut w);
+            out(self::key(part, Self::stable(key)), w.bytes.as_slice());
         }
         true
     }
@@ -356,11 +358,28 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
             return false;
         };
+        let mut w_now = Writer::default();
+        let mut w_before = Writer::default();
         for (key, was) in told.was {
             let before = was.as_ref().map(|(_, value)| value).filter(|value| keep(&key, value));
             let now = self.map.get(&key).map(|(_, value)| value).filter(|value| keep(&key, value));
-            if before != now {
-                out(self::key(part, Self::stable(&key)), now.map(|value| Self::record(&key, value, &put)).as_deref());
+            if before == now {
+                continue;
+            }
+            match (before, now) {
+                (Some(before), Some(now)) => {
+                    Self::put_record(&key, before, &put, &mut w_before);
+                    Self::put_record(&key, now, &put, &mut w_now);
+                    if w_before.bytes != w_now.bytes {
+                        out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
+                    }
+                }
+                (None, Some(now)) => {
+                    Self::put_record(&key, now, &put, &mut w_now);
+                    out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
+                }
+                (Some(_), None) => out(self::key(part, Self::stable(&key)), None),
+                (None, None) => {}
             }
         }
         true

@@ -878,6 +878,7 @@ pub struct PowerSpending {
     emitted: HashMap<u32, Vec<RowId>>,
     dirty: BTreeSet<u32>,
     refused: bool,
+    rebuilding: bool,
     population: Option<Population>,
     told: Scalars,
     keyed: Keyed,
@@ -897,6 +898,7 @@ impl PowerSpending {
             emitted: HashMap::new(),
             dirty: BTreeSet::new(),
             refused: false,
+            rebuilding: false,
             population: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
@@ -1607,6 +1609,7 @@ impl PowerSpending {
 
 impl Fold for PowerSpending {
     fn hour(&mut self, at: &Hour<'_>) {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             self.ordinal_meta.clear();
         }
@@ -1617,6 +1620,87 @@ impl Fold for PowerSpending {
         let days = at.input(DAYS);
         let gains = at.input(GAINS);
         let holders = at.holders();
+
+        if rebuilding {
+            if !coverage.complete() {
+                let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
+                self.refuse(&why);
+                return;
+            }
+            let mut seen_this_hour: BTreeSet<u32> = BTreeSet::new();
+            for (_, key) in coverage.rows() {
+                seen_this_hour.insert(key as u32);
+            }
+            if payments.complete() {
+                for (row_slot, key) in payments.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour == at.hour && currency == self.currency && payments.number(self.fields.pay[2], row_slot).unwrap_or(0) > 0 {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if days.complete() {
+                for (row_slot, key) in days.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour != at.hour || currency != self.currency {
+                        continue;
+                    }
+                    let count_days = days.number(self.fields.day[2], row_slot).unwrap_or(0);
+                    let count_payments = days.number(self.fields.day[3], row_slot).unwrap_or(0);
+                    let credits = days.number(self.fields.day[7], row_slot).unwrap_or(0);
+                    if (count_days > 0 || count_payments > 0 || credits > 0) && !(count_payments <= 0 && credits > 0) {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if gains.complete() {
+                for (row_slot, key) in gains.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour != at.hour || currency != self.currency {
+                        continue;
+                    }
+                    let gained_raw = gains.number(self.fields.gain[0], row_slot);
+                    let capped_raw = gains.number(self.fields.gain[1], row_slot);
+                    let count_days = gains.number(self.fields.gain[2], row_slot).unwrap_or(0);
+                    let unknown_days = gains.number(self.fields.gain[3], row_slot).unwrap_or(0);
+                    let unmatched = gains.number(self.fields.gain[4], row_slot).unwrap_or(0);
+                    if !(count_days <= 0 && unknown_days <= 0 && unmatched <= 0 && gained_raw == Some(0) && capped_raw == Some(0)) {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if let Some(why) = holders.holding().refused() {
+                self.refuse(why);
+                return;
+            }
+            self.refused = false;
+            self.shown.refuse(None);
+            let slots: Vec<u32> = self.holders.keys().copied().collect();
+            for slot in slots {
+                self.sync_slot(slot, holders);
+            }
+            let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+            let unresolved = holders.holding().unresolved();
+            let next_pop = Population {
+                unplaced,
+                refused: match (unplaced > 0, unresolved) {
+                    (true, Some(why)) => Some(reason(&why)),
+                    (true, None) => Some(reason(UNPLACED_WHY)),
+                    (false, Some(why)) => Some(reason(&why)),
+                    (false, None) => None,
+                },
+                ..Population::default()
+            };
+            self.population = Some(next_pop.clone());
+            self.shown.populate(next_pop);
+            return;
+        }
 
         let gain_table_gap = (!gains.complete()).then(|| gains.refusal(TableId::PowerSpendGains));
 
@@ -1877,6 +1961,14 @@ impl Fold for PowerSpending {
         taken
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.holders.settle();
+        self.ordinal_meta.settle();
+        let taken = self.shown.take_changed(out);
+        self.prune();
+        taken
+    }
+
     fn settle(&mut self) -> bool {
         self.holders.settle();
         self.ordinal_meta.settle();
@@ -1887,6 +1979,10 @@ impl Fold for PowerSpending {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1930,6 +2026,36 @@ impl Fold for PowerSpending {
         let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
         let keyed = self.keyed.changed(out);
         scalars && shown && holders && ordinals && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.holders.export_by_key(HOLDERS, out, put_holder) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, HOLDERS, ORDINALS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the power spending's loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.holders.import_by_key(HOLDERS, records, holder_of)?;
+        self.ordinal_meta.import_by_key(ORDINALS, records, resolved_of)?;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let holders = self.holders.changed_by_key(HOLDERS, out, put_holder);
+        let ordinals = self.ordinal_meta.changed_by_key(ORDINALS, out, put_resolved);
+        scalars && holders && ordinals
     }
 
     fn keys(&self) -> Option<&Keyed> {

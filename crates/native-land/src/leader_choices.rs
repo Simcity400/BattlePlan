@@ -524,6 +524,14 @@ impl Fold for LeaderChoices {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.remembered.settle();
+        self.keyed.settle();
+        self.dead_keyed.settle();
+        self.bank.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.remembered.settle();
         self.keyed.settle();
@@ -538,6 +546,10 @@ impl Fold for LeaderChoices {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

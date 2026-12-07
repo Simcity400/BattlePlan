@@ -1156,6 +1156,16 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         changed
     }
 
+    pub fn settle_day(&mut self) {
+        if self.fault.is_some() {
+            return;
+        }
+        self.day.start = None;
+        self.day.began(self.ids.len());
+        self.day.missing.clone_from(&self.state.missing);
+        self.day.population.clone_from(&self.state.population);
+    }
+
     fn day_delta(&self, w: &mut Writer) -> (bool, Option<K>) {
         let mut lost = None;
         crate::fold::visit(self.day.rows.len() + self.day.cells.len());
@@ -1423,7 +1433,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
         let mut table = Table::new(columns);
         let mut ids: Vec<K> = Vec::with_capacity(rows.len());
         let mut of = Vec::with_capacity(rows.len());
-        let mut handles = BTreeSet::new();
+        let mut handles = std::collections::HashSet::with_capacity(rows.len());
         for (id, handle, key, cells) in rows {
             if ids.last() == Some(&id) {
                 return Err(format!("the handed-over table holds row {id:?} twice"));

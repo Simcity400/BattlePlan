@@ -88,13 +88,6 @@ impl Folding {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn changed_kept(&mut self) -> Option<Vec<(u128, Option<Vec<u8>>)>> {
-        let mut changed = Vec::new();
-        let mut put = |key: u128, record: Option<&[u8]>| changed.push((key, record.map(<[u8]>::to_vec)));
-        self.changed_kept_with(&mut put).then_some(changed)
-    }
-
     pub(crate) fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         match self {
             Folding::Chain(fold) => fold.import_kept(records),

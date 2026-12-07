@@ -1412,8 +1412,7 @@ fn settle_replayed(fold: &mut Folding, bytes: &mut Vec<u8>) {
     match fold {
         Folding::Chain(fold) => {
             fold.settle();
-            bytes.clear();
-            fold.take_day(bytes);
+            fold.settle_day();
             if let Some(keys) = fold.keys_mut() {
                 let _ = keys.take_changed();
             }

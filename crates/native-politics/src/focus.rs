@@ -121,6 +121,7 @@ pub struct Focuses {
     emitted: BTreeMap<u32, BTreeSet<u32>>,
     looked: HashMap<(String, bool, Option<String>), FocusLook>,
     stale: bool,
+    rebuilding: bool,
     refused: Option<String>,
     seen: u64,
     told: Scalars,
@@ -273,6 +274,7 @@ impl Focuses {
             emitted: BTreeMap::new(),
             looked: HashMap::new(),
             stale: true,
+            rebuilding: false,
             refused: None,
             seen: u64::MAX,
             told: Scalars::default(),
@@ -525,6 +527,10 @@ impl Focuses {
 
 impl Fold for Focuses {
     fn hour(&mut self, at: &Hour<'_>) {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
+        if rebuilding {
+            self.refused = None;
+        }
         if at.fresh {
             self.stale = true;
             self.seen = u64::MAX;
@@ -553,19 +559,23 @@ impl Fold for Focuses {
         let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
         self.seen = holding.version();
         let ids: Vec<u32> = if all { self.rows.keys().copied().chain(self.done.keys().map(|key| (key >> 32) as u32)).collect::<BTreeSet<_>>().into_iter().collect() } else { dirty.iter().copied().collect() };
-        for &id in &ids {
-            self.date(id, at.hour);
-            self.track_progress(id, at.hour);
-        }
-        self.dated.retain(|id, _| self.rows.contains_key(id));
-        self.track.retain(|id, _| self.rows.contains_key(id));
-        let still = self.stood_still(at.hour);
-        let ids: Vec<u32> = ids.into_iter().chain(still).collect::<BTreeSet<_>>().into_iter().collect();
-        if !all && ids.is_empty() && !holders_changed && !was_refused {
+        let ids: Vec<u32> = if rebuilding {
+            ids
+        } else {
+            for &id in &ids {
+                self.date(id, at.hour);
+                self.track_progress(id, at.hour);
+            }
+            self.dated.retain(|id, _| self.rows.contains_key(id));
+            self.track.retain(|id, _| self.rows.contains_key(id));
+            let still = self.stood_still(at.hour);
+            ids.into_iter().chain(still).collect::<BTreeSet<_>>().into_iter().collect()
+        };
+        if !rebuilding && !all && ids.is_empty() && !holders_changed && !was_refused {
             return;
         }
         let mut slots: BTreeSet<u32> = ids.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()).collect();
-        if all || holders_changed || was_refused {
+        if rebuilding || all || holders_changed || was_refused {
             slots.extend(holding.slots());
             slots.extend(self.emitted.keys().copied());
         }
@@ -600,6 +610,13 @@ impl Fold for Focuses {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.dated.settle();
+        self.track.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.dated.settle();
         self.track.settle();
@@ -609,6 +626,10 @@ impl Fold for Focuses {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -652,6 +673,37 @@ impl Fold for Focuses {
         let track = self.track.changed(TRACK, out, put_track);
         let keyed = self.keyed.changed(out);
         scalars && shown && dated && track && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.dated.export_by_key(DATED, out, put_dated) && self.track.export_by_key(TRACK, out, put_track)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, DATED, TRACK])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the national focuses' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("national focuses' fields", bytes, |r| r.opt(|r| Ok(r.str()?.to_string())))?;
+        self.told.import();
+        self.dated.import_by_key(DATED, records, dated_of)?;
+        self.track.import_by_key(TRACK, records, track_of)?;
+        self.stale = true;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let dated = self.dated.changed_by_key(DATED, out, put_dated);
+        let track = self.track.changed_by_key(TRACK, out, put_track);
+        scalars && dated && track
     }
 
     fn keys(&self) -> Option<&Keyed> {
