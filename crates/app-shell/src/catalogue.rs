@@ -441,6 +441,45 @@ static KIN: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'st
     kin
 });
 
+#[derive(Debug, Default)]
+pub struct Names {
+    pub measures: Vec<&'static str>,
+    pub figures: Vec<&'static str>,
+}
+
+fn kept(list: &mut Vec<&'static str>, name: &'static str) {
+    if !name.is_empty() && !list.contains(&name) {
+        list.push(name);
+    }
+}
+
+static NAMES: std::sync::LazyLock<std::collections::HashMap<&'static str, Names>> = std::sync::LazyLock::new(|| {
+    KIN.iter()
+        .map(|(kind, views)| {
+            let mut names = Names::default();
+            for view in views {
+                for spec in view.options.iter().filter(|spec| spec.label == views::MEASURE) {
+                    if let views::OptionKind::Choice { choices, .. } = spec.kind.plain() {
+                        for &(_, label) in choices {
+                            kept(&mut names.measures, label);
+                        }
+                    }
+                }
+                for column in view.reads.iter().flat_map(|read| read.dataset.columns) {
+                    if column.kind == dataset::CellKind::Value && column.label != column.key {
+                        kept(&mut names.figures, column.label);
+                    }
+                }
+            }
+            (*kind, names)
+        })
+        .collect()
+});
+
+pub fn names(kind: &str) -> Option<&'static Names> {
+    NAMES.get(kind)
+}
+
 pub fn kin(kind: &str) -> Vec<&'static views::View> {
     KIN.get(kind).cloned().unwrap_or_default()
 }

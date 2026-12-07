@@ -97,7 +97,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
-        32 => PagesEvent::AddBelow { source: id, view: some_view },
+        32 => PagesEvent::AddRooted { source: id, root: vec!["r:land".into()], title: "Land".into() },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -442,20 +442,36 @@ fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_or
 }
 
 #[test]
-fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
+fn add_takes_the_first_free_slot_reading_down_and_moves_nothing_else() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(6, 0, 6, 8)), place(3, cell(0, 4, 6, 4))];
-    let career = catalogue.placement(&view("bars"), PlacementId(4), None).unwrap();
-    let below = layout::add_below(grid, PlacementId(1), career).unwrap();
-    let at = |id| below.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
-    assert_eq!(at(4), cell(0, 4, 6, 8), "the new widget takes its source's column and width, at the default height");
-    assert_eq!((at(2).y, at(3).y), (0, 12), "what sat below the source moves down; the column beside it stays");
-    grid_holds(&below);
+    let grid = vec![place(1, cell(0, 0, 12, 2)), place(2, cell(0, 2, 4, 6)), place(3, cell(8, 2, 4, 6)), place(4, cell(0, 8, 12, 4))];
+    let sized = |id, w, h| Placement { cell: cell(0, 0, w, h), ..catalogue.placement(&view("bars"), PlacementId(id), None).unwrap() };
+    let added = layout::add(grid.clone(), sized(5, 4, 6));
+    assert_eq!(added.last().unwrap().cell, cell(4, 2, 4, 6), "a 4-wide widget fills the 4-wide gap in the second row");
+    assert_eq!(&added[..4], &grid[..], "nothing else moves");
+    grid_holds(&added);
+    let wide = layout::add(grid.clone(), sized(5, 6, 3));
+    assert_eq!(wide.last().unwrap().cell, cell(0, 12, 6, 3), "wider than every gap: the bottom, at column 0");
+    assert_eq!(&wide[..4], &grid[..]);
+    assert_eq!(layout::add(Vec::new(), sized(1, 20, 0)).last().unwrap().cell, cell(0, 0, 12, 1), "a size is held inside the grid");
+
     let mut pages = pages();
-    let source = pages.placements()[0].id;
-    assert!(matches!(pages.step(PagesEvent::AddBelow { source, view: view("table") }).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
+    let before = pages.placements().to_vec();
+    assert!(matches!(pages.step(PagesEvent::Add(view("table"))).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
+    let size = catalogue.default_cell(&view("table")).unwrap();
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&before, size.w, size.h), "the catalogue's default size, in the first free slot");
+    assert_eq!(&pages.placements()[..before.len()], &before[..]);
+    pages.step(PagesEvent::Edit);
+    let drafted = pages.placements().to_vec();
+    let bars = catalogue.default_cell(&view("bars")).unwrap();
+    assert!(pages.step(PagesEvent::Add(view("bars"))).effects().is_empty(), "while editing it lands in the draft");
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&drafted, bars.w, bars.h));
+    pages.step(PagesEvent::Picker);
+    let picking = pages.placements().to_vec();
+    pages.step(PagesEvent::AddPreset(PresetId("bars:divisions".into())));
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&picking, bars.w, bars.h), "a ready-made takes the same rule");
 }
 
 #[test]
@@ -488,8 +504,8 @@ fn narrowing_a_layout_with_three_valid_tall_widgets_keeps_every_bottom_represent
         let arranged = layout::arranged(&grid, width, GridMetrics { row: 26.0, gap: 6.0 });
         assert!(arranged.widgets.iter().all(|widget| widget.cell.y.checked_add(widget.cell.h).is_some()), "{width}: {:?}", arranged.widgets.iter().map(|w| w.cell).collect::<Vec<_>>());
     }
-    let below = layout::add_below(grid, PlacementId(1), place(4, 0)).unwrap();
-    assert!(below.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{below:?}");
+    let added = layout::add(grid, place(4, 0));
+    assert!(added.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{added:?}");
 }
 
 #[test]
@@ -777,16 +793,18 @@ fn war_goals_saved_before_version_12_drop_show_names_once() {
 }
 
 #[test]
-fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
+fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();
     let source = pages.placements()[0].clone();
+    let before = pages.placements().to_vec();
     let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
     assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
     let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
     assert_ne!(added.id, source.id);
     assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
-    assert!(added.cell.y >= source.cell.y + source.cell.h && added.cell.x == source.cell.x, "directly below its source");
+    let size = catalogue().default_cell(&source.view).unwrap();
+    assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "the view's default size, in the first free slot, as every add");
     assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
     let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;

@@ -407,16 +407,20 @@ impl Catalogue {
         self.place_preset(self.preset(id)?, placement_id, cell)
     }
 
+    pub fn default_cell(&self, view: &ViewRef) -> Option<Cell> {
+        let size = self.view(view)?.size;
+        Some(Cell { x: 0, y: 0, w: size.w.clamp(1, COLUMNS), h: size.h.max(1) })
+    }
+
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         let entry = self.view(view)?;
-        let w = entry.size.w.clamp(1, COLUMNS);
         Some(Placement {
             id,
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
             root: Vec::new(),
-            cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
+            cell: cell.or_else(|| self.default_cell(view))?,
             title: None,
             zoom: 100,
             countries: Countries::Follow,
@@ -1047,29 +1051,23 @@ pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> 
     compact(fixed)
 }
 
-pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
-    placement.cell.x = 0;
-    placement.cell.y = placed_at(placements.iter().map(|placed| bottom(placed.cell)).max().unwrap_or(0), placement.cell.h);
-    placements.push(placement);
-    compact(placements)
+pub fn first_free(placements: &[Placement], w: u16, h: u16) -> Cell {
+    let (w, h) = (w.clamp(1, COLUMNS), h.max(1));
+    let mut rows: Vec<u16> = placements.iter().map(|placed| bottom(placed.cell)).collect();
+    rows.push(0);
+    rows.sort_unstable();
+    rows.dedup();
+    let free = |cell: Cell| placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    rows.iter()
+        .filter(|&&y| y.checked_add(h).is_some())
+        .find_map(|&y| (0..=COLUMNS - w).map(|x| Cell { x, y, w, h }).find(|&cell| free(cell)))
+        .unwrap_or(Cell { x: 0, y: placed_at(rows.last().copied().unwrap_or(0), h), w, h })
 }
 
-pub fn add_below(placements: Vec<Placement>, source: PlacementId, mut placement: Placement) -> Option<Vec<Placement>> {
-    let above = placements.iter().find(|placed| placed.id == source)?.cell;
-    let y = placed_at(bottom(above), placement.cell.h);
-    placement.cell = Cell { x: above.x, y, w: above.w, h: placement.cell.h };
-    let (shift, id) = (placement.cell.h, placement.id);
-    let mut placements: Vec<Placement> = placements
-        .into_iter()
-        .map(|mut placed| {
-            if placed.cell.y >= y {
-                placed.cell.y = placed_at(placed.cell.y.saturating_add(shift), placed.cell.h);
-            }
-            placed
-        })
-        .collect();
+pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
+    placement.cell = first_free(&placements, placement.cell.w, placement.cell.h);
     placements.push(placement);
-    Some(settle(placements, id))
+    placements
 }
 
 pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {
