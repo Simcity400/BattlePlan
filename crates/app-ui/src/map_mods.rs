@@ -10,7 +10,7 @@ use crate::map_gear::{Inputs, Scoped};
 use crate::chrome::Act;
 
 pub const VISUAL_MODS: &str = "Visual Mods";
-pub const SEARCH: &str = "Search installed mods";
+pub const SEARCH: &str = "Search Installed Mods";
 pub const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading installed mods…";
 pub const UNREAD: &str = "Couldn’t refresh installed mods.";

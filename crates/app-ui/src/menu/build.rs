@@ -16,6 +16,19 @@ pub struct Search {
     pub cleared: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldExtras<'a> {
+    pub icon: Option<Icon>,
+    pub unit: Option<&'a str>,
+    pub refused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticePress {
+    Action,
+    Dismiss,
+}
+
 pub struct Menu<'u> {
     pub ui: &'u mut egui::Ui,
     pub kit: Kit,
@@ -208,7 +221,7 @@ impl<'u> Menu<'u> {
         let c = self.kit.c;
         let (lo, hi) = (*range.start(), *range.end());
         let span = (hi - lo).max(f64::EPSILON);
-        let thumb = c.bar_zoom_thumb_size;
+        let thumb = c.slider_thumb_size;
         let before = *value;
         let (mut response, ()) = self.hit(id, Look::Slider, Sense::click_and_drag(), fixed(width, c.switch_height), |m, response| {
             let snap = |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
@@ -347,7 +360,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
-        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Span { from, to, height, role, round });
+        self.add(Style { position: Position::Absolute, ..Default::default() }, Kind::Span { from, to, height, role, round });
     }
 
     pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
@@ -449,12 +462,10 @@ impl<'u> Menu<'u> {
                 None => {}
             }
             let title = if item.danger { c.negative_ink } else { c.row_ink };
-            m.boxed(grow(column(c.menu_item_gap)), |m| {
-                m.label(item.label, TypeRole::Body, title, item.disabled);
-                if let Some(hint) = shown {
-                    m.label(hint, TypeRole::Label, c.overlay_quiet_ink, false);
-                }
-            });
+            m.label(item.label, TypeRole::Body, title, item.disabled);
+            if let Some(hint) = shown {
+                m.text(hint, TypeRole::Label, c.overlay_quiet_ink);
+            }
             if item.checked {
                 m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
             }
@@ -464,6 +475,9 @@ impl<'u> Menu<'u> {
             info.selected = item.checked.then_some(true);
             info
         });
+        if let Some(hint) = shown {
+            self.ctx().accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(hint));
+        }
         match held {
             Some(why) => {
                 self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
@@ -593,10 +607,15 @@ impl<'u> Menu<'u> {
     }
 
     pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
+        self.field_with(id, text, name, placeholder, FieldExtras { icon, unit: None, refused: false })
+    }
+
+    pub fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
+        let FieldExtras { icon, unit, refused } = extras;
         let c = self.kit.c;
         let hit = id.with("field");
         let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
-        let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Field, live: Live::default() });
+        let at = self.put(hit, style, Kind::Hit { id: hit, look: if refused { Look::Refused } else { Look::Field }, live: Live::default() });
         let font = self.kit.font(c.field_font);
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
@@ -615,6 +634,12 @@ impl<'u> Menu<'u> {
             }
             let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.field_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
             m.inside(leaf, |_| {});
+            if refused {
+                m.icon(Icon::Alert, c.picker_icon_size, c.negative_ink, false);
+            }
+            if let Some(unit) = unit {
+                m.text(unit, c.speed_unit_font, c.overlay_quiet_ink);
+            }
         });
         response
     }
@@ -734,6 +759,32 @@ impl<'u> Menu<'u> {
                 action.is_some_and(|action| m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| m.button(ButtonKind::Secondary, ButtonSize::Small, action).clicked()))
             })
         })
+    }
+
+    pub fn notice_row(&mut self, id: Id, tone: kit_ui::Severity, text: &str, action: Option<&str>, dismissible: bool) -> Option<NoticePress> {
+        let c = self.kit.c;
+        let ink = match tone {
+            kit_ui::Severity::Warning => c.warning_mark,
+            kit_ui::Severity::Error => c.negative_ink,
+        };
+        let mut pressed = None;
+        self.boxed(Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), align_items: AlignItems::FLEX_START, ..row(c.menu_row_gap) }, |m| {
+            m.icon(Icon::Alert, c.menu_icon_size, ink, false);
+            m.boxed(grow(column(c.menu_item_gap)), |m| {
+                m.said(text, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
+                if let Some(action) = action {
+                    m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| {
+                        if m.button_as(id.with("action"), ButtonKind::Secondary, ButtonSize::Small, None, action, true).clicked() {
+                            pressed = Some(NoticePress::Action);
+                        }
+                    });
+                }
+            });
+            if dismissible && m.ghost(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, c.popover_action_size, c.menu_icon_size).clicked() {
+                pressed = Some(NoticePress::Dismiss);
+            }
+        });
+        pressed
     }
 
     pub fn accent_note(&mut self, icon: Icon, text: &str) {

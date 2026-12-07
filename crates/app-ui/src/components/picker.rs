@@ -24,6 +24,7 @@ pub struct PickerEntry<'a> {
     pub search: String,
     pub art: Option<&'a Arc<str>>,
     pub leading_icon: Option<Icon>,
+    pub note: Option<&'a str>,
     pub selected: bool,
     pub is_unset: bool,
 }
@@ -152,7 +153,10 @@ fn search_row(m: &mut Menu<'_>, query: &mut String, placeholder: &str, label: &s
 fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: bool, sole: bool) -> Response {
     let c = m.kit.c;
     let id = row_id(picker, entry.key);
-    let style = Style { size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) };
+    let style = match entry.note {
+        Some(_) => Style { min_size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..build::row(c.picker_row_gap) },
+        None => Style { size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
+    };
     let (response, ()) = m.hit(id, Look::Row { checked: entry.selected, danger: false }, Sense::click(), style, |m, response| {
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
@@ -170,7 +174,13 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
                 }
                 m.label(name, TypeRole::Body, c.row_ink, true);
             }
-            Some(name) => m.label(name, TypeRole::Body, c.row_ink, false),
+            Some(name) => match entry.note {
+                Some(note) => m.boxed(build::grow(build::column(0.0)), |m| {
+                    m.label(name, TypeRole::Body, c.row_ink, false);
+                    m.label(note, TypeRole::Label, c.overlay_quiet_ink, false);
+                }),
+                None => m.label(name, TypeRole::Body, c.row_ink, false),
+            },
             None => {
                 if let Some(why) = entry.name_missing {
                     crate::missing::met("Country Names", why, None);
@@ -340,7 +350,8 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
             }
             if let Some(head) = config.head {
                 m.space(c.menu_separator_pad_y);
-                m.boxed(Style { padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(0.0) }, |m| m.group(head));
+                let head = if needle.is_empty() { head.to_owned() } else { format!("{head} · {listed}") };
+                m.boxed(Style { padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(0.0) }, |m| m.group(&head));
             }
             if let Some(target) = state.scroll_target.take() {
                 build::set_offset(&ctx, list_id, target.max(0.0));
@@ -417,6 +428,7 @@ pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) ->
         search,
         art: country.art.as_ref(),
         leading_icon: None,
+        note: None,
         selected,
         is_unset: false,
     }
@@ -438,6 +450,7 @@ pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool
         search: label.to_lowercase(),
         art: None,
         leading_icon: Some(icon),
+        note: None,
         selected,
         is_unset: true,
     }
@@ -486,7 +499,7 @@ mod tests {
         PickerConfig {
             id,
             search_label: crate::header::FIND_COUNTRY,
-            search_placeholder: crate::header::SEARCH_COUNTRIES,
+            search_placeholder: crate::header::FIND_COUNTRY,
             max_height,
             multi: false,
             loading: false,

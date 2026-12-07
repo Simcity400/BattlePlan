@@ -135,8 +135,12 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, chip, false);
                 }
             }
-            Look::Field => {
-                let (width, line) = if live.focused || live.lit { (c.focus_stroke, c.focus_line) } else { (c.control_stroke, c.control_line) };
+            Look::Field | Look::Refused => {
+                let (width, line) = match look {
+                    Look::Refused => (c.focus_stroke, c.negative_ink),
+                    _ if live.focused || live.lit => (c.focus_stroke, c.focus_line),
+                    _ => (c.control_stroke, c.control_line),
+                };
                 b.rect(key, rect, &RectStyle::fill(self.ink(c.button_band)).radius(chip).stroke(width * self.p.s, self.ink(line)));
             }
             Look::Cell { selected, ring, band, gap } => {
@@ -418,10 +422,10 @@ impl Painter<'_> {
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
                 Kind::Thumb { at: position } => {
-                    let thumb = f32::midpoint(c.bar_zoom_thumb_size * self.s, 0.0);
+                    let thumb = f32::midpoint(c.slider_thumb_size * self.s, 0.0);
                     let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * position.clamp(0.0, 1.0);
                     let y = f32::midpoint(rect.y0, rect.y1);
-                    let track = f32::midpoint(c.bar_zoom_track_height * self.s, 0.0);
+                    let track = f32::midpoint(c.slider_track_height * self.s, 0.0);
                     out.b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(at.ink(c.tab_track_band)).radius(track));
                     out.b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(at.ink(c.primary_band)).radius(track));
                     for (i, layer) in at.p.cx.tokens.lens.face(scene_style::LensFaceRole::Plain).shadow.iter().enumerate() {
