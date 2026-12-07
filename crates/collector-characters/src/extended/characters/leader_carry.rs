@@ -117,6 +117,7 @@ pub struct LeaderCarry<R> {
     token: Option<((u64, u64), u64)>,
     pending: Option<((u64, u64), u64)>,
     active: bool,
+    all_carried: bool,
     layout: u64,
     carried: (usize, usize),
     counts: Counts,
@@ -173,6 +174,7 @@ impl<R: Held> LeaderCarry<R> {
             token: None,
             pending: None,
             active: false,
+            all_carried: false,
             layout: fresh_layout(),
             carried: (0, 0),
             counts: Counts::default(),
@@ -197,6 +199,7 @@ impl<R: Held> LeaderCarry<R> {
 
     pub(super) fn begin_hour(&mut self) {
         self.active = false;
+        self.all_carried = false;
         self.carried = (0, 0);
         self.counts = Counts::default();
     }
@@ -237,8 +240,10 @@ impl<R: Held> LeaderCarry<R> {
             }
         }
         let mut carrying = false;
+        let mut all = true;
         for visit in &self.visits {
             let Some(at) = visit.entry else {
+                all = false;
                 continue;
             };
             let entry = &mut self.entries[at];
@@ -247,10 +252,21 @@ impl<R: Held> LeaderCarry<R> {
                 carrying = true;
                 self.carried.0 += entry.rows.len();
                 self.carried.1 += entry.text.len();
+            } else {
+                all = false;
             }
         }
         self.active = true;
+        self.all_carried = all;
         carrying
+    }
+
+    pub(super) fn all_carried(&self) -> bool {
+        self.active && self.all_carried
+    }
+
+    pub(super) fn visit_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.visits.iter().map(|visit| visit.index)
     }
 
     pub(super) fn certified(&self) -> bool {

@@ -35,10 +35,23 @@ pub(crate) enum Unit {
 }
 
 std::thread_local! {
+    static THREAD_ID: Cell<u32> = const { Cell::new(0) };
     static SEQUENCE: Cell<u32> = const { Cell::new(0) };
     static CURRENT: Cell<u64> = const { Cell::new(0) };
     static CURRENT_KIND: Cell<u8> = const { Cell::new(0) };
+    static CURRENT_STAGED: Cell<bool> = const { Cell::new(false) };
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+#[inline(always)]
+fn current_thread_id() -> u32 {
+    let cached = THREAD_ID.get();
+    if cached != 0 {
+        return cached;
+    }
+    let tid = unsafe { GetCurrentThreadId() };
+    THREAD_ID.set(tid);
+    tid
 }
 
 pub(crate) fn stage(unit: Unit, witness: Witness) {
@@ -48,6 +61,7 @@ pub(crate) fn stage(unit: Unit, witness: Witness) {
     } else if CURRENT_KIND.get() != unit as u8 {
         super::feed::refuse(OTHER_FRAME);
     } else {
+        CURRENT_STAGED.set(true);
         super::feed::stage_witness(token, witness);
     }
 }
@@ -58,6 +72,8 @@ pub(crate) struct Detour {
     epoch: Option<u64>,
     parent: u64,
     parent_kind: u8,
+    parent_staged: bool,
+    staged: bool,
     closed: bool,
 }
 impl Detour {
@@ -65,9 +81,10 @@ impl Detour {
         let flight = super::Flight::enter();
         let seq = SEQUENCE.get();
         SEQUENCE.set(seq.wrapping_add(1));
-        let token = (u64::from(unsafe { GetCurrentThreadId() }) << 32) | u64::from(seq);
+        let token = (u64::from(current_thread_id()) << 32) | u64::from(seq);
         let parent = CURRENT.replace(token);
         let parent_kind = CURRENT_KIND.replace(unit as u8);
+        let parent_staged = CURRENT_STAGED.replace(false);
         DEPTH.set(DEPTH.get().wrapping_add(1));
         let epoch = super::feed::staging_epoch();
         Self {
@@ -76,12 +93,15 @@ impl Detour {
             epoch,
             parent,
             parent_kind,
+            parent_staged,
+            staged: false,
             closed: false,
         }
     }
     fn close(&mut self) {
         if !self.closed {
             self.closed = true;
+            self.staged = CURRENT_STAGED.replace(self.parent_staged);
             CURRENT.set(self.parent);
             CURRENT_KIND.set(self.parent_kind);
             DEPTH.set(DEPTH.get().wrapping_sub(1));
@@ -89,13 +109,15 @@ impl Detour {
     }
     pub(crate) fn publish(mut self, mut publish: impl FnMut(Witness)) {
         self.close();
-        loop {
-            match super::feed::take_staged(self.token, self.epoch) {
-                Ok(Some(witness)) => publish(witness),
-                Ok(None) => break,
-                Err(reason) => {
-                    super::feed::refuse(reason);
-                    break;
+        if self.staged || self.epoch != super::feed::staging_epoch() {
+            loop {
+                match super::feed::take_staged(self.token, self.epoch) {
+                    Ok(Some(witness)) => publish(witness),
+                    Ok(None) => break,
+                    Err(reason) => {
+                        super::feed::refuse(reason);
+                        break;
+                    }
                 }
             }
         }

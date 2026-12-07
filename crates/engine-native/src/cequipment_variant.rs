@@ -1910,42 +1910,88 @@ fn read_organisation_verified(
     engine_allocation::resize_default(&mut row.bonuses, array.count as usize)
         .map_err(|_| OrganisationReadError::Fault("design MIO bonus allocation failed"))?;
     if array.count > 0 {
-        for (index, bonus) in row.bonuses.iter_mut().enumerate() {
+        const CHUNK: usize = 64;
+        let mut raw = [0_u8; CHUNK * 16];
+        let mut live_header = [0_u8; 16];
+        let mut done = 0_usize;
+        let total = array.count as usize;
+        let mut header_verified = false;
+        while done < total {
+            let n = (total - done).min(CHUNK);
             let address = array
-                .element(index as u32, 16)
+                .element(done as u32, 16)
                 .ok_or(OrganisationReadError::Fault(
                     "design MIO bonus address overflow",
                 ))?;
-            let Some(key) = read(memory, address) else {
-                verify_live_header(
-                    expected_vtable,
-                    read::<[u8; 16]>(memory, pointer),
-                    expected_id,
-                    "variant identity changed during organisation read",
-                )
-                .map_err(OrganisationReadError::Identity)?;
-                return Err(OrganisationReadError::Fault(
-                    "design MIO bonus key unreadable",
-                ));
+            let bytes = n * 16;
+            let last_chunk = done + n == total;
+            let copied_ok = if last_chunk {
+                if memory.copy_scattered(
+                    [address, pointer],
+                    &mut [&mut raw[..bytes], &mut live_header[..]],
+                ) == 2
+                {
+                    header_verified = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                engine_native_memory::read_slice(memory, address, &mut raw[..bytes])
             };
-            let Some(value_raw) = at(address, 8).ok().and_then(|at| read(memory, at)) else {
-                verify_live_header(
-                    expected_vtable,
-                    read::<[u8; 16]>(memory, pointer),
-                    expected_id,
-                    "variant identity changed during organisation read",
-                )
-                .map_err(OrganisationReadError::Identity)?;
-                return Err(OrganisationReadError::Fault(
-                    "design MIO bonus value unreadable",
-                ));
-            };
-            bonus.key = key;
-            bonus.value_raw = value_raw;
+            if copied_ok {
+                for (bonus, rec) in row.bonuses[done..done + n]
+                    .iter_mut()
+                    .zip(raw[..bytes].chunks_exact(16))
+                {
+                    bonus.key = u32::from_le_bytes(rec[..4].try_into().unwrap());
+                    bonus.value_raw = i64::from_le_bytes(rec[8..16].try_into().unwrap());
+                }
+                done += n;
+                continue;
+            }
+            for (offset, bonus) in row.bonuses[done..done + n].iter_mut().enumerate() {
+                let elem = array
+                    .element((done + offset) as u32, 16)
+                    .ok_or(OrganisationReadError::Fault(
+                        "design MIO bonus address overflow",
+                    ))?;
+                let Some(key) = read(memory, elem) else {
+                    verify_live_header(
+                        expected_vtable,
+                        read::<[u8; 16]>(memory, pointer),
+                        expected_id,
+                        "variant identity changed during organisation read",
+                    )
+                    .map_err(OrganisationReadError::Identity)?;
+                    return Err(OrganisationReadError::Fault(
+                        "design MIO bonus key unreadable",
+                    ));
+                };
+                let Some(value_raw) = at(elem, 8).ok().and_then(|at| read(memory, at)) else {
+                    verify_live_header(
+                        expected_vtable,
+                        read::<[u8; 16]>(memory, pointer),
+                        expected_id,
+                        "variant identity changed during organisation read",
+                    )
+                    .map_err(OrganisationReadError::Identity)?;
+                    return Err(OrganisationReadError::Fault(
+                        "design MIO bonus value unreadable",
+                    ));
+                };
+                bonus.key = key;
+                bonus.value_raw = value_raw;
+            }
+            done += n;
         }
         verify_live_header(
             expected_vtable,
-            read::<[u8; 16]>(memory, pointer),
+            if header_verified {
+                Some(live_header)
+            } else {
+                read::<[u8; 16]>(memory, pointer)
+            },
             expected_id,
             "variant identity changed during organisation read",
         )

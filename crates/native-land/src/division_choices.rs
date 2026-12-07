@@ -336,13 +336,6 @@ fn reading(key: &NameKey) -> Option<Result<i64, String>> {
     }
 }
 
-fn reading_key(value: &Result<i64, String>) -> NameKey {
-    match value {
-        Ok(value) => NameKey::Id(*value as u64),
-        Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
-    }
-}
-
 fn awards_unread(why: &str) -> NameKey {
     NameKey::List(vec![NameKey::Code(AWARDS_UNREAD), NameKey::Recorded(Arc::from(why))])
 }
@@ -406,7 +399,22 @@ fn awards_text(names: &Names, key: &NameKey) -> Option<TextValue> {
 pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
     let id: u64 = row.parse().ok()?;
-    let [army, template_key, icon, flag, experience, manpower, awards] = key?.list() else { return None };
+    let (army, template_key, icon, flag, level_name, awards) = match key?.list() {
+        [army, template_key, icon, flag, level_key, awards] => {
+            let level_name = match level_key {
+                NameKey::Id(level) => names.text(&game_model::division_career::experience_level_key(i32::try_from(*level).ok()?)),
+                NameKey::Recorded(why) => TextValue::NotRecorded(reason(why)),
+                _ => return None,
+            };
+            (army, template_key, icon, flag, level_name, awards)
+        }
+        [army, template_key, icon, flag, experience, manpower, awards] => {
+            let manpower = reading(manpower)?.and_then(|men| i32::try_from(men).map_err(|_| "Division manpower is out of range".to_owned()));
+            let (_, _, level_name) = division_name::resolve_experience(reading(experience)?, manpower, definitions, names);
+            (army, template_key, icon, flag, level_name, awards)
+        }
+        _ => return None,
+    };
     let template_name = match template_key.list() {
         [NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name), NameKey::Bytes(key)] => template::name(names, tag.text(), Some(&**name), Some(&**key)),
         [NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
@@ -421,8 +429,6 @@ pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Opt
         }
         _ => return None,
     };
-    let manpower = reading(manpower)?.and_then(|men| i32::try_from(men).map_err(|_| "Division manpower is out of range".to_owned()));
-    let (_, _, level_name) = division_name::resolve_experience(reading(experience)?, manpower, definitions, names);
     Some(Named::Cells(vec![Cell::Text(name), icon_art(icon)?, flag, Cell::Text(template_name), Cell::Text(level_name), Cell::Text(awards_text(names, awards)?)]))
 }
 
@@ -719,9 +725,13 @@ impl DivisionChoices {
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
             None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
         };
-        let experience_key = reading_key(&experience_raw);
-        let manpower_key = reading_key(&manpower_read.clone().map(i64::from));
         let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
+        let level_key = match &level {
+            Value::Known(n) => NameKey::Id(u64::try_from(n.get().units()).unwrap_or(0)),
+            Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => NameKey::Recorded(Arc::from(why.as_str())),
+            Value::Zero => NameKey::Id(0),
+            Value::Partial { value, .. } => NameKey::Id(u64::try_from(value.units()).unwrap_or(0)),
+        };
         let (medals, awards_key) = if !history.complete() {
             let why = format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory));
             (Value::NotRecorded(reason(&why)), awards_unread(&why))
@@ -734,7 +744,7 @@ impl DivisionChoices {
         };
         let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
         let row = RowKey::new(id.to_string());
-        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key, awards_key]));
+        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, level_key, awards_key]));
 
         let killed = if kills.complete() {
             match kills.find(u128::from(id)) {

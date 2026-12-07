@@ -13,7 +13,7 @@ use crate::acquisition_jobs as acquisition;
 use crate::decode;
 use crate::extended;
 pub use collector_extended_support::hourly::BUFFERS;
-use collector_extended_support::hourly::TICKING;
+use collector_extended_support::hourly;
 use collector_map_capture::map_capture::MapCapacities;
 use collector_map_capture::map_capture::MapCaptured;
 use collector_map_capture::map_capture::ShipCensus;
@@ -850,6 +850,7 @@ pub struct Shared {
     slice_fingerprints: [UnsafeCell<
         Option<Box<collector_certificates::slicing::SliceFingerprints>>,
     >; collector_certificates::slicing::FAMILIES.len()],
+    project_runtime_store: UnsafeCell<Option<Box<collector_projects::projects::ProjectRuntimeStore>>>,
     country_cache: UnsafeCell<engine_allocation::SharedBox<Cache>>,
     weather_carry: UnsafeCell<Option<Box<collector_weather::weather::carry::WeatherCarry>>>,
     raid_air_scores: UnsafeCell<Option<Box<engine_raid_inputs::raid_air_scores::Held>>>,
@@ -872,6 +873,7 @@ pub struct Shared {
     party_store: UnsafeCell<Option<Box<collector_governance::governance::PartyStore>>>,
     party_store_bytes: AtomicU64,
     wing_store: UnsafeCell<Option<Box<collector_air::extended::air::WingStore>>>,
+    wing_map_flags: UnsafeCell<collector_air::extended::air::WingMapFlagsStore>,
     wing_store_bytes: AtomicU64,
     air_wing_parts: UnsafeCell<
         [collector_air::extended::air::AirWingJob; collector_air::extended::air::WING_PARTS - 1],
@@ -1441,6 +1443,9 @@ impl Shared {
             clock_frames: AtomicUsize::new(0),
             cadence: UnsafeCell::new(CadenceState::default()),
             slice_fingerprints,
+            project_runtime_store: UnsafeCell::new(Some(engine_allocation::boxed(
+                collector_projects::projects::ProjectRuntimeStore::default(),
+            )?)),
             country_cache: UnsafeCell::new(country_cache),
             raid_air_scores: UnsafeCell::new(Some(raid_air_scores)),
             weather_carry: UnsafeCell::new(Some(weather_carry)),
@@ -1462,6 +1467,7 @@ impl Shared {
             party_store: UnsafeCell::new(party_store),
             party_store_bytes: AtomicU64::new(0),
             wing_store: UnsafeCell::new(wing_store),
+            wing_map_flags: UnsafeCell::new(Default::default()),
             wing_store_bytes: AtomicU64::new(0),
             air_wing_parts: UnsafeCell::new(air_wing_parts),
             air_wing_part_starts: UnsafeCell::new((
@@ -1679,7 +1685,11 @@ impl Shared {
         let Some(claim) = self.try_claim_frame_growth() else {
             return Ok(());
         };
-        let frame = self.new_frame_parked()?;
+        let frame = if self.unparked_frames.load(Ordering::Acquire) < crate::frame_pool::STEADY {
+            self.new_frame()?
+        } else {
+            self.new_frame_parked()?
+        };
         self.publish_frame_claimed(frame, true, claim)
     }
 
@@ -2815,7 +2825,9 @@ pub(crate) unsafe fn capture(placement: Placement, full: bool) -> bool {
                 Placement::Beside(game) => {
                     // SAFETY: Only this session's acquisition scheduling owner changes its policy
                     // here.
-                    unsafe { pool.beside_pace(crate::capture_point::beside_readers(), game) };
+                    unsafe {
+                        pool.beside_pace(crate::capture_point::beside_readers(), game)
+                    };
                     if crate::capture_point::hurried() {
                         // SAFETY: Only this session's acquisition scheduling owner changes its
                         // policy here.
@@ -3014,7 +3026,7 @@ pub unsafe extern "system" fn tick(state: usize, commands: usize) {
     let original_begin = qpc();
     let original: unsafe extern "system" fn(usize, usize) =
         unsafe { std::mem::transmute(shared.trampoline) };
-    let ticking = TICKING.replace(true);
+    let _tick_guard = hourly::enter_tick();
     // SAFETY: This is the admitted callback's live gate entry, paired with its native tick or
     // hourly exit.
     unsafe { collector_workers::tick_gate::enter(shared.tick_idle.as_ref()) };
@@ -3023,7 +3035,7 @@ pub unsafe extern "system" fn tick(state: usize, commands: usize) {
     shared.frame_priority.tick(None);
     // SAFETY: This is the matching native tick exit, with the same live idle event.
     unsafe { collector_workers::tick_gate::leave(shared.tick_idle.as_ref()) };
-    TICKING.set(ticking);
+    drop(_tick_guard);
     let original_end = qpc();
     if recording {
         shared
@@ -3535,6 +3547,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             };
             let mut air_payload = decode::acquire_air_wing_job();
             air_payload.wing_store = unsafe { (*shared.wing_store.get()).take() };
+            air_payload.map_flags =
+                std::mem::take(unsafe { &mut *shared.wing_map_flags.get() });
             air_payload.slots = air_slots(0);
             air_payload.split = air_split != 0;
             let air_pending = queue!(acquisition::Job::AirWing(acquisition::RawRequest {
@@ -3624,6 +3638,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 batch.arm_ship_details(&mut request);
                 queue!(acquisition::Job::ShipModels(request))
             });
+            release!();
+            batch.hold();
             let (gated_pending, gated_projects_pending, projects_rest_pending) = out_of_line(|| {
                 let mut request = frame.extended.take_gated_request(
                     shared.base,
@@ -3634,6 +3650,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     Some(engine_allocation::SharedBox::clone(&country_snapshot)),
                 );
                 let mut projects = request.take_projects();
+                // SAFETY: one capture at a time; returned below after GatedProjects completes.
+                projects.project_runtime = unsafe { (*shared.project_runtime_store.get()).take() };
                 let rest = projects.take_rest().map(|(primary, aux, paths)| {
                     (
                         queue!(acquisition::Job::ProjectsRestPrimary(primary)),
@@ -5179,9 +5197,25 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     active,
                                 )
                             {
-                                unsafe { *shared.air_wing_part_starts.get() = split };
+                                let current = unsafe { *shared.air_wing_part_starts.get() };
+                                let rebalanced = if current.1 != split.1 || current.1 == 0 {
+                                    true
+                                } else {
+                                    let (min_cost, max_cost) = std::iter::once(&air_request.payload)
+                                        .chain(active.iter())
+                                        .fold((u32::MAX, 0_u32), |(lo, hi), job| {
+                                            (lo.min(job.cost), hi.max(job.cost))
+                                        });
+                                    max_cost > min_cost.saturating_add(max_cost / 5).saturating_add(32)
+                                };
+                                if rebalanced {
+                                    unsafe { *shared.air_wing_part_starts.get() = split };
+                                }
                             }
                             let mut store = air_request.payload.wing_store.take();
+                            let map_flags = std::mem::take(&mut air_request.payload.map_flags);
+                            // SAFETY: the AirWing job has joined; no worker retains map_flags.
+                            unsafe { *shared.wing_map_flags.get() = map_flags };
                             let bytes = collector_air::extended::air::retained_store_bytes(
                                 store.as_deref_mut(),
                                 parts,
@@ -6069,6 +6103,13 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     aux_failure.is_none().then_some(aux.rest),
                     paths_failure.is_none().then_some(paths.rest),
                 );
+            }
+            if let Some(mut runtime_store) = projects_request.project_runtime.take() {
+                if gated_projects_failure.is_some() {
+                    runtime_store.clear();
+                }
+                // SAFETY: returned exclusively after GatedProjects completed.
+                unsafe { *shared.project_runtime_store.get() = Some(runtime_store) };
             }
             gated_request.restore_projects(projects_request);
             let project_store = frame.extended.restore_gated_request(

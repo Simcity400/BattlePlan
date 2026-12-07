@@ -22,6 +22,9 @@ pub struct Store {
     previous: Vec<Entry>,
     current: Vec<Entry>,
     cursor: usize,
+    last_quiet: Option<(u64, u64)>,
+    current_quiet: Option<(u64, u64)>,
+    all_quiet: bool,
 }
 impl Store {
     pub fn reference(
@@ -41,10 +44,13 @@ impl Store {
     pub fn begin(&mut self, wings: usize, invalidate: bool) {
         if invalidate {
             self.current.clear();
+            self.last_quiet = None;
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
         self.cursor = 0;
+        self.current_quiet = None;
+        self.all_quiet = false;
         self.ensure_capacity(wings);
     }
     pub fn ensure_capacity(&mut self, wings: usize) -> bool {
@@ -55,20 +61,28 @@ impl Store {
         allocation::advisory(|| allocation::reserve(&mut self.current, additional)).is_ok()
     }
     pub fn finish(&mut self) {
-        self.current.sort_unstable_by_key(|row| row.pointer);
-        let mut at = 0;
-        while at < self.current.len() {
-            let mut end = at + 1;
-            while end < self.current.len() && self.current[end].pointer == self.current[at].pointer
-            {
-                end += 1;
-            }
-            if end > at + 1 {
-                self.current.drain(at..end);
-            } else {
-                at = end;
+        if !self
+            .current
+            .windows(2)
+            .all(|pair| pair[0].pointer < pair[1].pointer)
+        {
+            self.current.sort_unstable_by_key(|row| row.pointer);
+            let mut at = 0;
+            while at < self.current.len() {
+                let mut end = at + 1;
+                while end < self.current.len()
+                    && self.current[end].pointer == self.current[at].pointer
+                {
+                    end += 1;
+                }
+                if end > at + 1 {
+                    self.current.drain(at..end);
+                } else {
+                    at = end;
+                }
             }
         }
+        self.last_quiet = self.current_quiet;
         self.previous.clear();
     }
     pub fn allocated_bytes(&self) -> u64 {
@@ -112,6 +126,13 @@ impl Store {
         sequence: impl FnMut(usize, usize) -> Option<((u64, u64), usize)>,
         quiet: impl Fn() -> Option<(u64, u64)>,
     ) -> Option<bool> {
+        if self.current_quiet.is_none() && observed_token.is_some() {
+            self.current_quiet = observed_token;
+            self.all_quiet = observed_token == self.last_quiet;
+        } else if observed_token != self.current_quiet {
+            self.current_quiet = None;
+            self.all_quiet = false;
+        }
         self.capture_with_at(
             pointer,
             row.id,
@@ -185,6 +206,14 @@ impl Store {
                     self.previous[at]
                 })
         };
+        if self.all_quiet
+            && let Some(held) = found
+            && held.wing == wing
+            && held.certificate.is_some()
+        {
+            self.current.push(held);
+            return held.value;
+        }
         let held_slot = found.map_or(usize::MAX, |row| row.slot);
         let (certificate, slot) = match sequence(receiver, held_slot) {
             Some((certificate, slot)) => (Some(certificate), slot),

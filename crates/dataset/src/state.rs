@@ -386,6 +386,58 @@ pub struct Changed {
     pub cells: Vec<(usize, usize)>,
 }
 
+impl Changed {
+    pub fn clear(&mut self) {
+        self.reset = false;
+        self.missing = false;
+        self.population = false;
+        self.removed.clear();
+        self.inserted.clear();
+        self.cells.clear();
+    }
+}
+
+struct ChangedSink {
+    target: usize,
+    changed: Changed,
+    captured: bool,
+}
+
+thread_local! {
+    static CHANGED_SINK: std::cell::RefCell<Option<ChangedSink>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn take_changed_with(out: &mut Changed, target: &mut Vec<u8>, f: impl FnOnce(&mut Vec<u8>) -> bool) -> (bool, bool) {
+    out.clear();
+    let target_addr = std::ptr::from_mut(target) as usize;
+    struct Guard<'a>(&'a mut Changed);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            CHANGED_SINK.with(|slot| {
+                if let Some(sink) = slot.borrow_mut().take() {
+                    *self.0 = sink.changed;
+                }
+            });
+        }
+    }
+    let sink = ChangedSink { target: target_addr, changed: std::mem::take(out), captured: false };
+    CHANGED_SINK.with(|slot| {
+        *slot.borrow_mut() = Some(sink);
+    });
+    let guard = Guard(out);
+    let changed = f(target);
+    let captured = CHANGED_SINK.with(|slot| {
+        if let Some(sink) = slot.borrow_mut().take() {
+            *guard.0 = sink.changed;
+            sink.captured
+        } else {
+            false
+        }
+    });
+    std::mem::forget(guard);
+    (changed, captured)
+}
+
 pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     let mut r = Reader::new(bytes);
     let flags = r.u8()?;
@@ -654,7 +706,7 @@ impl<K: Ord + Copy> Day<K> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: &mut KeySet, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: &mut KeySet, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>, direct: Option<&mut Changed>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -764,19 +816,35 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
             older - gone_before(older) + i
         })
         .collect();
-    let cells: Vec<(usize, usize, &Cell, &Cell)> = changed.iter().map(|(at, column, cell)| (at - gone_before(*at) + new_before(&ids[*at]), *column, &rows[*at].cells[*column], cell)).collect();
-    let delta = Delta {
-        missing: missing.as_ref().map(Option::as_ref),
-        population: population.as_ref(),
-        removed: removed.clone(),
-        inserted: inserted.iter().zip(&placed).map(|((_, key, cells), &at)| (at, key, cells.as_slice())).collect(),
-        cells,
-    };
-    if delta.is_empty() {
+    let is_empty = missing.is_none() && population.is_none() && removed.is_empty() && inserted.is_empty() && changed.is_empty();
+    if is_empty {
         return false;
     }
     if let Some(w) = w {
+        let cells: Vec<(usize, usize, &Cell, &Cell)> = changed.iter().map(|(at, column, cell)| (at - gone_before(*at) + new_before(&ids[*at]), *column, &rows[*at].cells[*column], cell)).collect();
+        let delta = Delta {
+            missing: missing.as_ref().map(Option::as_ref),
+            population: population.as_ref(),
+            removed: removed.clone(),
+            inserted: inserted.iter().zip(&placed).map(|((_, key, cells), &at)| (at, key, cells.as_slice())).collect(),
+            cells,
+        };
         delta.encode(w);
+    } else if let Some(out) = direct {
+        out.reset = false;
+        out.missing = missing.is_some();
+        out.population = population.is_some();
+        out.removed.clear();
+        out.removed.extend_from_slice(&removed);
+        out.inserted.clear();
+        out.inserted.extend_from_slice(&placed);
+        out.cells.clear();
+        out.cells.reserve(changed.len());
+        if removed.is_empty() && inserted.is_empty() {
+            out.cells.extend(changed.iter().map(|&(at, column, _)| (at, column)));
+        } else {
+            out.cells.extend(changed.iter().map(|(at, column, _)| (at - gone_before(*at) + new_before(&ids[*at]), *column)));
+        }
     }
     if missing.is_some() || population.is_some() {
         handles.header();
@@ -943,6 +1011,37 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let out_addr = std::ptr::from_mut(out) as usize;
+        let direct = CHANGED_SINK.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            if borrow.as_ref().is_some_and(|s| s.target == out_addr) {
+                borrow.take()
+            } else {
+                None
+            }
+        });
+        if let Some(mut sink) = direct {
+            sink.captured = true;
+            let changed = if self.fault.is_some() {
+                self.rows.clear();
+                self.cells.clear();
+                self.reset = None;
+                false
+            } else {
+                match self.reset.take() {
+                    Some(columns) => {
+                        let c = self.take_reset(columns, None);
+                        sink.changed.reset = true;
+                        c
+                    }
+                    None => self.take_delta(None, Some(&mut sink.changed), false),
+                }
+            };
+            CHANGED_SINK.with(|slot| {
+                *slot.borrow_mut() = Some(sink);
+            });
+            return changed;
+        }
         if self.fault.is_some() {
             self.rows.clear();
             self.cells.clear();
@@ -952,7 +1051,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let mut w = Writer { bytes: std::mem::take(out) };
         let changed = match self.reset.take() {
             Some(columns) => self.take_reset(columns, Some(&mut w)),
-            None => self.take_delta(Some(&mut w), true),
+            None => self.take_delta(Some(&mut w), None, true),
         };
         *out = w.bytes;
         changed
@@ -967,7 +1066,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
         match self.reset.take() {
             Some(columns) => self.take_reset(columns, None),
-            None => self.take_delta(None, false),
+            None => self.take_delta(None, None, false),
         }
     }
 
@@ -1167,13 +1266,13 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         changed
     }
 
-    fn take_delta(&mut self, w: Option<&mut Writer>, daily: bool) -> bool {
+    fn take_delta(&mut self, w: Option<&mut Writer>, direct: Option<&mut Changed>, daily: bool) -> bool {
         let changes = std::mem::take(&mut self.rows);
         let mut singles = std::mem::take(&mut self.cells);
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = (daily && self.day.start.is_none()).then_some(&mut self.day);
-        let changed = advance(&mut self.state, &mut self.ids, &mut self.row_keys, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, w);
+        let changed = advance(&mut self.state, &mut self.ids, &mut self.row_keys, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, w, direct);
         if changed {
             if let Some(old) = self.cached.take() {
                 retire_state(old);

@@ -585,8 +585,8 @@ const BASE_MOD_FIELDS: [RecordField; 1] = [RecordField {
 }];
 const BASE_MOD_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&BASE_MOD_FIELDS, 16).expect("valid state base modifier layout");
-const ORIGIN_RECORD_STRIDE: usize = 68;
-const ORIGIN_RECORD_FIELDS: [RecordField; 8] = [
+const ORIGIN_RECORD_STRIDE: usize = 84;
+const ORIGIN_RECORD_FIELDS: [RecordField; 9] = [
     RecordField {
         source_offset: 0,
         destination_offset: 0,
@@ -626,6 +626,11 @@ const ORIGIN_RECORD_FIELDS: [RecordField; 8] = [
         source_offset: CLIENT_CONVOYS_BASE,
         destination_offset: 64,
         len: 4,
+    },
+    RecordField {
+        source_offset: ORIGIN_RIGHTS,
+        destination_offset: 68,
+        len: 16,
     },
 ];
 const ORIGIN_RECORD_LAYOUT: RecordLayout<'static> =
@@ -1156,7 +1161,7 @@ impl<M: Memory> Walk<'_, M> {
                 status.ptr_stop = Some("null origin in a live list");
                 break;
             }
-            if origin.checked_add(ORIGIN_ROUTE_FACTOR + 8).is_none() {
+            if origin.checked_add(ORIGIN_RIGHTS + 16).is_none() {
                 status.ptr_stop = Some("resources map address overflow");
                 break;
             }
@@ -2763,14 +2768,25 @@ pub fn walk_buffer(
                                         }
                                     }
                                 };
-                                let origin = batch.origin_ptrs[index];
-                                if origin.checked_add(ORIGIN_RIGHTS + 16).is_none() {
-                                    early_stop = Some("resources map address overflow");
-                                    break;
+                                let rights_bytes: [u8; 16] = batch.origin_record(index)[68..84]
+                                    .try_into()
+                                    .unwrap();
+                                match Array::from_header(rights_bytes, RIGHTS_STRIDE)
+                                    .ok_or("origin rights unreadable")
+                                    .and_then(|rights| {
+                                        walk.rights_from_array(
+                                            rights,
+                                            state,
+                                            table,
+                                            &mut outputs.rights,
+                                        )
+                                    }) {
+                                    Ok(()) => {}
+                                    Err(reason) => {
+                                        early_stop = Some(reason);
+                                        break;
+                                    }
                                 }
-                                rights_ptrs[rights_count] = origin;
-                                rights_states[rights_count] = state;
-                                rights_count += 1;
                             }
                             let mut tail_start = read_batch.live;
                             if early_stop.is_none() && read_batch.complete_origins < read_batch.live

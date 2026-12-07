@@ -2165,7 +2165,10 @@ impl<'a> TableView<'a> {
 pub struct TableHour {
     pub inserted: Vec<u32>,
     pub deleted: Vec<(u32, u128)>,
-    pub written: Vec<(u32, u16)>,
+    written_cols: Vec<Vec<u32>>,
+    written_dirty: Vec<u16>,
+    written_unsorted: Vec<bool>,
+    written_mask: u64,
     pub touched: Vec<u32>,
     pub status_changed: bool,
     pub present: bool,
@@ -2178,6 +2181,93 @@ pub struct TableHour {
     pub dropped: Dropped,
     pub witnessed: Vec<u32>,
     truncated_before: bool,
+}
+
+impl TableHour {
+    pub fn note_written(&mut self, slot: u32, column: u16) {
+        let col = usize::from(column);
+        if self.written_cols.len() <= col {
+            let _label = label("hour log");
+            self.written_cols.resize_with(col + 1, Vec::new);
+            self.written_unsorted.resize(col + 1, false);
+        }
+        let vec = &mut self.written_cols[col];
+        if let Some(&last) = vec.last() {
+            if slot == last {
+                return;
+            }
+            if slot < last {
+                self.written_unsorted[col] = true;
+            }
+        } else {
+            log_push(&mut self.written_dirty, column);
+            if col < 64 {
+                self.written_mask |= 1u64 << col;
+            }
+        }
+        log_push(vec, slot);
+    }
+
+    pub fn settle_written(&mut self) {
+        if self.written_dirty.len() > 1 {
+            self.written_dirty.sort_unstable();
+        }
+        for &column in &self.written_dirty {
+            let col = usize::from(column);
+            if self.written_unsorted[col] {
+                let slots = &mut self.written_cols[col];
+                slots.sort_unstable();
+                slots.dedup();
+                self.written_unsorted[col] = false;
+            }
+        }
+    }
+
+    pub fn clear_written(&mut self) {
+        for column in self.written_dirty.drain(..) {
+            let col = usize::from(column);
+            self.written_cols[col].clear();
+            self.written_unsorted[col] = false;
+        }
+        self.written_mask = 0;
+    }
+
+    #[inline]
+    pub fn has_written(&self) -> bool {
+        !self.written_dirty.is_empty()
+    }
+
+    #[inline]
+    pub fn has_written_col(&self, column: usize) -> bool {
+        if column < 64 {
+            (self.written_mask & (1u64 << column)) != 0
+        } else {
+            self.written_cols.get(column).is_some_and(|slots| !slots.is_empty())
+        }
+    }
+
+    #[inline]
+    pub fn has_written_any(&self, mut pred: impl FnMut(usize) -> bool) -> bool {
+        self.written_dirty.iter().any(|&column| pred(usize::from(column)))
+    }
+
+    #[inline]
+    pub fn written_col(&self, column: usize) -> &[u32] {
+        self.written_cols.get(column).map_or(&[], Vec::as_slice)
+    }
+
+    #[inline]
+    pub fn written_columns(&self) -> impl Iterator<Item = (u16, &[u32])> + '_ {
+        self.written_dirty.iter().map(|&column| (column, self.written_cols[usize::from(column)].as_slice()))
+    }
+
+    pub fn written_len(&self) -> usize {
+        self.written_dirty.iter().map(|&column| self.written_cols[usize::from(column)].len()).sum()
+    }
+
+    pub fn written_capacity(&self) -> usize {
+        self.written_cols.capacity() + self.written_dirty.capacity() + self.written_unsorted.capacity()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2264,6 +2354,8 @@ impl Kept {
 pub struct HourLog {
     pub tables: Vec<TableHour>,
     present: Vec<usize>,
+    unsettled: Vec<usize>,
+    unsettled_marks: Vec<bool>,
 }
 
 pub struct Store {
@@ -2293,7 +2385,7 @@ pub struct Store {
 
 impl Store {
     pub fn new(kinds: Vec<Vec<Kind>>, keeps: Vec<bool>) -> Self {
-        let tables = kinds.iter().map(|kinds| TableState::new(kinds).holding_lists(ListPolicy::TIGHT)).collect();
+        let tables = kinds.iter().map(|kinds| TableState::new(kinds).holding_lists(ListPolicy::ROOMY)).collect();
         let count = kinds.len();
         Self {
             tables,
@@ -2301,7 +2393,12 @@ impl Store {
             previous: vec![false; count],
             dropped: vec![false; count],
             strings: Strings::default(),
-            log: HourLog { tables: vec![TableHour::default(); count], present: Vec::new() },
+            log: HourLog {
+                tables: vec![TableHour::default(); count],
+                present: Vec::new(),
+                unsettled: Vec::new(),
+                unsettled_marks: vec![false; count],
+            },
             hour: 0,
             born: vec![Flags::default(); count],
             given: vec![Flags::default(); count],
@@ -2407,6 +2504,10 @@ impl Store {
             if !self.log.tables[table].present {
                 self.log.tables[table].present = true;
                 self.log.present.push(table);
+            }
+            if !self.log.unsettled_marks[table] {
+                self.log.unsettled_marks[table] = true;
+                self.log.unsettled.push(table);
             }
             self.log.tables[table].status_changed = true;
         }
@@ -2579,7 +2680,7 @@ impl Store {
             }
             held.inserted.clear();
             held.deleted.clear();
-            held.written.clear();
+            held.clear_written();
             held.touched.clear();
             held.status_changed = false;
             held.present = false;
@@ -2595,6 +2696,10 @@ impl Store {
             }
             held.forgotten.clear();
         }
+        for &table in &self.log.unsettled {
+            self.log.unsettled_marks[table] = false;
+        }
+        self.log.unsettled.clear();
         self.log.present.clear();
     }
 
@@ -2616,6 +2721,8 @@ impl Store {
             *held = TableHour::default();
         }
         self.log.present = Vec::new();
+        self.log.unsettled = Vec::new();
+        self.log.unsettled_marks.fill(false);
         for born in self.born.iter_mut().chain(&mut self.given) {
             *born = Flags::default();
         }
@@ -2631,18 +2738,22 @@ impl Store {
             self.log.tables[table].present = true;
             self.log.present.push(table);
         }
+        if !self.log.unsettled_marks[table] {
+            self.log.unsettled_marks[table] = true;
+            self.log.unsettled.push(table);
+        }
         Ok(TableChanges { store: self, table, _label: label("store") })
     }
 
     pub fn settle(&mut self) {
-        if self.whole {
+        if self.whole || self.log.unsettled.is_empty() {
             return;
         }
         let Self { tables, log, kinds, unwritten: counted, given, .. } = self;
-        for &table in &log.present {
+        for table in log.unsettled.drain(..) {
+            log.unsettled_marks[table] = false;
             let held = &mut log.tables[table];
-            held.written.sort_unstable();
-            held.written.dedup();
+            held.settle_written();
             held.touched.sort_unstable();
             held.touched.dedup();
             if held.inserted.is_empty() && held.deleted.is_empty() {
@@ -2681,18 +2792,19 @@ impl Store {
             self.count_whole_unwritten();
         }
         let Self { tables, log, encoder, kinds, .. } = self;
-        for &table in &log.present {
-            let held = &log.tables[table];
-            if held.inserted.is_empty() && held.deleted.is_empty() {
-                continue;
-            }
-            let columns = kinds[table].len();
-            let Some(encoder) = encoder.as_mut().filter(|encoder| encoder.is_on()) else { continue };
-            let keys = &tables[table].keys;
-            encoder.lives(table, &held.deleted, &held.inserted, |slot| keys.get(slot));
-            for column in 0..columns {
-                for &slot in &held.inserted {
-                    encoder.inserted(table, column, tables[table].value(column, slot));
+        if let Some(encoder) = encoder.as_mut().filter(|encoder| encoder.is_on()) {
+            for &table in &log.present {
+                let held = &log.tables[table];
+                if held.inserted.is_empty() && held.deleted.is_empty() {
+                    continue;
+                }
+                let columns = kinds[table].len();
+                let keys = &tables[table].keys;
+                encoder.lives(table, &held.deleted, &held.inserted, |slot| keys.get(slot));
+                for column in 0..columns {
+                    for &slot in &held.inserted {
+                        encoder.inserted(table, column, tables[table].value(column, slot));
+                    }
                 }
             }
         }
@@ -3135,7 +3247,7 @@ impl TableChanges<'_> {
             }
             log_push(&mut self.store.log.tables[self.table].born_written, (slot, column as u16));
         } else {
-            log_push(&mut self.store.log.tables[self.table].written, (slot, column as u16));
+            self.store.log.tables[self.table].note_written(slot, column as u16);
         }
     }
 
@@ -3145,9 +3257,14 @@ impl TableChanges<'_> {
         if born[table].get(slot) {
             return;
         }
+        let need_prev = previous[table] && !*whole;
+        let need_enc = encoder.as_ref().is_some_and(|encoder| encoder.is_on());
+        if !need_prev && !need_enc {
+            return;
+        }
         let held = &tables[table].columns[column];
         let old = held.value(slot);
-        if previous[table] && !*whole {
+        if need_prev {
             let _label = label(KEPT_LABEL);
             log.tables[table].previous.push((slot, column as u16, Kept::of(old)));
         }

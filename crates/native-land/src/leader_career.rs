@@ -571,7 +571,7 @@ impl LeaderCareerFold {
         }
     }
 
-    fn write_leader(&mut self, handle: u64, held: &Holders, at: &Hour<'_>) {
+    fn write_leader(&mut self, handle: u64, held: &Holders, at: &Hour<'_>, update_traits: bool, update_training: bool) {
         let Some(leader) = self.leaders.get(&handle).copied() else {
             return self.drop_rows(handle);
         };
@@ -693,84 +693,88 @@ impl LeaderCareerFold {
         self.keyed.set(&row, leader_key);
         self.shown.set((handle, 0, 0), row, cells);
 
-        let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() {
-            self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), tok)| (ord, tok.clone())).collect()
-        } else {
-            Vec::new()
-        };
-        let trait_ords: Vec<u32> = held_traits.iter().map(|(ord, _)| *ord).collect();
-        for old_ord in self.listed_traits.remove(&handle).unwrap_or_default() {
-            if !trait_ords.contains(&old_ord) {
-                self.shown.remove((handle, 1, old_ord));
-                self.keyed.forget(&RowKey::new(format!("{key}/t/{old_ord}")));
-            }
-        }
-        for (ord, tok) in held_traits {
-            let (tname, tart) = held_trait_cells(&self.names, &self.definitions, &tok, plain_tag.as_deref());
-            let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.as_slice().into()), tag_key(plain_tag.as_deref())]);
-            let (dkind, dhour) = match self.trait_dates.get(&(handle, tok)).copied() {
-                Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
-                None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
+        if update_traits {
+            let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() {
+                self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), tok)| (ord, tok.clone())).collect()
+            } else {
+                Vec::new()
             };
-            let mut row = vec![Cell::Empty; COLUMNS.len()];
-            row[0] = known_text(&key);
-            row[1] = known_text(ROW_TRAIT);
-            row[2] = tname;
-            row[3] = tart;
-            row[19] = dkind;
-            row[20] = dhour;
-            let trait_row = RowKey::new(format!("{key}/t/{ord}"));
-            self.keyed.set(&trait_row, trait_key);
-            self.shown.set((handle, 1, ord), trait_row, row);
-        }
-        if !trait_ords.is_empty() {
-            self.listed_traits.insert(handle, trait_ords);
+            let trait_ords: Vec<u32> = held_traits.iter().map(|(ord, _)| *ord).collect();
+            for old_ord in self.listed_traits.remove(&handle).unwrap_or_default() {
+                if !trait_ords.contains(&old_ord) {
+                    self.shown.remove((handle, 1, old_ord));
+                    self.keyed.forget(&RowKey::new(format!("{key}/t/{old_ord}")));
+                }
+            }
+            for (ord, tok) in held_traits {
+                let (tname, tart) = held_trait_cells(&self.names, &self.definitions, &tok, plain_tag.as_deref());
+                let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.as_slice().into()), tag_key(plain_tag.as_deref())]);
+                let (dkind, dhour) = match self.trait_dates.get(&(handle, tok)).copied() {
+                    Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
+                    None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
+                };
+                let mut row = vec![Cell::Empty; COLUMNS.len()];
+                row[0] = known_text(&key);
+                row[1] = known_text(ROW_TRAIT);
+                row[2] = tname;
+                row[3] = tart;
+                row[19] = dkind;
+                row[20] = dhour;
+                let trait_row = RowKey::new(format!("{key}/t/{ord}"));
+                self.keyed.set(&trait_row, trait_key);
+                self.shown.set((handle, 1, ord), trait_row, row);
+            }
+            if !trait_ords.is_empty() {
+                self.listed_traits.insert(handle, trait_ords);
+            }
         }
 
-        let held_training: Vec<(u32, TrainingEntry)> = if training_in.complete() {
-            self.training.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), &entry)| (ord, entry)).collect()
-        } else {
-            Vec::new()
-        };
-        let train_ords: Vec<u32> = held_training.iter().map(|(ord, _)| *ord).collect();
-        for old_ord in self.listed_training.remove(&handle).unwrap_or_default() {
-            if !train_ords.contains(&old_ord) {
-                self.shown.remove((handle, 2, old_ord));
-                self.keyed.forget(&RowKey::new(format!("{key}/x/{old_ord}")));
-            }
-        }
-        let tokens_in = at.input(9);
-        let mut read_tokens = Vec::new();
-        for (ord, entry) in held_training {
-            let token = u32::try_from(entry.token_id).ok();
-            read_tokens.extend(token);
-            let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
-            let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
-            let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
-            let req = match spelled {
-                Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
-                    Ok(Some(pts)) => integer(required_experience_raw(pts)),
-                    Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
-                    Err(why) => Value::NotRecorded(reason(&why)),
-                },
-                Some(Spelled::Unspelled(_)) | None => Value::NotRecorded(reason(UNSPELLED_TRAINING)),
-                Some(Spelled::Unread(why)) => Value::NotRecorded(reason(why)),
+        if update_training {
+            let held_training: Vec<(u32, TrainingEntry)> = if training_in.complete() {
+                self.training.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), &entry)| (ord, entry)).collect()
+            } else {
+                Vec::new()
             };
-            let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
-            let mut row = vec![Cell::Empty; COLUMNS.len()];
-            row[0] = known_text(&key);
-            row[1] = known_text(ROW_TRAINING);
-            row[2] = Cell::Text(tname);
-            row[14] = Cell::Value(integer(entry.experience));
-            row[15] = Cell::Value(req);
-            let training_row = RowKey::new(format!("{key}/x/{ord}"));
-            self.keyed.set(&training_row, training_key);
-            self.shown.set((handle, 2, ord), training_row, row);
+            let train_ords: Vec<u32> = held_training.iter().map(|(ord, _)| *ord).collect();
+            for old_ord in self.listed_training.remove(&handle).unwrap_or_default() {
+                if !train_ords.contains(&old_ord) {
+                    self.shown.remove((handle, 2, old_ord));
+                    self.keyed.forget(&RowKey::new(format!("{key}/x/{old_ord}")));
+                }
+            }
+            let tokens_in = at.input(9);
+            let mut read_tokens = Vec::new();
+            for (ord, entry) in held_training {
+                let token = u32::try_from(entry.token_id).ok();
+                read_tokens.extend(token);
+                let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
+                let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
+                let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
+                let req = match spelled {
+                    Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
+                        Ok(Some(pts)) => integer(required_experience_raw(pts)),
+                        Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
+                        Err(why) => Value::NotRecorded(reason(&why)),
+                    },
+                    Some(Spelled::Unspelled(_)) | None => Value::NotRecorded(reason(UNSPELLED_TRAINING)),
+                    Some(Spelled::Unread(why)) => Value::NotRecorded(reason(why)),
+                };
+                let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
+                let mut row = vec![Cell::Empty; COLUMNS.len()];
+                row[0] = known_text(&key);
+                row[1] = known_text(ROW_TRAINING);
+                row[2] = Cell::Text(tname);
+                row[14] = Cell::Value(integer(entry.experience));
+                row[15] = Cell::Value(req);
+                let training_row = RowKey::new(format!("{key}/x/{ord}"));
+                self.keyed.set(&training_row, training_key);
+                self.shown.set((handle, 2, ord), training_row, row);
+            }
+            if !train_ords.is_empty() {
+                self.listed_training.insert(handle, train_ords);
+            }
+            self.read(handle, read_tokens);
         }
-        if !train_ords.is_empty() {
-            self.listed_training.insert(handle, train_ords);
-        }
-        self.read(handle, read_tokens);
     }
 
     fn refuse(&mut self, why: &str) {
@@ -876,6 +880,8 @@ impl Fold for LeaderCareerFold {
         let reread = std::mem::take(&mut self.whole);
 
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
+        let mut dirty_traits: BTreeSet<u64> = BTreeSet::new();
+        let mut dirty_training: BTreeSet<u64> = BTreeSet::new();
         if leaders.complete() {
             let whole = leaders.whole || leaders.moved || reread;
             let mut deleted = Vec::new();
@@ -895,11 +901,18 @@ impl Fold for LeaderCareerFold {
                     deleted.push(key as u64);
                 }
                 for (slot, key) in leaders.touched() {
+                    let handle = key as u64;
+                    let prev_owner = self.leaders.get(&handle).map(|l| l.owner);
                     let leader = self.read_leader(&leaders, slot);
-                    if self.insert_leader(key as u64, leader) {
-                        dirty.insert(key as u64);
+                    let owner_or_new = prev_owner != Some(leader.owner);
+                    if self.insert_leader(handle, leader) {
+                        dirty.insert(handle);
+                        if owner_or_new {
+                            dirty_traits.insert(handle);
+                            dirty_training.insert(handle);
+                        }
                     }
-                    touched.push(key as u64);
+                    touched.push(handle);
                 }
             }
             self.step_starts(at.hour, &mut dirty, &deleted, &touched, whole);
@@ -922,16 +935,28 @@ impl Fold for LeaderCareerFold {
             };
         } else if traits.complete() {
             for &(_, key) in traits.deleted() {
-                self.traits.remove(&((key >> 32) as u64, key as u32));
-                dirty.insert((key >> 32) as u64);
+                let leader = (key >> 32) as u64;
+                if self.traits.remove(&(leader, key as u32)).is_some() {
+                    dirty.insert(leader);
+                    dirty_traits.insert(leader);
+                }
             }
             for (slot, key) in traits.touched() {
-                self.traits.insert(((key >> 32) as u64, key as u32), traits.text(self.trait_token, slot).unwrap_or_default().to_vec());
-                dirty.insert((key >> 32) as u64);
+                let leader = (key >> 32) as u64;
+                let ord = key as u32;
+                let tok = traits.text(self.trait_token, slot).unwrap_or_default();
+                if self.traits.get(&(leader, ord)).map(Vec::as_slice) != Some(tok) {
+                    self.traits.insert((leader, ord), tok.to_vec());
+                    dirty.insert(leader);
+                    dirty_traits.insert(leader);
+                }
             }
         }
 
-        self.absorb_trait_dates(&trait_dates, &mut dirty);
+        let mut trait_date_dirty: BTreeSet<u64> = BTreeSet::new();
+        self.absorb_trait_dates(&trait_dates, &mut trait_date_dirty);
+        dirty.extend(trait_date_dirty.iter().copied());
+        dirty_traits.extend(trait_date_dirty);
 
         if training.whole || training.moved || reread {
             self.training.clear();
@@ -953,8 +978,10 @@ impl Fold for LeaderCareerFold {
                 let list = ((key >> 32) & 1) as u8;
                 if trait_experience_kind(list) == TraitExperienceKind::Training {
                     let leader = (key >> 33) as u64;
-                    self.training.remove(&(leader, key as u32));
-                    dirty.insert(leader);
+                    if self.training.remove(&(leader, key as u32)).is_some() {
+                        dirty.insert(leader);
+                        dirty_training.insert(leader);
+                    }
                 }
             }
             for (slot, key) in training.touched() {
@@ -966,8 +993,12 @@ impl Fold for LeaderCareerFold {
                 let ord = key as u32;
                 let token_id = training.number(self.trait_exp_fields[0], slot).unwrap_or(-1) as i32;
                 let experience = training.number(self.trait_exp_fields[1], slot).unwrap_or(0);
-                self.training.insert((leader, ord), TrainingEntry { token_id, experience });
-                dirty.insert(leader);
+                let entry = TrainingEntry { token_id, experience };
+                if self.training.get(&(leader, ord)) != Some(&entry) {
+                    self.training.insert((leader, ord), entry);
+                    dirty.insert(leader);
+                    dirty_training.insert(leader);
+                }
             }
         }
 
@@ -992,6 +1023,7 @@ impl Fold for LeaderCareerFold {
             return;
         }
 
+        let holders_whole = held.whole() || (held.renamed() && held.changed().is_empty());
         let all = self.refused
             || reread
             || leaders.whole
@@ -1009,8 +1041,7 @@ impl Fold for LeaderCareerFold {
             || battles.moved
             || tokens.whole
             || tokens.moved
-            || held.renamed()
-            || held.whole();
+            || holders_whole;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -1025,12 +1056,23 @@ impl Fold for LeaderCareerFold {
             self.members = holding.slots().map(|slot| (slot, holding.ids_of_slot(slot).collect())).collect();
         } else {
             for (_, key) in tokens.touched().into_iter().chain(tokens.deleted().iter().copied()) {
-                dirty.extend(self.by_token.get(&(key as u32)).into_iter().flatten().copied());
+                for &h in self.by_token.get(&(key as u32)).into_iter().flatten() {
+                    dirty.insert(h);
+                    dirty_training.insert(h);
+                }
             }
-            self.owners_moved(held, &mut dirty);
+            let mut moved = BTreeSet::new();
+            self.owners_moved(held, &mut moved);
+            for h in moved {
+                dirty.insert(h);
+                dirty_traits.insert(h);
+                dirty_training.insert(h);
+            }
         }
         for handle in dirty {
-            self.write_leader(handle, held, at);
+            let ut = all || dirty_traits.contains(&handle);
+            let ux = all || dirty_training.contains(&handle);
+            self.write_leader(handle, held, at, ut, ux);
         }
         self.shown.populate(Population::default());
     }

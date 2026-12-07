@@ -6,10 +6,12 @@ use std::cell::RefCell;
 const EMPTY: u32 = u32::MAX;
 
 pub struct Recorded<'a> {
-    pub(super) index: RecordedIndex,
+    pub(super) index: RefCell<RecordedIndex>,
     recycle: &'a RefCell<Option<RecordedIndex>>,
     spans: &'a [Span],
     bytes: &'a [u8],
+    has_bulk: bool,
+    prepared: std::cell::Cell<bool>,
     pub(super) next_exact: std::cell::Cell<usize>,
     pub(super) last_bulk: std::cell::Cell<usize>,
 }
@@ -22,6 +24,7 @@ pub struct RecordedCache {
 #[derive(Debug, Default)]
 pub(super) struct RecordedIndex {
     has_bulk: bool,
+    bulk_disjoint: bool,
     pub(super) exact_lengths: [u64; 4],
     pub(super) slots: Vec<std::cell::Cell<u32>>,
     pub(super) distinct: usize,
@@ -230,6 +233,22 @@ impl RecordedIndex {
                 maximum_end = maximum_end.max(span.1);
                 span.3 = maximum_end;
             }
+            self.bulk_disjoint = spans.iter().all(|span| {
+                if span.bulk || span.len == 0 {
+                    return true;
+                }
+                let Some(end) = span.addr.checked_add(span.len as usize) else {
+                    return false;
+                };
+                let idx = self.bulk.partition_point(|b| b.0 < end);
+                !self.bulk[..idx]
+                    .iter()
+                    .rev()
+                    .take_while(|b| b.3 > span.addr)
+                    .any(|b| b.1 > span.addr)
+            });
+        } else {
+            self.bulk_disjoint = false;
         }
         self.update_capacity_charge();
         Ok(false)
@@ -261,30 +280,59 @@ impl<'a> Recorded<'a> {
         range: std::ops::Range<usize>,
         recycle: &'a RefCell<Option<RecordedIndex>>,
     ) -> Result<Self, &'static str> {
+        let full_range = range.start == 0 && range.end == log.spans.len();
         let source_spans = log.spans.get(range).ok_or("recorded span range invalid")?;
-        let _phase = crate::allocation::enter(crate::allocation::Phase::Raw);
-        let mut index = recycle.borrow_mut().take().unwrap_or_else(|| RecordedIndex {
+        let index = recycle.borrow_mut().take().unwrap_or_else(|| RecordedIndex {
             capacity_charge: crate::raw_memory::Charge::empty_on(log.capacity_charge.tracker()),
             ..Default::default()
         });
-        let has_bulk = log.has_bulk && source_spans.iter().any(|span| span.bulk);
-        if index.prepare(source_spans, has_bulk).is_err() {
-            return Err("recorded span index allocation failed");
-        }
+        let has_bulk = log.has_bulk && (full_range || source_spans.iter().any(|span| span.bulk));
         Ok(Self {
-            index,
+            index: RefCell::new(index),
             recycle,
             spans: source_spans,
             bytes: &log.bytes,
+            has_bulk,
+            prepared: std::cell::Cell::new(false),
             next_exact: std::cell::Cell::new(0),
             last_bulk: std::cell::Cell::new(usize::MAX),
         })
     }
 
+    #[cold]
+    pub(super) fn ensure_prepared(&self) -> bool {
+        if self.prepared.get() {
+            return true;
+        }
+        let _phase = crate::allocation::enter(crate::allocation::Phase::Raw);
+        let mut index = self.index.borrow_mut();
+        if index.prepare(self.spans, self.has_bulk).is_err() {
+            return false;
+        }
+        let consumed = self.next_exact.get().min(self.spans.len());
+        if consumed != 0 && !index.repeated.is_empty() {
+            for i in 0..consumed {
+                let next = index.next[i];
+                if next != EMPTY {
+                    let span = &self.spans[i];
+                    if let Some(cursor) = index.cursor(self.spans, span.addr, span.len) {
+                        cursor.set(next);
+                    }
+                }
+            }
+        }
+        self.prepared.set(true);
+        true
+    }
+
     pub fn unique_observation(&self, address: usize, len: usize) -> Option<(&Span, Option<&Span>)> {
+        if !self.ensure_prepared() {
+            return None;
+        }
         let len = u32::try_from(len).ok()?;
-        let index = self.index.cursor(self.spans, address, len)?.get() as usize;
-        if self.index.next.get(index) != Some(&EMPTY) {
+        let index_ref = self.index.borrow();
+        let index = index_ref.cursor(self.spans, address, len)?.get() as usize;
+        if index_ref.next.get(index) != Some(&EMPTY) {
             return None;
         }
         Some((
@@ -299,21 +347,64 @@ impl<'a> Recorded<'a> {
     fn serve(&self, address: usize, destination: &mut [u8]) -> bool {
         let hint = self.next_exact.get();
         let len = destination.len() as u32;
+        if !self.prepared.get() {
+            if let Some(span) = self.spans.get(hint)
+                && span.addr == address
+                && span.len == len
+            {
+                self.next_exact.set(hint + 1);
+                if !span.ok {
+                    return false;
+                }
+                let start = span.start as usize;
+                let Some(source) = self.bytes.get(start..start + destination.len()) else {
+                    return false;
+                };
+                destination.copy_from_slice(source);
+                return true;
+            }
+            if !self.ensure_prepared() {
+                return false;
+            }
+        }
+        let index_ref = self.index.borrow();
         let exact = if self.spans.get(hint).is_some_and(|span| {
-            span.addr == address && span.len == len && self.index.next[hint] == EMPTY
+            span.addr == address && span.len == len && index_ref.next[hint] == EMPTY
         }) {
             Some(hint)
-        } else if self.index.has_bulk && !self.index.may_have_exact_length(len) {
-            None
         } else {
-            self.index.cursor(self.spans, address, len).map(|cursor| {
-                let current = cursor.get();
-                let next = self.index.next[current as usize];
-                if next != EMPTY {
-                    cursor.set(next);
+            if index_ref.bulk_disjoint
+                && let Some(end) = address.checked_add(destination.len())
+            {
+                let cached = self.last_bulk.get();
+                if let Some(&(start, span_end, source_index, _)) = index_ref.bulk.get(cached)
+                    && start <= address
+                    && end <= span_end
+                    && index_ref
+                        .bulk
+                        .get(cached + 1)
+                        .is_none_or(|next| next.0 > address)
+                {
+                    let offset = self.spans[source_index as usize].start as usize + (address - start);
+                    let Some(source) = self.bytes.get(offset..offset + destination.len()) else {
+                        return false;
+                    };
+                    destination.copy_from_slice(source);
+                    return true;
                 }
-                current as usize
-            })
+            }
+            if index_ref.has_bulk && !index_ref.may_have_exact_length(len) {
+                None
+            } else {
+                index_ref.cursor(self.spans, address, len).map(|cursor| {
+                    let current = cursor.get();
+                    let next = index_ref.next[current as usize];
+                    if next != EMPTY {
+                        cursor.set(next);
+                    }
+                    current as usize
+                })
+            }
         };
         if let Some(index) = exact {
             self.next_exact.set(index + 1);
@@ -328,7 +419,7 @@ impl<'a> Recorded<'a> {
             destination.copy_from_slice(source);
             return true;
         }
-        if self.index.bulk.is_empty() {
+        if index_ref.bulk.is_empty() {
             return false;
         }
         let end = address.checked_add(destination.len());
@@ -337,19 +428,18 @@ impl<'a> Recorded<'a> {
             None => return false,
         };
         let cached = self.last_bulk.get();
-        let selected = if self.index.bulk.get(cached).is_some_and(|span| {
+        let selected = if index_ref.bulk.get(cached).is_some_and(|span| {
             span.0 <= address
                 && end <= span.1
-                && self
-                    .index
+                && index_ref
                     .bulk
                     .get(cached + 1)
                     .is_none_or(|next| next.0 > address)
         }) {
             cached
         } else {
-            let index = self.index.bulk.partition_point(|span| span.0 <= address);
-            let enclosing = self.index.bulk[..index]
+            let index = index_ref.bulk.partition_point(|span| span.0 <= address);
+            let enclosing = index_ref.bulk[..index]
                 .iter()
                 .enumerate()
                 .rev()
@@ -361,7 +451,7 @@ impl<'a> Recorded<'a> {
             self.last_bulk.set(selected);
             selected
         };
-        let (start, _, source_index, _) = self.index.bulk[selected];
+        let (start, _, source_index, _) = index_ref.bulk[selected];
         let offset = self.spans[source_index as usize].start as usize + (address - start);
         let Some(source) = self.bytes.get(offset..offset + destination.len()) else {
             return false;
@@ -375,7 +465,7 @@ impl Drop for Recorded<'_> {
     fn drop(&mut self) {
         let mut recycled = self.recycle.borrow_mut();
         if recycled.is_none() {
-            *recycled = Some(std::mem::take(&mut self.index));
+            *recycled = Some(std::mem::take(self.index.get_mut()));
         }
     }
 }
@@ -386,7 +476,7 @@ impl Memory for Recorded<'_> {
         address: usize,
         len: usize,
     ) -> Option<engine_native_memory::memory::SliceMemory<'_>> {
-        if !self.index.has_bulk || address == 0 || len == 0 || !is_canonical_range(address, len) {
+        if !self.has_bulk || address == 0 || len == 0 || !is_canonical_range(address, len) {
             return None;
         }
         let end = address.checked_add(len)?;

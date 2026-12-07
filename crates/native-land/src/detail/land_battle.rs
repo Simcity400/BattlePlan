@@ -950,24 +950,32 @@ impl Stream for LandBattleDetailsFold {
             let peak_d = battles.number(self.fields.battle_peak_d, row).and_then(|v| u32::try_from(v).ok());
             let combat_row = combats.complete().then(|| combats.find(u128::from(combat))).flatten();
             let province = combat_row.and_then(|r| combats.number(self.fields.combat_province, r)).and_then(|v| u32::try_from(v).ok()).filter(|&p| p != 0);
-            let place_tables = PlaceTables {
-                holding: self.holders.holding(),
-                links: &links,
-                link_col: self.fields.link_slot,
-                provinces: &provinces,
-                province_state_col: self.fields.province_state,
-                province_names: &province_names,
-                province_name_col: self.fields.province_name,
-                states: &states,
-                state_owner_country_col: self.fields.state_owner_country,
-                state_custom_col: self.fields.state_custom,
-                state_owner_col: self.fields.state_owner,
+            let tkey = tracked_key(key);
+            let existing = self.tracked.get(&tkey);
+            let created = existing.is_none();
+            let need_place = created || (existing.is_some_and(|s| s.province.is_none()) && province.is_some());
+            let (place, terrain, named) = if need_place {
+                let place_tables = PlaceTables {
+                    holding: self.holders.holding(),
+                    links: &links,
+                    link_col: self.fields.link_slot,
+                    provinces: &provinces,
+                    province_state_col: self.fields.province_state,
+                    province_names: &province_names,
+                    province_name_col: self.fields.province_name,
+                    states: &states,
+                    state_owner_country_col: self.fields.state_owner_country,
+                    state_custom_col: self.fields.state_custom,
+                    state_owner_col: self.fields.state_owner,
+                };
+                let query = place_query(province, &place_tables);
+                let place = place_name(query.as_ref(), &self.names, &self.definitions);
+                let terrain = resolve_terrain_cell(province, &self.names, &self.definitions);
+                let named = detail_key(query.as_ref(), province);
+                (Some(place), Some(terrain), Some(named))
+            } else {
+                (None, None, None)
             };
-            let query = place_query(province, &place_tables);
-            let place = place_name(query.as_ref(), &self.names, &self.definitions);
-            let terrain = resolve_terrain_cell(province, &self.names, &self.definitions);
-            let named = detail_key(query.as_ref(), province);
-            let created = !self.tracked.contains_key(&tracked_key(key));
 
             let map_country = |id: u32| -> Option<u32> {
                 if !links.complete() {
@@ -990,7 +998,7 @@ impl Stream for LandBattleDetailsFold {
                 (Vec::new(), true, Vec::new(), true)
             };
 
-            let state = self.tracked.get_or_insert_with(tracked_key(key), || {
+            let state = self.tracked.get_or_insert_with(tkey, || {
                 let id = self.next_id;
                 self.next_id += 1;
                 TrackedDetail {
@@ -1001,8 +1009,8 @@ impl Stream for LandBattleDetailsFold {
                     end_cell: Cell::Empty,
                     end_seen: false,
                     province,
-                    place: place.clone(),
-                    terrain: terrain.clone(),
+                    place: place.clone().expect("place computed on create"),
+                    terrain: terrain.clone().expect("terrain computed on create"),
                     result: template::known(ONGOING),
                     attackers: slots_cell(&att_slots, att_unk),
                     defenders: slots_cell(&def_slots, def_unk),
@@ -1026,11 +1034,13 @@ impl Stream for LandBattleDetailsFold {
             }
             if state.province.is_none() && province.is_some() {
                 state.province = province;
-                state.place = place;
-                state.terrain = terrain;
+                state.place = place.expect("place computed when province appears");
+                state.terrain = terrain.expect("terrain computed when province appears");
+                let named = named.expect("named computed when province appears");
                 state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
             } else if created {
+                let named = named.expect("named computed on create");
                 state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
             }

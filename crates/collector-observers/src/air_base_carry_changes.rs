@@ -167,10 +167,12 @@ impl Watches {
 
 #[inline]
 fn handle(offset: usize, first: usize) -> Option<u64> {
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    first
-        .checked_add(offset)
-        .and_then(|address| engine_native_memory::read::<u64>(&memory, address))
+    let address = first.checked_add(offset)?;
+    if first == 0 || !engine_native_memory::memory::is_canonical_range(address, 8) {
+        return None;
+    }
+    // SAFETY: `first` is the live `CAirBase` receiver on the mutating game thread.
+    Some(unsafe { core::ptr::read_unaligned(address as *const u64) })
 }
 
 pub trait Changes: Sync {

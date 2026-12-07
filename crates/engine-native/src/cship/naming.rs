@@ -124,6 +124,7 @@ pub fn decode_batched_names_and_crew(
     base: usize,
     member_ptr: usize,
     header: Result<[u8; cname_group_member::INPUT_SPAN], &'static str>,
+    prefetched_name: Option<&[u8]>,
     crew: Option<[i32; 2]>,
     name_bytes: &mut Vec<u8>,
     name_len: &mut usize,
@@ -157,16 +158,34 @@ pub fn decode_batched_names_and_crew(
             crew,
         };
     };
-    let name = cname_group_member::cached_name_from_member(
-        memory,
-        base,
-        &header,
-        name_bytes,
-        name_len,
-        name_required,
-    )
-    .ok()
-    .flatten();
+    let name = if let Some(text) = prefetched_name {
+        let start = *name_len;
+        let end = start.checked_add(text.len());
+        let next_req = name_required.checked_add(text.len());
+        if let (Some(end), Some(next_req)) = (end, next_req) {
+            let mut buf = engine_native_memory::walk::Buffer::Growing(name_bytes);
+            if buf.ensure(end).is_ok() {
+                buf[start..end].copy_from_slice(text);
+                *name_required = next_req;
+                Some((start, text.len()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        cname_group_member::cached_name_from_member(
+            memory,
+            base,
+            &header,
+            name_bytes,
+            name_len,
+            name_required,
+        )
+        .ok()
+        .flatten()
+    };
     let naming = naming_from_member(
         memory,
         base,

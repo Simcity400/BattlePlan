@@ -135,6 +135,7 @@ fn part_of(purpose: OutputPurpose) -> u32 {
 
 type Amount = Result<i64, Arc<str>>;
 
+#[derive(Clone)]
 struct Line {
     key: u128,
     id: u32,
@@ -191,6 +192,10 @@ pub struct Months {
     repairs: Kept<u32, Result<i128, Arc<str>>>,
     repairs_all: Option<Arc<str>>,
     told: Scalars,
+    cached_rates: BTreeMap<u32, Option<i64>>,
+    rates_ready: bool,
+    cached_lines: Vec<Line>,
+    lines_ready: bool,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -285,6 +290,10 @@ impl Months {
             repairs: Kept::new(),
             repairs_all: None,
             told: Scalars::default(),
+            cached_rates: BTreeMap::new(),
+            rates_ready: false,
+            cached_lines: Vec::new(),
+            lines_ready: false,
         }
     }
 
@@ -302,6 +311,10 @@ impl Months {
         self.base_all = Some(Arc::from(STRETCH_START));
         self.repairs.clear();
         self.repairs_all = None;
+        self.cached_rates.clear();
+        self.rates_ready = false;
+        self.cached_lines.clear();
+        self.lines_ready = false;
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -355,6 +368,8 @@ impl Months {
         self.last.clear();
         self.last_ctx.clear();
         self.last_all = Some(Arc::clone(&why));
+        self.cached_lines.clear();
+        self.lines_ready = false;
         self.out.dark(Dark::Blind(why));
     }
 
@@ -407,34 +422,73 @@ impl Months {
         lines
     }
 
-    fn count_repairs(&mut self, rates: &In<'_>) {
+    fn count_repairs(&mut self, rates: &In<'_>) -> bool {
         if !rates.complete() {
+            self.rates_ready = false;
+            self.cached_rates.clear();
+            let was = self.repairs_all.is_some();
             self.repairs_all.get_or_insert_with(|| Arc::from(REPAIRS_LOST));
-            return;
+            return !was;
         }
-        let mut totals: BTreeMap<u32, Option<i64>> = BTreeMap::new();
-        let mut rows = rates.rows();
-        rows.sort_unstable_by_key(|&(_, key)| key);
-        for (row, key) in rows {
-            if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
-                totals.entry((key >> 72) as u32).or_insert_with(|| rates.number(self.rate, row));
+        if !self.rates_ready || rates.whole || !rates.quiet() {
+            if !self.rates_ready || rates.whole {
+                self.cached_rates.clear();
+                let mut rows = rates.rows();
+                rows.sort_unstable_by_key(|&(_, key)| key);
+                for (row, key) in rows {
+                    if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                        self.cached_rates.entry((key >> 72) as u32).or_insert_with(|| rates.number(self.rate, row));
+                    }
+                }
+                self.rates_ready = true;
+            } else {
+                let mut touched_ids = BTreeSet::new();
+                for &(_, key) in rates.deleted() {
+                    if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                        touched_ids.insert((key >> 72) as u32);
+                    }
+                }
+                for (_, key) in rates.touched() {
+                    if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                        touched_ids.insert((key >> 72) as u32);
+                    }
+                }
+                if !touched_ids.is_empty() {
+                    self.cached_rates.clear();
+                    let mut rows = rates.rows();
+                    rows.sort_unstable_by_key(|&(_, key)| key);
+                    for (row, key) in rows {
+                        if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                            self.cached_rates.entry((key >> 72) as u32).or_insert_with(|| rates.number(self.rate, row));
+                        }
+                    }
+                }
             }
         }
-        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !totals.contains_key(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
+        let mut changed = false;
+        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !self.cached_rates.contains_key(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
         for id in lost {
             self.repairs.insert(id, Err(Arc::from(REPAIRS_LOST)));
+            changed = true;
         }
-        for (id, rate) in totals {
+        for (&id, &rate) in &self.cached_rates {
             if matches!((self.repairs.get(&id), rate), (Some(Err(_)), _) | (Some(Ok(_)), Some(0))) {
                 continue;
             }
             let sum = self.repairs.get_or_insert_with(id, || Ok(0));
             match (sum.as_mut(), rate) {
-                (Ok(total), Some(rate)) => *total += i128::from(rate),
-                (Ok(_), None) => *sum = Err(Arc::from(REPAIRS_LOST)),
+                (Ok(total), Some(rate)) => {
+                    *total += i128::from(rate);
+                    changed = true;
+                }
+                (Ok(_), None) => {
+                    *sum = Err(Arc::from(REPAIRS_LOST));
+                    changed = true;
+                }
                 (Err(_), _) => {}
             }
         }
+        changed
     }
 
     fn emit(&mut self, lines: &[Line], definitions: &In<'_>) {
@@ -499,32 +553,48 @@ impl Stream for Months {
         if at.fresh {
             self.reset();
         }
-        let _ = self.kinds.touched_definitions(&at.input(DEFINITIONS));
+        let definitions = at.input(DEFINITIONS);
+        let defs_changed = definitions.whole || definitions.moved || !definitions.quiet();
+        let _ = self.kinds.touched_definitions(&definitions);
         let (month, first) = month_of(at.hour);
-        if self.month.is_some_and(|m| m != month) {
+        let rolled = self.month.is_some_and(|m| m != month);
+        if rolled {
             self.roll();
         }
         self.month = Some(month);
         self.month_first = first;
-        self.holding.update(&at.input(0), &at.input(1));
-        if self.scope == Scope::Dockyards {
-            self.count_repairs(&at.input(RATES));
-        }
+        let rekeyed = self.holding.update(&at.input(0), &at.input(1));
+        let repairs_changed = if self.scope == Scope::Dockyards {
+            self.count_repairs(&at.input(RATES))
+        } else {
+            false
+        };
         if let Some(why) = self.holding.refused() {
             let why = why.to_owned();
             return self.darken(why);
         }
-        for (input, table) in [(TOTALS, TableId::ProductionTotals), (COUNTRIES, TableId::ProductionCountryTotals), (COVERAGE, TableId::ProductionCoverage)] {
-            let read = at.input(input);
+        let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
+        for (read, table) in [(&totals, TableId::ProductionTotals), (&countries, TableId::ProductionCountryTotals), (&coverage, TableId::ProductionCoverage)] {
             if !read.complete() {
                 return self.darken(read.refusal(table));
             }
         }
-        let all = self.observe(&at.input(COVERAGE), at.hour);
+        let prev_observed = self.observed;
+        let prev_base_all = self.base_all.clone();
+        let all = self.observe(&coverage, at.hour);
+        let all_changed = all != self.last_all || self.observed != prev_observed || self.base_all != prev_base_all;
         self.last_all.clone_from(&all);
-        let lines = self.lines(&at.input(TOTALS), &at.input(COUNTRIES), all);
-        self.out.lit();
-        self.emit(&lines, &at.input(DEFINITIONS));
+        let was_dark = self.out.lit();
+        let lines_dirty = !self.lines_ready || was_dark || all_changed || totals.whole || totals.moved || !totals.quiet() || countries.whole || countries.moved || !countries.quiet();
+        if lines_dirty {
+            self.cached_lines = self.lines(&totals, &countries, all);
+            self.lines_ready = true;
+        }
+        if lines_dirty || rolled || defs_changed || !rekeyed.is_empty() || repairs_changed {
+            let lines = std::mem::take(&mut self.cached_lines);
+            self.emit(&lines, &definitions);
+            self.cached_lines = lines;
+        }
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
@@ -571,6 +641,10 @@ impl Stream for Months {
         self.last_all = last_all;
         self.base_all = base_all;
         self.repairs_all = repairs_all;
+        self.cached_rates.clear();
+        self.rates_ready = false;
+        self.cached_lines.clear();
+        self.lines_ready = false;
         self.told.import();
         self.out.import(handover::SERIES, records)?;
         self.last.import(LAST, records, amount_of)?;

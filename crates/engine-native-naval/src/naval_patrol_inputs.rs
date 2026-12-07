@@ -121,13 +121,28 @@ fn read_with(
         .ok()
         .filter(|&value| value != 0)
     {
-        row.surface_detection = word(stats, SURFACE_DETECTION);
-        row.carrier_detection = word(stats, CARRIER_DETECTION);
-        row.submarine_detection = word(stats, SUBMARINE_DETECTION);
-        row.carrier_submarine_detection = word(stats, CARRIER_SUBMARINE_DETECTION);
-        if convoy_demand {
-            row.surface_visibility = word(stats, SURFACE_VISIBILITY);
-            row.submarine_visibility = word(stats, SUBMARINE_VISIBILITY);
+        if let Some(block) = stats
+            .checked_add(SURFACE_DETECTION)
+            .and_then(|at| read::<[u8; 48]>(memory, at))
+        {
+            let i64_at = |i: usize| i64::from_le_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
+            row.surface_detection = Some(i64_at(0));
+            row.submarine_detection = Some(i64_at(1));
+            row.carrier_submarine_detection = Some(i64_at(4));
+            row.carrier_detection = Some(i64_at(5));
+            if convoy_demand {
+                row.surface_visibility = Some(i64_at(2));
+                row.submarine_visibility = Some(i64_at(3));
+            }
+        } else {
+            row.surface_detection = word(stats, SURFACE_DETECTION);
+            row.carrier_detection = word(stats, CARRIER_DETECTION);
+            row.submarine_detection = word(stats, SUBMARINE_DETECTION);
+            row.carrier_submarine_detection = word(stats, CARRIER_SUBMARINE_DETECTION);
+            if convoy_demand {
+                row.surface_visibility = word(stats, SURFACE_VISIBILITY);
+                row.submarine_visibility = word(stats, SUBMARINE_VISIBILITY);
+            }
         }
     }
     if convoy_demand {
@@ -153,11 +168,25 @@ fn read_with(
         return row;
     }
     if convoy_demand {
-        row.radar_cache = word(mission, RADAR_CACHE);
-        row.air_cache = word(mission, AIR_CACHE);
+        if let Some(caches) = mission
+            .checked_add(RADAR_CACHE)
+            .and_then(|at| read::<[u8; 16]>(memory, at))
+        {
+            row.radar_cache = Some(i64::from_le_bytes(caches[0..8].try_into().unwrap()));
+            row.air_cache = Some(i64::from_le_bytes(caches[8..16].try_into().unwrap()));
+        } else {
+            row.radar_cache = word(mission, RADAR_CACHE);
+            row.air_cache = word(mission, AIR_CACHE);
+        }
     }
-    row.target = word(mission, TARGET).map(|value| value as u64);
-    if let Some(target) = row.target {
+    if let Some(tail) = mission
+        .checked_add(CHANCE)
+        .and_then(|at| read::<[u8; 24]>(memory, at))
+    {
+        let chance = i64::from_le_bytes(tail[0..8].try_into().unwrap());
+        let progress = i64::from_le_bytes(tail[8..16].try_into().unwrap());
+        let target = i64::from_le_bytes(tail[16..24].try_into().unwrap()) as u64;
+        row.target = Some(target);
         if target == 0 {
             row.target_live = Some(0);
         } else {
@@ -165,10 +194,25 @@ fn read_with(
                 .ok()
                 .map(|pointer| u32::from(pointer.is_some()));
         }
-    }
-    if convoy_demand || row.target.is_some_and(|target| target != 0) {
-        row.progress = word(mission, PROGRESS);
-        row.chance = word(mission, CHANCE);
+        if convoy_demand || target != 0 {
+            row.chance = Some(chance);
+            row.progress = Some(progress);
+        }
+    } else {
+        row.target = word(mission, TARGET).map(|value| value as u64);
+        if let Some(target) = row.target {
+            if target == 0 {
+                row.target_live = Some(0);
+            } else {
+                row.target_live = resolve(target)
+                    .ok()
+                    .map(|pointer| u32::from(pointer.is_some()));
+            }
+        }
+        if convoy_demand || row.target.is_some_and(|target| target != 0) {
+            row.progress = word(mission, PROGRESS);
+            row.chance = word(mission, CHANCE);
+        }
     }
     row
 }

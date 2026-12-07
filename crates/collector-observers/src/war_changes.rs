@@ -16,7 +16,7 @@ pub struct ParticipationChange {
     diplomacy: usize,
 }
 pub fn participation_change(site: Site, receiver: usize, diplomacy: usize) -> ParticipationChange {
-    let pointer = PARTICIPATION.load(Ordering::SeqCst);
+    let pointer = PARTICIPATION.load(Ordering::Relaxed);
     let observer: Option<ParticipationObserver> = if pointer == 0 {
         None
     } else {
@@ -67,6 +67,7 @@ pub enum Site {
     DiplomacyReset,
 }
 
+#[cfg(test)]
 impl Site {
     const ALL: [Self; 8] = [
         Self::ReplaceRelation,
@@ -81,14 +82,12 @@ impl Site {
 
 }
 
-static CALLS: [AtomicU64; Site::ALL.len()] = [const { AtomicU64::new(0) }; Site::ALL.len()];
 static READS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-pub fn forwarded(site: Site) -> Option<Notification<'static>> {
+pub fn forwarded(_site: Site) -> Option<Notification<'static>> {
     if !cfg!(feature = "war_changes") {
         return None;
     }
-    CALLS[site as usize].fetch_add(1, Ordering::Relaxed);
     Some(WARS.notify(0))
 }
 

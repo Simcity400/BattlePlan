@@ -308,12 +308,34 @@ impl ArmyStatStore {
         seed: &DivisionSeed,
         order: &mut ScalarOrder,
     ) -> Option<std::sync::Arc<crate::supply_inputs::Sample>> {
+        self.daily_supply_hint(
+            crate::division_experience::Vtables::resolve(base),
+            index,
+            seed,
+            order,
+            None,
+        )
+    }
+    #[inline]
+    pub fn daily_supply_hint(
+        &self,
+        vtables: crate::division_experience::Vtables,
+        index: usize,
+        seed: &DivisionSeed,
+        order: &mut ScalarOrder,
+        hint: Option<usize>,
+    ) -> Option<std::sync::Arc<crate::supply_inputs::Sample>> {
         self.daily
             .then(|| {
-                self.supply
-                    .prefetch_value(base, index, seed, DAILY_SUPPLY_SAMPLE, order, || {
-                        Err("division supply has no daily sample")
-                    })
+                self.supply.prefetch_value_with_vtables_hint(
+                    vtables,
+                    index,
+                    seed,
+                    DAILY_SUPPLY_SAMPLE,
+                    order,
+                    hint,
+                    || Err("division supply has no daily sample"),
+                )
             })
             .flatten()
             .and_then(Result::ok)

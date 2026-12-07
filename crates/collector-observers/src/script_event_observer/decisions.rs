@@ -62,14 +62,15 @@ fn close_reenable(status: usize) {
     }
 }
 struct Anchor {
-    status: usize,
-    container: u8,
-    opened: bool,
+    guard: Option<feed::decisions::PassGuard>,
     completed: bool,
 }
 impl Drop for Anchor {
     fn drop(&mut self) {
-        if self.opened && !self.completed {
+        if !self.completed {
+            if let Some(guard) = self.guard.take() {
+                feed::decisions::pass_cancel_deferred(guard);
+            }
             feed::refuse("decision pass did not return to close its anchor");
         }
     }
@@ -80,10 +81,9 @@ impl Drop for Anchor {
 /// is an identity only once it returns.
 unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
-    let mut flight = Flight::enter();
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    let opened = if container != rows::REMOVAL {
-        begin(status, container)
+    let count_res = if container != rows::REMOVAL {
+        count(status, container)
     } else if let (Some(active_addr), Some(count_addr)) = (
         status.checked_add(runtime::REMOVAL_PASS_ACTIVE),
         runtime::HEADERS
@@ -98,52 +98,48 @@ unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize 
         ) == 2
         {
             if active_byte[0] != 0 {
-                false
+                Ok(0)
             } else {
-                match u32::try_from(i32::from_le_bytes(count_bytes)) {
-                    Ok(0) => false,
-                    Ok(n) => {
-                        feed::decisions::marker(status, Operation::PassBegin, container, n, 0);
-                        true
-                    }
-                    Err(_) => {
-                        feed::refuse("decision pass count is negative");
-                        false
-                    }
-                }
+                u32::try_from(i32::from_le_bytes(count_bytes))
+                    .map_err(|_| "decision pass count is negative")
             }
         } else {
-            let admitted = match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-                Ok(value) => value == 0,
-                Err(reason) => {
-                    feed::refuse(reason);
-                    false
-                }
-            };
-            admitted && begin(status, container)
+            match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
+                Ok(0) => count(status, container),
+                Ok(_) => Ok(0),
+                Err(reason) => Err(reason),
+            }
         }
     } else {
-        let admitted = match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-            Ok(value) => value == 0,
-            Err(reason) => {
-                feed::refuse(reason);
-                false
-            }
-        };
-        admitted && begin(status, container)
-    };
-    let mut anchor = Anchor {
-        status,
-        container,
-        opened,
-        completed: false,
+        match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
+            Ok(0) => count(status, container),
+            Ok(_) => Ok(0),
+            Err(reason) => Err(reason),
+        }
     };
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
         unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
+    let n = match count_res {
+        Ok(0) => return timing.original(|| unsafe { original(status, arg) }),
+        Ok(n) => n,
+        Err(reason) => {
+            let mut flight = Flight::enter();
+            feed::refuse(reason);
+            let result = timing.original(|| unsafe { original(status, arg) });
+            flight.returned();
+            return result;
+        }
+    };
+    let mut flight = Flight::enter();
+    let pass_guard = feed::decisions::pass_begin_deferred(status, container, n);
+    let mut anchor = Anchor {
+        guard: Some(pass_guard),
+        completed: false,
+    };
     let result = timing.original(|| unsafe { original(status, arg) });
-    if anchor.opened {
-        end(anchor.status, anchor.container);
+    if let Some(guard) = anchor.guard.take() {
+        feed::decisions::pass_end_deferred(status, container, n, guard);
     }
     anchor.completed = true;
     flight.returned();
@@ -162,10 +158,13 @@ pass_entry!(targeted_timed, 2, rows::TARGETED_TIMED);
 pass_entry!(removal, 3, rows::REMOVAL);
 unsafe extern "system-unwind" fn taken(status: usize, arg: usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
-    let mut flight = Flight::enter();
-    close_reenable(status);
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original = unsafe { std::mem::transmute(ORIGINAL[4].load(Ordering::Acquire)) };
+    if REENABLE.get() != status {
+        return timing.original(|| unsafe { original(status, arg) });
+    }
+    let mut flight = Flight::enter();
+    close_reenable(status);
     let result = timing.original(|| unsafe { original(status, arg) });
     flight.returned();
     result
@@ -606,7 +605,17 @@ detour_entry!(ignore_all_command, DETOURS + 4);
 detour_entry!(removal_request, DETOURS + 5);
 unsafe extern "system-unwind" fn candidate_finalization(a: usize, b: usize, c: usize) -> usize {
     CANDIDATE_FINALIZATION_CALLS.fetch_add(1, Ordering::Relaxed);
-    unsafe { detour(a, b, c, DETOURS + 6) }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
+    let mut flight = Flight::enter();
+    type Original = unsafe extern "system-unwind" fn(usize, usize, usize) -> usize;
+    let original: Original =
+        unsafe { std::mem::transmute(ORIGINAL[DETOURS + 6].load(Ordering::Acquire)) };
+    let result = timing.original(|| unsafe { original(a, b, c) });
+    #[cfg(test)]
+    super::staging::published(super::staging::Published::Candidates { status: a });
+    feed::decisions::finalize_candidates(a);
+    flight.returned();
+    result
 }
 pub(super) fn selected_result(instance: usize, targeted: bool) {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };

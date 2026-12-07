@@ -25,16 +25,20 @@ fn integer(fixed: Fixed) -> Option<i64> {
     (fixed.scale() == 0).then(|| i64::try_from(fixed.units()).ok()).flatten()
 }
 
-pub fn split(cell: &Cell) -> Option<(i64, Vec<u8>)> {
+const KNOWN_STATUS: [u8; 2] = [NUMBER, KNOWN];
+const INT_STATUS: [u8; 2] = [NUMBER, INT];
+
+pub fn split(cell: &Cell) -> Option<(i64, std::borrow::Cow<'static, [u8]>)> {
+    use std::borrow::Cow;
     match cell {
-        Cell::Value(Value::Zero) => Some((0, vec![NUMBER, KNOWN])),
-        Cell::Value(Value::Known(n)) => integer(n.get()).map(|n| (n, vec![NUMBER, KNOWN])),
+        Cell::Value(Value::Zero) => Some((0, Cow::Borrowed(&KNOWN_STATUS[..]))),
+        Cell::Value(Value::Known(n)) => integer(n.get()).map(|n| (n, Cow::Borrowed(&KNOWN_STATUS[..]))),
         Cell::Value(Value::Partial { value, reason, bound }) => integer(*value).map(|n| {
             let mut w = Writer { bytes: vec![NUMBER, PARTIAL, u8::from(*bound == Bound::AtLeast)] };
             w.str(reason.as_str());
-            (n, w.bytes)
+            (n, Cow::Owned(w.bytes))
         }),
-        Cell::Int(n) => Some((*n, vec![NUMBER, INT])),
+        Cell::Int(n) => Some((*n, Cow::Borrowed(&INT_STATUS[..]))),
         _ => None,
     }
 }

@@ -236,6 +236,9 @@ pub struct Produced {
     reads: Kept<i32, ()>,
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
+    expiring: BTreeSet<(i32, u64)>,
+    holder_pending: BTreeSet<(i32, u32)>,
+    last_clock: Option<(Option<i32>, bool, bool)>,
 }
 
 impl Produced {
@@ -261,6 +264,9 @@ impl Produced {
             reads: Kept::new(),
             points: Kept::new(),
             holders: Kept::new(),
+            expiring: BTreeSet::new(),
+            holder_pending: BTreeSet::new(),
+            last_clock: None,
         }
     }
 
@@ -311,11 +317,17 @@ impl Produced {
             let mut ids: Vec<u32> = self.holding.ids_of_slot(slot).collect();
             ids.sort_unstable();
             if !self.holding.held(slot) {
-                self.holders.remove(&slot);
+                if let Some((old_from, _)) = self.holders.remove(&slot) {
+                    self.holder_pending.remove(&(old_from, slot));
+                }
                 continue;
             }
             if self.holders.get(&slot).is_none_or(|(_, was)| *was != ids) {
+                if let Some(&(old_from, _)) = self.holders.get(&slot) {
+                    self.holder_pending.remove(&(old_from, slot));
+                }
                 self.holders.insert(slot, (hour, ids));
+                self.holder_pending.insert((hour, slot));
             }
         }
     }
@@ -325,27 +337,45 @@ impl Produced {
         if last.as_ref() == Some(&point) || last.is_none() && point == Point::Absent {
             return;
         }
+        let old_second = self.points.get(&key).and_then(|points| points.get(1).map(|(at, _)| *at));
         let points = self.points.get_or_insert_with(key, Vec::new);
         if points.last().is_some_and(|(at, _)| *at == hour) {
             points.pop();
         }
         points.push((hour, point));
+        let new_second = points.get(1).map(|(at, _)| *at);
+        if old_second != new_second {
+            if let Some(old) = old_second {
+                self.expiring.remove(&(old, key));
+            }
+            if let Some(new) = new_second {
+                self.expiring.insert((new, key));
+            }
+        }
     }
 
-    fn prune(&mut self, keep_from: i32) {
+    fn prune(&mut self, keep_from: i32) -> Vec<u64> {
         let old: Vec<i32> = self.reads.keys().copied().take_while(|&read| read < keep_from).collect();
         for read in old {
             self.reads.remove(&read);
         }
-        let keys: Vec<u64> = self.points.iter().filter(|(_, points)| points.len() > 1 && points[1].0 <= keep_from).map(|(key, _)| *key).collect();
-        for key in keys {
+        let mut pruned = Vec::new();
+        while let Some(&(at, key)) = self.expiring.first() {
+            if at > keep_from {
+                break;
+            }
+            self.expiring.pop_first();
             let Some(points) = self.points.get_mut(&key) else { continue };
-            let cut = points.partition_point(|(at, _)| *at <= keep_from).saturating_sub(1);
+            let cut = points.partition_point(|(t, _)| *t <= keep_from).saturating_sub(1);
             points.drain(..cut);
-            if matches!(points.as_slice(), [(_, Point::Absent)]) {
+            pruned.push(key);
+            if points.len() > 1 {
+                self.expiring.insert((points[1].0, key));
+            } else if matches!(points.as_slice(), [(_, Point::Absent)]) {
                 self.points.remove(&key);
             }
         }
+        pruned
     }
 
     fn at(&self, key: u64, hour: i32) -> Point {
@@ -422,15 +452,20 @@ impl Stream for Produced {
                 }
             }
         }
-        let held_slots: BTreeSet<u32> = self.readings.keys().flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
-        let changed: BTreeSet<u32> = if listing { held_slots.clone() } else { ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect() };
-        let rekeyed: BTreeSet<u32> = if listing { held_slots.iter().copied().chain(self.holders.keys().copied()).collect() } else { rekeyed };
+        let (changed, rekeyed): (BTreeSet<u32>, BTreeSet<u32>) = if listing {
+            let held_slots: BTreeSet<u32> = self.readings.keys().flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
+            let all_rekeyed = held_slots.iter().copied().chain(self.holders.keys().copied()).collect();
+            (held_slots, all_rekeyed)
+        } else {
+            let changed = ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect();
+            (changed, rekeyed)
+        };
         if self.measure != Measure::Total {
             self.rekey(&rekeyed, at.hour);
         }
         let mut current: BTreeMap<u64, Point> = BTreeMap::new();
         for &slot in &changed {
-            let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys().filter(|key| (key >> 32) as u32 == slot).map(|key| key as u32)).collect();
+            let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
             for token in tokens {
                 current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
             }
@@ -465,13 +500,39 @@ impl Stream for Produced {
         if fresh {
             self.reads.insert(at.hour, ());
         }
-        if let Some(keep) = read.and_then(|read| self.measure.back(read)) {
-            self.prune(keep);
+        let start = read.and_then(|read| self.measure.back(read));
+        let pruned = if let Some(keep) = start { self.prune(keep) } else { Vec::new() };
+        let mut ready_slots = Vec::new();
+        if let Some(keep) = start {
+            while let Some(&(from, slot)) = self.holder_pending.first() {
+                if from > keep {
+                    break;
+                }
+                self.holder_pending.pop_first();
+                ready_slots.push(slot);
+            }
         }
-        let shown: BTreeSet<u64> = if fresh || listing {
+        let read_ready = start.is_some_and(|s| self.reads.contains_key(&s));
+        let since_restarted = match (since, start) {
+            (Some(si), Some(st)) => si > st,
+            _ => false,
+        };
+        let incremental_tick = !listing
+            && fresh
+            && self.last_clock == Some((read.map(|r| r.wrapping_sub(1)), read_ready, since_restarted));
+        self.last_clock = Some((read, read_ready, since_restarted));
+        let shown: BTreeSet<u64> = if listing || (fresh && !incremental_tick) {
             self.points.keys().copied().chain(self.out.keys()).collect()
         } else {
-            current.keys().copied().chain(self.out.keys().filter(|key| rekeyed.contains(&((key >> 32) as u32)))).collect()
+            let mut keys: BTreeSet<u64> = current.keys().copied().collect();
+            keys.extend(pruned);
+            for &slot in rekeyed.iter().chain(&ready_slots) {
+                keys.extend(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)));
+                for token in self.tokens_of(slot) {
+                    keys.insert(key_of(slot, token));
+                }
+            }
+            keys
         };
         for key in shown {
             let slot = (key >> 32) as u32;
@@ -489,6 +550,9 @@ impl Stream for Produced {
         self.reads.clear();
         self.points.clear();
         self.holders.clear();
+        self.expiring.clear();
+        self.holder_pending.clear();
+        self.last_clock = None;
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
         self.settle();
@@ -511,7 +575,19 @@ impl Stream for Produced {
         self.out.import(handover::SERIES, records)?;
         self.reads.import(READS, records, unit_of)?;
         self.points.import(POINTS, records, points_of)?;
-        self.holders.import(HOLDERS, records, holder_of)
+        self.holders.import(HOLDERS, records, holder_of)?;
+        self.expiring.clear();
+        for (&key, points) in self.points.iter() {
+            if points.len() > 1 {
+                self.expiring.insert((points[1].0, key));
+            }
+        }
+        self.holder_pending.clear();
+        for (&slot, &(from, _)) in self.holders.iter() {
+            self.holder_pending.insert((from, slot));
+        }
+        self.last_clock = None;
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

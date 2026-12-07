@@ -59,8 +59,15 @@ static RECEIVERS: AtomicUsize = AtomicUsize::new(0);
 static CALLS: [AtomicU64; SITES.len()] = [const { AtomicU64::new(0) }; SITES.len()];
 static ORIGINAL: [AtomicUsize; SITES.len()] = [const { AtomicUsize::new(0) }; SITES.len()];
 
+pub fn quiet() -> Option<(u64, u64)> {
+    if !ENABLED.load(Ordering::Acquire) {
+        return None;
+    }
+    WATCHES.quiet()
+}
+
 pub fn sequence(fleet: usize) -> Option<Certificate> {
-    if !ENABLED.load(Ordering::SeqCst) {
+    if !ENABLED.load(Ordering::Acquire) {
         return None;
     }
     match WATCHES.sequence(fleet) {

@@ -18,12 +18,13 @@ fn digest(record: &[u8]) -> u64 {
 pub(crate) struct CarryWriter {
     table: u32,
     held: HashMap<u128, u64>,
+    held_valid: bool,
     blind: bool,
 }
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, held: HashMap::new(), blind: false }
+        CarryWriter { table, held: HashMap::new(), held_valid: true, blind: false }
     }
 
     pub(crate) fn table(&self) -> u32 {
@@ -49,31 +50,48 @@ impl CarryWriter {
         for (key, record) in &records {
             let sum = digest(record);
             now.insert(*key, sum);
-            if self.held.get(key) != Some(&sum) {
+            if !self.held_valid || self.held.get(key) != Some(&sum) {
                 let ordinal = table.born(*key);
                 table.set(ordinal, RECORD, FileCell::bytes(record));
             }
         }
-        for key in self.held.keys().filter(|key| !now.contains_key(key)) {
-            if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
-                table.died(ordinal);
+        if self.held_valid {
+            for key in self.held.keys().filter(|key| !now.contains_key(key)) {
+                if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
+                    table.died(ordinal);
+                }
+            }
+        } else {
+            for ordinal in 0..table.keys() as u32 {
+                if table.is_alive(ordinal)
+                    && let Some(key) = table.key(ordinal)
+                    && !now.contains_key(&key)
+                {
+                    table.died(ordinal);
+                }
             }
         }
         self.held = now;
+        self.held_valid = true;
     }
 
     pub(crate) fn changed(&mut self, tables: &mut FormTables<'_>, mut changed: Vec<(u128, Option<Vec<u8>>)>) {
+        if changed.is_empty() {
+            return;
+        }
+        if self.held_valid {
+            self.held.clear();
+            self.held_valid = false;
+        }
         changed.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
         for (key, record) in changed {
             match record {
                 Some(record) => {
-                    self.held.insert(key, digest(&record));
                     let ordinal = table.born(key);
                     table.set(ordinal, RECORD, FileCell::bytes(&record));
                 }
                 None => {
-                    self.held.remove(&key);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                     }
@@ -84,6 +102,7 @@ impl CarryWriter {
 
     pub(crate) fn resume(&mut self, records: Option<&[(u128, Vec<u8>)]>) {
         self.held = records.map(|records| records.iter().map(|(key, record)| (*key, digest(record))).collect()).unwrap_or_default();
+        self.held_valid = true;
         self.blind = records.is_none();
     }
 

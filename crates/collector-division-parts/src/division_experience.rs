@@ -400,12 +400,12 @@ impl<T: Clone> Store<T> {
         }
     }
 
-    fn prefetch_held_at(
+    pub(super) fn prefetch_slot(
         &self,
         index: usize,
         division: u64,
         order: &mut Order,
-    ) -> Option<&Held<T>> {
+    ) -> Option<usize> {
         #[cfg(test)]
         {
             order.probes += 1;
@@ -487,7 +487,7 @@ impl<T: Clone> Store<T> {
                         order.rebuilds += 1;
                     }
                 } else {
-                    return self.held.iter().find(|held| {
+                    return self.held.iter().position(|held| {
                         #[cfg(test)]
                         {
                             order.probes += 1;
@@ -511,8 +511,35 @@ impl<T: Clone> Store<T> {
         if let Some(at) = at {
             order.shift = at as isize - index as isize;
         }
-        at.and_then(|at| self.held.get(at))
-            .filter(|held| held.division == division)
+        at.filter(|&at| self.held.get(at).is_some_and(|held| held.division == division))
+    }
+
+    #[inline]
+    fn prefetch_held_at_hint(
+        &self,
+        index: usize,
+        division: u64,
+        order: &mut Order,
+        hint: Option<usize>,
+    ) -> Option<&Held<T>> {
+        if let Some(at) = hint
+            && let Some(held) = self.held.get(at)
+            && held.division == division
+        {
+            return Some(held);
+        }
+        self.prefetch_slot(index, division, order)
+            .and_then(|at| self.held.get(at))
+    }
+
+    fn prefetch_held_at(
+        &self,
+        index: usize,
+        division: u64,
+        order: &mut Order,
+    ) -> Option<&Held<T>> {
+        self.prefetch_slot(index, division, order)
+            .and_then(|at| self.held.get(at))
     }
 
     fn prefetch_held(
@@ -534,24 +561,29 @@ impl<T: Clone> Store<T> {
         taken: &crate::observations::Taken,
         order: &mut Order,
     ) -> Option<((u64, u64), T)> {
+        self.prefetch_quiet_hint(index, seed, receiver, taken, order, None)
+    }
+
+    #[inline]
+    pub(super) fn prefetch_quiet_hint(
+        &self,
+        index: usize,
+        seed: &DivisionSeed,
+        receiver: usize,
+        taken: &crate::observations::Taken,
+        order: &mut Order,
+        hint: Option<usize>,
+    ) -> Option<((u64, u64), T)> {
         let epoch = taken.epoch()?;
-        let held = self.prefetch_held_any(index, seed, order)?;
+        let held = self
+            .prefetch_held_at_hint(index, seed.division, order, hint)
+            .filter(|held| held.army == seed.pointer)?;
         let quiet = if held.current {
             taken.quiet(receiver, held.certificate.0)
         } else {
             self.daily && epoch == held.certificate.0
         };
         quiet.then(|| (held.certificate, held.value.clone()))
-    }
-
-    fn prefetch_held_any(
-        &self,
-        index: usize,
-        seed: &DivisionSeed,
-        order: &mut Order,
-    ) -> Option<&Held<T>> {
-        self.prefetch_held_at(index, seed.division, order)
-            .filter(|held| held.army == seed.pointer)
     }
 
     pub(super) fn prefetch_value(
@@ -563,20 +595,37 @@ impl<T: Clone> Store<T> {
         order: &mut Order,
         read: impl FnOnce() -> Result<T, &'static str>,
     ) -> Option<Result<T, &'static str>> {
-        self.prefetch_value_with_vtables(Vtables::resolve(base), index, seed, certificate, order, read)
+        self.prefetch_value_with_vtables_hint(
+            Vtables::resolve(base),
+            index,
+            seed,
+            certificate,
+            order,
+            None,
+            read,
+        )
     }
 
-    pub(super) fn prefetch_value_with_vtables(
+    #[inline]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the resolved vtables and shared division slot hint travel beside the prefetch operands"
+    )]
+    pub(super) fn prefetch_value_with_vtables_hint(
         &self,
         vtables: Vtables,
         index: usize,
         seed: &DivisionSeed,
         certificate: Option<(u64, u64)>,
         order: &mut Order,
+        hint: Option<usize>,
         read: impl FnOnce() -> Result<T, &'static str>,
     ) -> Option<Result<T, &'static str>> {
         let certificate = certificate?;
-        if let Some(held) = self.prefetch_held(index, seed, certificate, order) {
+        if let Some(held) = self
+            .prefetch_held_at_hint(index, seed.division, order, hint)
+            .filter(|held| held.army == seed.pointer && self.matches(held, certificate))
+        {
             return Some(Ok(held.value.clone()));
         }
         if identity_with(vtables, seed).is_err() {

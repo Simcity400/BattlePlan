@@ -80,7 +80,9 @@ struct Hour<'t> {
 impl Hour<'_> {
     fn cell(&mut self, row: Key, column: u32, cell: &Cell) {
         let key = cell_key(row, column);
-        self.written.insert(key);
+        if !self.doomed.is_empty() {
+            self.written.insert(key);
+        }
         let ordinal = self.table.born(key);
         if !self.totals {
             self.table.set(ordinal, 0, FileCell::bytes(&cells::bytes(cell)));
@@ -101,14 +103,18 @@ impl Hour<'_> {
 
     fn name_key(&mut self, row: Key, column: u32, key: &NameKey) {
         let key_cell = cell_key(row, column);
-        self.written.insert(key_cell);
+        if !self.doomed.is_empty() {
+            self.written.insert(key_cell);
+        }
         let ordinal = self.table.born(key_cell);
         self.table.set(ordinal, if self.totals { total_status(0) } else { 0 }, FileCell::bytes(&key.bytes()));
     }
 
     fn rank(&mut self, row: &Row) {
         let key = cell_key(row.id, ROW);
-        self.written.insert(key);
+        if !self.doomed.is_empty() {
+            self.written.insert(key);
+        }
         let ordinal = self.table.born(key);
         let rank = row.rank as i64;
         if self.totals {
@@ -186,6 +192,7 @@ pub(crate) struct ChainWriter {
     ids: HashSet<Key>,
     fault: Option<String>,
     out: Vec<u8>,
+    changed_buf: Changed,
     pack_buf: Vec<u8>,
 }
 
@@ -199,7 +206,7 @@ pub(crate) struct Keys<'k> {
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
         let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).map(column_id);
-        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new(), pack_buf: Vec::new() }
+        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new(), changed_buf: Changed::default(), pack_buf: Vec::new() }
     }
 
     fn rekey(&self, hour: &mut Hour<'_>, keys: Option<&Keys<'_>>, born: &[usize]) {
@@ -218,9 +225,9 @@ impl ChainWriter {
         }
     }
 
-    pub(crate) fn buffer(&mut self) -> &mut Vec<u8> {
+    pub(crate) fn take_from(&mut self, fold: &mut dyn dataset::Fold) -> (bool, bool) {
         self.out.clear();
-        &mut self.out
+        dataset::take_changed_with(&mut self.changed_buf, &mut self.out, |buf| fold.take(buf))
     }
 
     pub(crate) fn fault(&self) -> Option<&str> {
@@ -277,17 +284,29 @@ impl ChainWriter {
         tables.state(self.cells).standing(standing);
     }
 
-    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, first: bool) -> io::Result<()> {
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, direct: bool, first: bool) -> io::Result<()> {
         if first {
             self.whole(tables, state, keys.as_ref(), labels)?;
         } else if changed {
-            let width = state.table.columns().len();
-            let delta = dataset::changed(&self.out, width).map_err(|why| invalid(format!("{}: the hour's delta does not read: {why:?}", self.decl.name)))?;
-            if delta.reset {
-                self.whole(tables, state, keys.as_ref(), labels)?;
+            if direct {
+                let delta = std::mem::take(&mut self.changed_buf);
+                let result = if delta.reset {
+                    self.whole(tables, state, keys.as_ref(), labels)
+                } else {
+                    self.write_attrs(tables, state, None, delta.missing, delta.population);
+                    self.apply(tables, state, &delta, keys.as_ref())
+                };
+                self.changed_buf = delta;
+                result?;
             } else {
-                self.write_attrs(tables, state, None, delta.missing, delta.population);
-                self.apply(tables, state, &delta, keys.as_ref())?;
+                let width = state.table.columns().len();
+                let delta = dataset::changed(&self.out, width).map_err(|why| invalid(format!("{}: the hour's delta does not read: {why:?}", self.decl.name)))?;
+                if delta.reset {
+                    self.whole(tables, state, keys.as_ref(), labels)?;
+                } else {
+                    self.write_attrs(tables, state, None, delta.missing, delta.population);
+                    self.apply(tables, state, &delta, keys.as_ref())?;
+                }
             }
         } else {
             if self.fault.is_none() && keys.as_ref().is_some_and(|keys| !keys.changed.is_empty()) {
@@ -364,7 +383,8 @@ impl ChainWriter {
         if self.rows.len() != shown.len() {
             return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.rows.len(), shown.len())));
         }
-        let mut written = HashSet::with_capacity(delta.inserted.len());
+        let has_doomed = !doomed.is_empty();
+        let mut written = if has_doomed { HashSet::with_capacity(delta.inserted.len()) } else { HashSet::new() };
         if relabel {
             for (row, rank) in self.rows.iter_mut().zip(spread(shown.len())) {
                 row.rank = rank;
@@ -372,7 +392,9 @@ impl ChainWriter {
             for row in &self.rows {
                 let ordinal = table.born(row.id);
                 table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
-                written.insert(row.id);
+                if has_doomed {
+                    written.insert(row.id);
+                }
             }
         }
         let mut dirty: Vec<usize> = Vec::with_capacity(delta.inserted.len() + delta.cells.len());
@@ -382,7 +404,9 @@ impl ChainWriter {
             if !relabel {
                 table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
             }
-            written.insert(row.id);
+            if has_doomed {
+                written.insert(row.id);
+            }
             dirty.push(at);
         }
         for &(at, column) in &delta.cells {
@@ -409,7 +433,9 @@ impl ChainWriter {
             pack_row(&mut self.pack_buf, &row.key, name_key, &self.columns, &shown[at].cells);
             let ordinal = table.born(row.id);
             table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
-            written.insert(row.id);
+            if has_doomed {
+                written.insert(row.id);
+            }
         }
         for key in doomed {
             if !written.contains(&key)

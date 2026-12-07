@@ -209,7 +209,7 @@ fn write_hours(out: &mut Out, hours: &[Hour]) {
     }
 }
 
-fn plane_of(cells: impl Iterator<Item = OwnedCell> + Clone, kind: ColumnKind, out: &mut Out, inline_bytes: bool) {
+fn plane_of<'a>(cells: impl Iterator<Item = &'a OwnedCell> + Clone, kind: ColumnKind, out: &mut Out, inline_bytes: bool) {
     let states: Vec<u8> = cells.clone().map(|cell| cell.state() as u8).collect();
     let marked = states.iter().any(|&state| state != VALUE);
     out.u8(u8::from(marked));
@@ -219,9 +219,9 @@ fn plane_of(cells: impl Iterator<Item = OwnedCell> + Clone, kind: ColumnKind, ou
     let numbers: Vec<i64> = cells
         .clone()
         .map(|cell| match cell {
-            OwnedCell::Number(value) => value,
+            OwnedCell::Number(value) => *value,
             OwnedCell::Bytes(value) => value.len() as i64,
-            OwnedCell::Missing(reason) => reason_slot(reason),
+            OwnedCell::Missing(reason) => reason_slot(*reason),
             OwnedCell::Unrecorded | OwnedCell::Absent => 0,
         })
         .collect();
@@ -229,7 +229,7 @@ fn plane_of(cells: impl Iterator<Item = OwnedCell> + Clone, kind: ColumnKind, ou
     if inline_bytes && kind == ColumnKind::Bytes {
         for cell in cells {
             if let OwnedCell::Bytes(value) = cell {
-                out.raw(&value);
+                out.raw(value);
             }
         }
     }
@@ -289,7 +289,7 @@ impl LogBlockWriter {
         out.varint(self.kinds.len() as u64);
         for (kind, cells) in self.kinds.iter().zip(&self.cells) {
             out.u8(kind.tag());
-            plane_of(cells.iter().cloned(), *kind, &mut out, true);
+            plane_of(cells.iter(), *kind, &mut out, true);
         }
         section(SectionKind::LogRows, &out.bytes)
     }
@@ -342,7 +342,7 @@ impl AmendWriter {
         out.pack(&rows);
         let fields: Vec<u64> = self.entries.iter().map(|entry| u64::from(entry.2)).collect();
         out.pack(&fields);
-        plane_of(self.entries.iter().map(|entry| entry.3.clone()), ColumnKind::Number, &mut out, false);
+        plane_of(self.entries.iter().map(|entry| &entry.3), ColumnKind::Number, &mut out, false);
         for (_, _, field, cell) in &self.entries {
             if let OwnedCell::Bytes(value) = cell
                 && kinds.get(*field as usize) == Some(&ColumnKind::Bytes)

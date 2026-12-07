@@ -130,6 +130,7 @@ pub struct Journal {
     maps: Vec<Option<Vec<u32>>>,
     mapped: Vec<u32>,
     mapped_inserted: Vec<u32>,
+    kinds: Vec<Kind>,
     left: Vec<bool>,
     reads: Vec<bool>,
     logs: Vec<Option<Box<Log>>>,
@@ -534,7 +535,8 @@ impl Journal {
             return Ok(());
         }
         let truncated = store.table_state(table).is_some_and(|held| matches!(held.status(), Status::Truncated { .. }));
-        let kinds: Vec<Kind> = store.kinds(table).to_vec();
+        self.kinds.clear();
+        self.kinds.extend_from_slice(store.kinds(table));
         if self.maps.len() <= table {
             self.maps.resize(table + 1, None);
         }
@@ -576,10 +578,10 @@ impl Journal {
             let _label = label("adapter: rows");
             self.mapped_inserted.reserve(self.inserted.len());
         }
-        let mut key = 0_u128;
-        for &slot in &self.inserted {
-            reader.keys(1, &mut self.keys)?;
-            key = key.wrapping_add(self.keys[0]);
+        if !self.inserted.is_empty() {
+            reader.keys(self.inserted.len(), &mut self.keys)?;
+        }
+        for (&slot, &key) in self.inserted.iter().zip(&self.keys) {
             match &mut map {
                 None => changes.insert_given_at(slot, key)?,
                 Some(map) => {
@@ -593,7 +595,7 @@ impl Journal {
             }
         }
         if !self.inserted.is_empty() {
-            for (column, &kind) in kinds.iter().enumerate() {
+            for (column, &kind) in self.kinds.iter().enumerate() {
                 let inserted = if map.is_some() { &self.mapped_inserted } else { &self.inserted };
                 if is_list(kind) {
                     each_list(&mut reader, &mut self.lists, kind, inserted.len(), |at, cell| changes.write(inserted[at], column, cell))?;
@@ -606,7 +608,7 @@ impl Journal {
         let changed = std::mem::take(&mut self.mapped);
         for _ in 0..reader.count()? {
             let column = reader.count()?;
-            let kind = *kinds.get(column).ok_or_else(|| invalid("Run names a column past the schema"))?;
+            let kind = *self.kinds.get(column).ok_or_else(|| invalid("Run names a column past the schema"))?;
             match reader.u8()? {
                 3 => {
                     reader.slots(&mut self.except)?;
@@ -690,7 +692,7 @@ impl Journal {
         let mut previous = None;
         for _ in 0..reader.count()? {
             let column = reader.count()?;
-            if column >= kinds.len() || previous.is_some_and(|before| before >= column) {
+            if column >= self.kinds.len() || previous.is_some_and(|before| before >= column) {
                 return Err(invalid("Unrecorded cells name columns out of order"));
             }
             previous = Some(column);

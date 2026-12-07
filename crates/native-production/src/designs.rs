@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -79,6 +79,7 @@ pub struct EquipmentDesigns {
     obsolete_col: usize,
     literal_col: usize,
     shown: Shown<(u32, u64)>,
+    watched_tokens: HashSet<u32>,
     refused: bool,
 }
 
@@ -92,6 +93,7 @@ impl EquipmentDesigns {
             obsolete_col: fold::column(TableId::VariantDefinitions, "obsolete"),
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
             shown: Shown::new(table_columns()),
+            watched_tokens: HashSet::new(),
             refused: true,
         }
     }
@@ -101,6 +103,7 @@ impl EquipmentDesigns {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.watched_tokens.clear();
         self.refused = true;
     }
 
@@ -111,6 +114,7 @@ impl EquipmentDesigns {
         let lexical = at.input(LEXICAL);
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
+        self.watched_tokens.clear();
         for (slot_row, key) in definitions.rows() {
             let variant = key as u64;
             let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
@@ -130,6 +134,7 @@ impl EquipmentDesigns {
             let equipment = if token_id == 0 {
                 TextValue::NotRecorded(reason(TYPE_MISSING))
             } else {
+                self.watched_tokens.insert(token_id);
                 match spell_token(&lexical, self.literal_col, token_id) {
                     Ok(Some(spelled)) => self.names.text(&spelled),
                     Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token_id}"))),
@@ -168,7 +173,11 @@ impl Fold for EquipmentDesigns {
                 return self.refuse(&why);
             }
         }
-        let moved = stirred(&at.input(EXTRA)) || stirred(&at.input(LEXICAL)) || stirred(&at.input(DEFINITIONS));
+        let lexical = at.input(LEXICAL);
+        let lexical_hit = lexical.whole
+            || lexical.moved
+            || (!lexical.quiet() && lexical.deleted().iter().copied().chain(lexical.touched()).any(|(_, key)| self.watched_tokens.contains(&(key as u32))));
+        let moved = stirred(&at.input(EXTRA)) || lexical_hit || stirred(&at.input(DEFINITIONS));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }

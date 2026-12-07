@@ -431,6 +431,8 @@ struct Campaign {
     base: Option<Option<Contents>>,
     capture_mode: Option<CaptureMode>,
     pace: Option<Arc<dyn live::Pace>>,
+    cycle_hours: Option<u64>,
+    cadence: Option<(Hour, u64)>,
 }
 
 fn report(campaign: &str, outcome: &Compaction) {
@@ -473,6 +475,8 @@ impl Campaign {
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
             let capture = *capture;
+            writer.defer_compactions(ended);
+            writer.set_parallel_compression(ended);
             self.capture_mode = writer.capture_mode().or(self.capture_mode);
             let mut host = SessionHost {
                 session_dir,
@@ -587,6 +591,9 @@ impl Campaign {
         };
         let open = || {
             let mut cycles = live::Cycles::new(live::CODEC);
+            if let Some(hours) = self.cycle_hours {
+                cycles = cycles.every(hours);
+            }
             if let Some(pace) = &self.pace {
                 cycles.paced(Arc::clone(pace));
             }
@@ -609,6 +616,9 @@ impl Campaign {
             opened => opened,
         };
         let mut writer = opened.map_err(|error| failure(&path, error))?;
+        if let Some((hours, bytes)) = self.cadence {
+            writer.set_cadence(hours, bytes);
+        }
         if writing.is_none() {
             write_writing(
                 &campaign_dir,
@@ -648,6 +658,8 @@ pub struct Live {
     loads: Vec<Load>,
     facts_packing: Option<Arc<AtomicBool>>,
     pace: Option<Arc<dyn live::Pace>>,
+    cycle_hours: Option<u64>,
+    cadence: Option<(Hour, u64)>,
 }
 
 impl Live {
@@ -657,6 +669,14 @@ impl Live {
 
     pub fn paced(&mut self, pace: Arc<dyn live::Pace>) {
         self.pace = Some(pace);
+    }
+
+    pub fn cycle_hours(&mut self, hours: u64) {
+        self.cycle_hours = Some(hours);
+    }
+
+    pub fn cadence(&mut self, hours: Hour, bytes: u64) {
+        self.cadence = Some((hours, bytes));
     }
 
     pub fn advance(
@@ -680,6 +700,8 @@ impl Live {
             }
             let campaign = self.campaigns.entry(name.clone()).or_default();
             campaign.pace.clone_from(&self.pace);
+            campaign.cycle_hours = self.cycle_hours;
+            campaign.cadence = self.cadence;
             if campaign
                 .error
                 .as_ref()

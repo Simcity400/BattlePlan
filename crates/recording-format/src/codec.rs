@@ -60,7 +60,7 @@ pub enum Codec {
 
 pub const CHOSEN: Codec = Codec::Zstd;
 
-pub const ZSTD_LEVEL: i32 = 3;
+pub const ZSTD_LEVEL: i32 = 1;
 
 impl Codec {
     pub fn tag(self) -> u8 {
@@ -84,10 +84,15 @@ impl Codec {
         let stored = match self {
             Codec::Packed => return (Codec::Packed, raw),
             Codec::Lz4 => lz4_flex::block::compress(&raw),
-            Codec::Zstd => match zstd_compress(&raw) {
-                Some(stored) => stored,
-                None => return (Codec::Packed, raw),
-            },
+            Codec::Zstd => {
+                if raw.len() < 48 {
+                    return (Codec::Packed, raw);
+                }
+                match zstd_compress(&raw) {
+                    Some(stored) => stored,
+                    None => return (Codec::Packed, raw),
+                }
+            }
         };
         if stored.len() < raw.len() { (self, stored) } else { (Codec::Packed, raw) }
     }

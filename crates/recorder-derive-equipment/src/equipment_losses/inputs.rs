@@ -131,7 +131,7 @@ pub(super) fn freed_lines(hour: &Hour<'_>, live: &TableView<'_>, dropped: &Table
         HashSet::new()
     } else {
         let deleted = changes.deleted.iter().map(|&(_, key)| array_of_month(key));
-        let dated = changes.written.iter().filter(|&&(_, column)| usize::from(column) == MONTH_DATE[0]).filter_map(|&(slot, _)| months.key(slot)).map(array_of_month);
+        let dated = changes.written_col(MONTH_DATE[0]).iter().filter_map(|&slot| months.key(slot)).map(array_of_month);
         deleted.chain(dated).collect()
     };
     let gone: Vec<u128> = gone.iter().copied().filter(|&key| live.slot(key).is_none()).collect();

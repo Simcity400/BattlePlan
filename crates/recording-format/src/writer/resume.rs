@@ -49,7 +49,7 @@ impl Place<'_> {
             for ordinal in 0..values.len() as Ordinal {
                 let cell = values.get(ordinal, &epoch);
                 if cell != Cell::Absent {
-                    writer.store(ordinal, &cell.owned());
+                    writer.store(ordinal, cell);
                 }
             }
             writer.grow(keys);
@@ -92,6 +92,7 @@ impl RunWriter {
         Ok(RunWriter {
             rules,
             page: DirectoryPage { through, ..DirectoryPage::default() },
+            delta_idx: Vec::new(),
             tables,
             lexicon,
             ended,
@@ -121,6 +122,11 @@ impl<S: Sink> FileWriter<S> {
         for held in &root.open {
             runs.push(RunWriter::resume(file, held, rules)?);
         }
+        let facts_floor = if root.open.is_empty() && finished.is_empty() {
+            root.facts.iter().map(|fact| fact.extent.offset + u64::from(fact.extent.stored)).max().unwrap_or(0)
+        } else {
+            0
+        };
         Ok(FileWriter {
             sink,
             codec,
@@ -132,6 +138,8 @@ impl<S: Sink> FileWriter<S> {
             finished,
             finished_list: root.finished,
             finished_dirty: false,
+            parallel_compression: true,
+            facts_floor,
             runs,
         })
     }

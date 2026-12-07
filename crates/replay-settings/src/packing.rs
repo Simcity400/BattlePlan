@@ -30,6 +30,7 @@ struct Budget {
 
 thread_local! {
     static BUDGET: std::cell::RefCell<Option<std::sync::Arc<Budget>>> = const { std::cell::RefCell::new(None) };
+    static APPLIED_BACKGROUND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 pub struct Packing {
@@ -109,7 +110,8 @@ impl Packing {
         impl Drop for Restore {
             fn drop(&mut self) {
                 BUDGET.with_borrow_mut(|slot| *slot = self.0.take());
-                job_priority::confine_background_core(self.2);
+                APPLIED_BACKGROUND.set(None);
+                job_priority::confine_background_core(false);
                 let _ = job_priority::worker(self.2);
                 self.1.clone().enter();
             }
@@ -365,11 +367,13 @@ pub(super) fn refresh() {
             }
             let background = budget.background.load(Ordering::Acquire)
                 && !budget.catch_up.load(Ordering::Acquire);
-            job_priority::confine_background_core(background);
-            if let Err(error) = job_priority::worker(background)
-                && !budget.priority_failed.swap(true, Ordering::AcqRel)
-            {
-                eprintln!("Recorder worker priority transition failed: {error}");
+            if APPLIED_BACKGROUND.get() != Some(background) {
+                APPLIED_BACKGROUND.set(Some(background));
+                if let Err(error) = job_priority::worker(background)
+                    && !budget.priority_failed.swap(true, Ordering::AcqRel)
+                {
+                    eprintln!("Recorder worker priority transition failed: {error}");
+                }
             }
             wait_for_game(budget);
         }

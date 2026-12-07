@@ -483,7 +483,12 @@ impl Laying<'_, '_> {
                     }
                     let at = table.key_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.key_blocks.len());
                     let tail = table.key_blocks.split_off(at);
-                    if let Some(first) = tail.first() {
+                    if tail.len() == 1 {
+                        let first = tail[0];
+                        let role = if usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
+                        let extent = self.work(role, Work::Copy(first.extent));
+                        table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
+                    } else if let Some(first) = tail.first() {
                         let mut keys = Vec::new();
                         for block in &tail {
                             let raw = self.input.section(&block.extent)?;
@@ -503,9 +508,24 @@ impl Laying<'_, '_> {
                 Shape::Log => {
                     let at = table.log_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.log_blocks.len());
                     let tail = table.log_blocks.split_off(at);
-                    if let Some(first) = tail.first() {
+                    let mut rest_tail = tail.as_slice();
+                    while let Some((first, after)) = rest_tail.split_first() {
+                        if first.rows == LOG_BLOCK_ROWS as u32 {
+                            let extent = self.work(closed, Work::Copy(first.extent));
+                            table.log_blocks.push(LogBlockEntry { extent, ..*first });
+                            rest_tail = after;
+                        } else {
+                            break;
+                        }
+                    }
+                    if rest_tail.len() == 1 && rest_tail[0].rows <= LOG_BLOCK_ROWS as u32 {
+                        let first = rest_tail[0];
+                        let role = if first.rows >= LOG_BLOCK_ROWS as u32 { closed } else { short };
+                        let extent = self.work(role, Work::Copy(first.extent));
+                        table.log_blocks.push(LogBlockEntry { extent, ..first });
+                    } else if let Some(first) = rest_tail.first() {
                         let mut block = LogBlockWriter::new(first.first_row, kinds.clone());
-                        for entry in &tail {
+                        for entry in rest_tail {
                             let rows = self.input.log_rows(entry)?;
                             for row in 0..rows.rows() {
                                 let cells: Vec<Cell<'_>> = (0..kinds.len()).map(|field| rows.cell(row, field)).collect();
@@ -523,7 +543,12 @@ impl Laying<'_, '_> {
                     }
                     let at = table.amendments.iter().position(|block| block.extent.offset >= from).unwrap_or(table.amendments.len());
                     let tail = table.amendments.split_off(at);
-                    if !tail.is_empty() {
+                    if tail.len() == 1 {
+                        let entry = tail[0];
+                        let role = if usize::try_from(entry.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
+                        let extent = self.work(role, Work::Copy(entry.extent));
+                        table.amendments.push(AmendEntry { extent, ..entry });
+                    } else if !tail.is_empty() {
                         let mut amend = AmendWriter::default();
                         for entry in &tail {
                             let held = self.input.amendments(entry, &kinds)?;
@@ -544,7 +569,12 @@ impl Laying<'_, '_> {
         }
         let at = dir.lexicon.iter().position(|extent| extent.offset >= from).unwrap_or(dir.lexicon.len());
         let tail = dir.lexicon.split_off(at);
-        if !tail.is_empty() {
+        if tail.len() == 1 {
+            let entry = tail[0];
+            let role = if usize::try_from(entry.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
+            let extent = self.work(role, Work::Copy(entry));
+            dir.lexicon.push(extent);
+        } else if !tail.is_empty() {
             let mut first = None;
             let mut texts: Vec<Vec<u8>> = Vec::new();
             for extent in &tail {
@@ -1046,7 +1076,12 @@ impl<S: Sink> FileWriter<S> {
                 found.entry(extent.offset).or_insert((*extent, kind));
             }
         };
-        let walk = |dir: &RunDir, note: &mut dyn FnMut(&Extent, Kind)| -> io::Result<()> {
+        let mut decoded_pages: HashMap<u64, YearPage> = HashMap::new();
+        let mut decoded_dirs: HashMap<u64, RunDir> = HashMap::new();
+        let walk = |dir: &RunDir,
+                    note: &mut dyn FnMut(&Extent, Kind),
+                    decoded_pages: &mut HashMap<u64, YearPage>|
+         -> io::Result<()> {
             let mut dir = dir.clone();
             let mut pages = Vec::new();
             for table in &dir.tables {
@@ -1060,6 +1095,9 @@ impl<S: Sink> FileWriter<S> {
             for year in pages {
                 let mut page = YearPage::decode(&year.read_from(&reader, length)?)?;
                 page_extents(&mut page, |extent| note(extent, Kind::Data));
+                if year.offset >= dead {
+                    decoded_pages.insert(year.offset, page);
+                }
             }
             for table in &mut dir.tables {
                 for column in &mut table.columns {
@@ -1070,14 +1108,16 @@ impl<S: Sink> FileWriter<S> {
             Ok(())
         };
         for run in &self.runs {
-            walk(&run.dir, &mut note)?;
+            walk(&run.dir, &mut note, &mut decoded_pages)?;
         }
         for run in &self.finished {
             if let Some(directory) = run.directory
                 && directory.offset >= dead
             {
                 note(&directory, Kind::Directory);
-                walk(&RunDir::decode(&directory.read_from(&reader, length)?)?, &mut note)?;
+                let dir = RunDir::decode(&directory.read_from(&reader, length)?)?;
+                walk(&dir, &mut note, &mut decoded_pages)?;
+                decoded_dirs.insert(directory.offset, dir);
             }
         }
         for fact in &self.facts {
@@ -1114,7 +1154,46 @@ impl<S: Sink> FileWriter<S> {
                 *extent = *placed;
             }
         };
-        for (extent, kind) in &order {
+        let mut idx = 0usize;
+        while idx < order.len() {
+            if self.parallel_compression
+                && codec != Codec::Packed
+                && matches!(order[idx].1, Kind::Page)
+            {
+                let start = idx;
+                while idx < order.len() && matches!(order[idx].1, Kind::Page) {
+                    idx += 1;
+                }
+                if idx - start >= 8 {
+                    let mut raws = Vec::with_capacity(idx - start);
+                    for (extent, _) in &order[start..idx] {
+                        let mut page = match decoded_pages.remove(&extent.offset) {
+                            Some(page) => page,
+                            None => YearPage::decode(&extent.read_from(&reader, length)?)?,
+                        };
+                        page_extents(&mut page, |held| remap(held, &map));
+                        raws.push(Some(page.encode()));
+                    }
+                    let compressed = super::compress_batch(codec, raws)?;
+                    for ((extent, _), ready) in order[start..idx].iter().zip(compressed) {
+                        let (raw, used, stored, checksum) = ready.expect("compressed year page");
+                        let offset = from + cursor;
+                        let placed = Extent { offset, stored: stored.len() as u32, raw, codec: used, check: checksum };
+                        cursor += stored.len() as u64;
+                        meta.insert(extent.offset, stored);
+                        map.insert(extent.offset, placed);
+                        match region(extent) {
+                            0 => finals_len = cursor,
+                            1 => pieces_len = cursor,
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                idx = start;
+            }
+            let (extent, kind) = &order[idx];
+            idx += 1;
             let offset = from + cursor;
             let placed = match kind {
                 Kind::Data => {
@@ -1122,7 +1201,10 @@ impl<S: Sink> FileWriter<S> {
                     Extent { offset, ..*extent }
                 }
                 Kind::Page => {
-                    let mut page = YearPage::decode(&extent.read_from(&reader, length)?)?;
+                    let mut page = match decoded_pages.remove(&extent.offset) {
+                        Some(page) => page,
+                        None => YearPage::decode(&extent.read_from(&reader, length)?)?,
+                    };
                     page_extents(&mut page, |held| remap(held, &map));
                     let (stored, raw, codec) = encoded(codec, page.encode())?;
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
@@ -1131,7 +1213,10 @@ impl<S: Sink> FileWriter<S> {
                     placed
                 }
                 Kind::Directory => {
-                    let mut dir = RunDir::decode(&extent.read_from(&reader, length)?)?;
+                    let mut dir = match decoded_dirs.remove(&extent.offset) {
+                        Some(dir) => dir,
+                        None => RunDir::decode(&extent.read_from(&reader, length)?)?,
+                    };
                     each_extent(&mut dir, |held| remap(held, &map));
                     let (stored, raw, codec) = encoded(codec, dir.encode())?;
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
@@ -1203,27 +1288,74 @@ impl<S: Sink> FileWriter<S> {
             return Ok(None);
         }
         let mut buf = Vec::new();
-        for (extent, kind) in &order {
+        let mut i = 0;
+        while i < order.len() {
+            let (extent, kind) = &order[i];
             let dest = map[&extent.offset].offset;
             match kind {
                 Kind::Data => {
+                    let src_start = extent.offset;
+                    let dest_start = dest;
+                    let mut total = extent.stored as usize;
+                    i += 1;
+                    while i < order.len() {
+                        let (next_ext, next_kind) = &order[i];
+                        if !matches!(next_kind, Kind::Data) {
+                            break;
+                        }
+                        let next_dest = map[&next_ext.offset].offset;
+                        if next_ext.offset != src_start + total as u64
+                            || next_dest != dest_start + total as u64
+                        {
+                            break;
+                        }
+                        total += next_ext.stored as usize;
+                        i += 1;
+                    }
                     let mut done = 0usize;
-                    let total = extent.stored as usize;
                     while done < total {
                         let chunk = (total - done).min(COPY_BYTES);
                         buf.resize(chunk, 0);
-                        self.sink.read_at(extent.offset + done as u64, &mut buf)?;
-                        self.sink.write_at(dest + done as u64, &buf)?;
+                        self.sink.read_at(src_start + done as u64, &mut buf)?;
+                        self.sink.write_at(dest_start + done as u64, &buf)?;
                         done += chunk;
                     }
                 }
                 Kind::Page | Kind::Directory | Kind::Chunk => {
-                    let stored = meta.remove(&extent.offset).expect("encoded metadata");
-                    let mut done = 0usize;
-                    while done < stored.len() {
-                        let chunk = (stored.len() - done).min(COPY_BYTES);
-                        self.sink.write_at(dest + done as u64, &stored[done..done + chunk])?;
-                        done += chunk;
+                    let dest_start = dest;
+                    buf.clear();
+                    while i < order.len() {
+                        let (next_ext, next_kind) = &order[i];
+                        if matches!(next_kind, Kind::Data) {
+                            break;
+                        }
+                        let next_dest = map[&next_ext.offset].offset;
+                        if !buf.is_empty() && next_dest != dest_start + buf.len() as u64 {
+                            break;
+                        }
+                        let stored = meta.remove(&next_ext.offset).expect("encoded metadata");
+                        if !buf.is_empty() && buf.len() + stored.len() > COPY_BYTES {
+                            self.sink.write_at(dest_start, &buf)?;
+                            buf.clear();
+                            let mut done = 0usize;
+                            while done < stored.len() {
+                                let chunk = (stored.len() - done).min(COPY_BYTES);
+                                self.sink.write_at(next_dest + done as u64, &stored[done..done + chunk])?;
+                                done += chunk;
+                            }
+                            i += 1;
+                            break;
+                        }
+                        buf.extend_from_slice(&stored);
+                        i += 1;
+                    }
+                    if !buf.is_empty() {
+                        let mut done = 0usize;
+                        while done < buf.len() {
+                            let chunk = (buf.len() - done).min(COPY_BYTES);
+                            self.sink.write_at(dest_start + done as u64, &buf[done..done + chunk])?;
+                            done += chunk;
+                        }
                     }
                 }
             }

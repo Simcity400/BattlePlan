@@ -59,6 +59,25 @@ fn copy_economy_rest(
     }
 }
 
+fn swap_resource_rows<R: Copy + Default>(
+    output: &mut Vec<R>,
+    source: &mut Vec<R>,
+    outcome: Option<Outcome>,
+) -> Outcome {
+    let Some(outcome) = outcome else {
+        return Outcome::Unavailable {
+            reason: "economy resource payload missing",
+        };
+    };
+    if outcome.len() > source.len() {
+        return Outcome::Unavailable {
+            reason: "economy resource payload capacity changed",
+        };
+    }
+    std::mem::swap(output, source);
+    outcome
+}
+
 fn install_resource_rows<R: Copy + Default>(
     output: &mut Vec<R>,
     source: &[R],
@@ -153,6 +172,27 @@ impl Captured {
         job: &EconomyRestJob,
         decode_ticks: &mut [u64; N],
     ) {
+        self.decode_economy_rest_impl(base, job, None, decode_ticks);
+    }
+
+    pub fn decode_economy_rest_payload_owned(
+        &mut self,
+        base: usize,
+        job: &mut EconomyRestJob,
+        decode_ticks: &mut [u64; N],
+    ) {
+        let mut owned_resources = std::mem::take(&mut job.resources);
+        self.decode_economy_rest_impl(base, job, Some(&mut owned_resources), decode_ticks);
+        job.resources = owned_resources;
+    }
+
+    fn decode_economy_rest_impl(
+        &mut self,
+        base: usize,
+        job: &EconomyRestJob,
+        owned_resources: Option<&mut OwnedResources>,
+        decode_ticks: &mut [u64; N],
+    ) {
         self.resources_active = job.resources_active;
         self.other_active = job.other_active;
         self.mark_inactive();
@@ -236,35 +276,67 @@ impl Captured {
         }
         if self.resources_active {
             let started = qpc();
-            self.definitions.outcome = install_resource_rows(
-                &mut self.definitions.rows,
-                &job.resources.definitions,
-                job.resources.outcomes[0],
-            );
-            decode_ticks[6] += elapsed(started);
-            let started = qpc();
-            let valid_definitions = matches!(self.definitions.outcome, Outcome::Rows { .. });
-            self.resources.outcome = if valid_definitions {
-                install_resource_rows(
-                    &mut self.resources.rows,
-                    &job.resources.resources,
-                    job.resources.outcomes[1],
-                )
+            if let Some(owned) = owned_resources {
+                self.definitions.outcome = swap_resource_rows(
+                    &mut self.definitions.rows,
+                    &mut owned.definitions,
+                    owned.outcomes[0],
+                );
+                decode_ticks[6] += elapsed(started);
+                let started = qpc();
+                let valid_definitions = matches!(self.definitions.outcome, Outcome::Rows { .. });
+                self.resources.outcome = if valid_definitions {
+                    swap_resource_rows(
+                        &mut self.resources.rows,
+                        &mut owned.resources,
+                        owned.outcomes[1],
+                    )
+                } else {
+                    unavailable_descriptors()
+                };
+                decode_ticks[7] += elapsed(started);
+                let started = qpc();
+                self.exchanges.outcome = if valid_definitions {
+                    swap_resource_rows(
+                        &mut self.exchanges.rows,
+                        &mut owned.exchanges,
+                        owned.outcomes[2],
+                    )
+                } else {
+                    unavailable_descriptors()
+                };
+                decode_ticks[8] += elapsed(started);
             } else {
-                unavailable_descriptors()
-            };
-            decode_ticks[7] += elapsed(started);
-            let started = qpc();
-            self.exchanges.outcome = if valid_definitions {
-                install_resource_rows(
-                    &mut self.exchanges.rows,
-                    &job.resources.exchanges,
-                    job.resources.outcomes[2],
-                )
-            } else {
-                unavailable_descriptors()
-            };
-            decode_ticks[8] += elapsed(started);
+                self.definitions.outcome = install_resource_rows(
+                    &mut self.definitions.rows,
+                    &job.resources.definitions,
+                    job.resources.outcomes[0],
+                );
+                decode_ticks[6] += elapsed(started);
+                let started = qpc();
+                let valid_definitions = matches!(self.definitions.outcome, Outcome::Rows { .. });
+                self.resources.outcome = if valid_definitions {
+                    install_resource_rows(
+                        &mut self.resources.rows,
+                        &job.resources.resources,
+                        job.resources.outcomes[1],
+                    )
+                } else {
+                    unavailable_descriptors()
+                };
+                decode_ticks[7] += elapsed(started);
+                let started = qpc();
+                self.exchanges.outcome = if valid_definitions {
+                    install_resource_rows(
+                        &mut self.exchanges.rows,
+                        &job.resources.exchanges,
+                        job.resources.outcomes[2],
+                    )
+                } else {
+                    unavailable_descriptors()
+                };
+                decode_ticks[8] += elapsed(started);
+            }
         }
         if self.other_active {
             let started = qpc();

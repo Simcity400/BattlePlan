@@ -2633,6 +2633,17 @@ pub(super) fn copy_census_units(
     if !dead.traits && dead.units {
         job.trait_carry
             .certify(census.generation, census.len(), || quiet::leaders(census));
+        if job.trait_carry.all_carried() {
+            let count = job.trait_carry.visit_count();
+            if reserve(&mut job.census_visited, count).is_err() {
+                job.census_required = job.census_visited.len() + count.max(1);
+                return;
+            }
+            for index in job.trait_carry.visit_indices() {
+                job.census_visited.push(census.occurrence(index).visited());
+            }
+            return;
+        }
     }
     for index in 0..census.len() {
         if dead.traits {

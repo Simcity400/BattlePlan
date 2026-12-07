@@ -1,9 +1,9 @@
 use super::super::witness::{MAX_WITNESS_BYTES, Recording, Witness};
 use super::*;
 
-const MIN_BURST: usize = 64;
+const MIN_BURST: usize = 16;
 const PARTS_PER_LANE: usize = 2;
-const MIN_PER_PART: usize = 32;
+const MIN_PER_PART: usize = 8;
 
 pub(in super::super) struct WalkSummary {
     pub details: bool,

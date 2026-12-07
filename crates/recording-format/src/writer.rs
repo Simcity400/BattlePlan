@@ -315,6 +315,28 @@ struct OpenEpoch {
     applied: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PendingValue {
+    Number(i64),
+    Bytes(u32, u32),
+    Missing(StringId),
+    Unrecorded,
+    Absent,
+}
+
+impl PendingValue {
+    #[inline]
+    fn as_cell<'a>(self, bytes: &'a [u8]) -> Cell<'a> {
+        match self {
+            PendingValue::Number(v) => Cell::Value(Value::Number(v)),
+            PendingValue::Bytes(off, len) => Cell::Value(Value::Bytes(&bytes[off as usize..(off + len) as usize])),
+            PendingValue::Missing(r) => Cell::Missing(r),
+            PendingValue::Unrecorded => Cell::Unrecorded,
+            PendingValue::Absent => Cell::Absent,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ColumnWriter {
     kind: ColumnKind,
@@ -322,7 +344,10 @@ struct ColumnWriter {
     states: Vec<u8>,
     data: ColumnValues,
     values: u64,
-    pending: Vec<(Ordinal, OwnedCell)>,
+    pending: Vec<(Ordinal, PendingValue)>,
+    pending_bytes: Vec<u8>,
+    pending_max: Ordinal,
+    pending_sorted: bool,
     open: Option<OpenEpoch>,
     held: u64,
 }
@@ -338,14 +363,30 @@ impl ColumnWriter {
             ColumnKind::Number => ColumnValues::Number(NarrowNumbers::Zero(0)),
             ColumnKind::Bytes => ColumnValues::Bytes(BytesArena::default()),
         };
-        ColumnWriter { kind, rule, states: Vec::new(), data, values: 0, pending: Vec::new(), open: None, held: 0 }
+        ColumnWriter { kind, rule, states: Vec::new(), data, values: 0, pending: Vec::new(), pending_bytes: Vec::new(), pending_max: 0, pending_sorted: true, open: None, held: 0 }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
         cell_at(&self.data, &self.states, ordinal)
     }
 
-    fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
+    #[inline]
+    fn stage_cell(&mut self, cell: Cell<'_>) -> PendingValue {
+        match cell {
+            Cell::Value(Value::Number(v)) => PendingValue::Number(v),
+            Cell::Value(Value::Bytes(src)) => {
+                let off = u32::try_from(self.pending_bytes.len()).expect("pending bytes fit u32");
+                let len = u32::try_from(src.len()).expect("cell bytes fit u32");
+                self.pending_bytes.extend_from_slice(src);
+                PendingValue::Bytes(off, len)
+            }
+            Cell::Missing(r) => PendingValue::Missing(r),
+            Cell::Unrecorded => PendingValue::Unrecorded,
+            Cell::Absent => PendingValue::Absent,
+        }
+    }
+
+    fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) -> bool {
         let cell = crate::cell::fit(self.kind, cell);
         let fits = match cell {
             Cell::Value(Value::Number(_)) => self.kind == ColumnKind::Number,
@@ -353,10 +394,41 @@ impl ColumnWriter {
             Cell::Missing(_) | Cell::Unrecorded | Cell::Absent => true,
         };
         assert!(fits, "a {:?} value written to a {:?} column", cell, self.kind);
-        if self.pending.is_empty() && cell == self.current(ordinal) {
-            return;
+        if self.pending.is_empty() {
+            if cell == self.current(ordinal) {
+                return false;
+            }
+            let staged = self.stage_cell(cell);
+            self.pending.push((ordinal, staged));
+            self.pending_max = ordinal;
+            self.pending_sorted = true;
+            return true;
         }
-        self.pending.push((ordinal, cell.owned()));
+        if let Some(last) = self.pending.last_mut()
+            && last.0 == ordinal
+        {
+            if let PendingValue::Bytes(off, len) = last.1
+                && (off + len) as usize == self.pending_bytes.len()
+            {
+                self.pending_bytes.truncate(off as usize);
+            }
+            let staged = self.stage_cell(cell);
+            self.pending.last_mut().expect("non-empty pending").1 = staged;
+            return true;
+        }
+        if ordinal > self.pending_max {
+            if cell == self.current(ordinal) {
+                return false;
+            }
+            let staged = self.stage_cell(cell);
+            self.pending.push((ordinal, staged));
+            self.pending_max = ordinal;
+            return true;
+        }
+        self.pending_sorted = false;
+        let staged = self.stage_cell(cell);
+        self.pending.push((ordinal, staged));
+        true
     }
 
     fn grow(&mut self, keys: usize) {
@@ -369,46 +441,46 @@ impl ColumnWriter {
         }
     }
 
-    fn store(&mut self, ordinal: Ordinal, cell: &OwnedCell) {
+    fn store(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
         let at = ordinal as usize;
         self.grow(at + 1);
         let was = self.states[at] == VALUE;
         let state = match (&mut self.data, cell) {
-            (ColumnValues::Number(numbers), OwnedCell::Number(value)) => {
-                numbers.set(at, *value);
+            (ColumnValues::Number(numbers), Cell::Value(Value::Number(value))) => {
+                numbers.set(at, value);
                 VALUE
             }
-            (ColumnValues::Number(numbers), OwnedCell::Missing(reason)) => {
-                numbers.set(at, reason_slot(*reason));
+            (ColumnValues::Number(numbers), Cell::Missing(reason)) => {
+                numbers.set(at, reason_slot(reason));
                 State::Missing as u8
             }
-            (ColumnValues::Number(numbers), OwnedCell::Unrecorded) => {
+            (ColumnValues::Number(numbers), Cell::Unrecorded) => {
                 numbers.set(at, 0);
                 State::Unrecorded as u8
             }
-            (ColumnValues::Number(numbers), OwnedCell::Absent) => {
+            (ColumnValues::Number(numbers), Cell::Absent) => {
                 numbers.set(at, 0);
                 ABSENT
             }
-            (ColumnValues::Bytes(arena), OwnedCell::Bytes(value)) => {
+            (ColumnValues::Bytes(arena), Cell::Value(Value::Bytes(value))) => {
                 let (old_len, new_len) = arena.set(&self.states, at, value);
                 self.held = self.held.saturating_sub(old_len) + new_len;
                 arena.missing.remove(&ordinal);
                 VALUE
             }
-            (ColumnValues::Bytes(arena), OwnedCell::Missing(reason)) => {
+            (ColumnValues::Bytes(arena), Cell::Missing(reason)) => {
                 let old_len = arena.clear(&self.states, at);
                 self.held = self.held.saturating_sub(old_len);
-                arena.missing.insert(ordinal, *reason);
+                arena.missing.insert(ordinal, reason);
                 State::Missing as u8
             }
-            (ColumnValues::Bytes(arena), OwnedCell::Unrecorded) => {
+            (ColumnValues::Bytes(arena), Cell::Unrecorded) => {
                 let old_len = arena.clear(&self.states, at);
                 self.held = self.held.saturating_sub(old_len);
                 arena.missing.remove(&ordinal);
                 State::Unrecorded as u8
             }
-            (ColumnValues::Bytes(arena), OwnedCell::Absent) => {
+            (ColumnValues::Bytes(arena), Cell::Absent) => {
                 let old_len = arena.clear(&self.states, at);
                 self.held = self.held.saturating_sub(old_len);
                 arena.missing.remove(&ordinal);
@@ -429,8 +501,12 @@ impl ColumnWriter {
         if self.pending.is_empty() {
             return;
         }
+        let sorted = self.pending_sorted;
+        self.pending_max = 0;
+        self.pending_sorted = true;
         let mut pending = std::mem::take(&mut self.pending);
-        if pending.len() > 1 && !pending.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+        let mut pending_bytes = std::mem::take(&mut self.pending_bytes);
+        if !sorted && pending.len() > 1 {
             pending.sort_by_key(|&(ordinal, _)| ordinal);
         }
         let mut at = 0;
@@ -439,20 +515,44 @@ impl ColumnWriter {
             while end < pending.len() && pending[end].0 == pending[at].0 {
                 end += 1;
             }
-            let (ordinal, cell) = &pending[end - 1];
-            let prior = cell_at(&self.data, &self.states, *ordinal);
-            if prior != cell.as_cell() {
+            let (ordinal, val) = pending[end - 1];
+            let cell = val.as_cell(&pending_bytes);
+            let prior = cell_at(&self.data, &self.states, ordinal);
+            if prior != cell {
                 if let Some(open) = &mut self.open {
-                    open.run.push(hour, *ordinal, cell.as_cell(), prior);
-                    open.applied += CloseRule::cost_of(cell.as_cell());
+                    open.run.push(hour, ordinal, cell, prior);
+                    open.applied += CloseRule::cost_of(cell);
                 }
-                self.store(*ordinal, cell);
+                self.store(ordinal, cell);
             }
             at = end;
         }
+        pending.clear();
+        pending_bytes.clear();
+        self.pending = pending;
+        self.pending_bytes = pending_bytes;
     }
 
-    fn open_at(&mut self, hour: Hour) {
+    fn next_settle_hour(&self, live: u64) -> Hour {
+        let Some(open) = self.open.as_ref() else {
+            return Hour::MIN;
+        };
+        let held = match self.kind {
+            ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
+            ColumnKind::Bytes => self.held,
+        };
+        let floor = self.rule.floor.max(1);
+        let floor_hour = open.first.saturating_add(floor - 1).max(open.first.saturating_add(1));
+        if open.applied >= u64::from(self.rule.r) * CloseRule::held_for(held).max(1) {
+            floor_hour
+        } else {
+            let ceiling = self.rule.ceiling.min(crate::ids::HOURS_A_YEAR).max(floor);
+            open.first.saturating_add(ceiling - 1).max(floor_hour)
+        }
+    }
+
+    fn open_at(&mut self, hour: Hour, keys: usize) {
+        self.grow(keys);
         let snapshot = match &self.data {
             ColumnValues::Number(numbers) => encode_snapshot_numbers(&self.states, |at| numbers.get(at)),
             ColumnValues::Bytes(arena) => encode_snapshot_bytes(&self.states, &arena.spans, &arena.heap, &arena.missing),
@@ -460,9 +560,9 @@ impl ColumnWriter {
         self.open = Some(OpenEpoch { first: hour, keys: self.states.len(), snapshot: Some(snapshot), run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
     }
 
-    fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
+    fn settle(&mut self, hour: Hour, live: u64, keys: usize) -> Option<Piece> {
         let Some(open) = self.open.as_ref() else {
-            self.open_at(hour);
+            self.open_at(hour, keys);
             return None;
         };
         let held = match self.kind {
@@ -473,7 +573,7 @@ impl ColumnWriter {
             return None;
         }
         let closed = self.close(hour);
-        self.open_at(hour);
+        self.open_at(hour, keys);
         closed
     }
 
@@ -536,6 +636,7 @@ pub struct StateTable {
     ordinals: OrdinalMap,
     flushed: u32,
     columns: Vec<ColumnWriter>,
+    value_columns: Vec<Option<usize>>,
     read: Option<usize>,
     slot: Option<usize>,
     standing: Option<Standing>,
@@ -547,13 +648,28 @@ pub struct StateTable {
     fate: Vec<u8>,
     fated: Vec<Ordinal>,
     first: Option<Hour>,
+    dirty: bool,
+    keys_grown: bool,
+    live_shrank: bool,
+    col_dirty: Vec<bool>,
+    dirty_cols: Vec<usize>,
+    col_next_settle: Vec<Hour>,
+    next_settle: Hour,
 }
 
 impl StateTable {
     fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
-        let columns = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
+        let columns: Vec<ColumnWriter> = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
+        let col_count = columns.len();
         let read = spec.column(Field::Read);
         let slot = spec.column(Field::Slot);
+        let max_field = spec.columns.iter().filter_map(|c| match c.field { Field::Value(f) => Some(usize::from(f)), _ => None }).max();
+        let mut value_columns = vec![None; max_field.map_or(0, |m| m + 1)];
+        for (at, column) in spec.columns.iter().enumerate() {
+            if let Field::Value(field) = column.field {
+                value_columns[usize::from(field)] = Some(at);
+            }
+        }
         StateTable {
             index,
             spec,
@@ -561,6 +677,7 @@ impl StateTable {
             ordinals: OrdinalMap::default(),
             flushed: 0,
             columns,
+            value_columns,
             read,
             slot,
             standing: None,
@@ -572,6 +689,22 @@ impl StateTable {
             fate: Vec::new(),
             fated: Vec::new(),
             first: None,
+            dirty: true,
+            keys_grown: true,
+            live_shrank: false,
+            col_dirty: vec![false; col_count],
+            dirty_cols: Vec::with_capacity(col_count),
+            col_next_settle: vec![Hour::MIN; col_count],
+            next_settle: Hour::MIN,
+        }
+    }
+
+    #[inline]
+    fn mark_col_dirty(&mut self, column: usize) {
+        self.dirty = true;
+        if !self.col_dirty[column] {
+            self.col_dirty[column] = true;
+            self.dirty_cols.push(column);
         }
     }
 
@@ -623,11 +756,14 @@ impl StateTable {
     }
 
     pub fn current(&self, ordinal: Ordinal, field: u16) -> Option<Cell<'_>> {
-        let column = self.spec.column(Field::Value(field))?;
+        let column = self.value_columns.get(usize::from(field)).copied().flatten()?;
         Some(self.columns[column].current(ordinal))
     }
 
     pub fn assign(&mut self, keys: &[Key]) {
+        if !keys.is_empty() {
+            self.dirty = true;
+        }
         for &key in keys {
             self.ordinal_of(key);
         }
@@ -640,6 +776,8 @@ impl StateTable {
         let ordinal = Ordinal::try_from(self.keys.len()).expect("fewer than 2^32 keys in one table of one run");
         self.keys.push(key);
         self.ordinals.insert(&self.keys, key, ordinal);
+        self.dirty = true;
+        self.keys_grown = true;
         ordinal
     }
 
@@ -648,41 +786,84 @@ impl StateTable {
         if self.is_alive(ordinal) {
             return ordinal;
         }
+        self.dirty = true;
         self.mark(ordinal, BORN);
         self.births.push(ordinal);
-        for (at, column) in self.columns.iter_mut().enumerate().skip(1) {
+        for at in 1..self.columns.len() {
             let cell = match self.spec.columns[at].field {
                 Field::Read => Cell::number(0),
                 _ => Cell::Unrecorded,
             };
-            column.set(ordinal, cell);
+            if self.columns[at].set(ordinal, cell) {
+                self.mark_col_dirty(at);
+            }
+        }
+        ordinal
+    }
+
+    /// Like `born`, except value columns (`Field::Value(_)`) are left for the caller to
+    /// populate immediately afterward (avoiding duplicate `Unrecorded` staging and keeping
+    /// per-column pending writes strictly ordered by ordinal).
+    pub fn born_for_fill(&mut self, key: Key) -> Ordinal {
+        let ordinal = self.ordinal_of(key);
+        if self.is_alive(ordinal) {
+            return ordinal;
+        }
+        self.dirty = true;
+        self.mark(ordinal, BORN);
+        self.births.push(ordinal);
+        if let Some(read_col) = self.read
+            && self.columns[read_col].set(ordinal, Cell::number(0))
+        {
+            self.mark_col_dirty(read_col);
         }
         ordinal
     }
 
     pub fn died(&mut self, ordinal: Ordinal) {
+        self.dirty = true;
+        self.live_shrank = true;
         self.mark(ordinal, DIED);
-        for column in &mut self.columns {
-            column.set(ordinal, Cell::Absent);
+        let at_idx = ordinal as usize;
+        for at in 0..self.columns.len() {
+            let col = &mut self.columns[at];
+            if col.pending.is_empty() && col.states.get(at_idx).copied().unwrap_or(ABSENT) == ABSENT {
+                continue;
+            }
+            if col.set(ordinal, Cell::Absent) {
+                self.mark_col_dirty(at);
+            }
         }
     }
 
     pub fn set(&mut self, ordinal: Ordinal, field: u16, cell: Cell<'_>) {
-        let column = self.spec.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared for {:?}", self.spec.table));
-        self.columns[column].set(ordinal, cell);
+        let column = self
+            .value_columns
+            .get(usize::from(field))
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| panic!("field {field} is not declared for {:?}", self.spec.table));
+        if self.columns[column].set(ordinal, cell) {
+            self.mark_col_dirty(column);
+        }
     }
 
     pub fn read(&mut self, ordinal: Ordinal, read: bool) {
         let column = self.read.unwrap_or_else(|| panic!("{:?} is not declared truncatable", self.spec.table));
-        self.columns[column].set(ordinal, Cell::number(i64::from(read)));
+        if self.columns[column].set(ordinal, Cell::number(i64::from(read))) {
+            self.mark_col_dirty(column);
+        }
     }
 
     pub fn slot(&mut self, ordinal: Ordinal, slot: u32) {
         let column = self.slot.unwrap_or_else(|| panic!("{:?} is not declared with a row slot", self.spec.table));
-        self.columns[column].set(ordinal, Cell::number(i64::from(slot)));
+        if self.columns[column].set(ordinal, Cell::number(i64::from(slot))) {
+            self.mark_col_dirty(column);
+        }
     }
 
     pub fn standing(&mut self, standing: Standing) {
+        self.dirty = true;
         self.next_standing = Some(standing);
     }
 
@@ -739,6 +920,10 @@ impl StateTable {
     }
 
     fn end_hour(&mut self, hour: Hour, run_first: Hour, out: &mut Vec<Pending>) {
+        if !self.dirty && hour < self.next_settle {
+            return;
+        }
+        self.dirty = false;
         let first = *self.first.get_or_insert(hour);
         if let Some(standing) = self.next_standing.take()
             && self.standing != Some(standing)
@@ -747,24 +932,62 @@ impl StateTable {
             self.standings.push((hour, standing));
         }
         let birth = if hour == first { Birth::BeforeStretch } else { Birth::At(hour) };
-        for ordinal in std::mem::take(&mut self.births) {
-            if self.fate.get(ordinal as usize) == Some(&BORN) {
-                self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)));
+        let mut births = std::mem::take(&mut self.births);
+        for ordinal in births.drain(..) {
+            if self.fate.get(ordinal as usize) == Some(&BORN)
+                && self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)))
+            {
+                self.mark_col_dirty(0);
             }
         }
-        for ordinal in std::mem::take(&mut self.fated) {
+        self.births = births;
+        let mut fated = std::mem::take(&mut self.fated);
+        for ordinal in fated.drain(..) {
             self.fate[ordinal as usize] = UNTOLD;
         }
+        self.fated = fated;
         let keys = self.keys.len();
-        for column in &mut self.columns {
-            column.apply(hour, keys);
+        self.keys_grown = false;
+        let live_shrank = std::mem::take(&mut self.live_shrank);
+        let sweep_all = live_shrank || hour >= self.next_settle;
+        if !sweep_all {
+            if self.dirty_cols.is_empty() {
+                return;
+            }
+            let live = self.live();
+            for col in self.dirty_cols.drain(..) {
+                self.col_dirty[col] = false;
+                self.columns[col].apply(hour, keys);
+                if let Some(piece) = self.columns[col].settle(hour, live, keys) {
+                    out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
+                }
+                let col_next = self.columns[col].next_settle_hour(live);
+                self.col_next_settle[col] = col_next;
+                self.next_settle = self.next_settle.min(col_next);
+            }
+            return;
+        }
+        for col in self.dirty_cols.drain(..) {
+            self.col_dirty[col] = false;
+            self.columns[col].apply(hour, keys);
         }
         let live = self.live();
+        let mut next_settle = Hour::MAX;
         for (at, column) in self.columns.iter_mut().enumerate() {
-            if let Some(piece) = column.settle(hour, live) {
-                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            if hour >= self.col_next_settle[at]
+                || (live_shrank
+                    && column.kind == ColumnKind::Number
+                    && column.open.as_ref().is_none_or(|o| o.applied != 0))
+            {
+                if let Some(piece) = column.settle(hour, live, keys) {
+                    out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+                }
+                let col_next = column.next_settle_hour(live);
+                self.col_next_settle[at] = col_next;
             }
+            next_settle = next_settle.min(self.col_next_settle[at]);
         }
+        self.next_settle = next_settle;
     }
 
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
@@ -807,6 +1030,7 @@ pub struct LogTable {
     standing: Option<Standing>,
     next_standing: Option<Standing>,
     standings: Vec<(Hour, Standing)>,
+    dirty: bool,
 }
 
 impl LogTable {
@@ -824,6 +1048,7 @@ impl LogTable {
             standing: None,
             next_standing: None,
             standings: Vec::new(),
+            dirty: false,
         }
     }
 
@@ -840,6 +1065,7 @@ impl LogTable {
         self.rows += 1;
         let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, |&cell| crate::cell::fit(self.kinds[field], cell).owned())).collect();
         self.births.push((key, cells));
+        self.dirty = true;
         row
     }
 
@@ -847,29 +1073,43 @@ impl LogTable {
         assert!(row < self.rows, "an amendment of row {row}, which was never born");
         assert!((field as usize) < self.kinds.len(), "an amendment of field {field}, which is not declared");
         self.amends.push((row, field, crate::cell::fit(self.kinds[field as usize], cell).owned()));
+        self.dirty = true;
     }
 
     pub fn standing(&mut self, standing: Standing) {
         self.next_standing = Some(standing);
+        self.dirty = true;
     }
 
     fn end_hour(&mut self, hour: Hour, out: &mut Vec<Pending>) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
         if let Some(standing) = self.next_standing.take()
             && self.standing != Some(standing)
         {
             self.standing = Some(standing);
             self.standings.push((hour, standing));
         }
-        for (key, cells) in std::mem::take(&mut self.births) {
-            let borrowed: Vec<Cell<'_>> = cells.iter().map(OwnedCell::as_cell).collect();
-            self.block.push(hour, key, &borrowed);
+        let mut births = std::mem::take(&mut self.births);
+        let mut borrowed: Vec<Cell<'_>> = Vec::with_capacity(self.kinds.len());
+        for (key, cells) in &births {
+            borrowed.clear();
+            borrowed.extend(cells.iter().map(OwnedCell::as_cell));
+            self.block.push(hour, *key, &borrowed);
             if self.block.rows() >= LOG_BLOCK_ROWS {
                 self.close_block(out);
             }
         }
-        for (row, field, cell) in std::mem::take(&mut self.amends) {
+        drop(borrowed);
+        births.clear();
+        self.births = births;
+        let mut amends = std::mem::take(&mut self.amends);
+        for (row, field, cell) in amends.drain(..) {
             self.amend.push(hour, row, field, cell.as_cell());
         }
+        self.amends = amends;
     }
 
     fn close_block(&mut self, out: &mut Vec<Pending>) {
@@ -910,6 +1150,7 @@ pub struct RunWriter {
     rules: CloseRules,
     dir: RunDir,
     page: DirectoryPage,
+    delta_idx: Vec<Option<usize>>,
     tables: Vec<TableWriter>,
     lexicon: LexiconWriter,
     ended: Option<Hour>,
@@ -924,6 +1165,7 @@ impl RunWriter {
             rules,
             dir: RunDir::new(run, start),
             page: DirectoryPage::default(),
+            delta_idx: Vec::new(),
             tables: Vec::new(),
             lexicon: LexiconWriter::new(),
             ended: None,
@@ -987,11 +1229,17 @@ impl RunWriter {
     }
 
     fn delta(&mut self, table: u32) -> &mut TableDelta {
-        let at = match self.page.tables.iter().position(|delta| delta.table == table) {
+        let idx = table as usize;
+        if self.delta_idx.len() <= idx {
+            self.delta_idx.resize(idx + 1, None);
+        }
+        let at = match self.delta_idx[idx] {
             Some(at) => at,
             None => {
+                let at = self.page.tables.len();
                 self.page.tables.push(TableDelta { table, ..TableDelta::default() });
-                self.page.tables.len() - 1
+                self.delta_idx[idx] = Some(at);
+                at
             }
         };
         &mut self.page.tables[at]
@@ -1135,6 +1383,8 @@ pub struct FileWriter<S: Sink> {
     finished: Vec<RunRef>,
     finished_list: Option<Extent>,
     finished_dirty: bool,
+    parallel_compression: bool,
+    facts_floor: u64,
     runs: Vec<RunWriter>,
 }
 
@@ -1155,8 +1405,18 @@ impl<S: Sink> FileWriter<S> {
             finished: Vec::new(),
             finished_list: None,
             finished_dirty: false,
+            parallel_compression: true,
+            facts_floor: 0,
             runs: Vec::new(),
         })
+    }
+
+    pub fn set_parallel_compression(&mut self, parallel: bool) {
+        self.parallel_compression = parallel;
+    }
+
+    pub fn facts_floor(&self) -> u64 {
+        self.facts_floor
     }
 
     pub fn with_codec(mut self, codec: Codec) -> FileWriter<S> {
@@ -1182,13 +1442,17 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn fact(&mut self, name: &str, format: u32, raw: &[u8]) -> io::Result<()> {
-        let extent = put(&mut self.sink, self.codec, section(SectionKind::Facts, raw))?;
+        let codec = if name == "session facts" { Codec::Packed } else { self.codec };
+        let extent = put(&mut self.sink, codec, section(SectionKind::Facts, raw))?;
         match self.facts.iter_mut().find(|held| held.name == name) {
             Some(held) => {
                 held.format = format;
                 held.extent = extent;
             }
             None => self.facts.push(FactRef { name: name.to_owned(), format, extent }),
+        }
+        if self.runs.is_empty() && self.finished.is_empty() {
+            self.facts_floor = self.facts_floor.max(self.sink.len());
         }
         Ok(())
     }
@@ -1250,7 +1514,7 @@ impl<S: Sink> FileWriter<S> {
 
     fn place(&mut self, at: usize, mut pending: Vec<Pending>) -> io::Result<()> {
         let codec = self.codec;
-        let mut raws: Vec<Option<Vec<u8>>> = pending
+        let raws: Vec<Option<Vec<u8>>> = pending
             .iter_mut()
             .map(|item| match item {
                 Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
@@ -1260,44 +1524,17 @@ impl<S: Sink> FileWriter<S> {
                 }
             })
             .collect();
-        let compressed: Vec<Option<(u32, Codec, Vec<u8>)>> = if codec != Codec::Packed && raws.len() >= 8 {
-            let threads = std::thread::available_parallelism().map_or(1, usize::from).min(4);
-            let chunk = raws.len().div_ceil(threads);
-            let mut out: Vec<Option<(u32, Codec, Vec<u8>)>> = vec![None; raws.len()];
-            let mut err: Option<io::Error> = None;
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for (in_chunk, out_chunk) in raws.chunks_mut(chunk).zip(out.chunks_mut(chunk)) {
-                    handles.push(scope.spawn(move || -> io::Result<()> {
-                        for (raw, dst) in in_chunk.iter_mut().zip(out_chunk.iter_mut()) {
-                            if let Some(raw) = raw.take() {
-                                let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
-                                let (used, stored) = codec.compress(raw);
-                                *dst = Some((raw_length, used, stored));
-                            }
-                        }
-                        Ok(())
-                    }));
-                }
-                for handle in handles {
-                    if let Err(error) = handle.join().unwrap_or_else(|_| Err(io::Error::other("compression worker panicked")))
-                        && err.is_none()
-                    {
-                        err = Some(error);
-                    }
-                }
-            });
-            if let Some(error) = err {
-                return Err(error);
-            }
-            out
-        } else {
+        let compressed: Vec<Option<(u32, Codec, Vec<u8>, u64)>> =
+            if self.parallel_compression && codec != Codec::Packed && raws.len() >= 8 {
+                compress_batch(codec, raws)?
+            } else {
             raws.into_iter()
                 .map(|raw| {
                     raw.map(|raw| {
                         let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
                         let (used, stored) = codec.compress(raw);
-                        Ok((raw_length, used, stored))
+                        let checksum = check(&stored);
+                        Ok((raw_length, used, stored, checksum))
                     })
                     .transpose()
                 })
@@ -1305,10 +1542,10 @@ impl<S: Sink> FileWriter<S> {
         };
         for (item, ready) in pending.into_iter().zip(compressed) {
             let extent = match ready {
-                Some((raw_length, used, stored)) => {
+                Some((raw_length, used, stored, checksum)) => {
                     let offset = self.sink.len();
                     self.sink.append(&stored)?;
-                    Some(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec: used, check: check(&stored) })
+                    Some(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec: used, check: checksum })
                 }
                 None => None,
             };
@@ -1322,20 +1559,63 @@ impl<S: Sink> FileWriter<S> {
         self.runs[at].flush(&mut pending, finish);
         self.place(at, pending)?;
         self.runs[at].take_standings();
-        for (table, column, year) in self.runs[at].complete_years(finish) {
-            let run = &mut self.runs[at];
-            let first = run.dir.start.first;
-            let held = &mut run.dir.tables[table as usize].columns[column as usize];
-            let epochs: Vec<EpochEntry> = held.recent.iter().filter(|entry| year_of(first, entry.first) == year).cloned().collect();
-            let extent = put(&mut self.sink, self.codec, YearPage { epochs }.encode())?;
-            let run = &mut self.runs[at];
-            let held = &mut run.dir.tables[table as usize].columns[column as usize];
-            if held.years.len() <= year as usize {
-                held.years.resize(year as usize + 1, None);
+        let completed = self.runs[at].complete_years(finish);
+        if !completed.is_empty() {
+            let raws: Vec<Option<Vec<u8>>> = completed
+                .iter()
+                .map(|&(table, column, year)| {
+                    let run = &self.runs[at];
+                    let first = run.dir.start.first;
+                    let held = &run.dir.tables[table as usize].columns[column as usize];
+                    let epochs: Vec<EpochEntry> = held
+                        .recent
+                        .iter()
+                        .filter(|entry| year_of(first, entry.first) == year)
+                        .cloned()
+                        .collect();
+                    Some(YearPage { epochs }.encode())
+                })
+                .collect();
+            let codec = self.codec;
+            let compressed: Vec<Option<(u32, Codec, Vec<u8>, u64)>> =
+                if self.parallel_compression && codec != Codec::Packed && raws.len() >= 8 {
+                    compress_batch(codec, raws)?
+                } else {
+                    raws.into_iter()
+                        .map(|raw| {
+                            raw.map(|raw| {
+                                let raw_length = u32::try_from(raw.len()).map_err(|_| {
+                                    io::Error::other("a recording section of 4 GiB or more")
+                                })?;
+                                let (used, stored) = codec.compress(raw);
+                                let checksum = check(&stored);
+                                Ok((raw_length, used, stored, checksum))
+                            })
+                            .transpose()
+                        })
+                        .collect::<io::Result<Vec<_>>>()?
+                };
+            for ((table, column, year), ready) in completed.into_iter().zip(compressed) {
+                let (raw_length, used, stored, checksum) = ready.expect("encoded year page");
+                let offset = self.sink.len();
+                self.sink.append(&stored)?;
+                let extent = Extent {
+                    offset,
+                    stored: stored.len() as u32,
+                    raw: raw_length,
+                    codec: used,
+                    check: checksum,
+                };
+                let run = &mut self.runs[at];
+                let first = run.dir.start.first;
+                let held = &mut run.dir.tables[table as usize].columns[column as usize];
+                if held.years.len() <= year as usize {
+                    held.years.resize(year as usize + 1, None);
+                }
+                held.years[year as usize] = Some(extent);
+                held.recent.retain(|entry| year_of(first, entry.first) != year);
+                run.delta(table).years.push((column, year, extent));
             }
-            held.years[year as usize] = Some(extent);
-            held.recent.retain(|entry| year_of(first, entry.first) != year);
-            run.delta(table).years.push((column, year, extent));
         }
         let run = &mut self.runs[at];
         let through = run.through();
@@ -1357,6 +1637,7 @@ impl<S: Sink> FileWriter<S> {
             run.last_page = Some(extent);
         }
         run.page = DirectoryPage { through, ..DirectoryPage::default() };
+        run.delta_idx.clear();
         Ok(RunRef { run: run.run(), first: run.dir.start.first, through, directory: run.directory, page: run.last_page })
     }
 
@@ -1397,12 +1678,167 @@ impl<S: Sink> FileWriter<S> {
         .encode();
         self.sink.sync()?;
         let offset = self.sink.len();
-        self.sink.append(&root)?;
-        self.sink.sync()?;
         let digest = root_digest(&root);
-        self.sink.append(&footer(offset, root.len() as u64, &digest))?;
+        let foot = footer(offset, root.len() as u64, &digest);
+        let mut tail = Vec::with_capacity(root.len() + foot.len());
+        tail.extend_from_slice(&root);
+        tail.extend_from_slice(&foot);
+        self.sink.append(&tail)?;
         self.sink.sync()?;
         self.revision += 1;
         Ok(Revision { number: self.revision, length: self.sink.len(), root: digest })
     }
+}
+
+struct CompressJob {
+    generation: u64,
+    codec: Codec,
+    raws: Vec<std::cell::UnsafeCell<Option<Vec<u8>>>>,
+    out: Vec<std::cell::UnsafeCell<Option<(u32, Codec, Vec<u8>, u64)>>>,
+    next: std::sync::atomic::AtomicUsize,
+    error: std::sync::Mutex<Option<io::Error>>,
+}
+
+// SAFETY: Every index in `raws` and `out` is claimed exclusively by at most one worker via atomic `next.fetch_add`.
+unsafe impl Sync for CompressJob {}
+
+struct CompressState {
+    job: Option<std::sync::Arc<CompressJob>>,
+    remaining: usize,
+}
+
+struct CompressPool {
+    workers: std::sync::atomic::AtomicUsize,
+    generation: std::sync::atomic::AtomicU64,
+    state: std::sync::Mutex<CompressState>,
+    work_ready: std::sync::Condvar,
+    done: std::sync::Condvar,
+    serial: std::sync::Mutex<()>,
+}
+
+fn compress_pool() -> &'static CompressPool {
+    static POOL: std::sync::OnceLock<&'static CompressPool> = std::sync::OnceLock::new();
+    *POOL.get_or_init(|| {
+        let wanted = std::thread::available_parallelism().map_or(1, usize::from).min(4).saturating_sub(1);
+        let pool: &'static CompressPool = Box::leak(Box::new(CompressPool {
+            workers: std::sync::atomic::AtomicUsize::new(0),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            state: std::sync::Mutex::new(CompressState { job: None, remaining: 0 }),
+            work_ready: std::sync::Condvar::new(),
+            done: std::sync::Condvar::new(),
+            serial: std::sync::Mutex::new(()),
+        }));
+        let mut started = 0usize;
+        for index in 0..wanted {
+            if std::thread::Builder::new()
+                .name(format!("recording compress {index}"))
+                .spawn(move || {
+                    let mut last = 0u64;
+                    loop {
+                        let job = {
+                            let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            loop {
+                                if let Some(job) = guard.job.as_ref()
+                                    && job.generation != last
+                                {
+                                    break std::sync::Arc::clone(job);
+                                }
+                                guard = pool.work_ready.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                            }
+                        };
+                        last = job.generation;
+                        run_compress_job(&job);
+                        drop(job);
+                        let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.remaining -= 1;
+                        if guard.remaining == 0 {
+                            pool.done.notify_all();
+                        }
+                    }
+                })
+                .is_ok()
+            {
+                started += 1;
+            }
+        }
+        pool.workers.store(started, std::sync::atomic::Ordering::Release);
+        pool
+    })
+}
+
+fn run_compress_job(job: &CompressJob) {
+    use std::sync::atomic::Ordering;
+    let len = job.raws.len();
+    loop {
+        let index = job.next.fetch_add(1, Ordering::Relaxed);
+        if index >= len {
+            return;
+        }
+        // SAFETY: each `index` is claimed by at most one thread via atomic `fetch_add`.
+        let raw = unsafe { &mut *job.raws[index].get() }.take();
+        let Some(raw) = raw else { continue };
+        let Ok(raw_length) = u32::try_from(raw.len()) else {
+            let mut err = job.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if err.is_none() {
+                *err = Some(io::Error::other("a recording section of 4 GiB or more"));
+            }
+            continue;
+        };
+        let (used, stored) = job.codec.compress(raw);
+        let checksum = check(&stored);
+        // SAFETY: each `index` is claimed by at most one thread via atomic `fetch_add`.
+        unsafe {
+            *job.out[index].get() = Some((raw_length, used, stored, checksum));
+        }
+    }
+}
+
+fn compress_batch(codec: Codec, raws: Vec<Option<Vec<u8>>>) -> io::Result<Vec<Option<(u32, Codec, Vec<u8>, u64)>>> {
+    let pool = compress_pool();
+    let workers = pool.workers.load(std::sync::atomic::Ordering::Acquire);
+    if workers == 0 {
+        return raws
+            .into_iter()
+            .map(|raw| {
+                raw.map(|raw| {
+                    let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                    let (used, stored) = codec.compress(raw);
+                    let checksum = check(&stored);
+                    Ok((raw_length, used, stored, checksum))
+                })
+                .transpose()
+            })
+            .collect();
+    }
+    let _serial = pool.serial.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let len = raws.len();
+    let generation = pool.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let job = std::sync::Arc::new(CompressJob {
+        generation,
+        codec,
+        raws: raws.into_iter().map(std::cell::UnsafeCell::new).collect(),
+        out: (0..len).map(|_| std::cell::UnsafeCell::new(None)).collect(),
+        next: std::sync::atomic::AtomicUsize::new(0),
+        error: std::sync::Mutex::new(None),
+    });
+    {
+        let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.job = Some(std::sync::Arc::clone(&job));
+        guard.remaining = workers + 1;
+        pool.work_ready.notify_all();
+    }
+    run_compress_job(&job);
+    {
+        let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remaining -= 1;
+        while guard.remaining != 0 {
+            guard = pool.done.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        guard.job = None;
+    }
+    let mut job = std::sync::Arc::try_unwrap(job).ok().expect("all compression workers finished");
+    if let Some(error) = job.error.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        return Err(error);
+    }
+    Ok(job.out.into_iter().map(std::cell::UnsafeCell::into_inner).collect())
 }

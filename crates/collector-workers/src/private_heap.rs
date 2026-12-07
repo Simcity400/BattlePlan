@@ -47,9 +47,8 @@ const _: () = assert!(SUBPAGE_START % HEAP_ALIGNMENT == 0);
 const _: () = assert!(COLD_OFFSET + ((GRANULARITY - PAGE) / PAGE) * COLD_STRIDE <= SUBPAGE_START);
 const _: () = assert!(SUBPAGE_START + 2048 <= PAGE);
 const RESERVATIONS: usize = (usize::BITS - GRANULARITY.trailing_zeros()) as usize;
-const KEPT_BYTES: usize = 256 * 1024 * 1024;
+const KEPT_BYTES: usize = 512 * 1024 * 1024;
 const SMALL_LARGE_LISTS: usize = 5;
-const TRIM_SLACK: usize = 256 * 1024;
 const _: () = assert!(slab_bytes(CLASSES - 1) == GRANULARITY);
 
 const fn is_page_class(class: usize) -> bool {
@@ -1077,16 +1076,7 @@ impl PrivateHeap {
             }
             self.pages.made(record);
         }
-        let mut final_committed = end.max(committed);
-        if !fresh
-            && side() == OTHER
-            && committed > end.saturating_add(TRIM_SLACK)
-            && self.page_call(|| unsafe {
-                VirtualFree(base.add(end).cast(), committed - end, MEM_DECOMMIT)
-            }) != 0
-        {
-            final_committed = end;
-        }
+        let final_committed = end.max(committed);
         unsafe {
             (*record).committed.store(final_committed, Ordering::Relaxed);
         }

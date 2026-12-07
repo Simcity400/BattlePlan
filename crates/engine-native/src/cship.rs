@@ -773,6 +773,28 @@ pub(crate) fn read_row(
 mod tests;
 
 #[derive(Default)]
+struct WeatherCache {
+    manager: Option<(
+        usize,
+        usize,
+        engine_native_memory::cpdx_array::Array,
+        engine_native_memory::cpdx_array::Array,
+    )>,
+    country_penalty: Recent<usize, i64, RECENT>,
+    region: Recent<usize, (usize, [i64; 4]), RECENT>,
+    province: Recent<usize, (usize, [i64; 4]), RECENT>,
+}
+
+impl WeatherCache {
+    fn clear(&mut self) {
+        self.manager = None;
+        self.country_penalty = Recent::default();
+        self.region = Recent::default();
+        self.province = Recent::default();
+    }
+}
+
+#[derive(Default)]
 pub struct OrganisationMemo {
     last: Option<(usize, [i64; 4])>,
     owner: Option<(usize, u32, usize)>,
@@ -788,12 +810,13 @@ pub struct OrganisationMemo {
     leader_class: Recent<(usize, u32), [i64; 4], RECENT>,
     doctrine_keys: modifier_sources::DoctrineKeys,
     weather: Option<OrganisationWeather>,
+    weather_cache: WeatherCache,
     definitions: engine_native_parts::modifier_definition::DefinitionMemo,
     own: Option<(usize, OrganisationOperands)>,
     modifier_guards: [Option<u16>; 1 << ORGANISATION_KEYS.len()],
 }
 
-const RECENT: usize = 8;
+const RECENT: usize = 64;
 
 impl OrganisationMemo {
     pub fn reset_hour(&mut self) {
@@ -811,6 +834,7 @@ impl OrganisationMemo {
         self.leader_class = Recent::default();
         self.doctrine_keys = crate::cship::modifier_sources::DoctrineKeys::default();
         self.weather = None;
+        self.weather_cache.clear();
         self.definitions.clear();
         self.own = None;
         self.modifier_guards = [None; 1 << ORGANISATION_KEYS.len()];
@@ -1039,6 +1063,97 @@ impl OrganisationWeather {
     }
 }
 
+fn read_organisation_weather_memo(
+    memory: &impl Memory,
+    base: usize,
+    sources: [usize; 5],
+    definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
+    cache: &mut WeatherCache,
+    factor: impl FnOnce() -> Result<i64, &'static str>,
+) -> Result<(OrganisationWeather, i64), &'static str> {
+    use crate::cnaval_combatant::field;
+    use engine_native_memory::cpdx_array::Array;
+    let [game, task, country, location, definition] = sources;
+    let add = |p: usize, o: usize| {
+        p.checked_add(o)
+            .filter(|_| p != 0)
+            .ok_or("ship organisation pointer overflow")
+    };
+    let (regions, provinces) = match cache.manager {
+        Some((held_game, _, regions, provinces)) if held_game == game => (regions, provinces),
+        _ => {
+            let weather = field::<u64>(memory, game, crate::cgame_state::WEATHER_MANAGER)? as usize;
+            if field::<u64>(memory, weather, 0)? as usize
+                != organisation_global(base, crate::cweather_manager::VTABLE_RVA)?
+            {
+                return Err("ship organisation source identity mismatch");
+            }
+            let regions = Array::read(memory, add(weather, 0x40)?, 0x160)
+                .ok_or("ship organisation weather regions invalid")?;
+            let provinces = Array::read(memory, add(weather, 0x370)?, 0x330)
+                .ok_or("ship organisation weather provinces invalid")?;
+            cache.manager = Some((game, weather, regions, provinces));
+            (regions, provinces)
+        }
+    };
+    let values = |address| organisation_modifier_values(memory, base, address, definitions);
+    let (region_at, region) = match cache.region.get(&definition) {
+        Some(cached) => cached,
+        None => {
+            let region_id = field::<u32>(memory, definition, 0x58)?;
+            let region_at = regions
+                .element(region_id, 0x160)
+                .ok_or("ship organisation weather region missing")?;
+            let vals = values(add(region_at, 0x58)?)?;
+            cache.region.insert(definition, (region_at, vals));
+            (region_at, vals)
+        }
+    };
+    let factor = factor()?;
+    let country_adjustment = match cache.country_penalty.get(&country) {
+        Some(cached) => cached,
+        None => {
+            let val = effective_scalar(
+                memory,
+                base,
+                add(country, 0x5b8)?,
+                engine_executable::modifier_keys::NAVY_WEATHER_PENALTY,
+                definitions,
+            )?
+            .wrapping_add(100000)
+            .clamp(0, 100000);
+            cache.country_penalty.insert(country, val);
+            val
+        }
+    };
+    let (province_at, mut location_and_task) = match cache.province.get(&location) {
+        Some(cached) => cached,
+        None => {
+            let province_at = provinces
+                .element(field(memory, location, crate::cprovince::ID)?, 0x330)
+                .ok_or("ship organisation weather province missing")?;
+            let vals = values(add(province_at, 0x280)?)?;
+            cache.province.insert(location, (province_at, vals));
+            (province_at, vals)
+        }
+    };
+    for (value, task_val) in location_and_task.iter_mut().zip(values(add(task, 0x668)?)?) {
+        *value = value.wrapping_add(task_val);
+    }
+    Ok((
+        OrganisationWeather {
+            sources,
+            country_adjustment,
+            region,
+            location_and_task,
+            region_at,
+            province_at,
+        },
+        factor,
+    ))
+}
+
+#[cfg(test)]
 fn read_organisation_weather(
     memory: &impl Memory,
     base: usize,
@@ -1051,6 +1166,7 @@ fn read_organisation_weather(
     })
 }
 
+#[cfg(test)]
 fn read_organisation_weather_with(
     memory: &impl Memory,
     base: usize,
@@ -1153,13 +1269,12 @@ fn doctrine_contribution(
     definitions: &engine_native_parts::modifier_definition::DefinitionMemo,
     keys: &mut modifier_sources::DoctrineKeys,
 ) -> Result<[i64; 4], &'static str> {
-    use crate::{cnaval_combatant::field, cship::modifier_sources as sources};
+    use crate::cship::modifier_sources as sources;
     let add = |p: usize, o: usize| {
         p.checked_add(o)
             .filter(|_| p != 0)
             .ok_or("ship organisation pointer overflow")
     };
-    let ptr = |p, o| field::<u64>(memory, p, o).map(|n| n as usize);
     let scalar = |address, key| effective_scalar(memory, base, address, key, definitions);
     let values = |address| organisation_modifier_values(memory, base, address, definitions);
     let accumulate = |total: &mut [i64; 4], v: [i64; 4]| {
@@ -1168,13 +1283,23 @@ fn doctrine_contribution(
         }
     };
     let mut total = [0_i64; 4];
-    let head = ptr(task, 0x640)?;
-    if field::<u8>(memory, head, 0x19)? != 1 {
+    let tree_hdr = read::<[u8; 16]>(memory, add(task, 0x640)?)
+        .ok_or("ship organisation doctrine header unreadable")?;
+    let head = u64::from_le_bytes(tree_hdr[0..8].try_into().unwrap()) as usize;
+    let count = u64::from_le_bytes(tree_hdr[8..16].try_into().unwrap());
+    if head == 0 {
+        return Err("ship organisation doctrine head invalid");
+    }
+    let head_buf = read::<[u8; 0x20]>(memory, head)
+        .ok_or("ship organisation doctrine sentinel unreadable")?;
+    if head_buf[0x19] != 1 {
         return Err("ship organisation doctrine sentinel invalid");
     }
-    let mut node = ptr(head, 0)?;
+    if count == 0 {
+        return Ok(total);
+    }
+    let mut node = u64::from_le_bytes(head_buf[0..8].try_into().unwrap()) as usize;
     let mut previous = None;
-    let count = field::<u64>(memory, task, 0x648)?;
     let mut visited = 0_u64;
     loop {
         if node == head {
@@ -1184,23 +1309,28 @@ fn doctrine_contribution(
             return Err("ship organisation doctrine size mismatch");
         }
         visited += 1;
-        if field::<u8>(memory, node, 0x19)? != 0 {
+        let node_buf = read::<[u8; 0x38]>(memory, node)
+            .ok_or("ship organisation doctrine node unreadable")?;
+        if node_buf[0x19] != 0 {
             return Err("ship organisation doctrine node invalid");
         }
-        let selector = field::<i32>(memory, node, 0x20)?;
+        let selector = i32::from_le_bytes(node_buf[0x20..0x24].try_into().unwrap());
         if previous.is_some_and(|v| v >= selector) {
             return Err("ship organisation doctrine order invalid");
         }
         previous = Some(selector);
-        let raw = values(add(ptr(node, 0x30)?, 0x10)?)?;
+        let payload = u64::from_le_bytes(node_buf[0x30..0x38].try_into().unwrap()) as usize;
+        let raw = values(add(payload, 0x10)?)?;
         if raw.iter().any(|&v| v != 0) {
             let dynamic = sources::doctrine_keys_kept::<true>(memory, base, selector as u32, keys)?;
+            let numer_raw = i32::from_le_bytes(node_buf[0x2c..0x30].try_into().unwrap());
+            let denom_raw = i32::from_le_bytes(node_buf[0x28..0x2c].try_into().unwrap());
             let numerator = scalar(add(country, 0x5b8)?, dynamic[0])?
                 .wrapping_add(100000)
-                .wrapping_mul(i64::from(field::<i32>(memory, node, 0x2c)?))
+                .wrapping_mul(i64::from(numer_raw))
                 .wrapping_mul(100000)
                 / 100000;
-            let denominator = i64::from(field::<i32>(memory, node, 0x28)?).wrapping_mul(100000);
+            let denominator = i64::from(denom_raw).wrapping_mul(100000);
             let ratio = if denominator == 0
                 || (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd
             {
@@ -1218,27 +1348,36 @@ fn doctrine_contribution(
                 raw.map(|v| (v.wrapping_mul(modifier) / 100000).wrapping_mul(ratio) / 100000),
             );
         }
-        let right = ptr(node, 0x10)?;
+        let right = u64::from_le_bytes(node_buf[0x10..0x18].try_into().unwrap()) as usize;
         let mut bounded = false;
-        if field::<u8>(memory, right, 0x19)? == 0 {
+        let right_hdr = read::<[u8; 0x20]>(memory, right)
+            .ok_or("ship organisation doctrine right unreadable")?;
+        if right_hdr[0x19] == 0 {
             node = right;
+            let mut cur_left = u64::from_le_bytes(right_hdr[0..8].try_into().unwrap()) as usize;
             for _ in 0..count {
-                let left = ptr(node, 0)?;
-                if field::<u8>(memory, left, 0x19)? != 0 {
+                let left_hdr = read::<[u8; 0x20]>(memory, cur_left)
+                    .ok_or("ship organisation doctrine left unreadable")?;
+                if left_hdr[0x19] != 0 {
                     bounded = true;
                     break;
                 }
-                node = left;
+                node = cur_left;
+                cur_left = u64::from_le_bytes(left_hdr[0..8].try_into().unwrap()) as usize;
             }
         } else {
+            let mut cur_parent = u64::from_le_bytes(node_buf[0x08..0x10].try_into().unwrap()) as usize;
             for _ in 0..count {
-                let parent = ptr(node, 8)?;
-                if field::<u8>(memory, parent, 0x19)? != 0 || ptr(parent, 0x10)? != node {
-                    node = parent;
+                let parent_hdr = read::<[u8; 0x20]>(memory, cur_parent)
+                    .ok_or("ship organisation doctrine parent unreadable")?;
+                let parent_right = u64::from_le_bytes(parent_hdr[0x10..0x18].try_into().unwrap()) as usize;
+                if parent_hdr[0x19] != 0 || parent_right != node {
+                    node = cur_parent;
                     bounded = true;
                     break;
                 }
-                node = parent;
+                node = cur_parent;
+                cur_parent = u64::from_le_bytes(parent_hdr[0x08..0x10].try_into().unwrap()) as usize;
             }
         }
         if !bounded {
@@ -1336,8 +1475,14 @@ pub fn read_task_terms(
             .as_ref()
             .is_none_or(|weather| weather.sources != sources)
         {
-            let (weather, _) =
-                read_organisation_weather_with(memory, base, sources, definitions, || Ok(0))?;
+            let (weather, _) = read_organisation_weather_memo(
+                memory,
+                base,
+                sources,
+                definitions,
+                &mut memo.weather_cache,
+                || Ok(0),
+            )?;
             memo.weather = Some(weather);
         }
     }
@@ -1580,8 +1725,14 @@ fn read_organisation_observation(
         {
             field::<i64>(memory, ship, 0x270)?
         } else {
-            let (weather, factor) =
-                read_organisation_weather(memory, base, ship, sources, definitions)?;
+            let (weather, factor) = read_organisation_weather_memo(
+                memory,
+                base,
+                sources,
+                definitions,
+                &mut memo.weather_cache,
+                || crate::cnaval_combatant::field(memory, ship, 0x270),
+            )?;
             memo.weather = Some(weather);
             factor
         };

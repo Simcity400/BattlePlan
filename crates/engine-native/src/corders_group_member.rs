@@ -18,6 +18,9 @@ pub trait MembershipSignals {
     fn available(&self) -> bool {
         false
     }
+    fn quiet(&self) -> Option<(u64, u64)> {
+        None
+    }
     fn group(&self, _receiver: usize, _slot: usize) -> Option<((u64, u64), usize)> {
         None
     }

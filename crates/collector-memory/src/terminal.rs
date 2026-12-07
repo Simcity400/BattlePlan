@@ -407,20 +407,27 @@ fn write_details(record: &TerminalWitness) {
     }
 }
 
-pub struct Scope(Option<Phase>);
+pub struct Scope(Option<Option<Phase>>);
 impl Drop for Scope {
     #[inline]
     fn drop(&mut self) {
-        PHASE.set(self.0);
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_support::phase_enter(self.0.unwrap_or(Phase::Unphased) as u8);
+        if let Some(previous) = self.0 {
+            PHASE.set(previous);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_support::phase_enter(previous.unwrap_or(Phase::Unphased) as u8);
+        }
     }
 }
 #[inline]
 pub fn enter(phase: Phase) -> Scope {
+    let previous = PHASE.get();
+    if previous == Some(phase) {
+        return Scope(None);
+    }
     #[cfg(any(test, feature = "test-support"))]
     crate::test_support::phase_enter(phase as u8);
-    Scope(PHASE.replace(Some(phase)))
+    PHASE.set(Some(phase));
+    Scope(Some(previous))
 }
 pub fn set_context(context: Context) {
     CONTEXT.set(context);

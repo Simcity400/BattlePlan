@@ -151,7 +151,14 @@ impl RecordedForms {
         }
         let registrations: Vec<Registration> = datasets.iter().map(|dataset| dataset.registration).collect();
         let driver = Driver::new(&registrations, &facts);
-        RecordedForms { facts, datasets, driver, engaged: engaged::EngagedForm::default(), last: None, resumed: false }
+        RecordedForms {
+            facts,
+            datasets,
+            driver,
+            engaged: engaged::EngagedForm::default(),
+            last: None,
+            resumed: false,
+        }
     }
 
     pub fn keyed_tables(&self) -> Vec<RecordedTable> {
@@ -293,18 +300,14 @@ impl RecordedForms {
         let Recorded { fold, writer, bytes, name, decl, .. } = &mut *dataset;
         let fault = match (fold, writer) {
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
-                let changed = fold.take(chain.buffer());
+                let (changed, direct) = chain.take_from(&mut **fold);
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
-                        if first || hour.rem_euclid(24) == 23 {
-                            bytes.clear();
-                            fold.take_day(bytes);
-                        }
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
                         let labels = || fold.labels();
-                        chain.hour(tables, fold.shown(), keys, &labels, changed, first)?;
+                        chain.hour(tables, fold.shown(), keys, &labels, changed, direct, first)?;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);

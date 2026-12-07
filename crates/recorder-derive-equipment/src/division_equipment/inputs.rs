@@ -115,7 +115,7 @@ pub(super) fn spelling<'a>(hour: &Hour<'a>, token: u32) -> Option<&'a [u8]> {
 
 pub(super) fn new_tokens(hour: &Hour<'_>) -> Option<Vec<u32>> {
     let changes = hour.changes(TableId::LexicalTokens);
-    if !changes.deleted.is_empty() || changes.written.iter().any(|&(_, column)| usize::from(column) == TOKEN[0]) {
+    if !changes.deleted.is_empty() || changes.has_written_col(TOKEN[0]) {
         return None;
     }
     let table = hour.table(TableId::LexicalTokens);

@@ -59,7 +59,6 @@ pub(super) struct Hour {
     pub witness: Option<Witness>,
     pub manifest: Vec<u8>,
     pub section_bytes: Vec<u8>,
-    pub section_ends: Vec<u32>,
 }
 
 pub(super) enum Op {
@@ -383,16 +382,14 @@ fn write(
             .run(branch, epoch, first_hour)
             .map_err(|error| (RUN, error))?;
     }
-    let mut sections: [&[u8]; replay_data::rows::TABLE_COUNT] =
-        [&[][..]; replay_data::rows::TABLE_COUNT];
-    let mut start = 0usize;
-    for (at, &end) in hour.section_ends.iter().enumerate() {
-        let end = end as usize;
-        sections[at] = &hour.section_bytes[start..end];
-        start = end;
-    }
+    let sections: [&[u8]; 1] = [hour.section_bytes.as_slice()];
+    let slice: &[&[u8]] = if hour.section_bytes.is_empty() {
+        &[]
+    } else {
+        &sections
+    };
     journal
-        .hour(hour.witness, &hour.manifest, &sections[..hour.section_ends.len()])
+        .hour(hour.witness, &hour.manifest, slice)
         .map_err(|error| (APPEND, error))?;
     if hour.ends_segment {
         let ended = journal

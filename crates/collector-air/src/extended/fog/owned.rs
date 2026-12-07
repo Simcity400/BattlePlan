@@ -308,4 +308,55 @@ impl Captured {
         decode_ticks[0] += elapsed(started);
         self.intel_raw_mode = false;
     }
+
+    pub fn decode_radar_payload_owned(
+        &mut self,
+        job: &mut RadarJob,
+        decode_ticks: &mut [u64; RADAR_N],
+    ) {
+        self.active[0] = job.active;
+        if !job.active {
+            self.fail_radar_capture(replay_data::cadence::SKIPPED_REASON);
+            return;
+        }
+        let started = qpc();
+        self.radar_provinces.required = job.required_provinces;
+        let len = job.outcome.len();
+        if !job.acquired || job.rows.len() < len || job.provinces.len() < job.provinces_len {
+            self.radar.outcome = Outcome::Unavailable {
+                reason: "radar owned payload capacity mismatch",
+            };
+        } else {
+            std::mem::swap(&mut self.radar.rows, &mut job.rows);
+            std::mem::swap(&mut self.radar_provinces.first, &mut job.provinces);
+            arena_first(
+                &mut self.radar,
+                &mut self.radar_provinces,
+                job.outcome,
+                job.provinces_len,
+                job.required_provinces,
+            );
+        }
+        decode_ticks[0] += elapsed(started);
+        self.radar_raw_mode = false;
+    }
+
+    pub fn decode_intel_payload_owned(
+        &mut self,
+        job: &mut IntelJob,
+        decode_ticks: &mut [u64; INTEL_N],
+    ) {
+        let started = qpc();
+        let len = job.outcome.len();
+        if !job.acquired || job.rows.len() < len {
+            self.intel.outcome = Outcome::Unavailable {
+                reason: "intel owned payload capacity mismatch",
+            };
+        } else {
+            std::mem::swap(&mut self.intel.rows, &mut job.rows);
+            self.intel.outcome = job.outcome;
+        }
+        decode_ticks[0] += elapsed(started);
+        self.intel_raw_mode = false;
+    }
 }

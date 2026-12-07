@@ -1706,17 +1706,12 @@ impl Builder {
                 hour_of.update(tracks, columns, key, Some(slot), u64::MAX);
             }
         }
-        let mut cells = log.written.iter().peekable();
-        while let Some(&(slot, column)) = cells.next() {
-            let mut mask = if column < 64 { 1u64 << column } else { 0 };
-            while let Some(&&(_, column)) = cells.peek().filter(|(held, _)| *held == slot) {
-                if column < 64 {
-                    mask |= 1 << column;
+        for (column, slots) in log.written_columns() {
+            let mask = if column < 64 { 1u64 << column } else { 0 };
+            for &slot in slots {
+                if let Some(key) = table.key(slot) {
+                    hour_of.update(tracks, columns, key, Some(slot), mask);
                 }
-                cells.next();
-            }
-            if let Some(key) = table.key(slot) {
-                hour_of.update(tracks, columns, key, Some(slot), mask);
             }
         }
     }

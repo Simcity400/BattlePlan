@@ -70,36 +70,64 @@ impl Out {
     }
 
     pub fn plane(&mut self, states: &[u8]) {
-        let mut byte = 0u8;
-        for (at, &state) in states.iter().enumerate() {
-            byte |= (state & 3) << ((at % 4) * 2);
-            if at % 4 == 3 {
-                self.bytes.push(byte);
-                byte = 0;
-            }
+        self.bytes.reserve(states.len().div_ceil(4));
+        let chunks = states.chunks_exact(4);
+        let rem = chunks.remainder();
+        for c in chunks {
+            self.bytes.push((c[0] & 3) | ((c[1] & 3) << 2) | ((c[2] & 3) << 4) | ((c[3] & 3) << 6));
         }
-        if states.len() % 4 != 0 {
+        if !rem.is_empty() {
+            let mut byte = 0u8;
+            for (at, &state) in rem.iter().enumerate() {
+                byte |= (state & 3) << (at * 2);
+            }
             self.bytes.push(byte);
         }
     }
 
-    fn bits(&mut self, values: impl Iterator<Item = u64>, width: u32) {
-        if width == 0 {
-            return;
-        }
-        let mut acc: u128 = 0;
-        let mut held = 0u32;
-        for value in values {
-            acc |= u128::from(value) << held;
-            held += width;
-            while held >= 8 {
-                self.bytes.push(acc as u8);
-                acc >>= 8;
-                held -= 8;
+    fn bits(&mut self, values: impl ExactSizeIterator<Item = u64>, width: u32) {
+        match width {
+            0 => {}
+            8 => {
+                self.bytes.reserve(values.len());
+                for value in values {
+                    self.bytes.push(value as u8);
+                }
             }
-        }
-        if held > 0 {
-            self.bytes.push(acc as u8);
+            16 => {
+                self.bytes.reserve(values.len() * 2);
+                for value in values {
+                    self.bytes.extend_from_slice(&(value as u16).to_le_bytes());
+                }
+            }
+            32 => {
+                self.bytes.reserve(values.len() * 4);
+                for value in values {
+                    self.bytes.extend_from_slice(&(value as u32).to_le_bytes());
+                }
+            }
+            64 => {
+                self.bytes.reserve(values.len() * 8);
+                for value in values {
+                    self.bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            _ => {
+                let mut acc: u128 = 0;
+                let mut held = 0u32;
+                for value in values {
+                    acc |= u128::from(value) << held;
+                    held += width;
+                    while held >= 8 {
+                        self.bytes.push(acc as u8);
+                        acc >>= 8;
+                        held -= 8;
+                    }
+                }
+                if held > 0 {
+                    self.bytes.push(acc as u8);
+                }
+            }
         }
     }
 }
