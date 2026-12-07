@@ -1767,7 +1767,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
         m.boxed(grow(column(0.0)), |m| {
             m.wrapped(head.name, TypeRole::BodyStrong, c.overlay_ink);
             if let Some(span) = &head.span {
-                m.text(span, TypeRole::Label, c.overlay_quiet_ink);
+                m.wrapped(span, TypeRole::Label, c.overlay_quiet_ink);
             }
         });
     });

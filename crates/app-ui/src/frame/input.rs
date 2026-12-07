@@ -369,7 +369,14 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         (group, camera, overlays)
     });
-    let over = laid.floating().then(|| ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("frame sidebar over"))).max_rect(ui.max_rect())));
+    let over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
+        let id = egui::Id::new("frame sidebar over");
+        let covered = egui_rect(covered);
+        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(covered.min).show(&ctx, |area| {
+            area.allocate_space(covered.size());
+        });
+        ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, id)).max_rect(ui.max_rect()))
+    });
     for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
         if shown_rect.width() < 1.0 || shown_rect.height() < 1.0 {

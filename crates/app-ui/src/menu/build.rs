@@ -360,7 +360,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
-        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Span { from, to, height, role, round });
+        self.add(Style { position: Position::Absolute, ..Default::default() }, Kind::Span { from, to, height, role, round });
     }
 
     pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
