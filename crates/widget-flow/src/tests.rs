@@ -1114,7 +1114,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
 }
 
 fn band_widths(p: &crate::Placed) -> (Vec<scene_marks::BandEdges>, Vec<scene_marks::BandEdges>) {
-    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, ink, .. } = m { (*ink != grey()).then_some(edges.from) } else { None }).collect();
+    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, ink, .. } = m { (*ink != grey() && edges.from.a1 > edges.from.a0).then_some(edges.from) } else { None }).collect();
     let hatched = p.marks.iter().filter_map(|m| if let Mark::Band { edges, ink, .. } = m { (*ink == grey()).then_some(edges.from) } else { None }).collect();
     (solid, hatched)
 }
@@ -1124,9 +1124,10 @@ fn split_preserves_unattributed_amount() {
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
     b.part("oil", text("Oil"), Some(Paint::Series(0)));
     b.part("steel", text("Steel"), Some(Paint::Series(1)));
+    b.part("rubber", text("Rubber"), Some(Paint::Series(2)));
     b.node("A", Side::Left, Who::named("A"));
     b.node("B", Side::Right, Who::named("B"));
-    b.edge("A", "B", known(100)).part("oil", known(20)).part("steel", unread());
+    b.edge("A", "B", known(100)).part("oil", known(20)).part("steel", unread()).part("rubber", Value::Zero);
     let m = b.build().unwrap().into_model();
     let kit = Kit::new();
     let d = draw(&kit, &m, 640.0, 300.0);
@@ -1144,6 +1145,9 @@ fn split_preserves_unattributed_amount() {
     assert_eq!(shown_as(&d.layout, "A>B", "rest"), Some(Shown::Exact));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("20".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Steel"), "a part not recorded is still listed: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Rubber"), "a part this pair does not carry is left out of the card: {:?}", tip.rows);
+    assert!(!p.sem.spoken.contains("Rubber"), "and out of its speech: {}", p.sem.spoken);
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not Accounted For")), "the neutral rest is keyed with a kept word");
 }
 
