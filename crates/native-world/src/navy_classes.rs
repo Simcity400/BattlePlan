@@ -31,7 +31,7 @@ pub const GROUPING: OptionSpec = OptionSpec {
 };
 
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
-const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",

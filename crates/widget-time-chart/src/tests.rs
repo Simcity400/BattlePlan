@@ -529,18 +529,47 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a < before_tick), "and the pan carries on from where it was pressed: {:?} after {before_tick}", s.zoom);
 }
 
+fn released(t: ChartTarget) -> Input<ChartTarget> {
+    Input::Release { at: Point::new(0.0, 0.0), over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary }
+}
+
 #[test]
-fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
+fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
     let kit = Kit::new();
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
-    let rel = |t| Input::Release { at: Point::new(0.0, 0.0), over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
-    let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
+    let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
     assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }]);
-    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Legend(RowKey::from("ENG"))), &kit.cx());
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Label(RowKey::from("ENG"))), &kit.cx());
     assert_eq!(s.focus, Some(RowKey::from("ENG")));
     let dimmed = draw(&kit, &m, None, &s, 800.0, 260.0);
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
+}
+
+#[test]
+fn a_legend_entry_hides_its_series_from_the_plot_and_stays_in_the_legend_dimmed() {
+    let kit = Kit::new();
+    let model = |hidden: &[&str]| {
+        let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer);
+        b.legend(true).hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+        for (i, k) in ["A", "B"].iter().enumerate() {
+            b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10)), (H1936 + 100, known(20))]);
+        }
+        b.build().unwrap().into_model()
+    };
+    let all = model(&[]);
+    let d = draw(&kit, &all, None, &ChartState::default(), 800.0, 300.0);
+    let (_, intents) = TimeChart::reduce(&all, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("A"))), &kit.cx());
+    assert_eq!(intents, [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("A")] }], "hiding saves the series' key");
+    let hidden = model(&["A"]);
+    assert!(!hidden.has_line(&RowKey::from("A")), "the hidden series leaves the plotted data, so the stack and axis are what is left");
+    let d = draw(&kit, &hidden, None, &ChartState::default(), 800.0, 300.0);
+    let (_, entries, _) = d.layout.legend.clone().expect("the legend stays");
+    assert!(entries.iter().any(|e| e.label == "Line A" && e.hidden), "its entry stays in place, dimmed: {entries:?}");
+    assert!(d.layout.line(&RowKey::from("A")).is_none());
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed == Some(false) && n.name == "Line A"), "and it is a toggle that reads as off");
+    let (_, intents) = TimeChart::reduce(&hidden, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("B"))), &kit.cx());
+    assert!(intents.is_empty(), "the last series shown cannot be hidden");
 }
 
 fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {

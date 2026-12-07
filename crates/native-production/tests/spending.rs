@@ -91,12 +91,8 @@ impl DefinitionSource for BuildingDefs {
         })
     }
 
-    fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
-        Ok(token == "zq_hull_light")
-    }
-
-    fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
-        Ok(token == "zq_fighter_frame")
+    fn equipment_reworkable(&self, token: &str) -> Result<Option<bool>, String> {
+        Ok(Some(token == "zq_hull_light" || token == "zq_fighter_frame"))
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -287,10 +283,10 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
         assert!(matches!(cell(h2, key, "category-art"), Cell::Art(_)));
     }
     assert_eq!(text("KRR#0/air/t8/v1002", "category-key").as_deref(), Some("interface_category_air"));
-    for (key, refit, convert) in [("KRR#0/land/t7", "No", "No"), ("KRR#0/air/t8", "No", "Yes")] {
-        assert_eq!((text(key, "can-refit").as_deref(), text(key, "can-convert").as_deref()), (Some(refit), Some(convert)), "{key} says what its recorded definition allows");
+    for (key, reworks) in [("KRR#0/land/t7", 0), ("KRR#0/air/t8", 1)] {
+        assert_eq!(cell(h2, key, "reworks").value().and_then(Value::measured), Some(Fixed::integer(reworks)), "{key} says what its recorded definition allows");
     }
-    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", "can-refit"), Cell::Empty), "a design leaves it to its equipment type");
+    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", "reworks"), Cell::Empty), "a design leaves it to its equipment type");
     assert!(matches!(cell(h2, "KRR#0/land", "category"), Cell::Empty), "a source part has no category");
     assert!(says(value(h2, "MNN#1/land/t7/v1001"), "Final production output was not recorded"));
     assert!(matches!(value(h2, "MNN#1"), Value::NotRecorded(_)), "a whole of nothing but unrecorded parts is not recorded");
@@ -314,7 +310,7 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
     bare.facts.definitions = Arc::new(Definitions::default());
     let bare_h2 = &scope(&bare, "military")[&2];
     assert!(!keys(bare_h2).iter().any(|k| k.contains("/rocket")), "no rocket part, with or without the recorded definitions");
-    assert!(matches!(cell(bare_h2, "KRR#0/land/t7", "can-refit"), Cell::Text(TextValue::NotRecorded(_))), "without the recorded definitions whether a type refits is not recorded");
+    assert!(matches!(cell(bare_h2, "KRR#0/land/t7", "reworks"), Cell::Value(Value::NotRecorded(_))), "without the recorded definitions whether a type refits is not recorded");
 }
 
 #[test]

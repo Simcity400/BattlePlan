@@ -200,6 +200,7 @@ pub enum OptionKind {
     Countries,
     Row { unset: Unset },
     Rows { unset: Unset },
+    Keys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +222,7 @@ pub struct When {
 pub enum Is {
     Choices(Vec<String>),
     Toggle(bool),
+    OffOrHidden,
 }
 
 impl When {
@@ -228,6 +230,7 @@ impl When {
         match (&self.is, value) {
             (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
             (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
+            (Is::OffOrHidden, OptionValue::Toggle(on)) => !on,
             _ => false,
         }
     }
@@ -340,7 +343,7 @@ impl OptionKind {
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
-            OptionKind::Rows { .. } => OptionValue::Rows(Vec::new()),
+            OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
         }
     }
 
@@ -355,7 +358,7 @@ impl OptionKind {
             (OptionKind::Country, OptionValue::NoCountry) => true,
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
-            (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
     }
@@ -456,7 +459,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (by_shown, value))| (!by_shown && when.is == Is::OffOrHidden) || when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }

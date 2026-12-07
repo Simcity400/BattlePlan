@@ -142,10 +142,6 @@ fn a_selected_line_that_is_removed_leaves_no_selection_behind() {
     let _ = keyed(&kit, &mut panel, Nav::Down);
     let _ = keyed(&kit, &mut panel, Nav::Down);
     assert_eq!(panel.state().line, Some(RowKey::from("B")));
-    let (_, _, hits) = panel.layout().unwrap().legend.clone().unwrap();
-    let b = hits.iter().find(|(t, _)| *t == ChartTarget::Legend(RowKey::from("B"))).unwrap().1;
-    click(&kit, &mut panel, b.centre());
-    assert_eq!(panel.state().focus, Some(RowKey::from("B")));
     shown(&kit, &mut panel, three(&["A", "C"]));
     let s = panel.state().clone();
     assert!(s.focus.is_none() && s.line.is_none(), "keys that name no line are cleared: {s:?}");

@@ -36,8 +36,8 @@ pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
-pub const MIX_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
-pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES];
+pub const MIX_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
+pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 
 pub struct Counted {
     pub field: &'static str,

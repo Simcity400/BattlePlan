@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{LABELS, Labels, OPTIONS};
+use views::series::{LABELS, Labels, MATRIX_OPTIONS};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Bound, Format, Text, TextValue, Value};
@@ -203,6 +203,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer));
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.corner("Spy ↓ · target →").own("Own country").wide().empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer);
     let agencies = capacities(beside);
     for end in &ends {
@@ -275,7 +276,7 @@ pub static MATRIX_VIEW: View = View {
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: READS,
-    options: OPTIONS,
+    options: MATRIX_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::HeatMatrix(project)),
 };

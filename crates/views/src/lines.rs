@@ -16,8 +16,8 @@ use crate::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read
 pub const FACTORY_SPLIT: OptionSpec = crate::chart::split("Split By Type");
 pub const ARMY_SPLIT: OptionSpec = crate::chart::split_when("Split Into Parts", HAS_PARTS);
 
-const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, FACTORY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO];
-const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, ARMY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO];
+const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, FACTORY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO, crate::chart::LINES_LEGEND, crate::chart::HIDDEN];
+const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, ARMY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO, crate::chart::LINES_LEGEND, crate::chart::HIDDEN];
 
 const GROUP_LABELS: [&str; 3] = ["Military", "Naval", "Civilian"];
 pub const FACTORIES_UNIT: &str = "Factories";

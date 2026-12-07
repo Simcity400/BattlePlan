@@ -6,6 +6,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Paint, RowKey};
+use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, legend_height, missing_stub};
 use widget_core::stamp::{logged_unchanged, row_stamp, unchanged};
 use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
@@ -23,12 +24,13 @@ pub enum TimelineTarget {
     Gap(RowKey, i32),
     Blank(RowKey, i32),
     Toggle(RowKey),
+    Legend(RowKey),
 }
 
 impl TimelineTarget {
     pub fn lane(&self) -> &RowKey {
         match self {
-            TimelineTarget::Lane(k) | TimelineTarget::Run(k, _) | TimelineTarget::Gap(k, _) | TimelineTarget::Blank(k, _) | TimelineTarget::Toggle(k) => k,
+            TimelineTarget::Lane(k) | TimelineTarget::Run(k, _) | TimelineTarget::Gap(k, _) | TimelineTarget::Blank(k, _) | TimelineTarget::Toggle(k) | TimelineTarget::Legend(k) => k,
         }
     }
 }
@@ -63,6 +65,7 @@ pub struct Geometry {
     pub plot: (f32, f32),
     pub outcome: Option<(f32, f32)>,
     pub legend: Option<Rect>,
+    pub placed: LegendAt,
     pub top: f32,
     pub axis: Rect,
     pub rows_top: f32,
@@ -389,6 +392,9 @@ impl Rows<TimelineTarget> for RowsOf<'_> {
     }
 
     fn position(&self, target: &TimelineTarget) -> Option<usize> {
+        if let TimelineTarget::Legend(id) = target {
+            return self.layout.legend.as_ref().is_some_and(|(_, entries, _)| entries.iter().any(|e| e.id.as_deref() == Some(id.as_str()))).then_some(0);
+        }
         let i = self.model.lanes.position(target.lane())?;
         let v = usize::try_from(*self.layout.vis.get(i)?).ok()?;
         let line = self.layout.lines.get(v)?;
@@ -396,6 +402,7 @@ impl Rows<TimelineTarget> for RowsOf<'_> {
             return None;
         }
         match target {
+            TimelineTarget::Legend(_) => None,
             TimelineTarget::Lane(_) => Some(v),
             TimelineTarget::Toggle(_) => line.open.map(|_| v),
             TimelineTarget::Run(lane, run) => self.model.runs.row(run).filter(|r| lane_of(r) == Some(lane)).map(|_| v),
@@ -432,11 +439,19 @@ pub fn compact(model: &TimelineModel, body: Rect, cx: &Ctx<'_>) -> bool {
 }
 
 pub fn geometry(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[LegendEntry], cx: &Ctx<'_>) -> Geometry {
-    geometry_for(body, compact, any_outcome, legend_entries, None, cx)
+    geometry_for(body, compact, any_outcome, (legend_entries, LegendAt::Top), None, cx)
 }
 
-fn geometry_for(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[LegendEntry], desired_label: Option<f32>, cx: &Ctx<'_>) -> Geometry {
+fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, placed): (&[LegendEntry], LegendAt), desired_label: Option<f32>, cx: &Ctx<'_>) -> Geometry {
     let st = &cx.styles.timeline;
+    let placed = if legend_entries.is_empty() { LegendAt::Top } else { placed.shown(widget_core::paint::wide(full, cx)) };
+    let side_w = cx.styles.legend.side_width.min(full.width().max(0.0));
+    let band = if legend_entries.is_empty() || placed == LegendAt::Side { 0.0 } else { legend_height(legend_entries, full.width().max(0.0), full.height(), None, cx) };
+    let body = match placed {
+        LegendAt::Side => Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1),
+        LegendAt::Bottom => Rect::new(full.x0, full.y0, full.x1, full.y1 - band),
+        LegendAt::Top => full,
+    };
     let w = body.width().max(0.0);
     let min_label = st.label_min.min(w);
     let max_label = if compact { min_label } else { st.label_width.min((w * st.label_max_ratio).floor()).max(st.label_min).min(w) };
@@ -450,16 +465,22 @@ fn geometry_for(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[
     let plot1 = (body.x1 - if has_outcome { outcome_w + st.outcome_gap } else { 0.0 }).max(plot0 + st.plot_min);
     let outcome = has_outcome.then(|| (plot1 + st.outcome_gap, body.x1));
     let mut y = body.y0;
-    let legend = (!legend_entries.is_empty()).then(|| {
-        let h = legend_height(legend_entries, w, body.height(), None, cx);
-        let r = Rect::new(body.x0, y, body.x1, y + h);
-        y += h;
-        r
+    let legend = (!legend_entries.is_empty()).then(|| match placed {
+        LegendAt::Top => {
+            let r = Rect::new(body.x0, y, body.x1, y + band);
+            y += band;
+            r
+        }
+        LegendAt::Bottom => Rect::new(full.x0, full.y1 - band, full.x1, full.y1),
+        LegendAt::Side => {
+            let rows = widget_core::paint::legend_rows_at(legend_entries, side_w, None, LegendAt::Side, cx).len();
+            Rect::new(full.x1 - side_w, full.y0 + st.top_pad, full.x1, (full.y0 + st.top_pad + rows as f32 * cx.styles.legend.row_height).min(full.y1))
+        }
     });
     let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, top: y, axis, rows_top, viewport }
+    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport }
 }
 
 fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, compact: bool, cx: &Ctx<'_>) -> Option<f32> {
@@ -527,11 +548,11 @@ pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
     if !spec.gaps.is_empty() {
-        out.push(LegendEntry { label: widget_core::missing::RECORDING_GAP.to_owned(), colour: Color::TRANSPARENT, hatched: true, dash: None, pattern: widget_core::paint::Pattern::Solid });
+        out.push(LegendEntry { hatched: true, ..LegendEntry::new(widget_core::missing::RECORDING_GAP, Color::TRANSPARENT) });
     }
     for e in &spec.legend {
         let colour = e.paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens));
-        out.push(LegendEntry { label: said(&e.label, facts::LABEL).drawn, colour, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
+        out.push(LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden));
     }
     out
 }
@@ -599,7 +620,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         None => Index::build(model),
     };
     let desired = desired_label_width(model, &lines, &index, compact, cx);
-    let geo = geometry_for(body, compact, any_outcome, &entries, desired, cx);
+    let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
@@ -1251,6 +1272,11 @@ fn inside(c: &Context<'_, '_>, (a, b): (f32, f32)) -> bool {
     std::iter::once(c.window).chain(c.next_window).any(|w| a < c.data(w.end) && b > c.data(w.start))
 }
 
+fn hidden_paint(model: &TimelineModel, paint: Option<Paint>) -> bool {
+    let spec = &model.spec.0;
+    !spec.hidden.is_empty() && spec.legend.iter().any(|e| e.paint == paint && widget_core::legend_toggle::is_hidden(&spec.hidden, &e.id()))
+}
+
 fn ink_of(paint: Option<Paint>, cx: &Ctx<'_>) -> Color {
     paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens))
 }
@@ -1287,6 +1313,9 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let y0 = (mid - f32::midpoint(bar_h, 0.0)).round();
     let y1 = y0 + bar_h;
     let first = it.facts.first().expect("an item holds a run");
+    if hidden_paint(c.model, first.paint) {
+        return;
+    }
     let last = it.facts.last().expect("an item holds a run");
     let subject: Arc<str> = Arc::from(lane.key.as_str());
     let ink = tone_ink(c, lane.kind, it, first);
@@ -1434,7 +1463,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
         if it.shape != Shape::Bar {
             continue;
         }
-        if !continues(c, it) {
+        if !continues(c, it) || hidden_paint(c.model, it.facts.first().and_then(|f| f.paint)) {
             continue;
         }
         let base = ink_of(it.facts.first().and_then(|f| f.paint), cx);

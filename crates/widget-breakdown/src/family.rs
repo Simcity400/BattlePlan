@@ -66,7 +66,7 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
             }
             path.push(Step::Other { parent: parent.clone(), from: *from });
         }
-        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) => return None,
+        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_) => return None,
     }
     Some(path)
 }
@@ -124,6 +124,10 @@ impl Family for Breakdown {
                     next.path.truncate(usize::from(depth).max(state.root));
                     next.list = widget_core::ListState::default();
                 }
+                ListEvent::Activate(Piece::Legend(k)) => {
+                    let ids = crate::mosaic::toggled_ids(&layout.level);
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, k.as_str()));
+                }
                 ListEvent::Activate(piece) => {
                     if let Some(path) = drill_to(model, layout, state, &piece) {
                         next.path = path;
@@ -157,7 +161,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
+        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_) | Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
         held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
@@ -183,7 +187,7 @@ impl Family for Breakdown {
         if let Some(h) = s.list.hover.clone()
             && !layout.index.contains_key(&h)
             && !layout.anchors.contains_key(&h)
-            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_))
+            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_))
         {
             s.list.hover = None;
         }
@@ -325,7 +329,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
-        Piece::Crumb(_) => None,
+        Piece::Crumb(_) | Piece::Legend(_) => None,
         Piece::Foot => {
             let plan_left = layout.level.skipped.first().map(|&i| (level::plain_name(&model.rows, i), level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)));
             let (title, why) = match plan_left {

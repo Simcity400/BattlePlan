@@ -217,6 +217,19 @@ fn a_mix_splits_the_whole_into_its_recorded_parts_and_withholds_unsplit_rows() {
 }
 
 #[test]
+fn a_hidden_part_leaves_each_bar_and_its_total_and_the_bars_rank_by_what_is_left() {
+    let hidden = vec![Arc::from("part:part:infantry")];
+    let bind = Bind { hidden: hidden.clone(), ..Bind::race_with_parts("battalions", Parts::Prefix(Arc::from("part:"))) };
+    let model = project(&bind, &army(), 0).unwrap();
+    assert_eq!(&keys(&model)[..2], ["FRA", "GER"], "France leads once infantry is hidden: 80 armor against 50");
+    assert_eq!(value_at(&model, "GER", col::VALUE).measured(), Some(Fixed::integer(50)), "the total counts only what is drawn");
+    assert_eq!(value_at(&model, "GER", "part:part:infantry"), &Value::Zero, "the hidden part keeps its column, drawn at nothing");
+    assert_eq!(&*model.spec.0.hidden, &hidden[..], "the model names what is hidden, so its legend entry stays");
+    let mix = project(&Bind { hidden, ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 0).unwrap();
+    assert_eq!(value_at(&mix, "FRA", col::WHOLE).measured(), Some(Fixed::integer(80)), "a share bar's whole is what is left");
+}
+
+#[test]
 fn a_missing_column_is_refused_by_name() {
     assert_eq!(project(&Bind::race("manpower"), &army(), 0).unwrap_err(), BindError::Column(Arc::from("manpower")));
 }

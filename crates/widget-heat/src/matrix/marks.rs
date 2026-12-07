@@ -101,9 +101,21 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
         out.b.rect(Key::of(("heat-matrix", "gutter-rule")), Rect::new(g.grid.x0 - cx.hairline(), g.top, g.grid.x0, g.grid.y1), &RectStyle::fill(rule));
     }
     if let Some(leg) = g.legend {
-        out.b.rect(Key::of(("heat-matrix", "legend-rule")), Rect::new(g.body.x0, leg.y1 - cx.hairline(), g.body.x1, leg.y1), &RectStyle::fill(cx.ink(st.legend_rule)));
+        let rule = match g.placed {
+            widget_core::legend_at::LegendAt::Top => Some(leg.y1 - cx.hairline()),
+            widget_core::legend_at::LegendAt::Bottom => Some(leg.y0),
+            widget_core::legend_at::LegendAt::Side => None,
+        };
+        if let Some(y) = rule {
+            out.b.rect(Key::of(("heat-matrix", "legend-rule")), Rect::new(g.body.x0, y, g.body.x1, y + cx.hairline()), &RectStyle::fill(cx.ink(st.legend_rule)));
+        }
     }
     legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
+    for (rect, id, hidden) in &l.legend_marks.hits {
+        out.area(MatrixTarget::Legend(id.clone()), *rect);
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        out.node(widget_core::legend_toggle::node(Key::of(("heat-matrix", "legend-entry", &**id)), *rect, label, *hidden));
+    }
 }
 
 fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
@@ -334,7 +346,7 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
                     focus_ring(out, Key::of(("heat-matrix", "focus")), head, cx);
                 }
             }
-            MatrixTarget::Column(_) => {}
+            MatrixTarget::Column(_) | MatrixTarget::Legend(_) => {}
         }
     }
     leave(out);

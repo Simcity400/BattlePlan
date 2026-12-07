@@ -65,6 +65,10 @@ pub trait Projection: 'static {
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String>;
 
+    fn retuned(&mut self, view: &'static View, options: &Options) {
+        let _ = (view, options);
+    }
+
     fn stamps(&self) -> bool {
         false
     }
@@ -469,6 +473,10 @@ fn projected(built: &BuiltProgram, options: &Options, state: &State, population:
 impl Projection for BuiltProgram {
     type Family = Bars;
 
+    fn retuned(&mut self, view: &'static View, options: &Options) {
+        *self = BuiltProgram::of(view, options);
+    }
+
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
         let state = table(content)?;
         projected(self, options, state, &dataset::rows::population(state), beside, hour)
@@ -531,9 +539,13 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn retune(&mut self, options: views::Options);
+
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
+
+    fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;
 
@@ -961,7 +973,7 @@ where
     fn sync_drill(&mut self) {
         let drilling = self.panel.drilling();
         let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
-        let options = self.placement.options.drilled(Some(drilled));
+        let options = self.placement.options.drilled(Some(drilled)).remembering(&drilling.kept);
         if options == self.options {
             return;
         }
@@ -1343,6 +1355,12 @@ where
         }
     }
 
+    fn retune(&mut self, options: views::Options) {
+        self.projection.retuned(self.placement.view, &options);
+        self.placement.options = options;
+        self.sync_drill();
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             if presentation.table != self.presentation.table
@@ -1375,6 +1393,10 @@ where
 
     fn held(&self) -> Vec<widget_core::HeldOption> {
         self.panel.held_options()
+    }
+
+    fn moved(&self) -> Option<&str> {
+        self.panel.belongs_to()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {
@@ -1592,6 +1614,10 @@ where
         let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut || clock.reset, ..clock };
         self.posed = pose.fraction;
         self.work.posed += u64::from(self.panel.pose(cx, &pose));
+        self.panel.set_jump_hours(cx.tokens.followers.rank_cue.jump_hour_count);
+        if self.panel.take_kept_moved() {
+            self.sync_drill();
+        }
         restamped
     }
 

@@ -227,6 +227,7 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, ranking: Ranking, options: &
     let facts: Vec<usize> = look.facts.iter().filter(|key| **key != look.value).map(|key| pairs::column(state, key)).collect::<Result<_, _>>()?;
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.corner(look.corner).own(look.own);
+    b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     for end in columns {
         b.column(&end.key, end.head.clone());
     }

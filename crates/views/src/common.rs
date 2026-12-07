@@ -104,5 +104,7 @@ pub fn countries(mut bind: Bind, options: &Options) -> Bind {
         bind.only = Some(chosen.iter().map(|tag| RowKey::new(tag.clone())).collect());
     }
     bind.followed = options.country(FOLLOW.name).map(RowKey::from);
+    bind.legend = crate::chart::legend_at(options);
+    bind.hidden = crate::chart::hidden(options);
     bind
 }

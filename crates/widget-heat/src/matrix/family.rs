@@ -84,7 +84,7 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         s.list = list;
-        if matches!(s.list.focus, Some(MatrixTarget::Column(_))) {
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
         let intents = events
@@ -93,11 +93,15 @@ impl Family for HeatMatrix {
                 ListEvent::Menu { target, at } => Some(Intent::Menu {
                     at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)),
                     subject: target.map(|t| match t {
-                        MatrixTarget::Column(c) => c,
+                        MatrixTarget::Column(c) | MatrixTarget::Legend(c) => c,
                         MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => k.0,
                     }),
                     hour: None,
                 }),
+                ListEvent::Activate(MatrixTarget::Legend(id)) => {
+                    let ids: Vec<Arc<str>> = model.spec.0.categories.iter().map(|c| c.key.clone()).collect();
+                    widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id)
+                }
                 ListEvent::Activate(_) => None,
             })
             .collect();
@@ -169,6 +173,9 @@ fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
 }
 
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
+    if matches!(target, MatrixTarget::Legend(_)) {
+        return None;
+    }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;
         let head = facts::column_head(model, ci);
@@ -203,7 +210,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         }
         MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?),
         MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?),
-        MatrixTarget::Column(_) => unreachable!(),
+        MatrixTarget::Column(_) | MatrixTarget::Legend(_) => unreachable!(),
     };
     pending_name(model, i, &mut rows);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor))

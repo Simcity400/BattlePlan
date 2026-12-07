@@ -259,10 +259,11 @@ impl Pen<'_, '_> {
                 self.text(x, band, &high_label(k, unit), right - x, self.ink)
             }
             Item::Entry(e) => {
-                let look = if e.hidden { Sample::Outline(Color::TRANSPARENT) } else { e.look };
+                let hidden = self.cx.ink(l.hidden_ink);
+                let look = if e.hidden { Sample::Outline(hidden) } else { e.look };
                 let start = x;
                 let x = self.swatch(x, band, look);
-                let ink = if e.hidden { self.muted } else { self.ink };
+                let ink = if e.hidden { hidden } else { self.ink };
                 let end = self.text(x, band, &e.label, right - x, ink);
                 if let Some(id) = &e.id {
                     self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));

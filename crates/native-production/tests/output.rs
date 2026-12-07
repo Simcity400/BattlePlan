@@ -641,6 +641,71 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
 }
 
 #[test]
+fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its_colour_for_the_session() {
+    const ARMOR: &str = "interface_category_armor";
+    let armor: Arc<str> = Arc::from(format!("c:{ARMOR}"));
+    let race = &produced_view::RACE;
+    let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
+    let empty = State::new(Table::new(Vec::new()));
+    let drawn = |treads: i64, kept: &widget_core::drill::Kept| {
+        let heavy = [(1, 10, Some(treads - 20))];
+        let light = [(1, 10, Some(20))];
+        let gear = [(1, 10, Some(100 - treads))];
+        let state = models_table(
+            &[("KQA#0", 1)],
+            &[
+                ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, true, &heavy),
+                ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, true, &light),
+                ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &gear),
+            ],
+        );
+        let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+        let options = race.options([]).unwrap().remembering(kept);
+        project(&options, &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap()
+    };
+    let labels = |m: &Valid<widget_bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
+    let open = vec!["Zeqq Gear".to_owned(), "Zeqq Treads: Heavy Tread".to_owned(), "Zeqq Treads: Light Tread".to_owned()];
+    let closed = vec!["Zeqq Gear".to_owned(), "Zeqq Treads".to_owned()];
+    let none = widget_core::drill::Kept::default();
+    let was_open = widget_core::drill::Kept { opened: vec![Arc::clone(&armor)], colours: Vec::new() };
+
+    let grown = drawn(67, &none);
+    assert_eq!(labels(&grown), open, "at two thirds the part opens");
+    assert_eq!(grown.spec.0.kept.as_ref().map(|k| k.opened.clone()), Some(vec![Arc::clone(&armor)]), "and the model remembers it for the next projection");
+    assert_eq!(labels(&drawn(64, &none)), closed, "at 64% a closed part stays closed");
+    assert_eq!(labels(&drawn(64, &was_open)), open, "at 64% a part already open stays open");
+    assert_eq!(labels(&drawn(61, &was_open)), closed, "below 62% it closes");
+
+    let paint = |m: &Valid<widget_bars::BarsModel>, label: &str| m.rows.columns().iter().find(|c| &*c.label == label).and_then(|c| c.paint);
+    let held = widget_core::drill::Kept { opened: Vec::new(), colours: vec![(Arc::from("c:interface_category_land"), 5)] };
+    let m = drawn(50, &held);
+    assert_eq!(paint(&m, "Zeqq Gear"), Some(Paint::Series(5)), "a part keeps the colour it was given earlier in the session");
+    assert_eq!(paint(&m, "Zeqq Treads"), Some(Paint::Series(0)), "a part new to the level takes the first colour not in use");
+}
+
+#[test]
+fn an_equipment_widget_saved_on_a_dockyard_type_draws_ships_produced_and_asks_to_become_it_once_the_recording_names_the_type() {
+    use views::Drilled;
+    let state = models_table(&[("KQA#0", 1)], &[("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300))])]);
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    let mut types = Table::new(vec![Column::new("type-key", "Type Key"), Column::new(dataset::categories::CATEGORY_KEY.key, "Category Key")]);
+    types.push(RowKey::new("t#7"), vec![text("big_hull"), text("interface_category_capital_ships")]).unwrap();
+    let types = State { table: types, missing: None, population: dataset::rows::Population::default() };
+    let race = &produced_view::RACE;
+    let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
+    let empty = State::new(Table::new(Vec::new()));
+    let rooted = race.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("token:7")], root: 1, label: Some(Arc::from("Big Hull")) }));
+    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let named = [Side::Read(Arc::new(state.clone())), Side::Read(countries_table()), Side::Read(Arc::new(types))];
+    let m = project(&rooted, &empty, &Population::default(), &Beside::new(race.beside(), &named), BASE_HOUR).unwrap();
+    assert_eq!(total(&m), "Total 300 IC", "the hull is drawn from dockyard output");
+    assert_eq!(m.spec.0.drill.as_ref().unwrap().moved.as_deref(), Some(produced_view::SHIPS.kind), "and the widget asks to become Ships Produced");
+    let unnamed = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let m = project(&rooted, &empty, &Population::default(), &Beside::new(race.beside(), &unnamed), BASE_HOUR);
+    assert!(m.is_err() || m.as_ref().is_ok_and(|m| m.spec.0.drill.as_ref().is_some_and(|d| d.moved.is_none())), "while the type is not named it stays what it was saved as");
+}
+
+#[test]
 fn a_month_before_is_the_same_day_or_the_shorter_months_last() {
     use game_model::calendar::HOUR_EPOCH;
     let day = |days: i32, hour: i32| HOUR_EPOCH + days * 24 + hour;

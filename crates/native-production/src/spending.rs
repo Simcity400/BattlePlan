@@ -35,9 +35,9 @@ const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spe
     .decimals(5)
     .unit("IC");
 
-const COLUMNS: [ColumnSpec; 14] = {
+const COLUMNS: [ColumnSpec; 13] = {
     let [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key] = tree::categorised(SPENT);
-    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::CAN_REFIT, tree::CAN_CONVERT]
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::REWORKS]
 };
 
 pub static SPENDING: Descriptor = Descriptor {
@@ -118,7 +118,7 @@ const STALE: u8 = 1;
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
     let mut cells = tree::categorised_cells(facts, key)?;
-    cells.extend(tree::moves_cells(&facts.definitions, key));
+    cells.push(tree::reworks_cell(&facts.definitions, key));
     Some(Named::Cells(cells))
 }
 
