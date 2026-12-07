@@ -64,18 +64,19 @@ fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
 }
 
 #[test]
-fn a_type_can_be_converted_or_refit_when_it_or_its_variants_have_module_slots_or_convert_from_another_type() {
+fn a_type_can_be_converted_or_refit_by_its_module_slots_or_the_game_s_conversion_rules() {
     let database = read(&[(
         "reworks.txt",
-        "equipments={zq_hull={is_archetype=yes module_slots={fixed_bow={required=yes}}} zq_hull_1={archetype=zq_hull} zq_barge={is_archetype=yes} zq_barge_1={archetype=zq_barge} \
-         zq_rifle={is_archetype=yes} zq_rifle_1={archetype=zq_rifle} zq_gun={is_archetype=yes} zq_gun_2={archetype=zq_gun can_convert_from={zq_rifle_1}}}",
+        "equipments={zq_hull={is_archetype=yes module_slots={fixed_bow={required=yes}}} zq_hull_1={archetype=zq_hull} zq_barge={is_archetype=yes} zq_barge_1={archetype=zq_barge}          zq_rifle={is_archetype=yes} zq_rifle_1={archetype=zq_rifle} zq_gun={is_archetype=yes} zq_gun_2={archetype=zq_gun can_convert_from={zq_rifle_1}}          zq_frame={is_archetype=yes is_convertable=yes} zq_frame_1={archetype=zq_frame}}",
     )]);
     assert!(database.lost.is_none(), "{:?}", database.lost);
     let reworks = |name: &str| database.reworkable(name);
     assert_eq!(reworks("zq_hull"), Some(true), "a hull with module slots is designed, so its ships can be refit");
-    assert_eq!(reworks("zq_barge"), Some(false), "a type with no module slots and nothing to convert from cannot be refit, as convoys cannot");
+    assert_eq!(reworks("zq_hull_1"), Some(true), "and so can a variant whose archetype has them");
+    assert_eq!(reworks("zq_barge"), Some(false), "a type with no module slots and no conversion rule cannot be refit, as convoys cannot");
     assert_eq!(reworks("zq_gun"), Some(true), "a variant that converts from another type makes its archetype convertible");
-    assert_eq!(reworks("zq_rifle"), Some(false), "being a conversion's source does not make the source a conversion's output");
+    assert_eq!(reworks("zq_rifle"), Some(true), "a type another type converts from can be converted");
+    assert_eq!(reworks("zq_frame_1"), Some(true), "is_convertable on the archetype makes its variants convertible");
     assert_eq!(reworks("zq_unknown"), None);
 }
 

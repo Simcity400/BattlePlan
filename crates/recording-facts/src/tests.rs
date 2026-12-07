@@ -270,25 +270,3 @@ fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_ga
     assert_eq!(read, [armor.clone(), armor, Ok(Some("interface_category_land".to_owned())), Ok(None)]);
     assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
 }
-
-#[test]
-fn a_type_refits_by_its_module_slots_and_converts_by_the_game_s_conversion_rules() {
-    let root = std::env::temp_dir().join(format!("recording-facts-moves-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let path = root.join("common/units/equipment/zz.txt");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &path,
-        "equipments = { zz_hull = { is_archetype = yes module_slots = { fixed_ship_battery_slot = { required = yes allowed_module_categories = { ship_light_battery } } } } zz_hull_1 = { archetype = zz_hull } zz_convoy = { is_archetype = yes } zz_convoy_1 = { archetype = zz_convoy } zz_frame = { is_archetype = yes is_convertable = yes } zz_frame_1 = { archetype = zz_frame } zz_carrier = { is_archetype = yes can_convert_from = { zz_hull_1 } } }",
-    )
-    .unwrap();
-    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
-    let decoded = crate::definitions::Decoded::default();
-    let refits = ["zz_hull_1", "zz_convoy_1", "zz_frame_1"].map(|t| decoded.equipment_can_refit(&held, t));
-    let converts = ["zz_frame_1", "zz_carrier", "zz_hull_1", "zz_convoy_1"].map(|t| decoded.equipment_can_convert(&held, t));
-    let absent = decoded.equipment_can_convert(&held, "zz_absent");
-    std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(refits, [Ok(true), Ok(false), Ok(false)], "a type with module slots, its own or its archetype's, refits; a convoy has none");
-    assert_eq!(converts, [Ok(true), Ok(true), Ok(true), Ok(false)], "is_convertable, a can_convert_from list, or being listed in one makes a type convertible; a convoy is none of them");
-    assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
-}
