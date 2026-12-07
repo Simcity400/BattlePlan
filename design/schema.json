@@ -1250,6 +1250,8 @@
    "artPortraitW",
    "artPortraitH",
    "artRadius",
+   "artPlate",
+   "artPlatePad",
    "gap",
    "titleMin",
    "titleRatio",

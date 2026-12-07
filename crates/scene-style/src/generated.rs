@@ -75,6 +75,7 @@ pub enum ColourRole {
     FillShade,
     FillInkDark,
     FillInkLight,
+    ArtPlate,
     LensFill,
     LensFillEdge,
     LensFillStrong,
@@ -105,8 +106,8 @@ pub enum ColourRole {
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 90;
-    pub const ALL: [Self; 90] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::BackdropPattern, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::PanelRim, Self::PanelRimTop, Self::PanelOutline, Self::MenuPlate, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::HeaderChip, Self::HeaderChipHover, Self::MenuControl, Self::MenuControlSelected, Self::MenuSwitch, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::MenuControlLine, Self::MenuSwitchLine, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::StateGood, Self::StateCaution, Self::StateBad, Self::SoftTint, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight, Self::LensFill, Self::LensFillEdge, Self::LensFillStrong, Self::LensFillStrongEdge, Self::LensLit, Self::LensShade, Self::LensRing, Self::LensGlow, Self::LensSheen, Self::LensTint, Self::LensTintEdge, Self::LensTintInk, Self::LensTintLit, Self::LensTintShade, Self::LensTintRing, Self::LensTintGlow, Self::LensTintSheen, Self::LensTintShadow, Self::LensProminent, Self::LensProminentInk, Self::LensProminentLit, Self::LensProminentShade, Self::LensProminentSheen, Self::LensProminentShadow, Self::LensHoverGlow, Self::LensVeil, Self::LensFlat];
+    pub const COUNT: usize = 91;
+    pub const ALL: [Self; 91] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::BackdropPattern, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::PanelRim, Self::PanelRimTop, Self::PanelOutline, Self::MenuPlate, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::HeaderChip, Self::HeaderChipHover, Self::MenuControl, Self::MenuControlSelected, Self::MenuSwitch, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::MenuControlLine, Self::MenuSwitchLine, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::StateGood, Self::StateCaution, Self::StateBad, Self::SoftTint, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight, Self::ArtPlate, Self::LensFill, Self::LensFillEdge, Self::LensFillStrong, Self::LensFillStrongEdge, Self::LensLit, Self::LensShade, Self::LensRing, Self::LensGlow, Self::LensSheen, Self::LensTint, Self::LensTintEdge, Self::LensTintInk, Self::LensTintLit, Self::LensTintShade, Self::LensTintRing, Self::LensTintGlow, Self::LensTintSheen, Self::LensTintShadow, Self::LensProminent, Self::LensProminentInk, Self::LensProminentLit, Self::LensProminentShade, Self::LensProminentSheen, Self::LensProminentShadow, Self::LensHoverGlow, Self::LensVeil, Self::LensFlat];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -172,6 +173,7 @@ impl ColourRole {
             Self::FillShade => "fill-shade",
             Self::FillInkDark => "fill-ink-dark",
             Self::FillInkLight => "fill-ink-light",
+            Self::ArtPlate => "art-plate",
             Self::LensFill => "lens-fill",
             Self::LensFillEdge => "lens-fill-edge",
             Self::LensFillStrong => "lens-fill-strong",
@@ -269,6 +271,7 @@ impl ColourRole {
             Self::FillShade => "Data",
             Self::FillInkDark => "Data",
             Self::FillInkLight => "Data",
+            Self::ArtPlate => "Data",
             Self::LensFill => "Lens",
             Self::LensFillEdge => "Lens",
             Self::LensFillStrong => "Lens",
@@ -363,6 +366,7 @@ impl ColourRole {
             Self::FillShade => "Black mixed into a data fill to shade a group header",
             Self::FillInkDark => "Dark label ink chosen on light data fills",
             Self::FillInkLight => "Light label ink chosen on dark data fills",
+            Self::ArtPlate => "Dark ground the game draws its white-silhouette icons on (special projects), kept dark in every theme",
             Self::LensFill => "Centre of a glass control's fill; its alpha follows contrast",
             Self::LensFillEdge => "Rim of a glass control's fill; its alpha follows contrast",
             Self::LensFillStrong => "Centre of the strong glass fill",
@@ -459,6 +463,7 @@ pub struct ColourRoles {
     pub fill_shade: Colour,
     pub fill_ink_dark: Colour,
     pub fill_ink_light: Colour,
+    pub art_plate: Colour,
     pub lens_fill: Colour,
     pub lens_fill_edge: Colour,
     pub lens_fill_strong: Colour,
@@ -554,6 +559,7 @@ impl ColourRoles {
             ColourRole::FillShade => self.fill_shade,
             ColourRole::FillInkDark => self.fill_ink_dark,
             ColourRole::FillInkLight => self.fill_ink_light,
+            ColourRole::ArtPlate => self.art_plate,
             ColourRole::LensFill => self.lens_fill,
             ColourRole::LensFillEdge => self.lens_fill_edge,
             ColourRole::LensFillStrong => self.lens_fill_strong,
@@ -584,7 +590,7 @@ impl ColourRoles {
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 90]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 91]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -649,33 +655,34 @@ impl ColourRoles {
             fill_shade: c[60],
             fill_ink_dark: c[61],
             fill_ink_light: c[62],
-            lens_fill: c[63],
-            lens_fill_edge: c[64],
-            lens_fill_strong: c[65],
-            lens_fill_strong_edge: c[66],
-            lens_lit: c[67],
-            lens_shade: c[68],
-            lens_ring: c[69],
-            lens_glow: c[70],
-            lens_sheen: c[71],
-            lens_tint: c[72],
-            lens_tint_edge: c[73],
-            lens_tint_ink: c[74],
-            lens_tint_lit: c[75],
-            lens_tint_shade: c[76],
-            lens_tint_ring: c[77],
-            lens_tint_glow: c[78],
-            lens_tint_sheen: c[79],
-            lens_tint_shadow: c[80],
-            lens_prominent: c[81],
-            lens_prominent_ink: c[82],
-            lens_prominent_lit: c[83],
-            lens_prominent_shade: c[84],
-            lens_prominent_sheen: c[85],
-            lens_prominent_shadow: c[86],
-            lens_hover_glow: c[87],
-            lens_veil: c[88],
-            lens_flat: c[89],
+            art_plate: c[63],
+            lens_fill: c[64],
+            lens_fill_edge: c[65],
+            lens_fill_strong: c[66],
+            lens_fill_strong_edge: c[67],
+            lens_lit: c[68],
+            lens_shade: c[69],
+            lens_ring: c[70],
+            lens_glow: c[71],
+            lens_sheen: c[72],
+            lens_tint: c[73],
+            lens_tint_edge: c[74],
+            lens_tint_ink: c[75],
+            lens_tint_lit: c[76],
+            lens_tint_shade: c[77],
+            lens_tint_ring: c[78],
+            lens_tint_glow: c[79],
+            lens_tint_sheen: c[80],
+            lens_tint_shadow: c[81],
+            lens_prominent: c[82],
+            lens_prominent_ink: c[83],
+            lens_prominent_lit: c[84],
+            lens_prominent_shade: c[85],
+            lens_prominent_sheen: c[86],
+            lens_prominent_shadow: c[87],
+            lens_hover_glow: c[88],
+            lens_veil: c[89],
+            lens_flat: c[90],
         }
     }
 }
@@ -699,7 +706,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f64, f64) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 90]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 91]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Literal { srgb: Srgb8::new(120, 130, 150), alpha: 0.07, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
@@ -764,6 +771,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 90]; 2] = [
         Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(30, 31, 35), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(42, 48, 56), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.03, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.015), strong: Colour::new(Srgb8::new(255, 255, 255), 0.045) }) } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.085, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.05), strong: Colour::new(Srgb8::new(255, 255, 255), 0.12) }) } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.07, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
@@ -856,6 +864,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 90]; 2] = [
         Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(42, 48, 56), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.12, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.06), strong: Colour::new(Srgb8::new(255, 255, 255), 0.18) }) } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.35, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.24), strong: Colour::new(Srgb8::new(255, 255, 255), 0.46) }) } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.42, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
@@ -886,15 +895,15 @@ pub(crate) const COLOUR_SOURCES: [[Source; 90]; 2] = [
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [[ColourRole; 90]; 2] = [
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::LensFill, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::AccentSoft, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
+pub(crate) const RESOLVE_ORDER: [[ColourRole; 91]; 2] = [
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::LensFill, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::AccentSoft, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
 ];
 
 #[cfg(test)]
-pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 90]; 2] = [
-    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminent, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::MenuSwitchLine, ColourRole::MenuControlLine, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::PanelRimTop, ColourRole::PanelRim, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern],
-    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::FillInkLight, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::Hairline, ColourRole::MenuSwitchLine, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::FillControl, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillControlHover, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::GlassHighlight, ColourRole::PanelRimTop, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern],
+pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 91]; 2] = [
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminent, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::MenuSwitchLine, ColourRole::MenuControlLine, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::PanelRimTop, ColourRole::PanelRim, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern],
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::Hairline, ColourRole::MenuSwitchLine, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::FillControl, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillControlHover, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::GlassHighlight, ColourRole::PanelRimTop, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern],
 ];
 
 pub(crate) const SERIES: [[Srgb8; 20]; 2] = [
@@ -6568,6 +6577,8 @@ pub struct CardStyle {
     pub art_portrait_w: f32,
     pub art_portrait_h: f32,
     pub art_radius: f32,
+    pub art_plate: ColourRole,
+    pub art_plate_pad: f32,
     pub gap: f32,
     pub title_min: f32,
     pub title_ratio: f32,
@@ -6750,6 +6761,8 @@ impl CardStyle {
         art_portrait_w: 30.0,
         art_portrait_h: 38.0,
         art_radius: 3.0,
+        art_plate: ColourRole::ArtPlate,
+        art_plate_pad: 3.0,
         gap: 10.0,
         title_min: 120.0,
         title_ratio: 0.4,
@@ -6932,6 +6945,8 @@ impl CardStyle {
             art_portrait_w: scale.px(d.art_portrait_w),
             art_portrait_h: scale.px(d.art_portrait_h),
             art_radius: scale.px(d.art_radius),
+            art_plate: d.art_plate,
+            art_plate_pad: scale.px(d.art_plate_pad),
             gap: scale.px(d.gap),
             title_min: scale.px(d.title_min),
             title_ratio: d.title_ratio,
@@ -7067,7 +7082,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "boundGap", "tabGap", "tallyGap", "ruleGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "dateGap", "itemFlagColumn", "itemFlagInset", "narrowFlagColumn", "narrowFlagInset", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "artPlate", "artPlatePad", "gap", "titleMin", "titleRatio", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateMinWidth", "stateNarrow", "stateDot", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "placeFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "boundInk", "deltaInk", "changeInk", "sectionInk", "tallyInk", "titleInk", "mutedInk", "subInk", "placeInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "barUnderGap", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "badgeCentreXRatio", "badgeCentreYRatio", "badgeNumeralRatio", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7116,6 +7131,8 @@ impl CardStyle {
             art_portrait_w: t.real("artPortraitW")?,
             art_portrait_h: t.real("artPortraitH")?,
             art_radius: t.real("artRadius")?,
+            art_plate: t.colour("artPlate")?,
+            art_plate_pad: t.real("artPlatePad")?,
             gap: t.real("gap")?,
             title_min: t.real("titleMin")?,
             title_ratio: t.real("titleRatio")?,

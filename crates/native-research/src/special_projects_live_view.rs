@@ -132,7 +132,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent);
-    b.art_shape(ArtShape::Square).strong_titles();
+    b.art_shape(ArtShape::Square).strong_titles().plated_art();
     let hundred = Value::known(Fixed::integer(100));
 
     let mut total_items = 0usize;

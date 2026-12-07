@@ -195,12 +195,13 @@ pub struct CardSpec {
     pub state: bool,
     pub gutter: bool,
     pub strong: bool,
+    pub plate: bool,
     pub empty: Option<Arc<str>>,
 }
 
 impl Default for CardSpec {
     fn default() -> Self {
-        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false, empty: None }
+        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false, plate: false, empty: None }
     }
 }
 
@@ -976,6 +977,11 @@ impl CardBuilder {
         self
     }
 
+    pub fn plated_art(&mut self) -> &mut Self {
+        self.spec.plate = true;
+        self
+    }
+
     pub fn empty(&mut self, sentence: &str) -> &mut Self {
         self.spec.empty = Some(Arc::from(sentence));
         self
@@ -1205,6 +1211,7 @@ impl Codec for CardSpec {
         w.bool(self.state);
         w.bool(self.gutter);
         w.bool(self.strong);
+        w.bool(self.plate);
         w.opt(&self.empty, |w, s| w.str(s));
     }
 
@@ -1219,6 +1226,7 @@ impl Codec for CardSpec {
             state: r.bool()?,
             gutter: r.bool()?,
             strong: r.bool()?,
+            plate: r.bool()?,
             empty: r.opt(Reader::str)?,
         })
     }

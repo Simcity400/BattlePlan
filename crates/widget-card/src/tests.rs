@@ -1620,11 +1620,11 @@ fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
 }
 
 #[test]
-fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis() {
+fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and_sets_the_icon_on_its_dark_plate() {
     let kit = Kit::new();
     let full = "5th Generation Stealth Fighter";
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
-    b.art_shape(ArtShape::Wide);
+    b.art_shape(ArtShape::Wide).plated_art();
     b.item("sp:1", text(full))
         .date(HOUR)
         .art(Art::new("project:stealth", "SP"))
@@ -1651,6 +1651,15 @@ fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis
     assert!(title_texts.iter().all(|s| s != "\u{2026}"), "project name must never collapse to a bare ellipsis: {title_texts:?}");
     assert!(title_texts[0].starts_with("5th"), "drawn title keeps its beginning: {title_texts:?}");
     assert_eq!(row.spoken.name, full);
+    let st = &cx.styles.card;
+    let plate = row.marks.iter().find_map(|mk| match mk {
+        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.art_plate) => Some(*rect),
+        _ => None,
+    });
+    let art = row.marks.iter().find_map(|mk| if let crate::Mark::Art { rect, .. } = mk { Some(*rect) } else { None });
+    let (plate, art) = (plate.expect("the icon sits on a plate"), art.expect("the icon is drawn"));
+    let pad = st.art_plate_pad;
+    assert_eq!(art, Rect::new(plate.x0 + pad, plate.y0 + pad, plate.x1 - pad, plate.y1 - pad), "inside the plate by its pad");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
     assert_eq!(tip.title, full);
 
