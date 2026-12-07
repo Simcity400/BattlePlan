@@ -166,18 +166,30 @@ fn rounded(mut flows: Flows) -> Flows {
     flows
 }
 
-fn trade_totals(beside: &Beside<'_>, since: Option<i32>, hour: i32) -> Result<Flows, String> {
-    let period = crate::totals::Period::of(beside, &TRADE_TOTALS, since, hour)?;
+fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: Option<i32>) -> Result<Flows, String> {
+    let period = crate::totals::Period::of(beside, &TRADE_TOTALS, since, until)?;
     let state = period.end;
     let read = views::pairs::read(state, COL_IC, TRADE_UNREAD)?;
     let columns = views::flow::parts_of(state, IC_PART);
-    let parts = columns.iter().map(|&c| views::flow::part_of(&state.table.columns()[c].key, &state.table.columns()[c].label, state.table.columns()[c].paint, TRADE_UNREAD)).collect();
+    let parts = columns
+        .iter()
+        .map(|&c| {
+            let column = &state.table.columns()[c];
+            let shown = named.table.column(&column.key).map_or(column, |n| &named.table.columns()[n]);
+            views::flow::part_of(&column.key, &shown.label, shown.paint, TRADE_UNREAD)
+        })
+        .collect();
     let pairs = read
         .pairs
         .iter()
         .map(|(&(from, to), &row)| {
             let key = &state.table.rows()[row].key;
-            Pair { from, to, amount: period.value(key, COL_IC), parts: columns.iter().map(|&c| period.value(key, &state.table.columns()[c].key)).collect() }
+            let parts: Vec<Value> = columns.iter().map(|&c| period.value(key, &state.table.columns()[c].key)).collect();
+            let amount = match period.value(key, COL_IC) {
+                amount if amount.measured().is_none() || parts.is_empty() => amount,
+                amount => Value::sum(parts.iter()).unwrap_or(amount),
+            };
+            Pair { from, to, amount, parts }
         })
         .filter(|p| !matches!(p.amount, Value::Zero))
         .collect();
@@ -188,7 +200,7 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
     let chosen = Chosen::of(options);
     let ic = options.choice(MEASURE.name) == IC;
     let (flows, unit) = match Period::of(options) {
-        Period::Total { since } if ic => (trade_totals(beside, since, hour)?, IC_TOTAL),
+        Period::Total { since, until } if ic => (trade_totals(state, beside, since, until)?, IC_TOTAL),
         _ if ic => (views::flow::rates(state, COL_IC, Some(IC_PART), TRADE_UNREAD)?, IC_PER_DAY),
         _ => (rounded(views::flow::rates(state, COL_DELIVERED, Some(PART), TRADE_UNREAD)?), UNITS_PER_DAY),
     };
@@ -275,7 +287,7 @@ pub static FLOW_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: FLOW_READS,
-    options: &[MEASURE, views::flow::period(views::When::equal(MEASURE.name, IC)), views::flow::SINCE, TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::lanes::hidden(&HIDDEN_CHOICES)],
+    options: &[MEASURE, views::flow::period(views::When::equal(MEASURE.name, IC)), views::flow::SINCE, views::flow::UNTIL, TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::lanes::hidden(&HIDDEN_CHOICES)],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };

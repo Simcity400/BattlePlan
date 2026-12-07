@@ -435,14 +435,15 @@ impl Fold for Totals {
 }
 
 pub const RANGE_START: &str = "The total at the range's start is not known, so the range's total is not known";
+pub const NO_END: &str = "The period's last hour is not known, so its total is not known";
 
 pub fn ic_at(state: &State, row: usize, key: &str, hour: i32) -> Value {
     let table = &state.table;
     let cell = |k: &str| table.column(k).and_then(|c| table.cell(row, c).value().cloned());
     let rate = cell(key).unwrap_or(Value::Zero);
-    let since = cell(SINCE).and_then(|v| v.measured()).and_then(|v| i32::try_from(v.units()).ok()).unwrap_or(hour);
+    let since = cell(SINCE).and_then(|v| v.measured()).and_then(|v| i32::try_from(v.trunc()).ok()).unwrap_or(hour);
     let banked_value = cell(&banked(key)).unwrap_or(Value::Zero);
-    let Some(banked_raw) = banked_value.measured().map(Fixed::units) else { return banked_value };
+    let Some(banked_raw) = banked_value.measured().map(Fixed::trunc) else { return banked_value };
     let hours = i128::from(hour.saturating_sub(since).max(0));
     let (raw, lower) = match &rate {
         Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => (banked_raw, Some(why.clone())),
@@ -499,7 +500,8 @@ pub struct Period<'a> {
 }
 
 impl Period<'_> {
-    pub fn of<'a>(beside: &views::Beside<'a>, dataset: &'static dataset::Descriptor, since: Option<i32>, hour: i32) -> Result<Period<'a>, String> {
+    pub fn of<'a>(beside: &views::Beside<'a>, dataset: &'static dataset::Descriptor, since: Option<i32>, until: Option<i32>) -> Result<Period<'a>, String> {
+        let hour = until.ok_or_else(|| NO_END.to_owned())?;
         let sides = beside.every(dataset);
         let end = side_state(sides.first().copied(), dataset.name)?;
         let start = match since {

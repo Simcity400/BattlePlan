@@ -698,6 +698,7 @@ pub(crate) struct Widget<P: Projection> {
     beside: Vec<Side>,
     beside_at: Vec<Option<i32>>,
     beside_next: Vec<Option<(Side, i32)>>,
+    start_sides: Vec<bool>,
     window_reads: Vec<views::Read>,
     window_beside: Vec<WindowSide>,
     window_at: Vec<Option<i32>>,
@@ -819,6 +820,8 @@ where
         let presentation = Presentation::default();
         let panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
         let all_reads = placement.view.sides();
+        let starts = placement.view.starts();
+        let mut start_sides = Vec::new();
         let mut reads = Vec::new();
         let mut window_reads = Vec::new();
         let mut side_index = Vec::with_capacity(all_reads.len());
@@ -828,6 +831,7 @@ where
                 window_reads.push(read);
             } else {
                 side_index.push((false, reads.len()));
+                start_sides.push(starts.get(side_index.len() - 1).copied().unwrap_or(false));
                 reads.push(read);
             }
         }
@@ -846,6 +850,7 @@ where
             beside,
             beside_at: vec![None; count],
             beside_next: vec![None; count],
+            start_sides,
             window_reads,
             window_beside,
             window_at: vec![None; wcount],
@@ -1020,7 +1025,7 @@ where
     }
 
     fn consistent(&self, hour: i32) -> bool {
-        self.beside_at.iter().chain(&self.window_at).all(|at| at.is_none_or(|at| at == hour))
+        self.beside_at.iter().zip(&self.start_sides).all(|(at, start)| *start || at.is_none_or(|at| at == hour)) && self.window_at.iter().all(|at| at.is_none_or(|at| at == hour))
     }
 
     fn ready(&self, content: &Content) -> bool {
@@ -1033,7 +1038,8 @@ where
     }
 
     fn next_sides(&self, hour: i32) -> Option<Vec<Side>> {
-        self.beside.iter().zip(&self.beside_at).zip(&self.beside_next).map(|((side, at), next)| match (at, next) {
+        self.beside.iter().zip(&self.beside_at).zip(&self.beside_next).zip(&self.start_sides).map(|(((side, at), next), start)| match (at, next) {
+            (_, _) if *start => Some(side.clone()),
             (None, _) => Some(side.clone()),
             (Some(at), _) if *at == hour => Some(side.clone()),
             (Some(_), Some((next, at))) if *at == hour => Some(next.clone()),

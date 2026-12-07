@@ -42,7 +42,7 @@ const READS: &[Read] = &[Read { dataset: &LICENCES, params: &[] }, LABELS, Read 
 
 fn slot(cell: &Cell) -> Option<u64> {
     let v = cell.value()?.measured()?;
-    u64::try_from(v.units()).ok().filter(|_| v.scale() == 0)
+    u64::try_from(v.trunc()).ok()
 }
 
 fn design(state: &State, row: usize, key: &str) -> Part {
@@ -109,8 +109,8 @@ fn rates(state: &State, measure: &str) -> Result<(Flows, &'static str), String> 
     Ok((grouped(state, value, format, label, unlinked)?, unit))
 }
 
-fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, hour: i32) -> Result<Flows, String> {
-    let period = crate::totals::Period::of(beside, &LICENCE_TOTALS, since, hour)?;
+fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, until: Option<i32>) -> Result<Flows, String> {
+    let period = crate::totals::Period::of(beside, &LICENCE_TOTALS, since, until)?;
     let (column, label, unlinked) = if measure == PAYMENTS { (COL_PAID_IC, "Licence Payments", false) } else { (COL_PRODUCTION, "Licensed Production", true) };
     grouped(period.end, |_, key| period.value(key, column), amount_format(), label, unlinked)
 }
@@ -119,7 +119,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     let measure = options.choice(MEASURE.name);
     let chosen = Chosen::of(options);
     let (flows, unit) = match Period::of(options) {
-        Period::Total { since } if measure != COUNT => (totals(beside, measure, since, hour)?, IC),
+        Period::Total { since, until } if measure != COUNT => (totals(beside, measure, since, until)?, IC),
         _ => rates(state, measure)?,
     };
     views::flow::project(&LOOK, &chosen, flows, beside, hour, unit)
@@ -133,7 +133,7 @@ pub static LICENCES_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[MEASURE, views::flow::period(views::When::one_of(MEASURE.name, &[PRODUCTION, PAYMENTS])), views::flow::SINCE, TOP, FOLLOW, COUNTRIES, BETWEEN],
+    options: &[MEASURE, views::flow::period(views::When::one_of(MEASURE.name, &[PRODUCTION, PAYMENTS])), views::flow::SINCE, views::flow::UNTIL, TOP, FOLLOW, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
