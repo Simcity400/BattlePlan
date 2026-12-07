@@ -70,7 +70,7 @@ pub static COMMANDER_CHOICES: Choices = Choices {
 
 pub const COMMANDER_OPTION: OptionSpec = OptionSpec {
     name: "leader",
-    label: "Leader",
+    label: "Commander",
     kind: OptionKind::Row(&COMMANDER_CHOICES),
 };
 
