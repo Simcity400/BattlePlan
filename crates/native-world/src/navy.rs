@@ -99,7 +99,7 @@ pub fn measured(options: &Options) -> Measured {
 
 fn race_bind(o: &Options) -> Bind {
     let m = measured(o);
-    Bind { ranks: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { ranks: true, summed: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {

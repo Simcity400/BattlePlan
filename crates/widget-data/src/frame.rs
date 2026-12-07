@@ -57,11 +57,8 @@ fn lower_of(v: &crate::Value) -> Option<&str> {
 }
 
 impl Total {
-    pub fn words(&self, compact: bool, tiny: bool) -> Vec<(String, bool)> {
-        let mut out = Vec::new();
-        if !tiny {
-            out.push((TOTAL.to_owned(), false));
-        }
+    pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
+        let mut out = vec![(TOTAL.to_owned(), false)];
         match &self.out {
             None => {
                 if !self.figure(&self.value, compact, &mut out) {
@@ -301,3 +298,15 @@ pub struct Exported {
 pub const FOOT_PATH: &str = "foot path";
 pub const FOOT_TOTAL: &str = "foot total";
 
+#[cfg(test)]
+mod tests {
+    use super::Total;
+
+    #[test]
+    fn a_foot_total_always_says_total_with_its_figure_and_unit() {
+        let total = Total { value: crate::Value::known(crate::Fixed::integer(1_941_537)), format: crate::Format::Integer, unit: Some("IC".into()), out: None };
+        let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
+        assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
+    }
+}

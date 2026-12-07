@@ -2856,6 +2856,8 @@ pub struct LegendStyle {
     pub side_width: f32,
     pub wide_min: f32,
     pub missing_swatch_mark: ColourRole,
+    pub art_width: f32,
+    pub art_height: f32,
 }
 
 impl LegendStyle {
@@ -2874,6 +2876,8 @@ impl LegendStyle {
         side_width: 132.0,
         wide_min: 460.0,
         missing_swatch_mark: ColourRole::Missing,
+        art_width: 20.0,
+        art_height: 14.0,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -2892,11 +2896,13 @@ impl LegendStyle {
             side_width: scale.px(d.side_width),
             wide_min: scale.px(d.wide_min),
             missing_swatch_mark: d.missing_swatch_mark,
+            art_width: scale.px(d.art_width),
+            art_height: scale.px(d.art_height),
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -2912,6 +2918,8 @@ impl LegendStyle {
             side_width: t.real("sideWidth")?,
             wide_min: t.real("wideMin")?,
             missing_swatch_mark: t.colour("missingSwatchMark")?,
+            art_width: t.real("artWidth")?,
+            art_height: t.real("artHeight")?,
         })
     }
 }

@@ -260,7 +260,9 @@
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
   "wideMin": 460,
-  "missingSwatchMark": "missing"
+  "missingSwatchMark": "missing",
+  "artWidth": 20,
+  "artHeight": 14
  },
  "missing": {
   "stubWidth": 10,

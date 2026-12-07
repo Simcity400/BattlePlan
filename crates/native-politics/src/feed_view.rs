@@ -28,6 +28,7 @@ const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
 const COUNTRY_EVENT: &str = "Country event";
 const NEWS_EVENT: &str = "News event";
 const OPTION_CHOSEN: &str = "Option chosen";
+const EVENT_WINDOW: &str = "Event window";
 const WAR_DECLARED: &str = "War declared";
 const WAR_STARTED: &str = "War started";
 const JOINED: &str = "Joined a war";
@@ -130,11 +131,19 @@ fn moments<'p>(page: &'p Page, shown: impl Fn(Class) -> bool) -> Vec<Moment<'p>>
     let mut grouped: HashMap<(i32, &str, Option<u64>), usize> = HashMap::new();
     let mut news: HashMap<(i32, String), usize> = HashMap::new();
     let mut options = Vec::new();
+    let mut windows: Vec<(i32, Option<u64>, TextValue)> = Vec::new();
     for o in page.rows.iter().map(|row| &row.occurrence) {
         let hour = hour_of(&o.cells[column::DATE], o.born);
-        if words(&o.cells[column::KIND]) == Some(OPTION_CHOSEN) {
-            options.push((hour, o));
-            continue;
+        match words(&o.cells[column::KIND]) {
+            Some(OPTION_CHOSEN) => {
+                options.push((hour, o));
+                continue;
+            }
+            Some(EVENT_WINDOW) => {
+                windows.push((hour, slot(&o.cells[column::ACTOR]), text(&o.cells[column::EVENT])));
+                continue;
+            }
+            _ => {}
         }
         let Some((class, kind)) = class_of(o).filter(|(class, _)| shown(*class)) else { continue };
         let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
@@ -169,6 +178,12 @@ fn moments<'p>(page: &'p Page, shown: impl Fn(Class) -> bool) -> Vec<Moment<'p>>
         let chose = |m: &Moment<'_>| m.hour <= hour && words_of(&m.item) == item && ((m.class == Class::Country && m.side == actor) || (m.class == Class::News && actor.is_some_and(|a| m.seen.contains(&a))));
         if let Some(m) = out.iter_mut().rev().find(|m| chose(m)) {
             m.chosen.extend(&o.children);
+        }
+    }
+    for m in out.iter_mut().filter(|m| m.class == Class::Country && !matches!(m.item, TextValue::Known(_))) {
+        let mut shown = windows.iter().filter(|(hour, actor, title)| *hour == m.hour && *actor == m.side && matches!(title, TextValue::Known(_)));
+        if let (Some((_, _, title)), None) = (shown.next(), shown.next()) {
+            m.item = title.clone();
         }
     }
     let starts: Vec<(i32, Option<u64>, Vec<u64>)> = out.iter().filter(|m| m.kind == WAR_DECLARED || m.kind == WAR_STARTED).map(|m| (m.hour, m.side, m.others.clone())).collect();
@@ -295,7 +310,7 @@ pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").hidden().id();
     let when = t.who("when", "Date").fixed().keep().id();
-    let event = t.who("event", "Event").grow().keep().id();
+    let event = t.who("event", "Event").grow().keep().width(widget_models::table::Width::Cut).id();
     let who = t.flags("who", "Countries").led().priority(1).id();
     t.title(FEED_LOG.title).no_header().media_rows().noun("Event", "Events");
     for gap in &page.gaps {

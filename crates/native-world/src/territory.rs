@@ -269,6 +269,7 @@ fn race(o: &Options) -> Bind {
     let meta = info(o.choice(MEASURE.name), o.choice(RULE.name));
     Bind {
         ranks: true,
+        summed: true,
         label: Some(Arc::from(meta.label)),
         unit: Some(Arc::from(meta.unit)),
         ..views::common::countries(Bind::race(STATES.key), o)

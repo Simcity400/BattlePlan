@@ -113,6 +113,9 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::ZERO)));
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
     assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
+    assert_eq!((of("0", bars_col::READOUT), of("0", bars_col::READOUT_NOTE)), (known("192"), known("Need 240")), "each branch names what it used and what it needed");
+    assert_eq!(of("2", bars_col::READOUT_NOTE), known(crate::fuel_branches_view::NO_NEED));
+    assert!(model.spec.0.tracks && model.spec.0.axis == widget_models::bars::AxisChoice::Off, "use is drawn on its need track, not against a value axis");
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
     assert_eq!(model.spec.0.axis_format, widget_data::Format::Integer, "whole fuel by default, as the old app showed");
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();

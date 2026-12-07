@@ -359,7 +359,9 @@
    "hiddenInk",
    "sideWidth",
    "wideMin",
-   "missingSwatchMark"
+   "missingSwatchMark",
+   "artWidth",
+   "artHeight"
   ],
   "missing": [
    "stubWidth",

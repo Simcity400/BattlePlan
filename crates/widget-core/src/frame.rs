@@ -58,7 +58,7 @@ pub fn crumbs_with<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title
 pub fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.breakdown;
     let width = rect.width();
-    let words = total.words(width < st.wide_min, width < st.compressed_min);
+    let words = total.words(width < st.wide_min);
     let gap = st.dot_gap;
     let dot = total.lower().map_or(0.0, |_| st.dot_size + st.dot_gap);
     let shaped: Vec<(ShapedText, bool)> = words.iter().map(|(t, strong)| (cx.shape(t, if *strong { st.foot_figure_font } else { st.foot_font }, None), *strong)).collect();
