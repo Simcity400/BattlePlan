@@ -484,6 +484,29 @@ fn a_map_not_settled_since_its_last_change_hands_over_nothing() {
 }
 
 #[test]
+fn a_key_removed_and_put_back_before_the_hour_settles_keeps_its_handle() {
+    let (mut cleared, mut edited) = (Kept::<u128, i64>::new(), Kept::<u128, i64>::new());
+    for map in [&mut cleared, &mut edited] {
+        map.insert(wide(1), 10);
+        map.insert(wide(2), 20);
+        map.settle();
+        assert!(told(|out| map.changed(OWN, out, put_number)).is_none());
+    }
+    cleared.clear();
+    cleared.insert(wide(1), 10);
+    cleared.insert(wide(2), 21);
+    cleared.settle();
+    *edited.get_mut(&wide(2)).expect("held") = 21;
+    edited.settle();
+    assert_eq!(
+        exported(|out| cleared.export(OWN, out, put_number)),
+        exported(|out| edited.export(OWN, out, put_number)),
+        "a fold that reads a whole table again (as after a resume) puts back what one reading the hour's changes keeps: the same entries hand over under the same handles"
+    );
+    assert_eq!(told(|out| cleared.changed(OWN, out, put_number)), told(|out| edited.changed(OWN, out, put_number)), "and the hour names only the entry whose value changed");
+}
+
+#[test]
 fn scalars_name_their_record_only_when_its_bytes_change() {
     let mut scalars = Scalars::default();
     let key = handover::key(OWN, 0);

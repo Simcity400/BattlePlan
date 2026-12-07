@@ -791,6 +791,12 @@ fn a_tag_coming_to_be_held_by_no_slot_names_the_unplaced_losses_as_today_s_fold_
 }
 
 #[test]
+fn kept_entries_read_again_whole_after_a_stop_continue_to_the_same_bytes_in_the_case_of_coverage_seed_0() {
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(11) }] };
+    stopped_and_loaded(&plan, 0, 1).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
@@ -1626,4 +1632,11 @@ fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_
         let current: Vec<Column> = registration.descriptor().columns.iter().map(|spec| Column::new(spec.key, spec.label)).collect();
         assert_eq!(crate::back::with_resolved_columns(current.clone(), decl, registration, crate::named::naming_of(name)).len(), current.len(), "{name}: a form written with them gains none twice");
     }
+    let name = "production.spending";
+    let (registration, decl) = (crate::registration(name).unwrap(), crate::decl::decl_of(name).unwrap());
+    let moves = ["can-refit", "can-convert"];
+    let older: Vec<Column> = registration.descriptor().columns.iter().filter(|spec| !categories.contains(&spec.key) && !moves.contains(&spec.key)).map(|spec| Column::new(spec.key, spec.label)).collect();
+    let read = crate::back::with_resolved_columns(older.clone(), decl, registration, crate::named::naming_of(name));
+    let added: Vec<&str> = read[older.len()..].iter().map(|column| &*column.key).collect();
+    assert_eq!(added, categories.into_iter().chain(moves).collect::<Vec<_>>(), "a spending form written before types said whether they refit or convert reads with both, from the recorded content");
 }

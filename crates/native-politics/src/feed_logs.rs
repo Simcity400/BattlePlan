@@ -664,7 +664,7 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
             let art = match ev.picture {
                 Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
                 Ok(None) => Cell::Empty,
-                Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
+                Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
             };
             let options = Ok(ev
                 .option_keys
@@ -727,7 +727,7 @@ pub(crate) fn decision_art(definitions: &Definitions, token: &str, name: &TextVa
     match definitions.decision_icon(token) {
         Ok(Some(sprite)) => Cell::Art(dataset::art::standing_in(dataset::art::DECISION_UNKNOWN, dataset::art::sprite(&sprite, short))),
         Ok(None) => Cell::Art(dataset::art::sprite(dataset::art::DECISION_UNKNOWN, short)),
-        Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
+        Err(why) => Cell::Art(dataset::art::unknown(dataset::art::DECISION_UNKNOWN, short, &why)),
     }
 }
 

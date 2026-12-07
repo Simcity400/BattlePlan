@@ -10,7 +10,7 @@ use replay_data::rows::{
     WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarRelationRow,
 };
 use timeline::Span;
-use views::{OptionValue, Program, Side};
+use views::{OptionValue, Program};
 use widget_breakdown::{Form, child_key, col};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
@@ -359,7 +359,6 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
     }
     let states = breakdown_states(ORDINARY);
-    let labels = label_states(ORDINARY);
 
     let run = |h: i32, country: &str, form: &str| {
         let view = match form {
@@ -369,8 +368,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         };
         let Program::Breakdown(project) = view.program else { panic!("casualties-breakdown is Breakdown") };
         let state = &states[&h];
-        let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-        let beside = views::Beside::new(view.beside(), &sides);
+        let beside = views::Beside::new(view.beside(), &[]);
         let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
@@ -380,7 +378,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     let at_25 = run(25, "Z00", "ring").unwrap();
     assert_eq!(at_25.spec.0.form, Form::Ring);
     assert_eq!(at_25.spec.0.whole, Value::known(Fixed::from(250 + 40)), "living Z02 (250) + ended Z04 (40)");
-    assert_eq!(name_of(&at_25, "10.0").as_deref(), Some("Z00_ADJ-Z02_ADJ War"), "war label comes from wars.war-labels");
+    assert_eq!(name_of(&at_25, "10.0").as_deref(), Some("Z00_ADJ-Z02_ADJ War"), "war label is the one wars.war-labels gives");
     assert_eq!(value_of(&at_25, "10.0"), Some(Value::known(Fixed::from(250))));
     assert_eq!(value_of(&at_25, &child_key("10.0", "Z02#2")), Some(Value::known(Fixed::from(250))));
     assert_eq!(name_of(&at_25, "15.0").as_deref(), Some("Z00_ADJ-Z04_ADJ War"), "an ended war keeps its name");
@@ -431,14 +429,6 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         partial_72.spec.0.whole
     );
 
-    let without_labels = [Side::Without(Arc::from("War labels not loaded"))];
-    let beside_none = views::Beside::new(RING.beside(), &without_labels);
-    let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
-    let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
-    let m_no_labels = project(&options, &states[&25], &dataset::rows::population(&states[&25]), &beside_none, 25).unwrap();
-    let war_pos = m_no_labels.rows.position(&RowKey::from("10.0")).unwrap();
-    let name_col = m_no_labels.rows.column(col::NAME).unwrap();
-    assert_eq!(m_no_labels.rows.cell(war_pos, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("War With Zland 2"), "a war whose overview label is not read is named by its enemies, never Not Recorded");
 }
 
 #[test]
@@ -466,10 +456,9 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
     }
 }
 
-fn projected(states: &BTreeMap<i32, State>, labels: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_breakdown::BreakdownModel {
+fn projected(states: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_breakdown::BreakdownModel {
     let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
-    let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-    let beside = views::Beside::new(RING.beside(), &sides);
+    let beside = views::Beside::new(RING.beside(), &[]);
     let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
     project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap().into_model()
 }
@@ -483,7 +472,7 @@ fn parts(model: &widget_breakdown::BreakdownModel) -> Vec<String> {
 fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_another() {
     let states = breakdown_states(ORDINARY);
     let labels = label_states(ORDINARY);
-    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
+    let run = |h: i32, country: &str| projected(&states, h, country);
 
     let measured = |model: &widget_breakdown::BreakdownModel, row: &str| value_of(model, row).and_then(|value| value.measured());
     let defender = run(60, "Z02");
@@ -503,15 +492,15 @@ fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_ano
     let again = run(62, "Z03");
     assert_eq!(measured(&again, &child_key("30.0", "Z00#0")), Some(Fixed::from(50 + 49)), "the war that ended before the load keeps its casualties");
     assert_eq!(measured(&again, &child_key("58.0", "Z00#0")), Some(Fixed::from(62)), "a war between the same countries begun after the load is another war");
-    assert_eq!((name_of(&again, "30.0"), name_of(&again, "58.0")), (Some("Z00_ADJ-Z03_ADJ War".to_owned()), Some("Z00_ADJ-Z03_ADJ War".to_owned())), "though the game gives both the same name");
+    let told_apart = told_apart("Z00_ADJ-Z03_ADJ War", "30.0", "Zland 0");
+    assert_eq!((name_of(&again, "30.0"), name_of(&again, "58.0")), (Some(told_apart.clone()), Some(told_apart)), "though the game gives both the same name, and the dataset tells them apart as far as it can");
     assert_eq!(named(62, "Z00_ADJ-Z03_ADJ War"), ["30.0", "58.0"]);
 }
 
 #[test]
 fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
     let states = breakdown_states(ORDINARY);
-    let labels = label_states(ORDINARY);
-    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
+    let run = |h: i32, country: &str| projected(&states, h, country);
 
     let ger = run(40, "Z07");
     assert_eq!(parts(&ger), ["own:20.0"], "Z07's own war overview places its relation with Z09 in two wars, and it stays in the war it was first placed in");
@@ -542,7 +531,7 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
         table.push(RowKey::new(swap(row.key.as_str())), cells.collect::<Vec<Cell>>()).unwrap();
     }
     at.table = table;
-    assert_eq!(name_of(&projected(&older, &labels, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
+    assert_eq!(name_of(&projected(&older, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
     assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
     assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
@@ -558,5 +547,46 @@ fn a_war_naming_a_country_by_another_id_of_its_slot_still_groups_its_casualties(
         assert_eq!(war, cell(&plain[&h], "Z00#0/10.0", dataset::parts::VALUE), "hour {h}: the war tables name Z02 by a link of its slot, as the game names the Spanish Republic, and its casualties are still the war's");
         assert!(war.is_some(), "hour {h}: the war holds Z02's casualties");
         assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NOT_READ}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
+    }
+}
+
+fn told_apart(name: &str, war: &str, enemy: &str) -> String {
+    [Some(name.to_owned()), casualty_breakdown::war_year(war), Some(enemy.to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+fn war_name_of(state: &State, row: &str) -> Option<String> {
+    cell(state, row, dataset::parts::NAME.key).and_then(Cell::text).and_then(TextValue::text).map(|text| text.as_str().to_owned())
+}
+
+#[test]
+fn the_dataset_names_each_war_by_its_label_or_its_enemies_and_tells_same_named_wars_apart() {
+    let states = breakdown_states(ORDINARY);
+    assert_eq!(war_name_of(&states[&25], "Z00#0/10.0").as_deref(), Some("Z00_ADJ-Z02_ADJ War"), "a war the game names keeps the name wars.war-labels gives it");
+    assert_eq!(war_name_of(&states[&25], "Z00#0/15.0").as_deref(), Some("Z00_ADJ-Z04_ADJ War"), "an ended war keeps its name");
+    assert_eq!(war_name_of(&states[&25], "Z05#5/own:21.0").as_deref(), Some("War With Zland 4"), "a war the game does not name is named by its enemies");
+    assert_eq!(war_name_of(&states[&40], "Z07#7/own:20.0").as_deref(), Some("War With Zland 9 And Zland 8"), "the costliest enemies first");
+    assert_eq!(war_name_of(&states[&72], &format!("Z11#11/{WAR_NOT_READ}")).as_deref(), Some("War With Zland 8"), "relations placed in no war are named by their enemies");
+    assert_eq!(
+        (war_name_of(&states[&62], "Z03#3/30.0"), war_name_of(&states[&62], "Z03#3/58.0")),
+        (Some(told_apart("Z00_ADJ-Z03_ADJ War", "30.0", "Zland 0")), Some(told_apart("Z00_ADJ-Z03_ADJ War", "58.0", "Zland 0"))),
+        "two wars the game gives one name are told apart by their year, then by their costliest enemy"
+    );
+    assert_eq!(war_name_of(&states[&40], "Z03#3/30.0").as_deref(), Some("Z00_ADJ-Z03_ADJ War"), "a name no other war of the country shares is left as it is");
+
+    for h in [25, 40, 62, 72] {
+        let read = &states[&h].table;
+        let (part, parent, name) = (read.column(dataset::parts::PART.key).unwrap(), read.column(dataset::parts::PARENT.key).unwrap(), read.column(dataset::parts::NAME.key).unwrap());
+        let folded: Vec<(RowKey, Vec<Cell>)> = read.rows().iter().map(|row| (row.key.clone(), row.cells.to_vec())).collect();
+        let mut rows = folded.clone();
+        for (key, cells) in &mut rows {
+            let war = matches!(&cells[parent], Cell::Empty) && !matches!(&cells[part], Cell::Empty);
+            if war {
+                let label = cells[name].text().cloned().filter(|_| !key.as_str().contains("/own:") && !key.as_str().contains("/~"));
+                let label = label.filter(|text| text.text().is_some_and(|text| text.as_str().ends_with(" War") || text.as_str().contains(" War \u{b7} ")));
+                cells[name] = Cell::Text(label.map_or_else(|| TextValue::NotRecorded(dataset::rows::reason("not resolved")), |text| TextValue::Known(Text::new(text.text().unwrap().as_str().split(" \u{b7} ").next().unwrap()).unwrap())));
+            }
+        }
+        casualty_breakdown::finish_names(read.columns(), &mut rows);
+        assert_eq!(rows, folded, "hour {h}: the reader, naming each row alone, names the wars as the fold does");
     }
 }

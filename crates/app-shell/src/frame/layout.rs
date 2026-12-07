@@ -1,5 +1,5 @@
 use scene_marks::{Rect, TextMeasure};
-use scene_style::{ChromeStyle, RadiusRole, Tokens, TypeRole};
+use scene_style::{ChromeStyle, RadiusRole, StrokeRole, Tokens, TypeRole};
 use taffy::prelude::*;
 use widget_core::art::Art;
 use widget_core::icons::Icon;
@@ -47,6 +47,7 @@ pub enum Ink {
     Faint,
     Tint,
     Danger,
+    Notice(crate::components::Severity),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,6 +115,7 @@ pub struct Laid {
     pub line: Option<Rect>,
     pub main: Rect,
     pub rule: Option<Rect>,
+    pub edge: Option<Rect>,
     pub pages: Option<(Rect, f32)>,
     pub library: Option<(Rect, f32)>,
     pub folded: Vec<Tool>,
@@ -222,6 +224,10 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn hairline(&self) -> f32 {
+        self.tokens.stroke.get(StrokeRole::Hairline)
+    }
+
     fn line_height(&self, role: TypeRole) -> f32 {
         self.tokens.type_scale.get(role).line_height
     }
@@ -274,8 +280,12 @@ impl Builder<'_> {
     }
 
     fn ghost(&self, ctl: Ctl, size: f32, round: bool, icon: Icon, glyph: f32) -> El {
+        self.inked_ghost(ctl, size, round, (icon, Ink::Quiet), glyph)
+    }
+
+    fn inked_ghost(&self, ctl: Ctl, size: f32, round: bool, (icon, ink): (Icon, Ink), glyph: f32) -> El {
         let skin = Skin::plain(Hover::Fill, if round { self.round(size) } else { self.c.bar_ghost_radius });
-        el(centred(size, size), Kind::Control(ctl, skin), vec![self.icon(icon, glyph, Ink::Quiet)])
+        el(centred(size, size), Kind::Control(ctl, skin), vec![self.icon(icon, glyph, ink)])
     }
 
     fn nav(&self, ctl: Ctl, icon: Icon, label: &str, current: bool, child: bool, extra: Vec<El>) -> El {
@@ -378,7 +388,7 @@ impl Builder<'_> {
             kids.push(el(Style { size: tall(c.side_campaign_margin_bottom), ..Default::default() }, Kind::Box, vec![]));
         }
         kids.push(el(
-            Style { size: tall(c.side_rule_stroke), margin: edge(-c.side_pad_left, -c.side_pad_right, 0.0, c.side_rule_margin_bottom), flex_shrink: 0.0, ..Default::default() },
+            Style { size: tall(self.hairline()), margin: edge(-c.side_pad_left, self.hairline() - c.side_pad_right, 0.0, c.side_rule_margin_bottom), flex_shrink: 0.0, ..Default::default() },
             Kind::Rule,
             vec![],
         ));
@@ -387,7 +397,7 @@ impl Builder<'_> {
         {
             let mut nav = vec![self.nav(Ctl::Map, Icon::Map, crate::chrome::CAMPAIGN_MAP, side.map_current, false, vec![])];
             nav.push(el(
-                Style { size: tall(c.side_sep_stroke), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
+                Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
                 Kind::Rule,
                 vec![],
             ));
@@ -403,7 +413,7 @@ impl Builder<'_> {
                 ));
             }
             let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
-            let nav_min = c.nav_parent_height + c.nav_parent_height + c.side_sep_stroke + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
+            let nav_min = c.nav_parent_height + c.nav_parent_height + self.hairline() + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
             kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
             kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
             let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddRecording, Skin::glass(Face::Plain, Hover::Lift { raise: true, shadow: true }, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
@@ -474,7 +484,7 @@ impl Builder<'_> {
         if let Some(transport) = &bar.transport {
             let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
             let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
-            let sep = el(Style { size: sq(c.bar_sep_width, c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_right, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
+            let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_right, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
             let speed_text = el(
                 Style { size: sq(self.width(&transport.speed, c.bar_speed_font).max(c.bar_speed_min_width), self.line_height(c.bar_speed_font)), flex_shrink: 0.0, ..Default::default() },
                 Kind::Text { text: transport.speed.clone(), role: c.bar_speed_font, ink: Ink::Text },
@@ -529,7 +539,7 @@ impl Builder<'_> {
                     Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)),
                     vec![self.icon(Icon::Check, c.bar_zoom_glyph_size, Ink::Tint), self.text(crate::arrange::DONE, c.bar_chip_font, Ink::Tint)],
                 );
-                let sep = el(Style { size: sq(c.bar_sep_width, c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
+                let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
                 let menu = el(centred(c.bar_chip_height, c.bar_chip_height), Kind::Control(Ctl::DoneMenu, Skin::plain(Hover::Fill, c.bar_chip_radius)), vec![self.icon(Icon::ChevronDown, c.side_chev_size, Ink::Tint, )]);
                 right.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
             }
@@ -551,6 +561,9 @@ impl Builder<'_> {
             let mut chip = self.chip(Ctl::Exporting, vec![self.icon(Icon::Download, c.bar_zoom_glyph_size, Ink::Tint), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)]);
             chip.style.flex_shrink = 0.0;
             right.push(chip);
+        }
+        if let Some(worst) = bar.notices {
+            right.push(self.inked_ghost(Ctl::Notices, c.bar_ghost_size, false, (Icon::Alert, Ink::Notice(worst)), c.bar_zoom_glyph_size));
         }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
         kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
@@ -691,11 +704,12 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     let mut laid = Laid { size, folded, aircraft_folded, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
     laid.side = side_box.map(|at| items[at].rect);
+    laid.edge = laid.side.map(|side| Rect::new(side.x1 - b.hairline(), side.y0, side.x1, side.y1));
     laid.bar = region(&items, 0, Region::Bar).map_or_else(|| Rect::new(0.0, 0.0, size.0, 0.0), |at| items[at].rect);
     laid.main = region(&items, 0, Region::Main).map_or_else(|| Rect::new(laid.bar.x0, laid.bar.y1, size.0, size.1), |at| items[at].rect);
     laid.line = items.iter().find(|p| matches!(p.kind, Kind::Control(Ctl::Timeline, _))).map(|p| p.rect);
     if analytics_rule && laid.line.is_some() {
-        let rule = Rect::new(laid.main.x0, laid.main.y0 - c.side_sep_stroke, laid.main.x1, laid.main.y0);
+        let rule = Rect::new(laid.main.x0, laid.main.y0 - b.hairline(), laid.main.x1, laid.main.y0);
         laid.rule = Some(rule);
     }
     centre_joined(&mut items);
@@ -879,6 +893,7 @@ mod tests {
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
+                notices: None,
                 map_loading: false,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
@@ -906,6 +921,10 @@ mod tests {
         assert!(line.y0 > l.rect_of(Ctl::Play).expect("play").y1, "the timeline is under the top bar row");
         assert!((l.main.y0 - line.y1).abs() < 20.0 && l.main.y0 >= line.y1, "the main view starts below the timeline: {:?} {line:?}", l.main);
         assert_eq!(l.rule.map(|rule| rule.y1), Some(l.main.y0));
+        let edge = l.edge.expect("a docked sidebar has an edge");
+        assert_eq!((edge.x1, edge.y0, edge.y1), (l.main.x0, side.y0, side.y1), "the sidebar's edge runs its full height and ends where the main view starts");
+        let campaign_rule = l.items.iter().find(|p| p.kind == Kind::Rule && p.zone == Zone::Side).expect("the rule under the campaign");
+        assert_eq!((campaign_rule.rect.y1, campaign_rule.rect.x1), (l.main.y0, edge.x0), "the rule under the campaign continues the bar's rule up to the sidebar's edge");
         let close = l.rect_of(Ctl::CloseWindow).expect("window controls");
         assert_eq!(close.x1, 1600.0);
         let zoom_in = l.rect_of(Ctl::ZoomIn).expect("zoom");

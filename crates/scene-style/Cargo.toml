@@ -9,5 +9,8 @@ license.workspace = true
 [lib]
 doctest = false
 
+[dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

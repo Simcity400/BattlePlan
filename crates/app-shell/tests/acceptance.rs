@@ -608,7 +608,7 @@ fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_co
 fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let run = Run::new("notices");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
-    let steps = script([past_first_run(), vec![frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": "Dismiss" }), frames(2)]]);
+    let steps = script([past_first_run(), vec![frames(2), json!({ "press": app_shell::chrome::NOTICES }), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": "Dismiss" }), frames(2)]]);
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = notices(&shown).into_iter().find(|text| text.contains("version 99")).expect("the unreadable file is named");
@@ -1842,34 +1842,33 @@ fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
 }
 
 #[test]
-fn notices_cover_no_widget_and_no_control() {
+fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     let run = Run::new("notices-place");
     let recording = run.recording("campaign");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
-    let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1)], opened(&recording), vec![frames(5), json!({ "shot": run.path("notices.png") })]]);
+    let steps = script([
+        vec![frames(1), light(), frames(1), json!("settle"), frames(1)],
+        opened(&recording),
+        vec![frames(5), json!({ "snapshot": run.path("closed.json") }), json!({ "press": app_shell::chrome::NOTICES }), frames(5)],
+    ]);
     let end = play_failing_save(&run, steps, &[]);
+    let closed = run.snapshot("closed.json");
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
-    let tree = end["accessibility"].as_array().unwrap();
     let said = |n: &Value| n["label"].as_str().filter(|l| !l.is_empty()).or(n["value"].as_str()).unwrap_or("").to_owned();
-    let strip: Vec<[f64; 4]> = tree.iter().filter(|n| { let l = said(n); texts.contains(&l) || l.starts_with("Couldn’t save") }).filter_map(rect).collect();
-    assert!(!strip.is_empty(), "the notices are on screen: {texts:?} {:?}", tree.iter().filter(|n| rect(n).is_some_and(|r| r[1] < 200.0)).map(|n| (n["role"].as_str().unwrap_or(""), n["label"].as_str().unwrap_or(""))).collect::<Vec<_>>());
-    let owned = |label: &str| label == app_shell::chrome::DISMISS || label == app_shell::chrome::TRY_AGAIN || label.ends_with(app_shell::chrome::NOTICES_MORE);
-    let frames: Vec<[f64; 4]> = end["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
+    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| { let l = said(n); texts.contains(&l) || l.starts_with("Couldn’t save") }).count();
+    assert_eq!(shown(&closed), 0, "closed, no notice is drawn over the page");
+    let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
+    let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         [r[0], r[1], r[2], r[3]]
     }).collect();
     assert!(!frames.is_empty());
-    let controls: Vec<[f64; 4]> = tree.iter().filter(|n| ["Button", "TextInput", "Slider", "ComboBox"].contains(&n["role"].as_str().unwrap()) && !n["label"].as_str().is_some_and(owned)).filter_map(rect).collect();
-    for notice in &strip {
-        for frame in &frames {
-            assert!(!overlap(*notice, *frame), "a notice {notice:?} covers a widget {frame:?}");
-        }
-        for control in &controls {
-            assert!(!overlap(*notice, *control), "a notice {notice:?} covers a control {control:?}");
-        }
+    for frame in &frames {
+        assert!(!overlap(icon, *frame) && icon[3] <= frame[1], "the icon {icon:?} sits in the bar above every widget {frame:?}");
     }
+    assert!(shown(&end) >= 3, "opened, the popover lists every notice: {texts:?}");
 }
 
 #[test]
