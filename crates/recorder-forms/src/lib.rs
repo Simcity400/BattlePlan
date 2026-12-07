@@ -362,7 +362,7 @@ impl RecordedForms {
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
                 let reseeded = std::mem::take(reseed);
-                let changed = fold.take(chain.buffer());
+                let changed = fold.take_changed(chain.delta_buf());
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
@@ -567,10 +567,13 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                let changed = if carry.kept() { dataset.fold.changed_kept() } else { dataset.fold.changed() };
-                match changed.filter(|_| !hour.first && !self.resumed) {
-                    Some(changed) => carry.changed(tables, changed),
-                    None => carry.hour(tables, if carry.kept() { dataset.fold.kept() } else { dataset.fold.records() }),
+                let kept = carry.kept();
+                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
+                if !applied {
+                    if hour.first || self.resumed {
+                        let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
+                    }
+                    carry.hour(tables, if kept { dataset.fold.kept() } else { dataset.fold.records() });
                 }
             }
         }

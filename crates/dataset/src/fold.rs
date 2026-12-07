@@ -94,6 +94,23 @@ pub trait Fold: Send {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
+        let mut bytes = Vec::new();
+        if !self.take(&mut bytes) {
+            return false;
+        }
+        match crate::changed(&bytes, self.shown().table.columns().len()) {
+            Ok(changed) => {
+                *out = changed;
+                true
+            }
+            Err(_) => {
+                *out = crate::Changed { reset: true, ..crate::Changed::default() };
+                true
+            }
+        }
+    }
+
     fn settle(&mut self) -> bool {
         self.take(&mut Vec::new())
     }
@@ -726,6 +743,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.fold.take(out)
+    }
+
+    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
+        self.fold.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {

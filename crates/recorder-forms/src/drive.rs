@@ -46,15 +46,19 @@ impl Folding {
         exported.then_some(records)
     }
 
+    pub(crate) fn changed_with(&mut self, put: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.changed(put),
+            Folding::Stream(stream) => stream.changed(put),
+            Folding::Off => false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn changed(&mut self) -> Option<Vec<(u128, Option<Vec<u8>>)>> {
         let mut changed = Vec::new();
         let mut put = |key: u128, record: Option<&[u8]>| changed.push((key, record.map(<[u8]>::to_vec)));
-        let known = match self {
-            Folding::Chain(fold) => fold.changed(&mut put),
-            Folding::Stream(stream) => stream.changed(&mut put),
-            Folding::Off => false,
-        };
-        known.then_some(changed)
+        self.changed_with(&mut put).then_some(changed)
     }
 
     pub(crate) fn reach(&self) -> Option<u32> {
@@ -76,15 +80,19 @@ impl Folding {
         exported.then_some(records)
     }
 
+    pub(crate) fn changed_kept_with(&mut self, put: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.changed_kept(put),
+            Folding::Stream(stream) => stream.changed_kept(put),
+            Folding::Off => false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn changed_kept(&mut self) -> Option<Vec<(u128, Option<Vec<u8>>)>> {
         let mut changed = Vec::new();
         let mut put = |key: u128, record: Option<&[u8]>| changed.push((key, record.map(<[u8]>::to_vec)));
-        let known = match self {
-            Folding::Chain(fold) => fold.changed_kept(&mut put),
-            Folding::Stream(stream) => stream.changed_kept(&mut put),
-            Folding::Off => false,
-        };
-        known.then_some(changed)
+        self.changed_kept_with(&mut put).then_some(changed)
     }
 
     pub(crate) fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {

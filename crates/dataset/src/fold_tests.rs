@@ -630,10 +630,11 @@ fn width_columns(wide: bool) -> Vec<Column> {
 proptest::proptest! {
     #[test]
     fn single_cells_write_what_whole_rows_write_and_every_delta_rebuilds_its_state(edits in edits()) {
-        let (mut cells, mut rows) = (crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)));
+        let (mut cells, mut rows, mut direct) = (crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)));
         let mut model: std::collections::BTreeMap<u32, (RowKey, Vec<Cell>)> = std::collections::BTreeMap::new();
         let mut wide = false;
         let (mut hour_state, mut day_state) = (cells.shown().clone(), cells.shown().clone());
+        let mut summary = crate::Changed::default();
         for edit in edits {
             match edit {
                 Edit::Row { id, tag, value } => {
@@ -642,6 +643,7 @@ proptest::proptest! {
                     let key = RowKey::new(format!("{}#{id}", ["AAA", "BBB"][usize::from(tag)]));
                     cells.set(id, key.clone(), row.clone());
                     rows.set(id, key.clone(), row.clone());
+                    direct.set(id, key.clone(), row.clone());
                     model.insert(id, (key, row));
                 }
                 Edit::Cell { id, value, far } => {
@@ -651,39 +653,50 @@ proptest::proptest! {
                         row[column] = known(i64::from(value));
                         cells.set_cell(id, column, known(i64::from(value)));
                         rows.set(id, key.clone(), row.clone());
+                        direct.set_cell(id, column, known(i64::from(value)));
                     }
                 }
                 Edit::Remove(id) => {
                     cells.remove(id);
                     rows.remove(id);
+                    direct.remove(id);
                     model.remove(&id);
                 }
                 Edit::Clear => {
                     cells.clear();
                     rows.clear();
+                    direct.clear();
                     model.clear();
                 }
                 Edit::Refuse(on) => {
                     let why: Option<Arc<str>> = on.then(|| Arc::from("refused"));
                     cells.refuse(why.clone());
-                    rows.refuse(why);
+                    rows.refuse(why.clone());
+                    direct.refuse(why);
                 }
                 Edit::Reset(to) => {
                     wide = to;
                     cells.reset(width_columns(wide));
                     rows.reset(width_columns(wide));
+                    direct.reset(width_columns(wide));
                     for (&id, (key, row)) in &mut model {
                         row.resize(width_columns(wide).len(), known(i64::from(id)));
                         cells.set(id, key.clone(), row.clone());
                         rows.set(id, key.clone(), row.clone());
+                        direct.set(id, key.clone(), row.clone());
                     }
                 }
                 Edit::Take => {
                     let (mut a, mut b) = (Vec::new(), Vec::new());
                     let changed = cells.take(&mut a);
+                    let direct_changed = direct.take_changed(&mut summary);
                     proptest::prop_assert_eq!((changed, &a), (rows.take(&mut b), &b), "an hour of single cells writes what whole rows write");
+                    proptest::prop_assert_eq!(direct_changed, changed, "take_changed reports the same change flag as take");
+                    proptest::prop_assert_eq!(direct.shown(), cells.shown(), "take_changed leaves the same shown state as take");
                     proptest::prop_assert_eq!(changed, hour_state != *cells.shown());
                     if changed {
+                        let decoded = crate::changed(&a, cells.shown().table.columns().len()).unwrap();
+                        proptest::prop_assert_eq!(&summary, &decoded, "take_changed matches decoding the delta bytes");
                         proptest::prop_assert_eq!(&applied(&hour_state, &a), cells.shown(), "the hour's delta rebuilds the hour");
                     }
                     hour_state = cells.shown().clone();
@@ -692,6 +705,7 @@ proptest::proptest! {
                     for shown in [&mut cells, &mut rows] {
                         shown.take(&mut Vec::new());
                     }
+                    direct.take_changed(&mut summary);
                     hour_state = cells.shown().clone();
                     let (mut a, mut b) = (Vec::new(), Vec::new());
                     let changed = cells.take_day(&mut a);
@@ -706,6 +720,7 @@ proptest::proptest! {
         }
         proptest::prop_assert_eq!(cells.fault(), None);
         proptest::prop_assert_eq!(rows.fault(), None);
+        proptest::prop_assert_eq!(direct.fault(), None);
     }
 }
 
