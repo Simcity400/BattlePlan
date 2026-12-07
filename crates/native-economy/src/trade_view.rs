@@ -4,7 +4,7 @@ use dataset::State;
 use dataset::rows::reason;
 use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
-use views::common::COUNTRIES;
+use views::common::{COUNTRIES, FOLLOW};
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
 use views::matrix::{self, MatrixLook, Ranking, matrix_of};
 use views::pairs;
@@ -179,7 +179,7 @@ pub static FLOW_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: FLOW_READS,
-    options: &[SHOWN, COUNTRIES, BETWEEN],
+    options: &[SHOWN, FOLLOW, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };
