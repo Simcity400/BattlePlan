@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from cache_warmer import git, hold_lock, write_json
+from build_state import git_directory, hold_lock, write_json
 
 
 @contextmanager
@@ -123,7 +123,7 @@ def run_local(args, slot):
 
 
 def main(args):
-    root = Path(git(Path.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir")) / "cargo-slots"
+    root = git_directory("--git-common-dir") / "cargo-slots"
     if args[:1] == ["config"]:
         with gate(root):
             config = settings(root)
@@ -148,7 +148,7 @@ def main(args):
     def can_spill():
         if local_only or not args or args[0] not in {"clippy", "test", "build"}:
             return False
-        checkout = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        checkout = git_directory("--show-toplevel")
         return Path.cwd().resolve() == checkout.resolve() and spillable(args, checkout, portable)
 
     with admission(root, can_spill) as slot:
