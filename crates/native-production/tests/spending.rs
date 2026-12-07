@@ -328,7 +328,8 @@ fn repairs_sum_each_hours_rate_from_the_branch_start_and_mark_an_unsplit_hour() 
     assert_eq!(value(h2, "KRR#0/~unattributed"), &ic(7_500));
     assert_eq!(value(h2, "KRR#0"), &ic(30_000));
     let mnn = value(h2, "MNN#1/t9/v1003");
-    assert!(matches!(mnn, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::from_i64(41_667, 6).unwrap()), "{mnn:?}");
+    assert_eq!(mnn.measured(), Some(Fixed::from_i64(41_667, 6).unwrap()), "{mnn:?}");
+    assert!(!says(mnn, "decimal"), "a sum of hourly twenty-fourths is carried to a millionth of an IC and is not partial for that: {mnn:?}");
     assert!(says(value(h2, "MNN#1/~unrecorded"), "not recorded"), "an hour without the country's row is not counted");
 
     let h3 = &by_hour[&UNRESOLVED_HOUR];

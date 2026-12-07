@@ -1153,10 +1153,12 @@ function Invoke-FullSmoke {
             $cargo=(Get-Command cargo -ErrorAction Stop).Source
             $null=Run-Tool $cargo @('fmt','--all','--','--check') 'format' 2400
             Remove-Item Env:BATTLEPLAN_WRITE_CONTRACT -ErrorAction SilentlyContinue
-            $null=Run-Tool $cargo @('nextest','run','--workspace') 'checkpoint' 2400
+            $python=(Get-Command python -ErrorAction Stop).Source
+            $entry=Join-Path $repo 'tools/cargo.py'
+            $null=Run-Tool $python @($entry,'--local','nextest','run','--workspace') 'checkpoint' 2400
             $summary=[regex]::Match([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\d+ tests run: (\d+) passed')
             $report.tests_passed=[int]$summary.Groups[1].Value
-            $null=Run-Tool $cargo @('build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
+            $null=Run-Tool $python @($entry,'--local','build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
         } else {
             $receiptPath=(Resolve-Path -LiteralPath $BuildReceipt -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'BuildReceipt must identify an existing JSON file.' }
