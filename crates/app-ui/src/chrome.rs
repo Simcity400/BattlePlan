@@ -1653,7 +1653,8 @@ fn history_track(m: &mut crate::menu::Menu<'_>, branch: &Branch, (first, last): 
     m.span(x(start), x(branch.extent.last), c.history_track_thick, if branch.main { c.history_main_band } else { c.history_own_band }, true);
     if let Some(fork) = branch.fork.filter(|_| !branch.main) {
         let dot = c.line_load_dot_size / c.history_track_width;
-        m.span(x(fork) - dot / 2.0, x(fork) + dot / 2.0, c.line_load_dot_size, c.history_fork_band, true);
+        let reach = f32::midpoint(dot, 0.0);
+        m.span(x(fork) - reach, x(fork) + reach, c.line_load_dot_size, c.history_fork_band, true);
     }
 }
 

@@ -798,7 +798,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         laid.peeking = side.float == Float::Peek;
         lay_lists(&b, side, &mut items, start, lists, scroll, &mut laid);
         let dx = ((shown - 1.0) * room.0).round();
-        if dx.abs() >= 0.5 {
+        if dx != 0.0 {
             for placed in &mut items[start..] {
                 placed.rect = placed.rect.translate(dx, 0.0);
                 placed.clip = placed.clip.map(|clip| clip.translate(dx, 0.0));
