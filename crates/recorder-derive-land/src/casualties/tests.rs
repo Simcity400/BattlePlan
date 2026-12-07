@@ -137,8 +137,8 @@ fn casualty_totals_sum_every_lifetime_and_keep_ended_ones() {
             _ => {
                 assert_eq!(lifetime(&store, A, B, 50), known([1, 2, 0, 0]));
                 assert_eq!(found.of(A, B, 5), Some(vec![Some(3), Some(6), Some(0), Some(0), Some(0)]));
-                assert_eq!(totals(&store, A), Some(vec![Some(6 + 2), Some(3 + 1 + 7), None, Some(0)]), "no relation spans its last two reads");
-                assert_eq!(totals(&store, B), Some(vec![Some(3 + 1), Some(6 + 2), None, Some(0)]));
+                assert_eq!(totals(&store, A), known([6 + 2, 3 + 1 + 7, 0, 0]), "no relation spans its last two reads, but every new one starts from zero unknown casualties, so the total holds");
+                assert_eq!(totals(&store, B), known([3 + 1, 6 + 2, 0, 0]));
                 assert_eq!(totals(&store, C), known([7, 0, 0, 0]));
             }
         }
