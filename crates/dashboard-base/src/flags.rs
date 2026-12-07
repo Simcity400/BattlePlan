@@ -415,6 +415,17 @@ impl Image {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unavailable {
     pub reason: String,
+    pub retry: bool,
+}
+
+impl Unavailable {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), retry: false }
+    }
+
+    pub fn passing(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), retry: true }
+    }
 }
 
 pub struct Flags {
@@ -448,7 +459,7 @@ impl Flags {
     }
 
     fn find(&self, key: &str, sets: &[FlagSet]) -> Result<(String, FlagSet, Arc<Rgba8Image>), Unavailable> {
-        let unavailable = |reason: String| Unavailable { reason };
+        let unavailable = Unavailable::new;
         let chain = dashboard_text::flag_choices::Chain::from_art_key(key).ok_or_else(|| unavailable(format!("{key:?} names no recorded flag chain")))?;
         let (found, findings) = find_flag(&self.layers, sets, &self.cells, &chain.candidates, &mut FlagCache::over(Arc::clone(&self.files))).map_err(|error| unavailable(error.to_string()))?;
         let refused = findings.into_iter().filter(|finding| finding.kind == dashboard_core::findings::Kind::Refused).map(|finding| finding.message).collect::<Vec<_>>().join("; ");

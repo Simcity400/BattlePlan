@@ -1731,7 +1731,7 @@ impl Shell {
                     let started = platform::meter::thread_cpu_ns();
                     let result = crate::art::dispatch(&*loader, &handle, size);
                     Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
+                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
             }
         }
     }

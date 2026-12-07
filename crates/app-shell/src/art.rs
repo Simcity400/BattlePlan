@@ -86,8 +86,10 @@ pub struct Installed {
 }
 
 fn unavailable(reason: impl Into<String>) -> Unavailable {
-    Unavailable { reason: reason.into() }
+    Unavailable::new(reason)
 }
+
+const RETRIES: u8 = 3;
 
 fn decode_png(name: String, bytes: &[u8]) -> Result<Image, Unavailable> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -112,7 +114,8 @@ fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
             decode_png(file, &bytes)
         }
         ArtResolution::NoArtExpected => Err(unavailable("No artwork is expected for this item")),
-        ArtResolution::Pending => Err(unavailable("Artwork resolution is pending")),
+        ArtResolution::Pending => Err(Unavailable::passing("Artwork resolution is pending")),
+        ArtResolution::Failed { reason, retryable: true } => Err(Unavailable::passing(reason)),
         ArtResolution::ConfirmedMissing { reason, .. }
         | ArtResolution::Unavailable { reason }
         | ArtResolution::Refused { reason, .. }
@@ -207,7 +210,6 @@ struct Held {
 
 struct Crowded {
     size: ArtSize,
-    id: ArtId,
     retry: bool,
 }
 
@@ -221,6 +223,7 @@ pub struct Art {
     sprites: HashMap<Arc<str>, Vec<Held>>,
     missing: HashMap<Arc<str>, ArtId>,
     crowded: HashMap<Arc<str>, Vec<Crowded>>,
+    retries: HashMap<(Arc<str>, ArtSize), u8>,
     blanks: HashSet<ArtId>,
     looks: HashMap<ArtId, ArtLook>,
     asked: HashSet<(Arc<str>, ArtSize)>,
@@ -247,7 +250,7 @@ impl ArtAtlas for Art {
             return Some(id);
         }
         let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
-        held.map(|held| held.id).or_else(|| self.crowded.get(handle)?.iter().find(|crowded| crowded.size == size).map(|crowded| crowded.id))
+        held.map(|held| held.id)
     }
 
     fn shown(&self, handle: &str) -> bool {
@@ -259,7 +262,7 @@ impl ArtAtlas for Art {
     }
 
     fn placeholder(&self, sprite: ArtId) -> bool {
-        self.missing.values().any(|id| *id == sprite) || self.crowded.values().flatten().any(|crowded| crowded.id == sprite)
+        self.missing.values().any(|id| *id == sprite)
     }
 
     fn look(&self, sprite: ArtId) -> Option<ArtLook> {
@@ -329,16 +332,10 @@ impl Art {
         self.retired.push(id);
     }
 
-    fn retire_crowded(&mut self) {
-        let ids: Vec<ArtId> = self.crowded.drain().flat_map(|(_, list)| list.into_iter().map(|crowded| crowded.id)).collect();
-        for id in ids {
-            self.retire_blank(id);
-        }
-    }
-
     fn retire_all(&mut self) {
         self.retired.extend(self.sprites.drain().flat_map(|(_, held)| held.into_iter().map(|held| held.id)));
-        self.retire_crowded();
+        self.crowded.clear();
+        self.retries.clear();
         self.asked.clear();
         self.revision += 1;
     }
@@ -363,7 +360,7 @@ impl Art {
     pub fn rescale(&mut self, scale: f32) {
         if self.scale.replace(scale).is_some_and(|was| was != scale) {
             self.scales += 1;
-            self.retire_crowded();
+            self.crowded.clear();
             self.revision += 1;
         }
     }
@@ -425,22 +422,29 @@ impl Art {
         if self.missing.contains_key(&handle) {
             return;
         }
-        if let Some(list) = self.crowded.remove(&handle) {
-            for crowded in list {
-                self.retire_blank(crowded.id);
-            }
-        }
+        self.crowded.remove(&handle);
         let id = self.blank(reason);
         self.missing.insert(handle, id);
     }
 
-    fn crowd(&mut self, handle: Arc<str>, size: ArtSize, reason: String) {
+    fn failed(&mut self, handle: Arc<str>, size: ArtSize, unavailable: Unavailable) {
+        if unavailable.retry {
+            let tries = self.retries.entry((Arc::clone(&handle), size)).or_default();
+            *tries = tries.saturating_add(1);
+            if *tries <= RETRIES {
+                self.revision += 1;
+                return;
+            }
+        }
+        self.withhold(handle, unavailable.reason);
+    }
+
+    fn crowd(&mut self, handle: Arc<str>, size: ArtSize) {
         if let Some(crowded) = self.crowded.get_mut(&handle).and_then(|list| list.iter_mut().find(|crowded| crowded.size == size)) {
             crowded.retry = false;
             return;
         }
-        let id = self.blank(reason);
-        self.crowded.entry(handle).or_default().push(Crowded { size, id, retry: false });
+        self.crowded.entry(handle).or_default().push(Crowded { size, retry: false });
     }
 
     fn settle(&mut self, handle: Arc<str>, size: ArtSize, placed: Result<ArtId, scene_render::ArtError>) {
@@ -449,12 +453,12 @@ impl Art {
                 if let Some(list) = self.crowded.get_mut(&handle)
                     && let Some(at) = list.iter().position(|crowded| crowded.size == size)
                 {
-                    let crowded = list.remove(at);
+                    list.remove(at);
                     if list.is_empty() {
                         self.crowded.remove(&handle);
                     }
-                    self.retire_blank(crowded.id);
                 }
+                self.retries.remove(&(Arc::clone(&handle), size));
                 let scales = self.scales;
                 let list = self.sprites.entry(handle).or_default();
                 let stale: Vec<ArtId> = list.iter().filter(|held| held.scale < scales).map(|held| held.id).collect();
@@ -464,7 +468,7 @@ impl Art {
                 self.loaded += 1;
                 self.revision += 1;
             }
-            Err(error @ scene_render::ArtError::AtlasFull) => self.crowd(handle, size, unplaced(error)),
+            Err(scene_render::ArtError::AtlasFull) => self.crowd(handle, size),
             Err(error) => self.withhold(handle, unplaced(error)),
         }
     }
@@ -560,7 +564,7 @@ impl Art {
                             }
                             self.settle(handle, size, placed);
                         }
-                        Err(unavailable) => self.withhold(handle, unavailable.reason),
+                        Err(unavailable) => self.failed(handle, size, unavailable),
                     }
                 }
                 None
@@ -730,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_atlas_stands_in_at_its_size_until_space_is_released_and_a_new_scale_keeps_the_old_size_drawn() {
+    fn a_full_atlas_draws_nothing_in_place_of_a_picture_until_space_is_released_and_a_new_scale_keeps_the_old_size_drawn() {
         let flag = dataset::art::flag(["ZZA"], "ZZA").handle;
         let other = dataset::art::flag(["ZZB"], "ZZB").handle;
         let lost = dataset::art::flag(["ZZC"], "ZZC").handle;
@@ -744,22 +748,23 @@ mod tests {
 
         assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE));
         arrive(&mut art, &flag, SIZE, Err(scene_render::ArtError::AtlasFull));
-        let standing = art.sprite(&flag, SIZE).expect("a placeholder stands in while the atlas is full");
-        assert!(art.placeholder(standing) && !art.shown(&flag));
-        assert_eq!(art.wanted(want(&flag, [32, 21])), want(&flag, [32, 21]), "a full atlas is not a content fact: the flag is still asked at other sizes");
+        assert_eq!(art.sprite(&flag, SIZE), None, "a full atlas is not a content fact: nothing stands in for the picture, so no Not Recorded mark is drawn");
+        assert!(!art.shown(&flag) && art.placeholders == 0);
+        assert_eq!(art.wanted(want(&flag, [32, 21])), want(&flag, [32, 21]), "the flag is still asked at other sizes");
         assert!(art.wanted(want(&flag, SIZE)).is_empty(), "no retry before the renderer releases space");
 
         arrive(&mut art, &other, SIZE, Ok(ArtId(90)));
         art.freed(HashSet::from([ArtId(90)]));
         assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE), "a released picture makes room, so the flag is asked again");
-        assert_eq!(art.sprite(&flag, SIZE), Some(standing), "the placeholder stays drawn while the retry is in flight");
         arrive(&mut art, &flag, SIZE, Ok(ArtId(91)));
         assert_eq!(art.sprite(&flag, SIZE), Some(ArtId(91)));
-        assert!(!art.placeholder(ArtId(91)) && art.shown(&flag) && art.retired.contains(&standing));
+        assert!(!art.placeholder(ArtId(91)) && art.shown(&flag));
 
         assert_eq!(art.wanted(want(&other, SIZE)), want(&other, SIZE));
         arrive(&mut art, &other, SIZE, Err(scene_render::ArtError::AtlasFull));
-        art.freed(HashSet::from([standing]));
+        let blank = art.reserve();
+        art.blanks.insert(blank);
+        art.freed(HashSet::from([blank]));
         assert!(art.wanted(want(&other, SIZE)).is_empty(), "releasing a placeholder frees no atlas space, so nothing is retried");
 
         art.withhold(Arc::clone(&lost), "zz flag unavailable".to_owned());
@@ -773,6 +778,31 @@ mod tests {
         arrive(&mut art, &flag, [40, 26], Ok(ArtId(92)));
         assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(92)));
         assert!(art.retired.contains(&ArtId(91)), "the old size is released once the new one is drawn");
+    }
+
+    #[test]
+    fn a_picture_that_failed_for_a_passing_reason_is_asked_again_and_only_a_lasting_failure_is_held_missing() {
+        let flag = dataset::art::flag(["ZZA"], "ZZA").handle;
+        let lost = dataset::art::flag(["ZZC"], "ZZC").handle;
+        let want = |handle: &Arc<str>| vec![(Arc::clone(handle), SIZE)];
+        let mut art = Art { loader: Some(Arc::new(Stub)), ..Art::default() };
+        for _ in 0..RETRIES {
+            assert_eq!(art.wanted(want(&flag)), want(&flag));
+            art.asked.remove(&(Arc::clone(&flag), SIZE));
+            art.failed(Arc::clone(&flag), SIZE, Unavailable::passing("the game file could not be read just now"));
+            assert_eq!(art.sprite(&flag, SIZE), None, "a passing failure draws no Not Recorded mark");
+        }
+        assert_eq!(art.wanted(want(&flag)), want(&flag), "and is asked again");
+        art.asked.remove(&(Arc::clone(&flag), SIZE));
+        art.failed(Arc::clone(&flag), SIZE, Unavailable::passing("the game file could not be read just now"));
+        assert!(art.sprite(&flag, SIZE).is_some_and(|id| art.placeholder(id)), "a failure that keeps coming back is held missing, so it is not asked for ever");
+
+        assert_eq!(art.wanted(want(&lost)), want(&lost));
+        art.asked.remove(&(Arc::clone(&lost), SIZE));
+        art.failed(Arc::clone(&lost), SIZE, Unavailable::new("no such flag"));
+        assert!(art.sprite(&lost, SIZE).is_some_and(|id| art.placeholder(id)) && art.wanted(want(&lost)).is_empty(), "a lasting failure is held missing at once");
+        assert!(decode_resolution(ArtResolution::Pending).is_err_and(|why| why.retry) && decode_resolution(ArtResolution::Failed { reason: "read failed".into(), retryable: true }).is_err_and(|why| why.retry));
+        assert!(decode_resolution(ArtResolution::Failed { reason: "bad file".into(), retryable: false }).is_err_and(|why| !why.retry));
     }
 
     fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
