@@ -50,7 +50,22 @@ fn trade_format() -> Format {
     Format::Number(NumberFormat::new(DECIMALS))
 }
 
-const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static str, scale: fn() -> Scale) -> MatrixLook {
+fn whole_units(v: &Value) -> Value {
+    let Some(f) = v.measured() else { return v.clone() };
+    let fixed5 = match DECIMALS.checked_sub(f.scale()) {
+        Some(up) => f.units().checked_mul(10_i128.pow(u32::from(up))),
+        None => f.units().checked_div(10_i128.pow(u32::from(f.scale() - DECIMALS))),
+    };
+    let Some(units) = fixed5.map(game_model::resources::whole) else { return v.clone() };
+    let whole = Fixed::integer(units);
+    match v {
+        Value::Partial { reason, bound, .. } => Value::partial(whole, reason.clone(), *bound),
+        _ if units == 0 => Value::Zero,
+        _ => Value::known(whole),
+    }
+}
+
+const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static str, scale: fn() -> Scale, round: Option<fn(&Value) -> Value>) -> MatrixLook {
     MatrixLook {
         value,
         names: &dataset::countries::COUNTRIES,
@@ -64,6 +79,7 @@ const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static st
         total: Some(matrix::Total { header: "Total", format: trade_format }),
         drill: Some(matrix::Drill { title: "Trade Flows", noun: "Trade", unit, prefix: parts }),
         status: None,
+        round,
     }
 }
 
@@ -75,8 +91,8 @@ fn ic_scale() -> Scale {
     Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit(IC_PER_DAY)
 }
 
-const UNITS_MEASURE: Measure = Measure { value: COL_DELIVERED, parts: PART, unit: UNITS_PER_DAY, flow: flow_look(COL_DELIVERED, PART, UNITS_PER_DAY), matrix: matrix_look(COL_DELIVERED, PART, UNITS_PER_DAY, units_scale) };
-const IC_MEASURE: Measure = Measure { value: COL_IC, parts: IC_PART, unit: IC_PER_DAY, flow: flow_look(COL_IC, IC_PART, IC_PER_DAY), matrix: matrix_look(COL_IC, IC_PART, IC_PER_DAY, ic_scale) };
+const UNITS_MEASURE: Measure = Measure { value: COL_DELIVERED, parts: PART, unit: UNITS_PER_DAY, flow: flow_look(COL_DELIVERED, PART, UNITS_PER_DAY), matrix: matrix_look(COL_DELIVERED, PART, UNITS_PER_DAY, units_scale, Some(whole_units)) };
+const IC_MEASURE: Measure = Measure { value: COL_IC, parts: IC_PART, unit: IC_PER_DAY, flow: flow_look(COL_IC, IC_PART, IC_PER_DAY), matrix: matrix_look(COL_IC, IC_PART, IC_PER_DAY, ic_scale, None) };
 
 fn measure(options: &Options) -> &'static Measure {
     if options.choice(MEASURE.name) == IC { &IC_MEASURE } else { &UNITS_MEASURE }

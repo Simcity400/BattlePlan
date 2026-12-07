@@ -57,6 +57,7 @@ const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     total: None,
     drill: None,
     status: None,
+    round: None,
 };
 
 const COVERED_CORE: MatrixLook = MatrixLook { value: COL_COVERED_CORE, ..COVERED_CONTROLLED };

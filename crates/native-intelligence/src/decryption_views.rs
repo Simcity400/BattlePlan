@@ -66,6 +66,7 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     total: None,
     drill: None,
     status: Some(Status { categories, of: status_of, value: PROGRESS }),
+    round: None,
 };
 
 const PROGRESS: &str = "Progress";
