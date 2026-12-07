@@ -49,15 +49,18 @@ pub trait Loader: Send + Sync {
 
 pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
     let (_, inner) = dataset::art::stand_in(handle);
-    let drawn = match dataset::art::parse(inner).map_err(unavailable)? {
-        dataset::art::Handle::Flag(_) => return loader.flag(inner, size),
-        dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
-        dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
-        dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
-        dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
-        dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
-        dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
-        dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
+    let drawn = match dataset::art::missing_reason(handle) {
+        Some(why) => Err(unavailable(why)),
+        None => match dataset::art::parse(inner).map_err(unavailable)? {
+            dataset::art::Handle::Flag(_) => return loader.flag(inner, size),
+            dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
+            dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
+            dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
+            dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
+            dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
+            dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
+            dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
+        },
     };
     let icon = drawn.or_else(|missing| {
         dataset::art::placeholders(handle)
@@ -727,6 +730,8 @@ mod tests {
         assert!(matches!(drawn(&Sparse(&[FALLBACK]), &idea), Ok((name, Some(_))) if name == sprite(FALLBACK)), "a recording without the idea placeholder falls to the generic one");
         assert!(matches!(drawn(&Sparse(&[]), &idea), Err(why) if why.reason.contains("GFX_idea_zz_rain")), "without either placeholder the picture is not recorded, naming why");
         assert!(drawn(&held, &dataset::art::flag(["ZZA"], "ZZA")).is_err(), "the game draws no placeholder for a flag");
+        let unread = dataset::art::unknown(IDEA_UNKNOWN, "Rain", "The idea's icon is unreadable");
+        assert!(matches!(drawn(&held, &unread), Ok((name, Some(why))) if name == sprite(IDEA_UNKNOWN) && why.contains("The idea's icon is unreadable")), "a picture that cannot be looked up draws its kind's placeholder, the reason kept for debug output");
     }
 
     #[test]

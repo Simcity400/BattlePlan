@@ -728,17 +728,36 @@ impl Database {
 
     pub fn reworkable(&self, name: impl AsRef<[u8]>) -> Option<bool> {
         let at = self.get(name)?;
-        let mut family = vec![at];
-        let mut up = at;
-        while let Some(archetype) = self.equipment[up].archetype.filter(|&a| !self.equipment[up].is_archetype && !family.contains(&a)) {
-            family.push(archetype);
-            up = archetype;
+        Some(self.reworkable_all()[at])
+    }
+
+    pub fn reworkable_all(&self) -> Vec<bool> {
+        let n = self.equipment.len();
+        let mut converted = vec![false; n];
+        for at in self.equipment.iter().flat_map(|kind| &kind.can_convert_from).filter_map(|name| self.get(name)) {
+            converted[at] = true;
         }
-        let variants: Vec<usize> = (0..self.equipment.len()).filter(|&i| self.equipment[i].archetype == Some(at) && !family.contains(&i)).collect();
-        family.extend(variants);
-        let reworks = |kind: &Equipment| !kind.module_slots.is_empty() || kind.is_convertable == Some(true) || !kind.can_convert_from.is_empty();
-        let converted = || self.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|source| self.get(source).is_some_and(|i| family.contains(&i)));
-        Some(family.iter().any(|&i| reworks(&self.equipment[i])) || converted())
+        let mut variants: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, kind) in self.equipment.iter().enumerate() {
+            if let Some(a) = kind.archetype.filter(|&a| a != i && a < n) {
+                variants[a].push(i);
+            }
+        }
+        let own = |i: usize| {
+            let kind = &self.equipment[i];
+            !kind.module_slots.is_empty() || kind.is_convertable == Some(true) || !kind.can_convert_from.is_empty() || converted[i]
+        };
+        (0..n)
+            .map(|at| {
+                let mut family = vec![at];
+                let mut up = at;
+                while let Some(archetype) = self.equipment[up].archetype.filter(|&a| !self.equipment[up].is_archetype && !family.contains(&a)) {
+                    family.push(archetype);
+                    up = archetype;
+                }
+                family.iter().copied().chain(variants[at].iter().copied()).any(own)
+            })
+            .collect()
     }
 
     pub fn technology_child(

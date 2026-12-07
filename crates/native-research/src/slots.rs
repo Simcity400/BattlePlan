@@ -535,7 +535,7 @@ impl TechResolution {
     }
 }
 
-pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by their availability triggers, which are not read here, so where each later folder stands is not recorded";
+pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by availability triggers naming a condition other than the recorded DLC set, which is not evaluated here, so where each later folder stands is not recorded";
 
 struct Listed {
     shown: Vec<(String, Option<usize>)>,

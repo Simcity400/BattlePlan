@@ -130,11 +130,12 @@ pub struct Parts {
     pub since: Option<(String, String)>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
+    pub holds: Vec<widget_core::OptionHold>,
 }
 
 impl Parts {
     pub fn new(format: Format, whole: Value) -> Self {
-        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None }
+        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, holds: Vec::new() }
     }
 
     pub fn unrecorded(format: Format, why: &str) -> Self {
@@ -338,6 +339,9 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     b.whole(parts.whole);
     for (under, d) in parts.details {
         b.detail(under.as_deref(), d);
+    }
+    for hold in parts.holds {
+        b.hold(hold);
     }
     if let Some(why) = unsplit {
         b.part("~unsplit", Who::plain(PARTS_NOT_RECORDED), Value::NotRecorded(reason(&why)));

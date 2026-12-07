@@ -8,7 +8,7 @@ use dataset::stream::{Dark, Reading, StreamDataset};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
 use replay_data::rows::{
-    CountryLinkRow, GarrisonStrengthRow, OccupationGroupLaw, OccupationSettingsRow, OccupierTotalRow, Recorded, StateAssignedManpowerRow, StateGarrisonRow, StateOccupationLawRow, StateResistanceRow, StateRow, TableId,
+    CountryLinkRow, GarrisonStrengthRow, OccupationGroupLaw, OccupationSettingsRow, OccupierTotalRow, PoliticalPartyRow, Recorded, StateAssignedManpowerRow, StateGarrisonRow, StateOccupationLawRow, StateResistanceRow, StateRow, TableId,
     TagHolderRow, TagNameRow,
 };
 use timeline::Span;
@@ -108,11 +108,17 @@ fn settings(variant: Variant, h: u32) -> Vec<OccupationSettingsRow> {
         country: id(variant, slot, h),
         group_laws,
         fallback_law: Recorded::Value(Some(b"law_fallback".to_vec())),
+        default_law_present: u8::from(slot != 2),
+        law: match slot {
+            0 => b"law_default".to_vec(),
+            1 => b"law_democratic".to_vec(),
+            _ => Vec::new(),
+        },
         ..Default::default()
     };
     vec![
         row(0, Recorded::Value(Some(vec![group(id(variant, 6, h), Some("law_group")), group(id(variant, 7, h), None)]))),
-        row(1, Recorded::Value(Some(Vec::new()))),
+        row(1, Recorded::Value(Some(vec![group(id(variant, owner_of(5), h), None)]))),
         row(2, Recorded::NotRecorded),
     ]
 }
@@ -157,6 +163,15 @@ impl DefinitionSource for StateDefs {
         Ok((id == 5).then(|| StateDef { name_key: Ok("ZZ_STATE_5".to_owned()) }))
     }
 
+    fn occupation_law(&self, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
+        let governed = |groups: &[&str]| dataset::definitions::Admission::Governments(groups.iter().map(|group| (*group).to_owned()).collect());
+        Ok(match token {
+            "law_default" => Some(dataset::definitions::OccupationLaw { admission: dataset::definitions::Admission::Always(true) }),
+            "law_democratic" => Some(dataset::definitions::OccupationLaw { admission: governed(&["democratic"]) }),
+            _ => None,
+        })
+    }
+
     fn digest(&self, hash: &mut Hasher) {
         hash.update(b"wars-occupied-state-defs/v1");
     }
@@ -168,6 +183,8 @@ fn state_facts() -> Facts {
     names.insert("law_group", "Quiet Watch");
     names.insert("law_fallback", "Open Hand");
     names.insert("law_override", "Iron Rule");
+    names.insert("law_default", "Velvet Glove");
+    names.insert("law_democratic", "Ballot Watch");
     Facts {
         names: Arc::new(names),
         definitions: Arc::new(Definitions::with_source(Arc::new(StateDefs))),
@@ -202,6 +219,7 @@ fn campaign(variant: Variant) -> Campaign {
         snapshot(synthetic, TableId::StateGarrisons, &held);
         snapshot(synthetic, TableId::GarrisonStrengths, &strengths);
         snapshot(synthetic, TableId::StateAssignedManpower, &assigned);
+        snapshot(synthetic, TableId::PoliticalParties, &[PoliticalPartyRow { country: id(variant, 1, h), id: 0, is_ruling: 1, token: b"democratic".to_vec(), ..Default::default() }]);
         if !(100..104).contains(&h) {
             snapshot(synthetic, TableId::OccupierTotals, &occupiers);
             snapshot(synthetic, TableId::StateResistance, &(1..=15).map(|state| resistance(variant, state, h)).collect::<Vec<_>>());
@@ -606,7 +624,8 @@ fn occupied_states_carry_the_law_garrison_manpower_speeds_and_occupied_country_o
     assert_eq!(law(8), Some("Open Hand".to_owned()), "an occupier that set no law for the occupied country uses its fallback law");
     assert_eq!(law(1), Some("Open Hand".to_owned()));
     assert_eq!(law(2), Some("Iron Rule".to_owned()), "the state's own law comes before the occupier's law set, even one the recording lost");
-    assert!(law_why(4).contains("admission rules"), "where the occupier's default law would apply, its admission is not judged, never guessed: {}", law_why(4));
+    assert_eq!(law(4), Some("Velvet Glove".to_owned()), "where the occupier set no law for the occupied country its default law applies, admitted by rules the recorded content decides");
+    assert_eq!(law(5), Some("Ballot Watch".to_owned()), "a default law admitted by the occupier's government applies under its recorded ruling party");
     assert!(law_why(6).contains("not recorded"), "an occupier whose law set was not recorded has no law: {}", law_why(6));
     assert!(law_why(3).contains("settings are missing"), "an occupier with no settings row has no law: {}", law_why(3));
     assert!(law_why(7).contains("unresolved"), "a controller with no country link has no law key: {}", law_why(7));
@@ -617,7 +636,7 @@ fn occupied_states_carry_the_law_garrison_manpower_speeds_and_occupied_country_o
     assert_eq!(figure_of(2, "assigned-manpower"), Some(Fixed::from(0_i64)), "a state without assignment rows has none assigned");
     assert_eq!(figure_of(1, "garrison-strength"), Some(Fixed::new(1_000_000, 5).unwrap()), "strength is a fraction of the whole, shown in percent");
     assert!(why(cell(at, "state#5", "garrison-strength")).is_some_and(|why| why.contains("operands")), "a strength the derivation could not give is not recorded");
-    assert!(why(cell(at, "state#3", "garrison")).is_some_and(|why| why.contains("no garrison row")), "a state without a garrison row has no garrison, never zero");
+    assert!(matches!(cell(at, "state#3", "garrison"), Some(Cell::Value(widget_core::Value::NotApplicable(why))) if why.as_str().contains("keeps no garrison")), "a state the complete garrison records hold none for has no garrison, never zero and never unread");
     let (speed, compliance_speed) = speeds(6, 7);
     assert_eq!(figure_of(6, "resistance-speed"), Some(Fixed::new(i128::from(speed), 5).unwrap()), "the daily change in percentage points");
     assert_eq!(figure_of(6, "compliance-speed"), Some(Fixed::new(i128::from(compliance_speed), 5).unwrap()));

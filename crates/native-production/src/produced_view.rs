@@ -10,7 +10,7 @@ use widget_bars::{BarsModel, Bind, Measure, Parts};
 use widget_core::drill::Into;
 use widget_core::frame::Total;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
-use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
 use widget_table::TableModel;
 use widget_time_chart::TimeChartModel;
 
@@ -42,7 +42,6 @@ pub const NEW_ONLY: &str = "New Production Only";
 pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
 pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
 pub const DRILL_PATH: &str = "@path";
-pub const HELD_REWORKS: &str = "@reworks";
 pub const NOTHING_CONVERTS: &str = "Nothing Here Is Converted";
 pub const NOTHING_REFITS: &str = "Nothing Here Is Refit";
 pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
@@ -95,7 +94,6 @@ pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&s
         ("period", Some(p)) if p != TOTAL && designs => Some(ALWAYS_BY_DESIGN),
         ("period", Some(p)) if p != TOTAL && (chosen("count").as_deref() == Some(UNITS) || chosen(w.purpose.name).as_deref() == Some("off")) => Some(w.series_only),
         ("split", None) if designs => Some(ALWAYS_BY_DESIGN),
-        (name, None) if name == w.purpose.name && chosen(HELD_REWORKS).is_some() => Some(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }),
         _ => None,
     }
 }
@@ -152,7 +150,7 @@ fn type_token(types: Option<&State>, key: &str, category: Category) -> Option<u3
 
 pub struct Read2<'p> {
     pub moved: Option<&'static str>,
-    pub reworks: bool,
+    pub held: Vec<HeldOption>,
     pub nodes: Vec<Node>,
     pub trail: Vec<Into>,
     pub root: usize,
@@ -232,8 +230,8 @@ pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, b
         (b > 0.0).then(|| Arc::from(percent(a / b)))
     }).flatten();
     let unit = Arc::from(if units { w.unit } else { IC_UNIT });
-    let reworks = scope.reworks(&node);
-    Ok(Read2 { moved, reworks, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
+    let held = if scope.reworks(&node) { Vec::new() } else { vec![HeldOption { option: Arc::from(w.purpose.name), why: Arc::from(if w.factory == Factory::Dockyards { NOTHING_REFITS } else { NOTHING_CONVERTS }) }] };
+    Ok(Read2 { moved, held, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
 fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
@@ -285,8 +283,7 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
             Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title) }))
         })
         .collect();
-    let held = if r.reworks { Vec::new() } else { vec![Arc::from(HELD_REWORKS)] };
-    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held, moved: r.moved.map(Arc::from) }
+    Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone(), moved: r.moved.map(Arc::from) }
 }
 
 fn total(r: &Read2<'_>) -> Total {

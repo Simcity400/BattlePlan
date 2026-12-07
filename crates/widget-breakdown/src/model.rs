@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
 use widget_core::value::{Reason, Text};
-use widget_core::{Art, Format, TextValue, Value};
+use widget_core::{Art, Format, OptionHold, TextValue, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
@@ -87,6 +87,7 @@ pub struct BreakdownSpec {
     pub details: Vec<(RowKey, Detail)>,
     pub placed: widget_core::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
+    pub holds: Vec<OptionHold>,
 }
 
 impl BreakdownSpec {
@@ -411,6 +412,7 @@ impl BreakdownBuilder {
                 details: Vec::new(),
                 placed: widget_core::legend_at::LegendAt::Top,
                 hidden: Vec::new(),
+                holds: Vec::new(),
             },
             table: Table::new(columns),
             error,
@@ -488,6 +490,11 @@ impl BreakdownBuilder {
 
     pub fn detail(&mut self, under: Option<&str>, detail: Detail) -> &mut Self {
         self.spec.details.push((RowKey::from(under.unwrap_or("")), detail));
+        self
+    }
+
+    pub fn hold(&mut self, hold: OptionHold) -> &mut Self {
+        self.spec.holds.push(hold);
         self
     }
 
@@ -639,6 +646,7 @@ impl Codec for BreakdownSpec {
         });
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
+        w.list(&self.holds, |w, hold| hold.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -662,6 +670,7 @@ impl Codec for BreakdownSpec {
             details: r.list(|r| Ok((RowKey::decode(r)?, Detail::decode(r)?)))?,
             placed: widget_core::legend_at::LegendAt::decode(r)?,
             hidden: r.list(Reader::str)?,
+            holds: r.list(OptionHold::decode)?,
         })
     }
 }
