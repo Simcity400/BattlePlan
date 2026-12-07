@@ -74,6 +74,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const WAR_UNREAD: &str = "~unread";
 pub const WAR_NOT_READ: &str = "~war:not-read";
+const WAR_BUCKET: &str = "~war:";
 pub const OWN_PREFIX: &str = "own:";
 pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
 const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
@@ -1279,7 +1280,7 @@ fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Resul
         let neutral = war_key.starts_with('~');
         let mut children = children_by_war.remove(&war_key).unwrap_or_default();
         children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
-        let name = if war_key == WAR_NOT_READ {
+        let name = if war_key.starts_with(WAR_BUCKET) {
             enemies_name(&children, NO_WAR_LABEL)
         } else if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
