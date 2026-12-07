@@ -30,22 +30,13 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 .unit("Building Levels")
 .decimals(7);
 
-pub const TOTAL_COL: ColumnSpec = ColumnSpec::new(
-    "total",
-    CellKind::Value,
-    "Sum of aircraft bombing damage suffered and inflicted, in ten-millionths of a building level",
-)
-.label("Total Damage")
-.unit("Building Levels")
-.decimals(7);
-
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 3,
+    version: 4,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded aircraft bombing totals at the hour",
-    columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL, TOTAL_COL],
+    columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
@@ -94,7 +85,6 @@ fn build_columns() -> Vec<Column> {
         Column::new(TAG.key, TAG.label),
         Column::new(TAKEN_COL.key, TAKEN_COL.label).format(format_levels()),
         Column::new(DEALT_COL.key, DEALT_COL.label).format(format_levels()),
-        Column::new(TOTAL_COL.key, TOTAL_COL.label).format(format_levels()),
     ]
 }
 
@@ -108,16 +98,6 @@ fn fixed7(raw: i128, missing: u32, partial: Option<&str>) -> Value {
             None => Value::known(fixed),
         },
         Err(_) => Value::NotRecorded(reason(OVERFLOW_WHY)),
-    }
-}
-
-fn fixed7_sum(a: i128, b: i128, missing: u32, partial: Option<&str>) -> Value {
-    if missing > 0 {
-        return Value::NotRecorded(reason(OVERFLOW_WHY));
-    }
-    match a.checked_add(b) {
-        Some(total) => fixed7(total, 0, partial),
-        None => Value::NotRecorded(reason(OVERFLOW_WHY)),
     }
 }
 
@@ -362,23 +342,10 @@ impl BombingTotals {
         let missed = self.bank.missed().then_some(MISSED_HOURS);
         let taken_why = join_all(&[global.0.then_some(UNATTRIBUTED_TAKEN), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
         let dealt_why = join_all(&[global.1.then_some(UNATTRIBUTED_DEALT), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
-        let total_unattr = match (global.0, global.1) {
-            (true, true) => Some(UNATTRIBUTED_BOTH),
-            (true, false) => Some(UNATTRIBUTED_TAKEN),
-            (false, true) => Some(UNATTRIBUTED_DEALT),
-            (false, false) => None,
-        };
-        let total_why = join_all(&[total_unattr, unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
-        let mut cells = Vec::with_capacity(7);
+        let mut cells = Vec::with_capacity(6);
         cells.extend(country.cells.iter().cloned());
         cells.push(Cell::Value(fixed7(totals.taken_sum, totals.taken_missing, taken_why.as_deref())));
         cells.push(Cell::Value(fixed7(totals.dealt_sum, totals.dealt_missing, dealt_why.as_deref())));
-        cells.push(Cell::Value(fixed7_sum(
-            totals.taken_sum,
-            totals.dealt_sum,
-            totals.taken_missing.saturating_add(totals.dealt_missing),
-            total_why.as_deref(),
-        )));
         self.shown.set(slot, country.key.clone(), cells);
     }
 
