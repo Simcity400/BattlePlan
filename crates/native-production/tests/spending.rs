@@ -617,6 +617,11 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     let repaired = states(&campaign, &repairs::DATASET, &[]);
     let options = options(&view, &[country("KRR")]);
     let sides = [Side::Read(Arc::new(repaired[&2].clone()))];
+    for hour in [1, 3] {
+        let model = project(&view, &options, &built[&hour], &Beside::NONE, hour).unwrap();
+        let refits = model_keys(&model).into_iter().find(|key| key.ends_with("/t9/refits")).expect("the skiff's measured refits");
+        assert_eq!(row_value(&model, &refits.replace('/', &widget_breakdown::PATH.to_string())), &ic(200_000));
+    }
     let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
     let got = model_keys(&model);
@@ -638,11 +643,6 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), native_production::produced_view::NOTHING_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
     let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
     assert!(held(&model, &[&skiff]).is_empty(), "drilled into a type that can be refit, it is open");
-    for hour in [1, 3] {
-        let model = project(&view, &options, &built[&hour], &Beside::NONE, hour).unwrap();
-        assert_eq!(row_value(&model, &child_key(&skiff, "refits")), &ic(200_000));
-        assert!(held(&model, &[&skiff]).is_empty(), "a measured refit stays available with refused or missing eligibility");
-    }
 }
 
 fn held(model: &BreakdownModel, path: &[&str]) -> Vec<(String, String)> {

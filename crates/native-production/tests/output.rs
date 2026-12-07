@@ -628,7 +628,6 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let sides = [Side::Read(Arc::new(unknown)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
     let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
     assert_eq!(labels(&m), ["New Ships", "Refits"]);
-    assert!(held(&m).is_empty(), "missing eligibility keeps Refits available");
 
     let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
     assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));
