@@ -385,6 +385,7 @@ pub struct Aces {
     aces: BTreeMap<u64, AceEntry>,
     first_seen: Kept<u64, i32>,
     deaths: Kept<u64, Death>,
+    alive: Kept<u64, bool>,
     wing_equipment: HashMap<u64, BTreeMap<u32, u64>>,
     seen_holders: u64,
     aces_stale: bool,
@@ -397,6 +398,15 @@ pub struct Aces {
 const SCALARS: u8 = handover::OWN;
 const FIRST_SEEN: u8 = handover::OWN + 1;
 const DEATHS: u8 = handover::OWN + 2;
+const ALIVE: u8 = handover::OWN + 3;
+
+fn put_alive(alive: &bool, w: &mut Writer) {
+    w.bool(*alive);
+}
+
+fn alive_of(r: &mut Reader<'_>) -> Result<bool, CodecError> {
+    r.bool()
+}
 
 fn put_hour(hour: &i32, w: &mut Writer) {
     w.i64(i64::from(*hour));
@@ -418,6 +428,7 @@ impl Aces {
             aces: BTreeMap::new(),
             first_seen: Kept::new(),
             deaths: Kept::new(),
+            alive: Kept::new(),
             wing_equipment: HashMap::new(),
             seen_holders: u64::MAX,
             aces_stale: true,
@@ -436,6 +447,7 @@ impl Aces {
         self.aces.clear();
         self.first_seen.clear();
         self.deaths.clear();
+        self.alive.clear();
         self.wing_equipment.clear();
         self.designs.forget();
         self.keyed.clear();
@@ -472,11 +484,15 @@ impl Aces {
         }
     }
 
-    fn note_death(&mut self, id: u64, entry: &AceEntry, was: Option<&AceEntry>, hour: i32) {
+    fn note_death(&mut self, id: u64, entry: &AceEntry, hour: i32) {
+        let was_alive = self.alive.get(&id).copied();
         if entry.alive {
             self.deaths.remove(&id);
         } else if !self.deaths.contains_key(&id) {
-            self.deaths.insert(id, Death { at: hour, dated: was.is_some_and(|was| was.alive), country: None });
+            self.deaths.insert(id, Death { at: hour, dated: was_alive == Some(true), country: None });
+        }
+        if was_alive != Some(entry.alive) {
+            self.alive.insert(id, entry.alive);
         }
     }
 
@@ -487,20 +503,23 @@ impl Aces {
         }
         let mut changed = false;
         if input.whole || self.aces_stale {
-            let before = std::mem::take(&mut self.aces);
+            self.aces.clear();
             for (slot, key) in input.rows() {
                 let id = key as u64;
                 let entry = self.read_ace(input, slot);
-                self.note_death(id, &entry, before.get(&id), hour);
+                self.note_death(id, &entry, hour);
                 self.aces.insert(id, entry);
                 if !self.first_seen.contains_key(&id) {
                     self.first_seen.insert(id, hour);
                 }
             }
+            let listed = &self.aces;
+            self.alive.retain(|id, _| listed.contains_key(id));
             self.aces_stale = false;
             changed = true;
         } else {
             for &(_, key) in input.deleted() {
+                self.alive.remove(&(key as u64));
                 changed |= self.aces.remove(&(key as u64)).is_some();
             }
             for (slot, key) in input.touched() {
@@ -509,9 +528,8 @@ impl Aces {
                 if !self.first_seen.contains_key(&id) {
                     self.first_seen.insert(id, hour);
                 }
-                let was = self.aces.get(&id).cloned();
-                self.note_death(id, &next, was.as_ref(), hour);
-                if was.as_ref() != Some(&next) {
+                self.note_death(id, &next, hour);
+                if self.aces.get(&id) != Some(&next) {
                     self.aces.insert(id, next);
                     changed = true;
                 }
@@ -823,6 +841,7 @@ impl Fold for Aces {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.first_seen.settle();
         self.deaths.settle();
+        self.alive.settle();
         self.keyed.settle();
         self.shown.take(out)
     }
@@ -830,6 +849,7 @@ impl Fold for Aces {
     fn settle(&mut self) -> bool {
         self.first_seen.settle();
         self.deaths.settle();
+        self.alive.settle();
         self.keyed.settle();
         self.shown.settle()
     }
@@ -852,11 +872,11 @@ impl Fold for Aces {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.deaths.export(DEATHS, out, put_death) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.deaths.export(DEATHS, out, put_death) && self.alive.export(ALIVE, out, put_alive) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, DEATHS, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, DEATHS, ALIVE, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the aces' loose fields are not one record".to_owned());
@@ -866,6 +886,7 @@ impl Fold for Aces {
         self.shown.import(handover::SHOWN, records)?;
         self.first_seen.import(FIRST_SEEN, records, hour_of)?;
         self.deaths.import(DEATHS, records, death_of)?;
+        self.alive.import(ALIVE, records, alive_of)?;
         self.keyed.import(records)
     }
 
@@ -874,8 +895,9 @@ impl Fold for Aces {
         let shown = self.shown.changed(handover::SHOWN, out);
         let first_seen = self.first_seen.changed(FIRST_SEEN, out, put_hour);
         let deaths = self.deaths.changed(DEATHS, out, put_death);
+        let alive = self.alive.changed(ALIVE, out, put_alive);
         let keyed = self.keyed.changed(out);
-        scalars && shown && first_seen && deaths && keyed
+        scalars && shown && first_seen && deaths && alive && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {
