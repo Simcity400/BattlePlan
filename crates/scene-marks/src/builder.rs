@@ -63,8 +63,52 @@ enum NodeUse {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ArtId(pub u32);
 
+pub type ArtSize = [u32; 2];
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct RampId(pub u8);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LensId(pub u8);
+
+impl LensId {
+    pub const fn face(role: scene_style::LensFaceRole) -> Self {
+        LensId(role as u8)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Through {
+    pub saturation: f32,
+    pub gain: f32,
+    pub wash: [f32; 3],
+}
+
+impl Through {
+    pub const fn frosted(saturation: f32, brightness: f32) -> Self {
+        Self { saturation, gain: brightness, wash: [0.0; 3] }
+    }
+
+    pub fn then(self, saturation: f32, brightness: f32, fill: Color) -> Self {
+        let a = f32::from(fill.a()) / 255.0;
+        let luma = 0.2126 * self.wash[0] + 0.7152 * self.wash[1] + 0.0722 * self.wash[2];
+        let top = [fill.r(), fill.g(), fill.b()].map(|v| f32::from(v) / 255.0);
+        let wash = std::array::from_fn(|i| top[i] * a + (1.0 - a) * brightness * (luma + (self.wash[i] - luma) * saturation));
+        Self { saturation: self.saturation * saturation, gain: (1.0 - a) * brightness * self.gain, wash }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LensGlass {
+    pub lens: LensId,
+    pub flat_tint: Color,
+    pub frost: f32,
+    pub through: Through,
+    pub refracts: bool,
+    pub lift: f32,
+    pub fade: f32,
+    pub source: GlassSource,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Corners(u8);
@@ -568,6 +612,10 @@ impl SceneBuilder {
             self.declared.push((key, transform));
         }
         self.declare(key, transform)
+    }
+
+    pub fn slot_transform(&self, key: Key) -> Option<Transform> {
+        self.slot_keys.get(&key).map(|&id| self.build.slots[usize::from(id) - 1].1)
     }
 
     fn contained(&self) -> bool {
@@ -1298,10 +1346,14 @@ impl SceneBuilder {
     }
 
     pub fn art(&mut self, key: Key, rect: Rect, art: ArtId, radius: f32, tint: Color) {
+        self.art_lifted(key, rect, art, radius, tint, 0.0);
+    }
+
+    pub fn art_lifted(&mut self, key: Key, rect: Rect, art: ArtId, radius: f32, tint: Color, lift: f32) {
         self.begin(key);
         self.push(Record {
             a: rect.to_array(),
-            b: [radius, 0.0, 0.0, 0.0],
+            b: [radius, lift, 0.0, 0.0],
             kind: kind::ART,
             color: tint.0,
             color2: art.0,
@@ -1394,6 +1446,13 @@ impl SceneBuilder {
         self.push(Record { a, f, b: [center.x, center.y, gap, 0.0], kind: kind::SECTOR, flags: two, color: color.0, ..Record::default() });
     }
 
+    pub fn turning_arc(&mut self, key: Key, center: Point, radii: (f32, f32), sweep: f32, turn: f32, color: Color) {
+        self.begin(key);
+        let a = [radii.0, radii.1, 0.0, sweep];
+        let turn = if turn.is_finite() && turn > 0.0 { turn } else { 0.0 };
+        self.push(Record { a, f: a, b: [center.x, center.y, 0.0, turn], kind: kind::SECTOR, color: color.0, ..Record::default() });
+    }
+
     pub fn hatch(&mut self, key: Key, rect: impl Into<Tween<Rect>>, hatch: &Hatch) {
         let t = rect.into();
         self.begin(key);
@@ -1455,6 +1514,27 @@ impl SceneBuilder {
             kind: kind::GLASS,
             color: Color::from(material.tint).0,
             color2: Color::from(material.flat_tint).0,
+            ..Record::default()
+        });
+    }
+
+    pub fn lens(&mut self, key: Key, rect: Rect, radius: f32, glass: &LensGlass) {
+        self.begin(key);
+        let packed = crate::record::glass::pack_lens(glass.lens.0, glass.refracts);
+        let frost = glass.frost.max(0.0);
+        let t = &glass.through;
+        let wash = t.wash.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let (live, sigma) = match glass.source {
+            GlassSource::Backdrop => (0.0, 0.0),
+            GlassSource::Live => (1.0, frost),
+        };
+        self.push(Record {
+            a: rect.to_array(),
+            f: [glass.lift, f32::from_bits(crate::record::glass::pack_halves(frost, t.gain)), live, sigma],
+            b: [radius, glass.fade.clamp(0.0, 1.0), t.saturation, f32::from_bits(packed)],
+            kind: kind::GLASS,
+            color: Color::rgba(wash[0], wash[1], wash[2], 255).0,
+            color2: glass.flat_tint.0,
             ..Record::default()
         });
     }

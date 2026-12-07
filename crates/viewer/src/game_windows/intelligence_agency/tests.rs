@@ -1,6 +1,6 @@
 use super::*;
 use content_reader_military::intelligence::AgencyUpgrade;
-use dashboard_intelligence::products::intelligence::{Country, agencies::UpgradeItem};
+use super::rows::UpgradeItem;
 use viewer_native_gui::{native_effects::Effect, native_gui::{SpriteInfo, SpriteKind, Texture}, native_text::Font};
 use viewer_native_gui::test_support::gui;
 
@@ -74,13 +74,10 @@ const AGENCY_GUI: &[u8] = br#"
 fn agency_view() -> AgencyView {
     AgencyView {
         agency: Agency {
-            country: Country { id: 8, tag: None },
-            created: true,
             name: Some("Synthetic Bureau".to_owned()),
             name_missing: None,
             defense_raw: "0".to_owned(),
             defense_text: None,
-            defense_value: None,
             active_count: 1,
             maximum: 3,
             upgrades: None,
@@ -339,7 +336,7 @@ fn item(ordinal: u32, branch: Option<&str>, token: Option<&str>, level: i32, nam
 }
 
 fn held(items: Vec<UpgradeItem>, unavailable: Option<&str>) -> Upgrades {
-    Upgrades { unavailable: unavailable.map(str::to_owned), nonnegative_level_sum: None, items }
+    Upgrades { unavailable: unavailable.map(str::to_owned), items }
 }
 
 fn laid(content: &AgencyUpgrades, recorded: Result<&Upgrades, &str>) -> Vec<Branch> {

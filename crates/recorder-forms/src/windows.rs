@@ -592,13 +592,14 @@ fn set(open: &mut Open, at: usize, value: i64) {
     }
 }
 
+fn presence(held: &Open, hour: i32) -> Presence {
+    Presence { lane: held.lane, id: held.id, began: held.began && held.from == i64::from(hour) }
+}
+
 fn declared(dark: Option<&Dark>, open: &BTreeMap<u64, Open>, hour: i32) -> Declared {
     match dark {
         Some(dark) => Declared { light: Light::Dark(dark.clone()), open: BTreeMap::new() },
-        None => Declared {
-            light: Light::Lit,
-            open: open.iter().map(|(&key, held)| (key, Presence { lane: held.lane, id: held.id, began: held.began && held.from == i64::from(hour) })).collect(),
-        },
+        None => Declared { light: Light::Lit, open: open.iter().map(|(&key, held)| (key, presence(held, hour))).collect() },
     }
 }
 
@@ -765,7 +766,7 @@ pub fn history_from(reader: &Reader, line: &Line, generation: &Generation, name:
             let mut closes = Vec::new();
             let mut opens = Vec::new();
             for &key in &touched {
-                let now_p = cur.open.get(&key).map(|held| Presence { lane: held.lane, id: held.id, began: held.began && held.from == i64::from(hour) });
+                let now_p = cur.open.get(&key).map(|held| presence(held, hour));
                 let was_p = prev_dec.open.get(&key).copied();
                 let continues = matches!((now_p, was_p), (Some(p), Some(carried)) if !p.began && p.lane == carried.lane && p.id == carried.id);
                 if !continues {
@@ -796,8 +797,13 @@ pub fn history_from(reader: &Reader, line: &Line, generation: &Generation, name:
     Ok((cur, delta_gains))
 }
 
-pub fn series_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<FormId, Refusal> {
-    span_form(reader, registration, instance)
+pub fn series_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<(FormId, String), Refusal> {
+    let name = match registration.chain() {
+        true => format!("{}{}", form_name(instance), crate::SERIES),
+        false => form_name(instance),
+    };
+    let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    Ok((form, name))
 }
 
 const SERIES_COLUMNS: [Field; 3] = [Field::Alive, Field::Value(crate::streams::NUMBER), Field::Value(crate::streams::MARK)];

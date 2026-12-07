@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const SEVERAL_WARS: &str = "The native view places this relation in multiple war episodes.";
-pub const NO_WAR: &str = "The native war grouping was not recorded for this relation observation.";
 pub const LIFETIME_FIELD_MASK: u32 = 0x00FF_FFFF;
 
 pub type Identity = (u32, u32);

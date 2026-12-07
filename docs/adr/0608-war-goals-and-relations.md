@@ -143,3 +143,9 @@ Save comparison cannot establish every overview operand:
 These availability limits are separate from actual save differences. Table IDs,
 cadence and encoding are defined in replay code; the engine documents the acquired
 meaning and the independent failure boundaries.
+
+## Read expiry and completion by the game's sentinels
+
+The game's daily diplomacy pass removes a war goal only when its expiry is set (`expires` − 43,800,000 above 0x446F) and past, so a goal without one, as a focus grants, never expires and reads so. A justification uses its end date only when the end is not the game's end-of-time date (hour 919,791,264, 2 Jan 99999); otherwise it completes when its remaining cost at its daily cost does, and with neither the game sets no completion.
+
+[Justification rows](../../crates/replay-rows-wars/src/wargoals.rs) · [War goals](../../crates/native-diplomacy/src/war_goals.rs)

@@ -24,7 +24,7 @@ BattlePlan exports smooth, constant-frame-rate MP4 videos offline rather than sc
 
 ### Status
 
-Accepted
+Superseded by [1415](1415-ranked-motion-and-eased-bars.md), which moves rows and bars on one rule live and in export.
 
 ### Context
 

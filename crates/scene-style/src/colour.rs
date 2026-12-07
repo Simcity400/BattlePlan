@@ -67,7 +67,7 @@ pub struct Colour {
 }
 
 impl Colour {
-    pub fn new(srgb: Srgb8, alpha: f32) -> Self {
+    pub const fn new(srgb: Srgb8, alpha: f32) -> Self {
         Self { srgb, alpha }
     }
 
@@ -81,6 +81,17 @@ impl Colour {
 
     pub fn with_alpha(self, alpha: f32) -> Self {
         Self { alpha, ..self }
+    }
+
+    pub fn over(self, bottom: Self) -> Self {
+        let (a, b) = (f64::from(self.alpha), f64::from(bottom.alpha));
+        let alpha = a + b * (1.0 - a);
+        if alpha <= 0.0 {
+            return self.with_alpha(0.0);
+        }
+        let (top, under) = (self.srgb.encoded(), bottom.srgb.encoded());
+        let [r, g, bl] = [0, 1, 2].map(|i| ((top[i] * a + under[i] * b * (1.0 - a)) / alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+        Self::new(Srgb8::new(r, g, bl), alpha as f32)
     }
 
     pub fn premultiplied_linear(&self) -> [f32; 4] {
@@ -132,6 +143,33 @@ pub(crate) fn luminance_encoded(rgb: Rgb) -> f64 {
 pub(crate) fn ratio_encoded(a: Rgb, b: Rgb) -> f64 {
     let (x, y) = (luminance_encoded(a), luminance_encoded(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+pub fn relative_luminance(colour: Srgb8) -> f32 {
+    luminance_encoded(colour.encoded()) as f32
+}
+
+pub fn art_luminance(rgba: &[u8]) -> Option<f32> {
+    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f64, 0u32), |(sum, n), px| (sum + luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), n + 1));
+    (n > 0).then(|| (sum / f64::from(n)) as f32)
+}
+
+pub fn art_opaque(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|px| px[3] == u8::MAX)
+}
+
+pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
+    let (art, panel, floor) = (f64::from(art), f64::from(panel), f64::from(floor));
+    let ratio = (art.max(panel) + 0.05) / (art.min(panel) + 0.05);
+    if ratio >= floor {
+        return None;
+    }
+    let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
+    Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0) as f32)
+}
+
+pub fn mark_floor() -> f32 {
+    crate::generated::GATE.marks as f32
 }
 
 pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
@@ -203,6 +241,17 @@ impl Oklch {
     }
 }
 
+pub(crate) fn blend(from: Colour, to: Colour, t: f64) -> Colour {
+    let (a, b) = (f64::from(from.alpha), f64::from(to.alpha));
+    let alpha = a + (b - a) * t;
+    if alpha <= 0.0 {
+        return Colour::new(to.srgb, 0.0);
+    }
+    let (x, y) = (from.srgb.encoded(), to.srgb.encoded());
+    let [r, g, bl] = [0, 1, 2].map(|i| ((x[i] * a * (1.0 - t) + y[i] * b * t) / alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+    Colour::new(Srgb8::new(r, g, bl), alpha as f32)
+}
+
 pub(crate) fn over_encoded(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
     [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
 }
@@ -213,4 +262,50 @@ pub(crate) fn saturation_rows(s: f64) -> [Rgb; 3] {
 
 pub(crate) fn saturate(rgb: Rgb, amount: f64) -> Rgb {
     saturation_rows(amount).map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hsv {
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+}
+
+impl Hsv {
+    pub const SECTORS: u8 = 6;
+
+    pub fn of(srgb: Srgb8) -> Self {
+        let [r, g, b] = [srgb.r, srgb.g, srgb.b].map(|c| f32::from(c) / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let sector = if delta == 0.0 {
+            0.0
+        } else if max == r {
+            ((g - b) / delta).rem_euclid(f32::from(Self::SECTORS))
+        } else if max == g {
+            (b - r) / delta + 2.0
+        } else {
+            (r - g) / delta + 4.0
+        };
+        Self { h: sector / f32::from(Self::SECTORS), s: if max == 0.0 { 0.0 } else { delta / max }, v: max }
+    }
+
+    pub fn srgb(self) -> Srgb8 {
+        let h = self.h.rem_euclid(1.0) * f32::from(Self::SECTORS);
+        let (s, v) = (self.s.clamp(0.0, 1.0), self.v.clamp(0.0, 1.0));
+        let c = v * s;
+        let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        let byte = |channel: f32| ((channel + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+        Srgb8::new(byte(r), byte(g), byte(b))
+    }
 }

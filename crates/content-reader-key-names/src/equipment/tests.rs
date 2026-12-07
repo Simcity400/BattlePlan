@@ -50,6 +50,48 @@ fn module_slot_rules_follow_skipped_duplicates_aliases_inheritance_and_generated
 }
 
 #[test]
+fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
+    let database = read(&[(
+        "conversion.txt",
+        "equipments={hull_heavy={} hull_cruiser={} carrier={can_convert_from={hull_heavy hull_cruiser} } plain={}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(
+        database.named("carrier").unwrap().can_convert_from,
+        [b"hull_heavy".to_vec(), b"hull_cruiser".to_vec()]
+    );
+    assert!(database.named("plain").unwrap().can_convert_from.is_empty());
+}
+
+#[test]
+fn a_type_can_be_converted_or_refit_when_it_or_its_variants_have_module_slots_or_convert_from_another_type() {
+    let database = read(&[(
+        "reworks.txt",
+        "equipments={zq_hull={is_archetype=yes module_slots={fixed_bow={required=yes}}} zq_hull_1={archetype=zq_hull} zq_barge={is_archetype=yes} zq_barge_1={archetype=zq_barge} \
+         zq_rifle={is_archetype=yes} zq_rifle_1={archetype=zq_rifle} zq_gun={is_archetype=yes} zq_gun_2={archetype=zq_gun can_convert_from={zq_rifle_1}}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    let reworks = |name: &str| database.reworkable(name);
+    assert_eq!(reworks("zq_hull"), Some(true), "a hull with module slots is designed, so its ships can be refit");
+    assert_eq!(reworks("zq_barge"), Some(false), "a type with no module slots and nothing to convert from cannot be refit, as convoys cannot");
+    assert_eq!(reworks("zq_gun"), Some(true), "a variant that converts from another type makes its archetype convertible");
+    assert_eq!(reworks("zq_rifle"), Some(false), "being a conversion's source does not make the source a conversion's output");
+    assert_eq!(reworks("zq_unknown"), None);
+}
+
+#[test]
+fn equipment_types_keep_their_production_interface_category() {
+    let database = read(&[(
+        "categories.txt",
+        "equipments={chassis={is_archetype=yes interface_category=interface_category_armor} chassis_1={archetype=chassis} gun={interface_category=interface_category_land}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(database.named("chassis").unwrap().interface_category, b"interface_category_armor");
+    assert_eq!(database.named("gun").unwrap().interface_category, b"interface_category_land");
+    assert!(database.named("chassis_1").unwrap().interface_category.is_empty(), "a type keeps only its own category; the game's archetype fallback is applied when it is asked");
+}
+
+#[test]
 fn category_names_invert_the_table_and_refuse_unknown_bits() {
     content_reader_script::test_game::enter();
     for &(name, bit) in engine_executable::executable_tables::get()

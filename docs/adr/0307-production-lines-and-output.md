@@ -12,7 +12,6 @@ Names and pictures depend on the catalogue of the recorded mod stack and the tim
 
 Production spending publishes branch-wide runs so the widget can read any hour without another request. It keys a producer by the holder's raw identity and breaks its totals at each new stretch. An absent design row implies zero only while its country row and coverage establish the total. A missing cell, a missing country row, or hours past the coverage boundary are unknown. Dockyard rates use 24 hours a day. A part has zero where a known split lacks that row, and is unknown where the split is unknown. A Rocket source is named only when the recorded content identifies a unique, unambiguous production building. Unresolved equipment types keep their own keys.
 
-[Production histories](../../crates/dashboard-production/src/products/production.rs) · [Breakdowns](../../crates/dashboard-production/src/products/production/breakdown.rs) · [Names](../../crates/dashboard-world/src/products/equipment_names.rs) · [Spending runs](../../crates/dashboard-production/src/products/production_spending/runs.rs)
 
 ## Measure production within one holder and observation
 
@@ -24,7 +23,7 @@ Each chart reply requests a bounded window of the derived `ProducedValues` track
 
 The earlier whole-branch calculation is a test oracle. It reads every producer's keys together per run, preserving the request-local naming diagnostics. Compare its series, missing spans, read stamps and observation starts with results assembled across window boundaries. The reference must continue to exercise partial first windows, zero deliveries, and ranking before any country has known positive output.
 
-[Production products and fixtures](../../crates/dashboard-production/src/products/equipment_produced.rs) · [Window measurement](../../crates/dashboard-production/src/products/equipment_produced/measure.rs) · [Value coverage](../../crates/dashboard-production/src/products/equipment_produced/value.rs) · Whole-branch oracle
+[Lines](../../crates/native-production/src/lines.rs) · [Produced](../../crates/native-production/src/produced.rs) · [Construction log](../../crates/native-production/src/construction_log.rs)
 
 ## Index construction lines by their recorded lifetimes
 
@@ -35,5 +34,3 @@ Windows are branch block spans clipped to their timeline stretches. Queue availa
 Spending groups fixed5 output by new construction or repair, building type and state, or a railway's endpoint states. In the packed spending key the low 32 bits are the building type or railway destination, as selected by the railway flag. Use the full identifier width so a state past 24 bits remains distinct. Output accrued before a tag took a country belongs to the prior holder. Use the value at the preceding hour as the baseline if the run holds it. A new key counts from zero when it first appears within the holding. Combine deltas for all identities held by the tag, coalescing equal hours. A transition to unrecorded output makes the total unknown there. A line that has not appeared in the output table contributes no shown output. When the final row has missing output, report from the settling read if it is a final-only refusal, or over the known line lifetime otherwise. Prior output before observation remains unavailable.
 
 Names and art are resolved with the recording's content and lexical dictionary. Use the queue's line declaration for the building sprite and repair marker. Authored GUI icon frames are one-based. Building names use their content localization keys. Cache state keys and per-type results by source and catalogue. Leave unavailable fields null and report each kind of refusal as a counted warning.
-
-[Construction index](../../crates/dashboard-production/src/products/construction.rs) · [Log window](../../crates/dashboard-production/src/products/construction/log.rs) · [Spending](../../crates/dashboard-production/src/products/construction/spending.rs) · [Tests](../../crates/dashboard-production/src/products/construction/tests.rs)

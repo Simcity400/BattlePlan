@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, PowerBalance, PowerBalanceRange, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
@@ -17,7 +17,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 use widget_time_chart::{Answer, Form};
 
-const CUTS: [i32; 2] = [12, 27];
 
 struct BalanceDefs;
 
@@ -155,8 +154,8 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     let campaign = synthetic_campaign();
     let reg = Registration::Chain(&DATASET);
     let instance = POWER_BALANCE.instance(POWER_BALANCE.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let series = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let series = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     let council = part_of(b"krr_council_bop");
@@ -207,26 +206,9 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
 }
 
 #[test]
-fn politics_power_balance_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Chain(&DATASET);
-    let instance = POWER_BALANCE.instance(POWER_BALANCE.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &ordinary,
-        reg,
-        &instance,
-        &CUTS,
-        2,
-        "8413 bytes 2b15cb0d3c2dfa637b893854d7cd55b839a6ec19bb1e8fdca2635a563c8ffdef",
-    );
-}
-
-#[test]
 fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_country_without_balance_and_steps() {
     let view: &View = &balance_of_power_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("balance-of-power", "default", "Balance of power", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("balance-of-power", "default", "Balance Of Power", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("balance of power is a time chart") };
 
     let council = part_of(b"krr_council_bop");

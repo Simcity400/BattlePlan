@@ -3,24 +3,6 @@ pub use dashboard_core::test_fixtures::*;
 use replay_capture_spool::spool::Record;
 use replay_frame::frame::DecodedFrame;
 
-pub fn file_source(replay: replay::campaign::Replay) -> (crate::Source, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("replay-query-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
-    let path = root.join("campaign.battleplan");
-    std::fs::write(&path, replay.bytes()).unwrap();
-    let source = crate::Source::from_replay(
-        crate::SourceKey {
-            source_id: root.to_string_lossy().into_owned(),
-            revision: crate::protocol::replay_revision(&path).unwrap(),
-        },
-        path,
-        std::sync::Arc::new(replay),
-        &std::sync::atomic::AtomicBool::new(false),
-    )
-    .unwrap();
-    (source, root)
-}
-
 pub fn declare_languages(root: &std::path::Path) {
     let list = root.join("localisation/languages.yml");
     if !list.exists() {
@@ -62,7 +44,6 @@ pub fn content_identity_with_tables(
             cache_dir: root.join("cache"),
         },
         allow_unverified: true,
-        presentation: Default::default(),
     };
     std::fs::create_dir_all(root.join("dlc")).unwrap();
     declare_languages(root);
@@ -84,59 +65,6 @@ pub fn content_identity_with_tables(
         )
         .unwrap();
     (options, identity)
-}
-
-pub fn write_with_facts(
-    path: &std::path::Path,
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    input: Vec<Record>,
-) {
-    write_with_facts_tables(path, options, identity, input, recorded_tables());
-}
-
-fn write_with_facts_tables(
-    path: &std::path::Path,
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    input: Vec<Record>,
-    tables: engine_executable::executable_tables::Tables,
-) {
-    write_segments_with_facts(path, options, identity, CAMPAIGN, &[input], tables);
-}
-
-fn write_segments_with_facts(
-    path: &std::path::Path,
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    campaign: &[u8],
-    segments: &[Vec<Record>],
-    tables: engine_executable::executable_tables::Tables,
-) {
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), segments).unwrap();
-    write_replay_with_facts(path, options, identity, &replay, tables);
-}
-
-fn write_replay_with_facts(
-    path: &std::path::Path,
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    replay: &replay::campaign::Replay,
-    tables: engine_executable::executable_tables::Tables,
-) {
-    let pack = facts_pack(options, identity, tables);
-    std::fs::write(path, replay.bytes()).unwrap();
-    replay::campaign::writer::revise(
-        path,
-        replay.recording(),
-        &replay::campaign::writer::Addition {
-            facts: Some(&pack),
-            ..Default::default()
-        },
-        true,
-        3,
-    )
-    .unwrap();
 }
 
 fn write_native_with_facts(
@@ -212,13 +140,6 @@ pub fn game_folder(
         std::fs::write(path, text).unwrap();
     }
     content_identity(root)
-}
-
-pub fn recording_with_facts(
-    root: &std::path::Path,
-    files: &[(&str, &str)],
-) -> (std::path::PathBuf, crate::products::ContentOptions) {
-    recording_with_facts_frames(root, files, vec![source(1, 100, Some(1))], false)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -298,26 +219,6 @@ pub fn named_frame(hour: i32, countries: &[NamedCountry]) -> DecodedFrame {
     frame
 }
 
-pub fn recording_with_facts_frames(
-    root: &std::path::Path,
-    files: &[(&str, &str)],
-    frames: Vec<DecodedFrame>,
-    verified: bool,
-) -> (std::path::PathBuf, crate::products::ContentOptions) {
-    let (options, mut identity) = game_folder(root, files);
-    if verified {
-        identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
-    }
-    let mut input = records(1, frames);
-    let Record::SessionStart(session) = &mut input[0] else {
-        unreachable!("a recording starts with its session")
-    };
-    session.identity = identity.clone();
-    let path = root.join("campaign.battleplan");
-    write_with_facts(&path, &options, &identity, input);
-    (path, options)
-}
-
 pub fn designs_frame(hour: i32, tokens: &[(u32, &str)], designs: &[(u64, u32, &str, &str)]) -> DecodedFrame {
     use replay_data::rows::{LexicalTokenRow, TableId, TableRows, VariantDefinitionRow};
     use replay_frame::frame::TableView;
@@ -348,197 +249,12 @@ pub fn native_recording_with_facts_frames(root: &std::path::Path, files: &[(&str
     path
 }
 
-pub fn recording_with_facts_sessions(
-    root: &std::path::Path,
-    files: &[(&str, &str)],
-    sessions: Vec<(u64, Vec<DecodedFrame>)>,
-) -> std::path::PathBuf {
-    let (options, mut identity) = game_folder(root, files);
-    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
-    let segments: Vec<Vec<Record>> = sessions
-        .into_iter()
-        .map(|(id, frames)| {
-            let frames = frames.into_iter().map(|frame| DecodedFrame { branch: id, ..frame }).collect();
-            let mut input = records(id, frames);
-            let Record::SessionStart(session) = &mut input[0] else {
-                unreachable!("a recording starts with its session")
-            };
-            session.identity = identity.clone();
-            session.process_id = u32::try_from(id).unwrap();
-            session.process_start_time = id;
-            input
-        })
-        .collect();
-    let path = root.join("campaign.battleplan");
-    write_segments_with_facts(&path, &options, &identity, CAMPAIGN, &segments, recorded_tables());
-    path
+pub fn fixture_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
+    fixture_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native, &[], &[], false);
 }
 
-pub const SYNTHETIC_FIRST_HOUR: i32 = 1936 * 365 * 24;
-
-pub fn synthetic_tag(at: u32) -> String {
-    let letter = char::from(b'A' + u8::try_from(at / 100 % 26).unwrap_or(0));
-    format!("{letter}{:02}", at % 100)
-}
-
-pub fn countries_recording(root: &std::path::Path, countries: u32, hours: i32) -> std::path::PathBuf {
-    use replay_data::rows::{
-        CampaignRow, CountryAppearanceRow, CountryFactoriesRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow,
-        Recorded, RowCodec, TableId,
-    };
-    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
-    use replay_journal::synthetic::{Input, Sample, Synthetic};
-
-    fn put<R: RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R], changed: bool) -> std::io::Result<()> {
-        let (read, sample) = (true, Sample::FromReadBit);
-        synthetic.table(table, if changed { Input::Snapshot { rows, partial: None, read, sample } } else { Input::Same { read, sample } })
-    }
-
-    game::enter();
-    let names: String = (0..countries).map(|at| format!(" {}:0 \"Synthetic {at}\"\n", synthetic_tag(at))).collect();
-    let localisation = format!("\u{feff}l_english:\n{names}");
-    let (options, mut identity) = game_folder(root, &[("localisation/english/zz_synthetic_l_english.yml", &localisation)]);
-    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
-    let mut session = session(1);
-    session.identity = identity.clone();
-    let first = SYNTHETIC_FIRST_HOUR;
-    let branch = BranchStart { id: 1, session: 1, loaded_hour: None, first_hour: first, parent: Parentage::Unknown, reason: BranchReason::SessionStart };
-    let id = |at: u32| 10_000 + at;
-    let tags: Vec<Vec<u8>> = (0..countries).map(|at| synthetic_tag(at).into_bytes()).collect();
-    let campaign = vec![CampaignRow { id: CAMPAIGN.into() }];
-    let links: Vec<CountryLinkRow> = (0..countries).map(|at| CountryLinkRow { id: id(at), canonical_slot: at }).collect();
-    let appearance: Vec<CountryAppearanceRow> = (0..countries)
-        .map(|at| {
-            let shade = |k: u32| ((at * k) % 97) as f32 / 97.0;
-            CountryAppearanceRow {
-                country: id(at),
-                red: shade(13).to_bits(),
-                green: shade(29).to_bits(),
-                blue: shade(53).to_bits(),
-                name_tag: Vec::new(),
-                original_tag: Recorded::Value(None),
-                original_tag_reference: Recorded::Value(Some(0)),
-                ..Default::default()
-            }
-        })
-        .collect();
-    let politics: Vec<PoliticsRow> = (0..countries).map(|at| PoliticsRow { country: id(at), ruling_party: Some(1), ..Default::default() }).collect();
-    let parties: Vec<PoliticalPartyRow> = (0..countries)
-        .map(|at| PoliticalPartyRow { country: id(at), id: 1, is_ruling: 1, token: if at % 2 == 0 { b"zeal".to_vec() } else { b"calm".to_vec() }, ..Default::default() })
-        .collect();
-    let daily = |day: i64| {
-        let countries_rows: Vec<CountryRow> = (0..countries)
-            .map(|at| CountryRow {
-                border_land_doctrine_level: Recorded::Value(None),
-                id: id(at),
-                canonical_slot: at,
-                tag: tags[at as usize].clone(),
-                political_power_raw: Some((day * 7 + i64::from(at)) % 50_000 * 1_000),
-                ..Default::default()
-            })
-            .collect();
-        let factories: Vec<CountryFactoriesRow> = (0..countries)
-            .map(|at| {
-                let week = (day + i64::from(at % 7)) / 7;
-                CountryFactoriesRow {
-                    country: id(at),
-                    military_total_raw: (5 + (week + i64::from(at)) % 120) * 100_000,
-                    civilian_total_raw: (10 + (week / 2 + i64::from(at)) % 90) * 100_000,
-                    ..Default::default()
-                }
-            })
-            .collect();
-        (countries_rows, factories)
-    };
-    let mut today = daily(0);
-    let replay = replay::campaign::Replay::from_synthetic_runs(recorder_derive::writers(), CAMPAIGN.into(), session, branch, &[first..=first + hours - 1], |synthetic, hour| {
-        let at = hour - first;
-        let opening = at == 0;
-        let dawn = at % 24 == 0;
-        if dawn && !opening {
-            today = daily(i64::from(at / 24));
-        }
-        put(synthetic, TableId::Campaign, &campaign, opening)?;
-        put(synthetic, TableId::CountryLinks, &links, opening)?;
-        put(synthetic, TableId::CountryAppearance, &appearance, opening)?;
-        put(synthetic, TableId::Politics, &politics, opening)?;
-        put(synthetic, TableId::PoliticalParties, &parties, opening)?;
-        put(synthetic, TableId::Countries, &today.0, dawn)?;
-        put(synthetic, TableId::CountryFactories, &today.1, dawn)
-    })
-    .unwrap();
-    let path = root.join(format!("synthetic-{countries}-countries-{hours}-hours.battleplan"));
-    write_replay_with_facts(&path, &options, &identity, &replay, recorded_tables());
-    path
-}
-
-pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0)], "", &|_, _| {});
-}
-
-pub fn bakeable_native_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
-    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native, &[], &[], false);
-}
-
-pub fn bakeable_native_loads(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
-    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
-}
-
-pub const IDENTITY_HOURS: i32 = 72;
-pub const IDENTITY_RELOAD: i32 = 30;
-pub const IDENTITY_TAGS: [&str; 9] = ["ZZA", "ZZB", "ZZC", "ZZD", "ZZE", "ZZF", "ZZG", "ZZH", "ZZQ"];
-
-const IDENTITY_MOD: [(&str, &str); 3] = [
-    ("common/country_tags/zz_countries.txt", "ZZA = \"countries/A.txt\"\nZZB = \"countries/B.txt\"\nZZC = \"countries/C.txt\"\nZZD = \"countries/D.txt\"\nZZE = \"countries/E.txt\"\nZZF = \"countries/F.txt\"\nZZG = \"countries/G.txt\"\nZZH = \"countries/H.txt\"\nZZQ = \"countries/Q.txt\"\nZZR = \"countries/R.txt\"\n"),
-    (
-        "common/scripted_localisation/zz_names.txt",
-        "defined_text = {\n  name = zz_mood\n  text = { trigger = { ZZD = { exists = yes } } localization_key = ZZ_MOOD_FREE }\n  text = { localization_key = ZZ_MOOD_WAIT }\n}\ndefined_text = {\n  name = zz_war\n  text = { trigger = { has_war = yes } localization_key = ZZ_WAR }\n  text = { localization_key = ZZ_PEACE }\n}\n",
-    ),
-    (
-        "localisation/english/zz_mod_l_english.yml",
-        "\u{feff}l_english:\n ZZG:0 \"[zz_mood] Gland\"\n ZZH:0 \"[zz_war] Hland\"\n ZZ_MOOD_FREE:0 \"Free\"\n ZZ_MOOD_WAIT:0 \"Waiting\"\n ZZ_WAR:0 \"Warring\"\n ZZ_PEACE:0 \"Peaceful\"\n",
-    ),
-];
-
-pub fn bakeable_identities_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
-    use replay_data::rows::{TableId, TableRows};
-    use replay_frame::frame::TableView;
-    let names = " ZZA_calm:0 \"Calm Zedland\"\n ZZC:0 \"Cexland\"\n ZZR:0 \"Rexmark\"\n ZZD:0 \"Dorland\"\n ZZE:0 \"[GetDate] Eland\"\n ZZF:0 \"[ZZB.GetName] Pact\"\n";
-    let country = |slot, id, tag, colour, group| NamedCountry { slot, id, tag, name_tag: "", colour, group, military: 3 };
-    let extra = |hour: i32, frame: &mut DecodedFrame| {
-        let mut countries = vec![
-            country(if hour < 20 { 7 } else { 9 }, 701, "ZZA", if hour < 25 { [0.25, 0.5, 0.75] } else { [0.6, 0.1, 0.2] }, if hour < 25 { "zeal" } else { "calm" }),
-            country(8, 801, "ZZB", [0.75, 0.35, 0.25], "calm"),
-        ];
-        if hour >= 20 {
-            countries.push(country(7, 702, "ZZC", [0.1, 0.8, 0.3], "zeal"));
-        }
-        if hour >= 50 {
-            countries.push(country(10, 1001, "ZZD", [0.9, 0.9, 0.1], "calm"));
-        }
-        if hour >= 10 {
-            countries.push(country(11, 1101, "ZZE", [0.3, 0.3, 0.9], "zeal"));
-            countries.push(country(12, 1201, "ZZF", [0.4, 0.2, 0.6], "calm"));
-            countries.push(country(13, 1301, "ZZG", [0.2, 0.6, 0.4], "zeal"));
-            countries.push(country(14, 1401, "ZZH", [0.7, 0.7, 0.7], "calm"));
-        }
-        countries.sort_by_key(|country| country.id);
-        let mut named = named_frame(hour, &countries);
-        if hour >= 40
-            && let TableView::Complete(TableRows::CountryAppearance(rows)) = &mut *named.tables[TableId::CountryAppearance.index()]
-        {
-            for row in rows.iter_mut().filter(|row| row.country == 801) {
-                row.cosmetic_tag = b"ZZR".to_vec();
-            }
-        }
-        for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties] {
-            frame.tables[table.index()] = named.tables[table.index()].clone();
-        }
-        let counters = countries.iter().map(|country| replay_data::rows::CountryCounterInputRow { country: country.id, owned_state_count: 1, controlled_state_count: 1, ..Default::default() }).collect();
-        frame.tables[TableId::CountryCounterInputs.index()] = TableView::Complete(TableRows::CountryCounterInputs(counters)).into();
-    };
-    let sessions = [(0..IDENTITY_HOURS, 0), (IDENTITY_RELOAD..IDENTITY_HOURS, 1)];
-    bakeable_sessions_as(path, campaign, &sessions, names, &extra, if native { Written::Native } else { Written::Old }, &[("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=7}}")], &IDENTITY_MOD, true);
+pub fn fixture_loads(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
+    fixture_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
 }
 
 pub const LEADERS_HOURS: i32 = 72;
@@ -552,7 +268,7 @@ pub fn leader_handle(id: u32) -> u64 {
     (u64::from(id) << 32) | u64::from(LEADER_REFERENCE)
 }
 
-pub fn bakeable_leaders_recording(path: &std::path::Path, campaign: &[u8], native: bool, sessions: &[(std::ops::Range<i32>, i64)]) {
+pub fn fixture_leaders_recording(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
     use replay_data::rows::{CharacterRow, ClockRow, FleetRow, LexicalTokenRow, OrdersGroupRow, Recorded, TableId, TableRows, UnitLeaderRow, UnitLeaderTraitExperienceRow, UnitLeaderTraitRow};
     use replay_frame::frame::TableView;
     const KIND_ARMY: u8 = 1;
@@ -624,25 +340,24 @@ pub fn bakeable_leaders_recording(path: &std::path::Path, campaign: &[u8], nativ
             frame.tables[table.index()] = TableView::Complete(rows).into();
         }
     };
-    bakeable_sessions_as(path, campaign, sessions, names, &extra, if native { Written::Recorded } else { Written::Old }, &[], &[], true);
+    fixture_sessions_as(path, campaign, sessions, names, &extra, Written::Recorded, &[], &[], true);
 }
 
 enum Written<'a> {
-    Old,
     Native,
     Recorded,
     CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay::campaign::live::Compaction> },
 }
 
-pub fn bakeable_native_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay::campaign::live::Compaction> {
+pub fn fixture_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay::campaign::live::Compaction> {
     let mut compactions = Vec::new();
-    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], &[], false);
+    fixture_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], &[], false);
     compactions
 }
 
 pub const DETAILS_HOURS: i32 = 72;
 
-pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+pub fn fixture_details_recording(path: &std::path::Path, campaign: &[u8]) {
     use replay_data::rows::{
         DoctrineFolderRow, DoctrineTrackRow, LexicalTokenRow, ProductionLineRow, ResearchAppliedBonusRow, ResearchInputRow, ResearchModifierRow as M, SliceReadRow, TableId, TableRows,
     };
@@ -744,7 +459,7 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
             }]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
+    fixture_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, Written::Native, &[], &[], false);
 }
 
 pub const FUEL_HOURS: i32 = 72;
@@ -761,7 +476,7 @@ pub fn fuel_read_at(hour: i32) -> i32 {
     (0..=hour).rev().find(|&at| at == 0 || replay_data::cadence::is_refresh(FUEL_READ_TABLES[0], at)).unwrap_or(0)
 }
 
-pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+pub fn fixture_fuel_recording(path: &std::path::Path, campaign: &[u8]) {
     use replay_data::rows::{
         CountryFuelConsumerRow, CountryFuelRow, FuelAwardDay, FuelAwardDayHour, FuelAwardRecipientRow, FuelDemandHour, FuelDemandPart, FuelDemandPartRow, FuelDemandRead, FuelDemandUnit, Recorded, TableId, TableRows,
     };
@@ -815,7 +530,7 @@ pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: 
             ]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
+    fixture_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, Written::Native, &[], &[], false);
 }
 
 pub const STABILITY_HOURS: i32 = 48;
@@ -873,7 +588,7 @@ pub fn stability_inputs(country: u32, read: i32) -> (replay_data::rows::CountryS
     (row, lines)
 }
 
-pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
+pub fn fixture_stability_recording(path: &std::path::Path, campaign: &[u8]) {
     use replay_data::rows::{CharacterRow, LexicalTokenRow, SliceReadRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     let extra = |hour: i32, frame: &mut DecodedFrame| {
@@ -917,7 +632,7 @@ pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
             ]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], &[], false);
+    fixture_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], &[], false);
 }
 
 pub const NAVY_HOURS: i32 = 48;
@@ -1044,7 +759,7 @@ pub fn navy_inputs(hour: i32) -> NavyInputs {
     }
 }
 
-pub fn bakeable_navy_recording(path: &std::path::Path, campaign: &[u8]) {
+pub fn fixture_navy_recording(path: &std::path::Path, campaign: &[u8]) {
     use replay_data::rows::{LexicalTokenRow, ProvinceRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     let extra = |hour: i32, frame: &mut DecodedFrame| {
@@ -1086,7 +801,7 @@ pub fn bakeable_navy_recording(path: &std::path::Path, campaign: &[u8]) {
             TableRows::LexicalTokens(vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() }]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], &[], false);
+    fixture_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], &[], false);
 }
 
 pub const PROJECTS_HOURS: i32 = 48;
@@ -1105,7 +820,7 @@ pub const PROJECT_FACILITY: [(u32, u32, u32, i64); 8] = [
     (replay_data::rows::facility_operand::TECHNOLOGY, 0, 0, 50_000),
 ];
 
-pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+pub fn fixture_projects_recording(path: &std::path::Path, campaign: &[u8]) {
     use replay_data::rows::{
         CharacterRoleTraitRow, CharacterRow, CountryFactoriesRow, LexicalTokenRow, ModifierDefinitionRow, ProjectBreakthroughRow, ProjectFacilityOperand, ProjectHistoryRow, ProjectProgramRow, ProjectRow,
         ProjectRuntime, ProjectScientistAssignment, ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, ScientistTemplateOrigin, SliceReadRow, TableId,
@@ -1222,21 +937,17 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
         put(TableId::SliceReads, TableRows::SliceReads(reads));
     };
     let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT), (SCIENTIST_FILE, SCIENTIST_CONTENT), ("common/defines/zz_defines.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}")];
-    bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, &[], false);
+    fixture_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, Written::Native, &content, &[], false);
 }
 
-pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
+pub fn fixture_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
+    fixture_loads(path, campaign, &[(0..hours, 0), (reload..hours, lift)]);
 }
 
-pub fn bakeable_native_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
-    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
-}
-
-pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
+pub fn fixture_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
     use replay_data::rows::{FactionGoalEntryRow, FactionMemberRow, FactionRow, LexicalTokenRow, TableId, TableRows};
     use replay_frame::frame::TableView;
-    bakeable_sessions(path, campaign, &[(0..hours, 0)], "", &|hour, frame| {
+    fixture_sessions(path, campaign, &[(0..hours, 0)], "", &|hour, frame| {
         let standing = hour < dissolves;
         let mut factions = vec![FactionRow { id: 1, name: b"Zenith Accord".to_vec(), ..Default::default() }];
         let mut members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
@@ -1260,7 +971,7 @@ pub struct Army {
     pub divisions: u32,
 }
 
-pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i32, armies: &[Army]) {
+pub fn fixture_army_recording(path: &std::path::Path, campaign: &[u8], hours: i32, armies: &[Army]) {
     use replay_data::rows::{CountryFactoriesRow, CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, SubjectRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     let names: String = armies.iter().map(|army| format!(" {}:0 \"{}\"\n", army.tag, army.name)).collect();
@@ -1279,7 +990,7 @@ pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i
             divisions.push((u64::try_from(divisions.len()).unwrap() + 1, id(at)));
         }
     }
-    bakeable_sessions(path, campaign, &[(0..hours, 0)], &names, &|hour, frame| {
+    fixture_sessions(path, campaign, &[(0..hours, 0)], &names, &|hour, frame| {
         let named = named_frame(hour, &countries);
         for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties] {
             frame.tables[table.index()] = named.tables[table.index()].clone();
@@ -1297,11 +1008,11 @@ pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i
     });
 }
 
-fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
-    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Old, &[], &[], false);
+fn fixture_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
+    fixture_sessions_as(path, campaign, sessions, names, extra, Written::Native, &[], &[], false);
 }
 
-fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written, more: &[(&str, &str)], mod_files: &[(&str, &str)], loads: bool) {
+fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written, more: &[(&str, &str)], mod_files: &[(&str, &str)], loads: bool) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -1529,7 +1240,6 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
         })
         .collect();
     match written {
-        Written::Old => write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::Native => write_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::Recorded => record_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::CompactedWhileOpen { opened_after, opened, compactions } => {
@@ -1538,214 +1248,3 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
         }
     }
 }
-
-pub fn with_facts(
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    input: Vec<Record>,
-) -> replay::campaign::Replay {
-    with_facts_tables(options, identity, input, recorded_tables())
-}
-
-pub fn with_facts_tables(
-    options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
-    input: Vec<Record>,
-    tables: engine_executable::executable_tables::Tables,
-) -> replay::campaign::Replay {
-    let path = std::env::temp_dir().join(format!(
-        "hoi4-fixture-{}.battleplan",
-        uuid::Uuid::new_v4()
-    ));
-    write_with_facts_tables(&path, options, identity, input, tables);
-    let bytes = std::fs::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    replay::campaign::Replay::open(bytes).unwrap()
-}
-
-pub fn source_with_content(
-    frames: Vec<DecodedFrame>,
-    root: &std::path::Path,
-) -> (crate::Source, crate::products::LoadContext) {
-    source_with_mods(frames, root, &[])
-}
-
-pub fn source_with_mods(
-    frames: Vec<DecodedFrame>,
-    root: &std::path::Path,
-    mods: &[&str],
-) -> (crate::Source, crate::products::LoadContext) {
-    std::fs::create_dir_all(root.join("user")).unwrap();
-    let launcher = serde_json::json!({"enabled_mods": mods, "disabled_dlcs": []}).to_string();
-    for (path, text) in [
-        ("hoi4.exe", "test"),
-        (
-            "user/settings.txt",
-            "language=l_english force_pow2_textures=no",
-        ),
-        ("user/dlc_load.json", &launcher),
-    ] {
-        std::fs::write(root.join(path), text).unwrap();
-    }
-    let (options, identity) = content_identity(root);
-    let mut input = records(1, frames);
-    let Record::SessionStart(session) = &mut input[0] else {
-        unreachable!()
-    };
-    session.identity = identity.clone();
-    let source = crate::Source::from_replay(
-        crate::SourceKey {
-            source_id: "content-fixture".into(),
-            revision: "1".into(),
-        },
-        "memory.battleplan".into(),
-        std::sync::Arc::new(with_facts(&options, &identity, input).into_timelines(&Default::default()).unwrap()),
-        &std::sync::atomic::AtomicBool::new(false),
-    )
-    .unwrap();
-    (
-        source,
-        crate::products::LoadContext {
-            content: Some(options),
-        },
-    )
-}
-
-pub fn recorded_mod_defines(
-    base: &str,
-    changes: &str,
-    files: &[(&str, &str)],
-) -> (visual_mods::Machine, crate::Source, crate::products::LoadContext) {
-    let machine = visual_mods::Machine::new(&uuid::Uuid::new_v4().to_string());
-    machine.write("common/defines/base.lua", base.as_bytes());
-    machine.write_mod("probe", "common/defines/z_probe.lua", changes.as_bytes());
-    for &(path, text) in files {
-        machine.write_mod("probe", path, text.as_bytes());
-    }
-    let (source, load) = source_with_mods(vec![source(1, 100, Some(1))], &machine.root, &["mod/probe.mod"]);
-    (machine, source, load)
-}
-
-pub fn materialized_frame(panel: &mut dyn dashboard_follow::panel::Panel, replay: &replay::campaign::Replay, branch: u64, hour: i32) -> dashboard_follow::panel::PanelData {
-    use dashboard_follow::live::GroupState;
-    let replay::campaign::SeekResult::Frame(frame) = replay.seek_selected(branch, hour, Some(panel.tables())).unwrap() else { panic!("missing fixture frame at {hour}") };
-    let mut data = panel.data(&frame)?;
-    if let Some(live) = panel.live() {
-        let states = live.values(&frame).into_iter().map(GroupState::Values).collect::<Vec<_>>();
-        data["live"] = live.json(&states);
-    }
-    Ok(data)
-}
-
-pub fn streamed(data: &dashboard_follow::panel::PanelData, fresh: bool) -> dashboard_follow::panel::PanelData {
-    data.clone().map(|mut reply| {
-        for group in reply["live"]["groups"].as_array_mut().into_iter().flatten() {
-            if !fresh && let Some(group) = group.as_object_mut() { group.remove("values"); group.remove("rawValues"); }
-        }
-        reply
-    })
-}
-
-pub struct Played {
-    pub fresh: bool,
-    pub hour: i32,
-    pub rows: u64,
-    pub visited: u64,
-    pub product_calls: u64,
-    pub pending: bool,
-    pub value: std::sync::Arc<dashboard_follow::panel::PanelData>,
-}
-
-thread_local! {
-    static PRODUCT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-pub fn product_called() {
-    PRODUCT_CALLS.set(PRODUCT_CALLS.get() + 1);
-}
-
-pub fn played(replay: &replay::campaign::Replay, exact: &dashboard_follow::panel::AtHour, first: i32, to: i32) -> Vec<Played> {
-    use playhead::pages::{Pages, Span, WorldPages};
-    use std::sync::{Arc, atomic::AtomicBool};
-    let pages: Arc<dyn Pages> = Arc::new(WorldPages::over(replay_recording::columnar_frames::Recording::open(replay.bytes().to_vec()).unwrap(), Span::Whole).unwrap());
-    let seed = (exact.advance)(first, true, &AtomicBool::new(false), None);
-    assert!(!seed.pending, "the seed is ready before playback");
-    let (send, played) = std::sync::mpsc::channel();
-    let advance = exact.advance.clone();
-    let hook: playhead::Hook = Box::new(move |step, lanes| {
-        PRODUCT_CALLS.set(0);
-        let (read, visited) = crate::products::at_hour::counted(|| advance(step.last(), step.reset(), &AtomicBool::new(false), Some(dashboard_follow::panel::ProductStep { step, lanes, held: None, wake: None })));
-        let _ = send.send(Played { hour: step.last(), fresh: read.fresh, rows: read.rows, visited, product_calls: PRODUCT_CALLS.get(), pending: read.pending, value: read.value });
-    });
-    let settings = playhead::Settings { step_threads: 1, fetch_threads: 1, ahead: 1, ring: 3, speed: 1.0, rate: 1.0, ..playhead::Settings::default() };
-    let playhead = playhead::Playhead::new(Arc::clone(&pages), playhead::Timeline::whole(&*pages).unwrap(), settings, Some(hook)).unwrap();
-    let reader = playhead.declare(seed.lanes, None).unwrap();
-    let mut consumer = playhead.consumer(reader);
-    playhead.seek(first);
-    let (mut head, mut out) = (first, Vec::new());
-    loop {
-        let mut next = None;
-        playhead
-            .drive_until(&mut consumer, head, || match played.try_recv() {
-                Ok(item) => {
-                    next = Some(item);
-                    std::ops::ControlFlow::Break(Ok(()))
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => std::ops::ControlFlow::Continue(()),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => std::ops::ControlFlow::Break(Err("step hook channel disconnected".into())),
-            })
-            .unwrap();
-        let read: Played = next.unwrap();
-        let hour = read.hour;
-        out.push(read);
-        if hour >= to { break; }
-        if hour >= head { head = (head + 1).min(to); }
-    }
-    drop(consumer);
-    playhead.finish();
-    out
-}
-
-pub fn proven_by_steps(replay: &replay::campaign::Replay, exact: &dashboard_follow::panel::AtHour, first: i32, to: i32, hours: i32) -> Vec<(i32, i32)> {
-    use playhead::pages::{Pages, Span, WorldPages};
-    use std::sync::{Arc, atomic::AtomicBool};
-    let pages: Arc<dyn Pages> = Arc::new(WorldPages::over(replay_recording::columnar_frames::Recording::open(replay.bytes().to_vec()).unwrap(), Span::Whole).unwrap());
-    let seed = (exact.advance)(first, true, &AtomicBool::new(false), None);
-    assert!(!seed.pending, "the seed is ready before playback");
-    let (send, read) = std::sync::mpsc::channel();
-    let advance = exact.advance.clone();
-    let hook: playhead::Hook = Box::new(move |step, lanes| {
-        let at = advance(step.last(), step.reset(), &AtomicBool::new(false), Some(dashboard_follow::panel::ProductStep { step, lanes, held: None, wake: None }));
-        let _ = send.send((step.last(), at.from, at.pending));
-    });
-    let settings = playhead::Settings { step_threads: 1, fetch_threads: 1, ahead: 1, ring: 3, speed: f64::from(hours), rate: 1.0, ..playhead::Settings::default() };
-    let playhead = playhead::Playhead::new(Arc::clone(&pages), playhead::Timeline::whole(&*pages).unwrap(), settings, Some(hook)).unwrap();
-    let reader = playhead.declare(seed.lanes, None).unwrap();
-    let mut consumer = playhead.consumer(reader);
-    playhead.seek(first);
-    let (mut head, mut out) = (first, vec![(first, seed.from)]);
-    loop {
-        let mut next = None;
-        playhead
-            .drive_until(&mut consumer, head, || match read.try_recv() {
-                Ok(item) => {
-                    next = Some(item);
-                    std::ops::ControlFlow::Break(Ok(()))
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => std::ops::ControlFlow::Continue(()),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => std::ops::ControlFlow::Break(Err("step hook channel disconnected".into())),
-            })
-            .unwrap();
-        let (hour, from, pending) = next.unwrap();
-        assert!(!pending, "hour {hour} is read beside its step");
-        out.push((hour, from));
-        if hour >= to { break; }
-        if hour >= head { head = (head + hours).min(to); }
-    }
-    drop(consumer);
-    playhead.finish();
-    out
-}
-
-pub mod snow_content;
-pub mod visual_mods;

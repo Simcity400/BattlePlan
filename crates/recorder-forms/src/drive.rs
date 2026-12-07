@@ -65,6 +65,14 @@ impl Folding {
         }
     }
 
+    pub(crate) fn joined(&mut self, missed: bool) {
+        match self {
+            Folding::Chain(fold) => fold.joined(missed),
+            Folding::Stream(stream) => stream.joined(missed),
+            Folding::Off => {}
+        }
+    }
+
     pub(crate) fn gap(&mut self, hour: i32) {
         match self {
             Folding::Chain(fold) => fold.gap_at(hour, GAP),

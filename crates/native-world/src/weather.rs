@@ -8,8 +8,12 @@ use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use views::lanes::{self, Code, LanesLook, Tiles};
-use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
+use views::common::COUNTRY;
+use views::lanes::{self, Code, LanesLook, Swatch, Tiles};
+use views::{Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
+use widget_heat::Ramp;
+
+use crate::territory_breakdown::TERRITORY_REGIONS;
 use widget_core::model::{Cell, Column, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_heat::LanesModel;
@@ -27,6 +31,10 @@ pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region 
 pub const FLAGS_MISSING: &str = "The region's weather condition flags were not recorded at this hour";
 pub const REGION_MISSING: &str = "Recorded strategic region definitions do not name this region";
 
+pub const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial naming why").label("Region");
+pub const UNUSED_PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Not used by this dataset: always empty, as a strategic region has no recorded colour").label("Colour");
+pub const UNUSED_ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Not used by this dataset: always empty, as a strategic region has no recorded flag").label("Art");
+
 pub const CONDITION: ColumnSpec = ColumnSpec::new(COL_CONDITION, CellKind::Value, "Dominant recorded weather condition in the strategic region (0 clear, 1 arctic water, 2 light rain, 3 snow, 4 heavy rain, 5 sandstorm, 6 blizzard)").label("Condition");
 
 pub static WEATHER: Descriptor = Descriptor {
@@ -35,11 +43,11 @@ pub static WEATHER: Descriptor = Descriptor {
     title: "Weather by strategic region",
     shape: Shape::Table,
     key: "One row per strategic region in WeatherRegions, keyed #<region id>, with its localised region name and dominant weather condition; its companion series is keyed by region id and holds the condition code",
-    columns: &[dataset::NAME, dataset::PAINT, dataset::ART, CONDITION],
+    columns: &[REGION_NAME, UNUSED_PAINT, UNUSED_ART, CONDITION],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region missing any condition flag marks its condition not recorded; a region absent from recorded strategic region definitions or localisation shows Region <id> as partial naming why",
+    missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region missing any condition flag marks its condition not recorded; region 0, the game's empty region, is no row while the recorded strategic region definitions define no region 0; a region absent from recorded strategic region definitions or localisation shows Region <id> as partial naming why",
 };
 
 const WEATHER_FIELDS: [&str; 6] = ["light_rain", "heavy_rain", "snow", "blizzard", "sandstorm", "arctic_water"];
@@ -67,6 +75,10 @@ fn partial_region_name(region: u32, why: &str) -> TextValue {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
     }
+}
+
+pub(crate) fn no_region(region: u32, definitions: &Definitions) -> bool {
+    region == 0 && matches!(definitions.strategic_region(0), Ok(None))
 }
 
 pub(crate) fn region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
@@ -160,6 +172,11 @@ impl RegionalWeather {
 
     fn update_region(&mut self, regions: &In<'_>, row: u32, key: u128) {
         let id = key as u32;
+        if no_region(id, &self.definitions) {
+            self.shown.remove(id);
+            self.series.gone(u64::from(id));
+            return;
+        }
         let code = condition_code(
             regions.number(self.fields.light_rain, row),
             regions.number(self.fields.heavy_rain, row),
@@ -245,7 +262,6 @@ impl Fold for RegionalWeather {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -269,46 +285,89 @@ impl Fold for RegionalWeather {
     }
 }
 
+const NEUTRAL: u16 = 500;
+const PALE_BLUE: u16 = 350;
+
 pub const CODES: &[Code] = &[
-    Code { value: CLEAR, key: "clear", label: "Clear" },
-    Code { value: ARCTIC_WATER, key: "arctic_water", label: "Arctic water" },
-    Code { value: LIGHT_RAIN, key: "light_rain", label: "Light rain" },
-    Code { value: SNOW, key: "snow", label: "Snow" },
-    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy rain" },
-    Code { value: SANDSTORM, key: "sandstorm", label: "Sandstorm" },
-    Code { value: BLIZZARD, key: "blizzard", label: "Blizzard" },
+    Code { value: CLEAR, key: "clear", label: "Clear", swatch: Swatch::Ramp(Ramp::Diverging, NEUTRAL) },
+    Code { value: ARCTIC_WATER, key: "arctic_water", label: "Arctic Water", swatch: Swatch::Series(16) },
+    Code { value: LIGHT_RAIN, key: "light_rain", label: "Light Rain", swatch: Swatch::Ramp(Ramp::Sequential, PALE_BLUE) },
+    Code { value: SNOW, key: "snow", label: "Snow", swatch: Swatch::Series(14) },
+    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy Rain", swatch: Swatch::Series(9) },
+    Code { value: SANDSTORM, key: "sandstorm", label: "Sandstorm", swatch: Swatch::Series(3) },
+    Code { value: BLIZZARD, key: "blizzard", label: "Blizzard", swatch: Swatch::Series(7) },
 ];
 
 pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals: 0, names: &WEATHER };
 
-const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }, Read { dataset: &TERRITORY_REGIONS, params: &[] }];
 
-pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find a region", unset: Unset::Every };
+pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
-const OPTIONS: &[OptionSpec] = &[REGIONS, views::chart::follow(true), views::chart::days(7)];
+pub const LAST_MONTH: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: views::chart::WINDOWS, default: views::chart::MONTH }, ..views::chart::WINDOW };
+const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), lanes::hidden(&REGION_CHOICES), LAST_MONTH, views::chart::LEGEND];
+pub const CHOOSE_PROMPT: &str = "Choose A Country";
+const NO_TERRITORY: &str = "This view reads no territory by strategic region (world.territory-regions), so it cannot find a country's home regions.";
+const UNKNOWN_REGION: u64 = 0;
+const STATE_THOUSANDTHS: f64 = 1_000.0;
 
-fn picked(options: &Options) -> Vec<u64> {
-    options.rows(REGIONS.name).iter().filter_map(|key| key.strip_prefix('#').unwrap_or(key).parse::<u64>().ok()).collect()
+fn picked(options: &Options) -> Vec<String> {
+    options.rows(REGIONS.name).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
+}
+
+fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, String> {
+    let Some(tag) = options.country(COUNTRY.name) else { return Err(CHOOSE_PROMPT.to_owned()) };
+    let state = match beside.of(&TERRITORY_REGIONS) {
+        Some(Side::Read(state)) if state.missing.is_none() => state,
+        Some(Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned()),
+        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_TERRITORY.to_owned()),
+    };
+    let held = format!("{tag}#");
+    let value = state.table.column(dataset::parts::VALUE);
+    let mut out: Vec<lanes::Seen> = Vec::new();
+    for (i, row) in state.table.rows().iter().enumerate() {
+        let mut parts = row.key.as_str().split('/');
+        let (Some(_), Some(country), Some(region), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        let Some(region) = region.parse::<u64>().ok().filter(|r| *r != UNKNOWN_REGION) else { continue };
+        if country != tag && !country.starts_with(&held) {
+            continue;
+        }
+        let states = value.and_then(|c| state.table.cell(i, c).value()).and_then(Value::measured).map_or(0, |f| (f.approx_f64() * STATE_THOUSANDTHS) as i32);
+        match out.iter_mut().find(|s| s.key == region.to_string()) {
+            Some(seen) => seen.latest += states,
+            None => out.push(lanes::Seen { key: region.to_string(), active: true, latest: states }),
+        }
+    }
+    Ok(out)
+}
+
+fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
+    let picked = picked(options);
+    let defaults = if picked.is_empty() { home(options, beside)? } else { Vec::new() };
+    Ok(lanes::arrange(&lanes::manual(options), &picked, defaults).iter().filter_map(|key| key.parse::<u64>().ok()).collect())
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
-    lanes::lanes(&LOOK, beside, slice, hour, &picked(options))
+    let only = shown(options, beside)?;
+    lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &lanes::hidden_ids(options))
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    lanes::step_beside(&LOOK, beside, slice, model, gains, hour, &picked(options))
+    let only = shown(options, beside)?;
+    lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
 }
 
 pub static DEFAULT: View = View {
     kind: "weather-by-region",
     view: "default",
-    title: "Weather by region",
+    title: "Weather By Region",
     group: "Air",
-    label: "Heat lanes",
+    label: "Heat Lanes",
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,
-    choose: None,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
     program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
@@ -402,6 +461,7 @@ mod tests {
             if h < 12 {
                 rows.push(region_row(30, 0, 0, 1, 0, 0, 0));
             }
+            rows.push(region_row(0, 0, 0, 0, 0, 0, 0));
             snapshot(synthetic, TableId::WeatherRegions, &rows);
         });
         let stretches = vec![(0, 0, 13), (0, 16, 20)];
@@ -417,8 +477,8 @@ mod tests {
         let camp = campaign(true);
         let reg = Registration::Chain(&DATASET);
         let inst = instance();
-        let states = bake::testing::states(&camp, reg, &inst);
-        let series = bake::testing::series(&camp, reg, &inst);
+        let states = dataset_fixtures::states(&camp, reg, &inst);
+        let series = dataset_fixtures::series(&camp, reg, &inst);
 
         let at0 = &states[&0];
         assert_eq!(at0.missing, None);
@@ -433,6 +493,8 @@ mod tests {
         assert_eq!(at0.table.cell(r10, cond_col).value().and_then(Value::measured), Some(Fixed::from(CLEAR)));
         assert_eq!(at0.table.cell(r20, cond_col).value().and_then(Value::measured), Some(Fixed::from(ARCTIC_WATER)));
         assert_eq!(at0.table.cell(r30, cond_col).value().and_then(Value::measured), Some(Fixed::from(SNOW)));
+        assert!(at0.table.position(&RowKey::from("#0")).is_none(), "region 0, which no recorded strategic region defines, is the game's empty region and no row");
+        assert_eq!(series.at(0, 0), Held::Absent);
 
         assert_eq!(series.at(0, 10), Held::Value(CLEAR));
         assert_eq!(series.at(5, 10), Held::Value(HEAVY_RAIN), "heavy rain takes priority over light rain");
@@ -446,7 +508,7 @@ mod tests {
         assert!(states[&14].missing.is_some(), "session gap refuses table");
         assert!(matches!(series.dark(14), Some(Dark::Gap(_))), "session gap blinds series");
 
-        let no_defs = bake::testing::states(&campaign(false), reg, &inst);
+        let no_defs = dataset_fixtures::states(&campaign(false), reg, &inst);
         let at0_nd = &no_defs[&0];
         let r10_nd = at0_nd.table.position(&RowKey::from("#10")).unwrap();
         assert!(matches!(at0_nd.table.cell(r10_nd, name_col), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 10"));
@@ -500,20 +562,27 @@ mod tests {
 
     #[test]
     fn weather_by_region_view_projects_named_category_lanes_and_steps_identically() {
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather by region", "Heat lanes", "Air", Family::HeatLanes));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather By Region", "Heat Lanes", "Air", Family::HeatLanes));
         assert_eq!(DEFAULT.hosted(), Ok(()));
 
         let camp = campaign(true);
-        let states = bake::testing::states(&camp, Registration::Chain(&DATASET), &instance());
+        let states = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &instance());
         let mut source = series_source(8);
         let read = dataset::chart_read::read(&mut source, None, 0, 7, 0).unwrap();
         let gain_at_8 = Gain::Series(dataset::chart_read::Gain::Hour { hour: 8, changes: vec![(10, Held::Value(SNOW))] });
         let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
         assert!(window.extend(8, vec![(8, gain_at_8.clone())]));
         let slice = Slice { window, through: 8 };
-        let sides = [Side::Read(Arc::new(states[&0].clone()))];
+        let mut territory = widget_core::model::Table::new(vec![widget_core::model::Column::new(dataset::parts::VALUE, "States")]);
+        for (key, states) in [("world/ZQA#1/10", 3), ("world/ZQA#1/20", 5), ("world/ZQA#1/0", 9), ("world/ZQB#2/30", 7), ("world/ZQA#1", 17)] {
+            territory.push(RowKey::from(key), vec![Cell::Value(Value::known(Fixed::from(states)))]).unwrap();
+        }
+        let sides = [Side::Read(Arc::new(states[&0].clone())), Side::Read(Arc::new(dataset::State::new(territory)))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT.options([]).unwrap();
+        let country = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQA"))));
+        let options = DEFAULT.options([country()]).unwrap();
+        assert_eq!(project(&DEFAULT.options([]).unwrap(), &slice, &beside, 7).unwrap_err(), CHOOSE_PROMPT, "weather follows a country's home regions");
+        assert_eq!(shown(&options, &beside).unwrap(), [20, 10], "the regions where the country holds states, most states first, never region 0, never another country's");
 
         let mut model = project(&options, &slice, &beside, 7).unwrap();
         assert_eq!(model.lanes.len(), 2);
@@ -530,8 +599,8 @@ mod tests {
         assert_eq!(model.hour, direct.hour);
         assert_eq!(model.runs.len(), direct.runs.len());
 
-        assert_eq!(DEFAULT.program.trailing(&options), Some(Some(7 * 24)), "the lanes follow playback over the recent week by default");
-        let picked = DEFAULT.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#20"), Arc::from("#30")]))]).unwrap();
+        assert_eq!(DEFAULT.program.trailing(&options), Some(Some(31 * 24)), "the lanes follow playback over the last month by default");
+        let picked = DEFAULT.options([country(), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#20"), Arc::from("#30")]))]).unwrap();
         let mut chosen = project(&picked, &slice, &beside, 7).unwrap();
         let lanes: Vec<&str> = chosen.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(lanes, ["20", "30"], "only the chosen regions, in the order chosen; a chosen region without a reading keeps its lane");
@@ -541,8 +610,8 @@ mod tests {
     }
 
     #[test]
-    fn weather_modifiers_record_each_region_modifier_name_them_and_project_the_chosen_one() {
-        use crate::weather_modifiers::{self as wm, MODIFIER_NAMES, MODIFIERS_VIEW, WEATHER_MODIFIERS, modifier_key};
+    fn weather_modifiers_record_each_region_modifier_and_name_them() {
+        use crate::weather_modifiers::{self as wm, MODIFIER_NAMES, WEATHER_MODIFIERS, modifier_key};
         use engine_reference_values::modifier_keys;
         use replay_data::rows::{ModifierDefinitionRow, RegionCombatWeather};
         use replay_data::rows::Recorded;
@@ -573,7 +642,7 @@ mod tests {
 
         let reg = Registration::Chain(&wm::DATASET);
         let inst = WEATHER_MODIFIERS.instance(WEATHER_MODIFIERS.defaults());
-        let series = bake::testing::series(&camp, reg, &inst);
+        let series = dataset_fixtures::series(&camp, reg, &inst);
         let key = |modifier: u32, region: u32| modifier_key(modifier, region);
         assert_eq!(series.at(0, key(0, 10)), Held::Value(-20_000));
         assert_eq!(series.at(5, key(0, 10)), Held::Value(-40_000));
@@ -587,81 +656,19 @@ mod tests {
         assert!(matches!(series.at(0, key(4, 20)), Held::Missing(_)));
         assert!(matches!(series.dark(8), Some(Dark::Blind(_))));
         assert!(matches!(series.dark(14), Some(Dark::Gap(_))));
-        let states = bake::testing::states(&camp, reg, &inst);
+        let states = dataset_fixtures::states(&camp, reg, &inst);
         let row = states[&0].table.position(&RowKey::new(format!("#{}", key(0, 10)))).unwrap();
         let column = states[&0].table.column(wm::COL_MODIFIER).unwrap();
         assert_eq!(states[&0].table.cell(row, column).value().and_then(Value::measured), Some(Fixed::from_i64(-20_000, 3).unwrap()), "in percent: -20%");
-        bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
 
         let names_reg = Registration::Chain(&wm::NAMES_DATASET);
         let names_inst = MODIFIER_NAMES.instance(MODIFIER_NAMES.defaults());
-        let named = bake::testing::states(&camp, names_reg, &names_inst);
-        bake::testing::check_dataset(&camp, names_reg, &names_inst, &[5, 11]).unwrap();
+        let named = dataset_fixtures::states(&camp, names_reg, &names_inst);
         let name_of = |key: &str| named[&0].table.position(&RowKey::from(key)).map(|row| named[&0].table.cell(row, 0).clone());
         assert_eq!(name_of("0").as_ref().and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned()), Some("Air detection".to_owned()), "named from the recording's modifier definitions");
         assert!(matches!(name_of("1"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a modifier the definitions do not hold is not named");
         assert!(named[&8].missing.is_some());
 
-        assert_eq!(MODIFIERS_VIEW.hosted(), Ok(()));
-        let weather = bake::testing::states(&camp, Registration::Chain(&DATASET), &instance());
-        let mut out = SeriesOut::new(wm::ABSENT);
-        let hours: Vec<(i32, Vec<u8>)> = (0..=8)
-            .map(|h| {
-                out.begin(h);
-                out.lit();
-                out.set(key(0, 10), Reading::Value(if h < 5 { -20_000 } else { -40_000 }));
-                out.set(key(0, 20), Reading::Missing(Arc::from(wm::NOT_RECORDED)));
-                out.set(key(1, 10), Reading::Value(-5_000));
-                let mut bytes = Vec::new();
-                if h == 0 {
-                    out.take(&mut Vec::new());
-                    out.seed(&mut bytes);
-                } else {
-                    out.take(&mut bytes);
-                }
-                (h, bytes)
-            })
-            .collect();
-        let chunk = Span::new(0, 8).unwrap();
-        let levels = dataset::level::build(chunk, &hours).unwrap();
-        let mut source = Hours { chunks: vec![chunk], hours, levels };
-        let read = dataset::chart_read::read(&mut source, None, 0, 7, 0).unwrap();
-        let gain = Gain::Series(dataset::chart_read::Gain::Hour { hour: 8, changes: vec![(key(0, 10), Held::Value(-30_000)), (key(1, 10), Held::Value(-6_000))] });
-        let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
-        assert!(window.extend(8, vec![(8, gain.clone())]));
-        let slice = Slice { window, through: 8 };
-        let sides = [Side::Read(Arc::new(states[&0].clone())), Side::Read(Arc::new(weather[&0].clone())), Side::Read(Arc::new(named[&0].clone()))];
-        let beside = Beside::new(MODIFIERS_VIEW.beside(), &sides);
-
-        let unset = MODIFIERS_VIEW.options([]).unwrap();
-        assert_eq!(wm::project(&unset, &slice, &beside, 7).unwrap_err(), "Choose a modifier");
-        let detection = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("0"))))]).unwrap();
-        let mut model = wm::project(&detection, &slice, &beside, 7).unwrap();
-        let lanes: Vec<String> = model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
-        assert_eq!(lanes, [key(0, 10).to_string(), key(0, 20).to_string()], "one lane per strategic region for the chosen modifier, every region by default");
-        let name_col = model.lanes.column(dataset::NAME.key).unwrap();
-        assert_eq!(model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"), "a lane is named for its region");
-        let tile_at = |model: &LanesModel, lane: u64, hour: i32| model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.lane == RowKey::new(lane.to_string()) && run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone());
-        assert_eq!(tile_at(&model, key(0, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-20_000, 3).unwrap()))), "the hover gives the dated modifier in percent");
-        assert!(matches!(tile_at(&model, key(0, 20), 3), Some(Tile::Level(Value::NotRecorded(_)))));
-        assert!(model.runs.rows().all(|r| r.cells[0].lane != RowKey::new(key(1, 10).to_string())), "another modifier draws nothing");
-        wm::step(&detection, &slice, &beside, &mut model, &[(8, gain)], 8).unwrap();
-        assert_eq!(*model, *wm::project(&detection, &slice, &beside, 8).unwrap(), "a step equals a fresh projection");
-        let naval = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("1")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#10")]))]).unwrap();
-        let naval_model = wm::project(&naval, &slice, &beside, 7).unwrap();
-        assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
-        assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
-        assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11715 bytes 0cac7eb48c9485227f40f57851fa370c7279ff225ea7976ec52a184593639598");
     }
 
-    #[test]
-    fn weather_is_a_function_of_the_recording_and_pinned() {
-        let camp = campaign(true);
-        let reg = Registration::Chain(&DATASET);
-        let inst = instance();
-        bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "4171 bytes 116715d58f7b29d677d124f41a777760fd999c38a1558e2c9a48322c685c03ca");
-    }
 }

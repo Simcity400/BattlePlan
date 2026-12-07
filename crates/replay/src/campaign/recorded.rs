@@ -2,7 +2,7 @@ use super::{CampaignHistory, SeekResult, build_history, file, validate_records};
 use recording::{At, Choices, Generation, Limits, Line, Reader, Refusal, RunId};
 pub use recording::Threads;
 use recording_format::ReadAt;
-use replay_columnar::container::Revision;
+use recording_format::Revision;
 use replay_data::{
     BranchId, Hour,
     codec::invalid_static,
@@ -94,10 +94,6 @@ impl ReadAt for Upto {
     }
 }
 
-fn revision_of(revision: recording_format::Revision) -> Revision {
-    Revision { number: revision.number, length: revision.length, root: revision.root }
-}
-
 fn refusal(refused: Refusal) -> io::Error {
     match refused {
         Refusal::Refused { name, detail } => io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {detail}")),
@@ -172,7 +168,7 @@ impl Recorded {
     fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads) -> io::Result<Self> {
         let reader = Reader::open_with(held, Limits::ASSIGNED, threads).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
-        let revision = revision_of(file.revision());
+        let revision = file.revision();
         let saved = file::saved_revision(file)?;
         let (records, runs) = file::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;

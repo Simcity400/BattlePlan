@@ -82,7 +82,7 @@ pub static SLOT_DETAILS: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "TAG#slot/s/{index} for each slot, child rows /mc/{c}, /mc/{c}/src/{s}, /b/{b}, and country grant rows TAG#slot/g/{g}, /t/{r}, /c/{r}",
     columns: &[
-        ColumnSpec::new(COL_ROW_KIND, CellKind::Text, "Kind of detail row (slot, modifier-component, modifier-source, applied-bonus, grant, grant-tech, grant-category, refusal)").label("Row kind"),
+        ColumnSpec::new(COL_ROW_KIND, CellKind::Text, "Kind of detail row (slot, modifier-component, modifier-source, applied-bonus, grant, grant-tech, grant-category, refusal)").label("Row Kind"),
         ColumnSpec::new(COL_SLOT, CellKind::Value, "Zero-based research slot index or parent ordinal").label("Slot"),
         ColumnSpec::new(COL_STATUS, CellKind::Text, "Slot status (Researching, Idle, or refusal) or grant kind").label("Status"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "Localised technology, modifier source, bonus, grant, or restriction name").label("Name"),
@@ -90,35 +90,35 @@ pub static SLOT_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "Raw recorded token or modifier kind code").label("Token"),
         ColumnSpec::new(COL_DATABASE_INDEX, CellKind::Value, "Technology database index or bonus/grant id").label("Id"),
         ColumnSpec::new(COL_TECH_HANDLE, CellKind::Value, "Technology handle or grant ordinal").label("Handle"),
-        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "Authored research folder key or parent modifier kind").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "Authored research folder key or parent modifier kind").label("Folder Key"),
         ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "Localised research folder name").label("Folder"),
-        ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "Game hour of the ResearchInputs slice read").label("Read hour"),
-        ColumnSpec::new(COL_FIRST_OBSERVED, CellKind::Value, "First observed hour of the active assignment, or not recorded naming why").label("First observed"),
-        ColumnSpec::new(COL_STARTED_AFTER, CellKind::Value, "Last hour before the assignment was first observed, when known").label("Started after"),
-        ColumnSpec::new(COL_PROGRESS_RAW, CellKind::Value, "Recorded progress in fixed5 days").label("Progress days"),
-        ColumnSpec::new(COL_BASE_COST, CellKind::Value, "Recorded base research cost in fixed5 days, or cost reduction on bonuses/grants").label("Base cost"),
+        ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "Game hour of the ResearchInputs slice read").label("Read Hour"),
+        ColumnSpec::new(COL_FIRST_OBSERVED, CellKind::Value, "First observed hour of the active assignment, or not recorded naming why").label("First Observed"),
+        ColumnSpec::new(COL_STARTED_AFTER, CellKind::Value, "Last hour before the assignment was first observed, when known").label("Started After"),
+        ColumnSpec::new(COL_PROGRESS_RAW, CellKind::Value, "Recorded progress in fixed5 days").label("Progress Days"),
+        ColumnSpec::new(COL_BASE_COST, CellKind::Value, "Recorded base research cost in fixed5 days, or cost reduction on bonuses/grants").label("Base Cost"),
         ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Research progress percentage (scale 3)").label("Progress"),
-        ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Recorded banked research days (fixed5)").label("Banked days"),
-        ColumnSpec::new(COL_APPLIED_DAYS, CellKind::Value, "Recorded applied saved research days (fixed5)").label("Applied days"),
-        ColumnSpec::new(COL_SAVED_CREDIT, CellKind::Value, "Saved research credit derived from applied days and speed multiplier (fixed5)").label("Saved credit"),
+        ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Recorded banked research days (fixed5)").label("Banked Days"),
+        ColumnSpec::new(COL_APPLIED_DAYS, CellKind::Value, "Recorded applied saved research days (fixed5)").label("Applied Days"),
+        ColumnSpec::new(COL_SAVED_CREDIT, CellKind::Value, "Saved research credit derived from applied days and speed multiplier (fixed5)").label("Saved Credit"),
         ColumnSpec::new(COL_SPEED_MULTIPLIER, CellKind::Value, "Recorded slot research speed multiplier or speed bonus (fixed5)").label("Speed"),
-        ColumnSpec::new(COL_AHEAD_REDUCTION, CellKind::Value, "Recorded ahead-of-time reduction in fixed5 years").label("Ahead reduction"),
-        ColumnSpec::new(COL_YEAR, CellKind::Value, "Technology base year from ResearchModifiers").label("Base year"),
-        ColumnSpec::new(COL_AHEAD_FACTOR, CellKind::Value, "Ahead-of-time penalty factor from ResearchModifiers (fixed5)").label("Ahead factor"),
-        ColumnSpec::new(COL_MIN_SPEED, CellKind::Value, "Minimum research speed from ResearchModifiers (fixed5)").label("Minimum speed"),
-        ColumnSpec::new(COL_TOTAL_BONUS, CellKind::Value, "Total speed bonus or modifier component/source raw fixed5 value").label("Total bonus"),
-        ColumnSpec::new(COL_RATE, CellKind::Value, "Effective daily research rate at read hour (fixed5)").label("Effective rate"),
-        ColumnSpec::new(COL_PENALTY, CellKind::Value, "Ahead-of-time penalty at read hour (fixed5)").label("Ahead penalty"),
-        ColumnSpec::new(COL_AHEAD_DAYS, CellKind::Value, "Days ahead of base year at read hour, or grant uses").label("Ahead days"),
+        ColumnSpec::new(COL_AHEAD_REDUCTION, CellKind::Value, "Recorded ahead-of-time reduction in fixed5 years").label("Ahead Reduction"),
+        ColumnSpec::new(COL_YEAR, CellKind::Value, "Technology base year from ResearchModifiers").label("Base Year"),
+        ColumnSpec::new(COL_AHEAD_FACTOR, CellKind::Value, "Ahead-of-time penalty factor from ResearchModifiers (fixed5)").label("Ahead Factor"),
+        ColumnSpec::new(COL_MIN_SPEED, CellKind::Value, "Minimum research speed from ResearchModifiers (fixed5)").label("Minimum Speed"),
+        ColumnSpec::new(COL_TOTAL_BONUS, CellKind::Value, "Total speed bonus or modifier component/source raw fixed5 value").label("Total Bonus"),
+        ColumnSpec::new(COL_RATE, CellKind::Value, "Effective daily research rate at read hour (fixed5)").label("Effective Rate"),
+        ColumnSpec::new(COL_PENALTY, CellKind::Value, "Ahead-of-time penalty at read hour (fixed5)").label("Ahead Penalty"),
+        ColumnSpec::new(COL_AHEAD_DAYS, CellKind::Value, "Days ahead of base year at read hour, or grant uses").label("Ahead Days"),
         ColumnSpec::new(COL_FLOORED, CellKind::Value, "1 when the rate hit the minimum speed floor, 0 otherwise").label("Floored"),
-        ColumnSpec::new(COL_REMAINING_DAYS, CellKind::Value, "Game remaining days estimate at read hour, or grant active claims").label("Remaining days"),
-        ColumnSpec::new(COL_ESTIMATE_RAW, CellKind::Value, "Unrounded remaining days estimate in fixed5 days").label("Exact days left"),
+        ColumnSpec::new(COL_REMAINING_DAYS, CellKind::Value, "Game remaining days estimate at read hour, or grant active claims").label("Remaining Days"),
+        ColumnSpec::new(COL_ESTIMATE_RAW, CellKind::Value, "Unrounded remaining days estimate in fixed5 days").label("Exact Days Left"),
         ColumnSpec::new(COL_ROUNDING_RAW, CellKind::Value, "Whole-day rounding delta in fixed5 days").label("Rounding"),
-        ColumnSpec::new(COL_ESTIMATE_SOURCE, CellKind::Text, "Source of the estimate (modifiers or fresh) or not recorded naming why").label("Estimate source"),
-        ColumnSpec::new(COL_MODIFIERS_STATUS, CellKind::Text, "ok when ResearchModifiers resolved, or not recorded naming why").label("Modifiers status"),
-        ColumnSpec::new(COL_BONUSES_STATUS, CellKind::Text, "ok when ResearchAppliedBonuses resolved, or not recorded naming why").label("Bonuses status"),
-        ColumnSpec::new(COL_GRANTS_STATUS, CellKind::Text, "ok when research grant inventory resolved, or not recorded naming why").label("Grants status"),
-        ColumnSpec::new(COL_GRANTS_NEXT_ID, CellKind::Value, "Recorded research grant counter next_id").label("Grant counter"),
+        ColumnSpec::new(COL_ESTIMATE_SOURCE, CellKind::Text, "Source of the estimate (modifiers or fresh) or not recorded naming why").label("Estimate Source"),
+        ColumnSpec::new(COL_MODIFIERS_STATUS, CellKind::Text, "ok when ResearchModifiers resolved, or not recorded naming why").label("Modifiers Status"),
+        ColumnSpec::new(COL_BONUSES_STATUS, CellKind::Text, "ok when ResearchAppliedBonuses resolved, or not recorded naming why").label("Bonuses Status"),
+        ColumnSpec::new(COL_GRANTS_STATUS, CellKind::Text, "ok when research grant inventory resolved, or not recorded naming why").label("Grants Status"),
+        ColumnSpec::new(COL_GRANTS_NEXT_ID, CellKind::Value, "Recorded research grant counter next_id").label("Grant Counter"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -179,7 +179,7 @@ pub static QUERY: Dataset = Dataset {
         LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(SlotDetails::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };
@@ -1937,10 +1937,8 @@ pub(crate) mod tests {
         let campaign = full_slot_detail_campaign();
         let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
 
-        let states = bake::testing::states(&campaign, registration, &instance);
+        let states = dataset_fixtures::states(&campaign, registration, &instance);
         let detail = read_slot_detail(&states[&24], "KQA#0/s/0", 24).unwrap();
         assert_eq!(detail.name.display_text(), Some("Optic Relay Mk I"));
         assert_eq!(detail.folder_name.as_ref().and_then(TextState::display_text), Some("Optics"));
@@ -1973,10 +1971,8 @@ pub(crate) mod tests {
         let campaign = older_recording_absent_operands_campaign();
         let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[12]).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &[12]).unwrap();
 
-        let states = bake::testing::states(&campaign, registration, &instance);
+        let states = dataset_fixtures::states(&campaign, registration, &instance);
         let detail = read_slot_detail(&states[&0], "KQA#0/s/0", 0).unwrap();
         assert_eq!(detail.name.display_text(), Some("Optic Relay Mk I"));
         assert_eq!(detail.database_index, None);

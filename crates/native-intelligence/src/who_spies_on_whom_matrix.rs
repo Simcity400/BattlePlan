@@ -270,7 +270,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 pub static MATRIX_VIEW: View = View {
     kind: "who-spies-on-whom",
     view: "matrix",
-    title: "Who spies on whom",
+    title: "Who Spies On Whom",
     group: "Intelligence",
     label: "Matrix",
     family: Family::HeatMatrix,

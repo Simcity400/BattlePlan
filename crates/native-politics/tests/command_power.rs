@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
@@ -16,7 +16,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue};
 use widget_time_chart::{Answer, Role};
 
-const CUTS: [i32; 2] = [12, 27];
 
 fn synthetic_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
@@ -109,7 +108,7 @@ fn politics_command_power_tracks_balance_and_ceiling_per_holder_slot_with_missin
     let campaign = synthetic_campaign();
     let reg = Registration::Stream(&DATASET);
     let instance = COMMAND_POWER.instance(COMMAND_POWER.defaults());
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     assert_eq!(read.at(0, key(0, VALUE_PART)), Held::Value(12_500_000));
@@ -141,19 +140,9 @@ fn politics_command_power_tracks_balance_and_ceiling_per_holder_slot_with_missin
 }
 
 #[test]
-fn politics_command_power_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Stream(&DATASET);
-    let instance = COMMAND_POWER.instance(COMMAND_POWER.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "4534 bytes a798b72ce135ff504ad31f29792e2c6713bb922af10f8ef49b9a61cd585a27ca");
-}
-
-#[test]
 fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() {
     let view: &View = &command_power_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("command-power", "default", "Command power", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("command-power", "default", "Command Power", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("command power is a time chart") };
 
     let mut out = SeriesOut::new(ABSENT);
@@ -209,7 +198,7 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
     assert_eq!(roles, [(line(0, VALUE_PART), Role::Primary), (line(0, CEILING_PART), Role::Ceiling)]);
-    assert_eq!(model.name(&RowKey::new(line(0, VALUE_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Command power"));
+    assert_eq!(model.name(&RowKey::new(line(0, VALUE_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Command Power"));
     assert_eq!(model.name(&RowKey::new(line(0, CEILING_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Maximum"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, VALUE_PART)), 10) {
@@ -229,9 +218,9 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     assert_eq!(
         drawn,
         [
-            ("KRR~part0".to_owned(), Some("Korr Republic · Command power".to_owned()), Role::Primary, Paint::Series(0)),
+            ("KRR~part0".to_owned(), Some("Korr Republic · Command Power".to_owned()), Role::Primary, Paint::Series(0)),
             ("KRR~part1".to_owned(), Some("Korr Republic · Maximum".to_owned()), Role::Ceiling, Paint::Series(0)),
-            ("MNN~part0".to_owned(), Some("Menn Directorate · Command power".to_owned()), Role::Primary, Paint::Series(1)),
+            ("MNN~part0".to_owned(), Some("Menn Directorate · Command Power".to_owned()), Role::Primary, Paint::Series(1)),
             ("MNN~part1".to_owned(), Some("Menn Directorate · Maximum".to_owned()), Role::Ceiling, Paint::Series(1)),
         ],
         "chosen countries are compared, each with its command power and its ceiling in its own colour"

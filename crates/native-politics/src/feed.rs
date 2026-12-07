@@ -175,7 +175,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 1,
+    version: 3,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -1813,7 +1813,7 @@ impl Feed {
                 }
                 continue;
             }
-            if read < first {
+            if read < first || self.hidden(events, at, kind) {
                 continue;
             }
             fresh.push((at, key, kind, read));
@@ -1848,6 +1848,14 @@ impl Feed {
             };
             born.push(BornEntry { order: (source_order::FEED, key), occurrence, inferred_peace: None });
         }
+    }
+
+    fn hidden(&self, events: &In<'_>, at: u32, kind: u8) -> bool {
+        if !matches!(kind, code::SCRIPT_EVENT | code::NEWS_EVENT | code::EVENT_OPTION) {
+            return false;
+        }
+        let Some(token) = events.text(self.feed.token, at).and_then(utf8) else { return false };
+        matches!(self.definitions.event(token), Ok(Some(event)) if event.hidden)
     }
 
     fn strike_rows(&mut self, strikes: &In<'_>, tokens: &In<'_>, now: i32, born: &mut Vec<BornEntry>) {

@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Key, Point, Rect, Transform, Tween, Wave};
+use crate::{BandEdges, Color, Key, Nudge, Point, Rect, Transform, Tween, Wave};
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -87,6 +87,7 @@ pub struct ReconcileStats {
 struct SlotState {
     key: Key,
     base: Transform,
+    nudge: Nudge,
     wave: Option<Wave>,
     fade: f32,
     rate: f32,
@@ -320,7 +321,7 @@ impl Scene {
             clips_dirty: true,
             widget_dirty: true,
             sent_pool_len: u32::MAX,
-            sent_order_len: 0,
+            sent_order_len: u32::MAX,
             sent_slot_len: u32::MAX,
         }
     }
@@ -909,7 +910,7 @@ impl Scene {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
+            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -1060,6 +1061,16 @@ impl Scene {
         true
     }
 
+    pub fn set_nudge(&mut self, key: Key, nudge: Nudge) -> bool {
+        let Some(&idx) = self.slot_index.get(&key) else { return false };
+        let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+        if st.nudge != nudge {
+            st.nudge = nudge;
+            self.dirty_slots.push(u32::from(idx));
+        }
+        true
+    }
+
     pub fn set_wave(&mut self, key: Key, wave: Option<Wave>) -> bool {
         let Some(&idx) = self.slot_index.get(&key) else { return false };
         let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
@@ -1115,6 +1126,9 @@ impl Scene {
                 opacity: st.base.opacity * st.fade,
                 wave: st.wave.map_or([0.0, 0.0], |w| [w.low, w.period]),
                 phase: st.wave.map_or(0.0, |w| w.phase),
+                nudge: st.nudge.by,
+                shade: st.nudge.shade,
+                pad: [0.0; 3],
             },
             None => SlotRecord::IDENTITY,
         }
@@ -1143,11 +1157,16 @@ impl Scene {
         p.clips = None;
         p.widget = None;
         let pool_len = self.pool.len() as u32;
+        let unsent = self.sent_pool_len == u32::MAX;
         if pool_len != self.sent_pool_len {
             p.pool_len = Some(pool_len);
             self.sent_pool_len = pool_len;
         }
         let mut dirty = std::mem::take(&mut self.dirty_records);
+        if unsent {
+            dirty.clear();
+            dirty.extend(0..pool_len);
+        }
         dirty.sort_unstable();
         dirty.dedup();
         for_runs(&dirty, |first, count| {
@@ -1565,6 +1584,35 @@ impl Scene {
                 if !covered {
                     out.push((p, o.key));
                 }
+            }
+        }
+        out
+    }
+
+    pub fn inks(&self) -> Vec<(Rect, Vec<Color>)> {
+        use crate::record::{flag, kind};
+        let mut laid: std::collections::HashMap<u32, Rect> = std::collections::HashMap::new();
+        for st in self.marks.values() {
+            if let Some(rect) = st.laid {
+                laid.extend(st.pool.iter().map(|&i| (i, rect)));
+            }
+        }
+        let mut out = Vec::new();
+        for &i in &self.order {
+            let r = &self.pool[i as usize];
+            let colours: Vec<Color> = match r.kind {
+                _ if r.flags & flag::RAMP != 0 => continue,
+                kind::RECT if r.b[1] > 0.0 => vec![Color(r.color), Color(r.color2)],
+                kind::RECT => vec![Color(r.color)],
+                kind::GLYPH | kind::CAPSULE | kind::TRAPEZOID | kind::SECTOR | kind::HATCH | kind::BAND => vec![Color(r.color)],
+                _ => continue,
+            };
+            let colours: Vec<Color> = colours.into_iter().filter(|colour| colour.a() > 0).collect();
+            let t = self.slot_transform(r.slot);
+            let Some(rect) = crate::pick::bounds(r, &t, Some(self.fraction), laid.get(&i).copied(), crate::Reach::EXACT) else { continue };
+            let rect = clipped(rect, self.clip_rect(r.clip));
+            if !colours.is_empty() && !rect.is_empty() {
+                out.push((rect, colours));
             }
         }
         out

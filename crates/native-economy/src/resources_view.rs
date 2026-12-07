@@ -6,9 +6,9 @@ use views::series::LABELS;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Format, NumberFormat, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::resources::{COL_DEMAND, COL_NET, COL_RESOURCE, COL_SLOT, COL_SUPPLY, RESOURCES};
+use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, COL_RESOURCE, COL_SLOT, FIGURES, RESOURCES};
 use crate::trade_view::chosen_slot;
 
 pub const NO_COUNTRY: &str = "Choose a country to see its resource balance";
@@ -16,7 +16,11 @@ pub const NO_ROW: &str = "No row of this resource was recorded for this country 
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
-pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide unused resources", kind: views::OptionKind::Toggle { default: false } };
+pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: true } };
+pub const RESOURCE_HEAD: &str = "Resource";
+pub const BALANCE_HEAD: (&str, &str) = ("Surplus Or Shortage", "Balance");
+pub const NET_HEAD: &str = "Net";
+pub const UNIT: &str = "Units Per Day";
 const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
 
 fn scaled(value: &Value) -> Option<i128> {
@@ -33,9 +37,10 @@ fn scaled(value: &Value) -> Option<i128> {
 
 fn summary(short: usize, unrecorded: usize) -> String {
     match (short, unrecorded) {
-        (s, _) if s > 0 => format!("{s} short"),
-        (_, 0) => "No shortages".to_owned(),
-        _ => widget_core::missing::DASH.to_owned(),
+        (0, 0) => "No Shortages".to_owned(),
+        (s, 0) => format!("{s} Short"),
+        (0, n) => format!("{n} Not Recorded"),
+        (s, n) => format!("{s} Short \u{b7} {n} Not Recorded"),
     }
 }
 
@@ -43,25 +48,30 @@ fn value_at(state: &State, row: usize, col: usize) -> Value {
     state.table.cell(row, col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_ROW)))
 }
 
+fn summed(terms: &[&Value], sign: i128) -> Value {
+    let mut sum = 0i128;
+    for term in terms {
+        match term.measured() {
+            Some(units) => sum += units.trunc(),
+            None => return (*term).clone(),
+        }
+    }
+    Value::known(Fixed::integer(sign * sum))
+}
+
 fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let (slot, country_name) = chosen_slot(options, beside, NO_COUNTRY)?;
+    let (slot, _) = chosen_slot(options, beside, NO_COUNTRY)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.resources holds no {key} column"));
-    let (slot_col, res_col, name_col, paint_col, art_col, net_col, supply_col, demand_col) = (
-        col(COL_SLOT)?,
-        col(COL_RESOURCE)?,
-        col(dataset::NAME.key)?,
-        col(dataset::PAINT.key)?,
-        col(dataset::ART.key)?,
-        col(COL_NET)?,
-        col(COL_SUPPLY)?,
-        col(COL_DEMAND)?,
-    );
+    let (slot_col, res_col, name_col, paint_col, art_col) = (col(COL_SLOT)?, col(COL_RESOURCE)?, col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(dataset::ART.key)?);
+    let figure_cols = FIGURES.iter().map(|&(key, _)| col(key)).collect::<Result<Vec<usize>, String>>()?;
+    let at = |key: &str| FIGURES.iter().position(|&(k, _)| k == key).unwrap_or(0);
+    let (net_at, produced_at, imported_at, exported_at, projects_at, production_at) = (at(COL_NET), at(COL_PRODUCED), at(COL_IMPORTED), at(COL_EXPORTED), at(COL_PROJECTS), at(COL_PRODUCTION));
 
-    let mut rows: Vec<(usize, u32, Who, Value, Value, Value)> = Vec::new();
+    let mut rows: Vec<(usize, u32, Who, Vec<Value>)> = Vec::new();
     for at in 0..t.len() {
         if !matches!(t.cell(at, slot_col), Cell::Empty) {
             continue;
@@ -75,34 +85,35 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
             Some(art) => Who::new(name, paint).art(art),
             None => Who::new(name, paint),
         };
-        let (net, supply, demand) = match t.position(&RowKey::from(format!("{slot}/{res_id}").as_str())) {
-            Some(r) => (value_at(state, r, net_col), value_at(state, r, supply_col), value_at(state, r, demand_col)),
-            None => {
-                let missing = Value::NotRecorded(reason(NO_ROW));
-                (missing.clone(), missing.clone(), missing)
-            }
+        let figures: Vec<Value> = match t.position(&RowKey::from(format!("{slot}/{res_id}").as_str())) {
+            Some(r) => figure_cols.iter().map(|&c| value_at(state, r, c)).collect(),
+            None => vec![Value::NotRecorded(reason(NO_ROW)); FIGURES.len()],
         };
-        if options.toggle(HIDE_UNUSED.name) && supply.is_zero() && demand.is_zero() {
+        if options.toggle(HIDE_UNUSED.name) && figures.iter().enumerate().all(|(i, v)| i == net_at || v.is_zero()) {
             continue;
         }
-        rows.push((rows.len(), res_id, who, net, supply, demand));
+        rows.push((rows.len(), res_id, who, figures));
     }
 
-    rows.sort_by_key(|(pos, _, _, net, _, _)| balance_order(scaled(net), *pos));
+    rows.sort_by_key(|(pos, _, _, figures)| balance_order(scaled(&figures[net_at]), *pos));
 
-    let short = rows.iter().filter(|(_, _, _, net, _, _)| scaled(net).is_some_and(|v| v < 0)).count();
-    let unrecorded = rows.iter().filter(|(_, _, _, net, _, _)| scaled(net).is_none()).count();
+    let short = rows.iter().filter(|(_, _, _, figures)| scaled(&figures[net_at]).is_some_and(|v| v < 0)).count();
+    let unrecorded = rows.iter().filter(|(_, _, _, figures)| scaled(&figures[net_at]).is_none()).count();
 
-    let net_fmt = Format::Number(NumberFormat::new(2).signed());
-    let flow_fmt = Format::Number(NumberFormat::new(2));
-    let mut b = BarsBuilder::net(hour, "Net a day", net_fmt, ("In", "Out"), flow_fmt);
-    b.unit("per day");
-    b.caption(country_name, Some(&summary(short, unrecorded)));
+    let net_fmt = Format::Number(NumberFormat::new(0).signed());
+    let flow_fmt = Format::Number(NumberFormat::new(0));
+    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In", "Out"), flow_fmt);
+    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(&summary(short, unrecorded));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }
-    for (_, res_id, who, net, supply, demand) in rows {
-        b.row(&res_id.to_string(), who, net).in_out(supply, demand);
+    for (_, res_id, who, figures) in rows {
+        let inflow = summed(&[&figures[produced_at], &figures[imported_at]], 1);
+        let outflow = summed(&[&figures[exported_at], &figures[projects_at], &figures[production_at]], -1);
+        let mut row = b.row(&res_id.to_string(), who, figures[net_at].clone()).in_out(inflow, outflow);
+        for (i, &(_, label)) in FIGURES.iter().enumerate().filter(|&(i, _)| i != net_at) {
+            row = row.fact_value(label, figures[i].clone(), net_fmt.clone());
+        }
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -110,7 +121,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
 pub static BARS_VIEW: View = View {
     kind: "resource-balance",
     view: "bars",
-    title: "Resource balance",
+    title: "Resource Balance",
     group: "Economy",
     label: "Bars",
     family: Family::Bars,

@@ -1,7 +1,7 @@
 use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{band, focus_ring};
 
 use crate::draw::Mark;
@@ -20,7 +20,7 @@ fn flag_marks() -> Key {
     Key::of(("card", "flag marks"))
 }
 
-pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
+pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx: &Ctx<'_>) {
     for (n, m) in marks.iter().enumerate() {
         let k = key.child(n);
         match m {
@@ -30,7 +30,13 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
             Mark::Wedge { area, ink } => out.b.area(k, *area, &AreaPaint::Solid(*ink)),
-            Mark::Meter(row) => widget_meter::row::draw(out, k, row, cx),
+            Mark::Flip(Some((about, vertical))) => {
+                out.eased(Eased::flip(key.child("flip"), within, *about, *vertical));
+            }
+            Mark::Flip(None) => {
+                out.b.select_slot(within);
+            }
+            Mark::Meter(row) => widget_meter::row::draw(out, k, row, Some(within), cx),
             Mark::Shown { .. } => {}
         }
     }
@@ -53,7 +59,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
         let _ = out.moving(Moving { key: head_slot(), x: 0.0, y: l.head_top, offset, glide: false, axis: None, opacity: 1.0 });
         if let Some((rect, a)) = &head.flag {
             out.group(flag_group(), head.flag_stamp, |out| {
-                emit(out, flag_marks(), &head.flag_marks, cx);
+                emit(out, flag_marks(), &head.flag_marks, head_slot(), cx);
                 out.b.node_in(Node::new(flag_node(), Role::Image, *rect).name(a.short.to_string()), list_key());
             });
         }
@@ -65,7 +71,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
                 if h.focused {
                     focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
                 }
-                emit(out, h.ids.marks, &h.drawn.marks, cx);
+                emit(out, h.ids.marks, &h.drawn.marks, head_slot(), cx);
                 out.area(CardTarget::Hero(h.key.clone()), h.rect);
                 let s = &h.drawn.spoken;
                 out.b.node_in(Node::new(h.ids.node, Role::ListItem, h.rect).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone()), list_key());
@@ -84,7 +90,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
-            emit(out, p.ids.marks, &p.marks, cx);
+            emit(out, p.ids.marks, &p.marks, p.ids.slot, cx);
             let s = &p.spoken;
             let node = if p.kind == RowKind::Section {
                 Node::new(p.ids.node, Role::Label, row).name(s.spoken.clone())

@@ -1,4 +1,4 @@
-use views::common::COUNTRIES;
+use views::common::{COUNTRIES, FOLLOW};
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
 use views::series::LABELS;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
@@ -14,9 +14,10 @@ pub const LOOK: FlowLook = FlowLook {
     label: "Divisions",
     headers: ("Senders", "Hosts"),
     unread: NOT_RECORDED,
+    unit: None,
 };
 
-const BETWEEN: OptionSpec = between(&[("touching", "Their forces with anyone"), ("between", "Only forces between them")]);
+const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
@@ -27,12 +28,12 @@ fn project(options: &Options, state: &dataset::State, _: &Population, beside: &B
 pub static DEFAULT: View = View {
     kind: "volunteers",
     view: "default",
-    title: "Volunteers & expeditionaries",
+    title: "Volunteers & Expeditionaries",
     group: "Diplomacy",
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[SHOWN, COUNTRIES, BETWEEN],
+    options: &[SHOWN, FOLLOW, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
@@ -76,9 +77,9 @@ mod tests {
         });
 
         let vol_inst = VOLUNTEERS.instance(VOLUNTEERS.defaults());
-        let vol_states = bake::testing::states(&campaign, dataset::Registration::Chain(&crate::volunteers::DATASET), &vol_inst);
+        let vol_states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&crate::volunteers::DATASET), &vol_inst);
         let countries_inst = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-        let country_states = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries_inst);
+        let country_states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries_inst);
 
         let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
         let beside = Beside::new(DEFAULT.beside(), &sides);

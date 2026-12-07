@@ -25,15 +25,15 @@ pub fn sample_counts() -> Option<Vec<u32>> {
     })
 }
 
-pub fn campaign_key(replay: &replay::campaign::Replay) -> String {
-    try_campaign_key(replay).expect("campaign key allocation failed")
+pub fn campaign_key(campaign_id: &[u8]) -> String {
+    try_campaign_key(campaign_id).expect("campaign key allocation failed")
 }
 
-pub fn try_campaign_key(replay: &replay::campaign::Replay) -> io::Result<String> {
+pub fn try_campaign_key(campaign_id: &[u8]) -> io::Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let length = engine_allocation::mul(replay.campaign_id.len(), 2)?;
+    let length = engine_allocation::mul(campaign_id.len(), 2)?;
     let mut key = engine_allocation::vec(length)?;
-    for byte in &replay.campaign_id {
+    for byte in campaign_id {
         key.push(HEX[(byte >> 4) as usize]);
         key.push(HEX[(byte & 15) as usize]);
     }

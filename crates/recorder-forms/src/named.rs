@@ -95,12 +95,18 @@ const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause co
 const DECISION: &str = "A decision, its category and its place are named by its token and state target with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
 const EVENT: &str = "An event's title, option, option letter, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
 const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
+const MONTH_PART: &str = "A month's part is named from its source, its army group's recorded name or its equipment type, which this row keeps no key of";
 const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
 const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
 const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
 const FEED: &str = "A feed event's date, item and details are named from their kept keys: the event, decision, window, weapon, faction, project, state or province each names and, for a guarantee or strike dated before its session, who held its countries' tags then";
 const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
+const BUILT: &str = "A spending source, purpose, equipment type, design or building type is named from its tokens, definitions and localisation, which this row keeps none of";
+const LINE: &str = "A production line's design, its category and its organisation's icon are named and pictured from the design's definition and the organisation's sprites, which this row keeps none of";
+const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
+const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
+const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
     Row::Country
@@ -124,6 +130,10 @@ fn owner_war_or_enemy(key: &str) -> Row {
 
 fn owner_or_part(key: &str) -> Row {
     if key.contains('/') { Row::Resolved } else { Row::Country }
+}
+
+fn country_or_model(key: &str) -> Row {
+    if key.starts_with("C/") { Row::Both } else { Row::Resolved }
 }
 
 fn war_or_capitulation(key: &str) -> Row {
@@ -151,6 +161,8 @@ const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveCh
 }
 
 const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
+const CATEGORISED_PARTS: [&str; 7] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key"];
+const SPENT_PARTS: [&str; 9] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "can-refit", "can-convert"];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
@@ -250,6 +262,8 @@ pub const NAMINGS: &[Naming] = &[
     ),
     resolved(naming("production.construction-log", None, CONSTRUCTION), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE), Some("title"), &["art", "title", "place"], native_land::service_record::named),
+    resolved(naming("land.losses-month-totals", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
+    resolved(naming("land.equipment-losses-months", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
     with_children(
         resolved(naming("diplomacy.peace-log", None, PEACE), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named),
         native_diplomacy::peace_log::child_columns,
@@ -261,8 +275,19 @@ pub const NAMINGS: &[Naming] = &[
         native_politics::feed::child_named,
     ),
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
-    resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
-    resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
+    resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::repairs::named),
+    resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
+    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &SPENT_PARTS, native_production::spending::named),
+    resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
+    resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
+    resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "mio-art"], native_production::lines::named),
+    resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "type-key"], native_production::produced_types::named),
+    resolved(
+        naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks"],
+        native_production::detail::produced::named,
+    ),
 ];
 
 pub type Label = fn(&Facts, &NameKey) -> Option<String>;
@@ -404,6 +429,12 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
+        if matches!(row, Some(Row::Country | Row::Empty | Row::Refused)) {
+            let country = [self.name, self.paint, self.art];
+            for at in self.resolved.iter().flatten().filter(|at| !country.contains(&Some(**at))) {
+                cells[*at] = Cell::Empty;
+            }
+        }
         if matches!(row, None | Some(Row::Resolved | Row::Both))
             && let Some(resolver) = naming.resolver.filter(|resolver| resolver.pure)
             && let Some(name_key) = name_key

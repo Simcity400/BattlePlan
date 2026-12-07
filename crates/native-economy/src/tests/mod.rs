@@ -7,73 +7,17 @@ mod resources;
 mod trade;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use dataset::testing::holder;
-use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Names, Registration, State};
+use dataset::{Dataset, Facts, Identities, Identity, Names, Registration, State};
 use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, MarketEquipment, MarketPool, SharedMarketPool, TagHolderRow, TagNameRow, VariantDefinitionRow};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Text, TextValue, Value};
 
-static CAPTURED: Mutex<Vec<(i32, State)>> = Mutex::new(Vec::new());
-static RUN: Mutex<()> = Mutex::new(());
-static TARGET: Mutex<Option<fn(&Instance, &Facts) -> Box<dyn Fold>>> = Mutex::new(None);
-
-struct Spy {
-    inner: Box<dyn Fold>,
-    hour: Option<i32>,
-}
-
-impl Fold for Spy {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.hour = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.hour = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.hour.take() {
-            CAPTURED.lock().unwrap_or_else(PoisonError::into_inner).push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let open = TARGET.lock().unwrap_or_else(PoisonError::into_inner).expect("a dataset to spy on");
-    Box::new(Spy { inner: open(instance, facts), hour: None })
-}
-
 pub fn states(campaign: &dataset::testing::Campaign, dataset: &'static Dataset) -> BTreeMap<i32, State> {
-    let _run = RUN.lock().unwrap_or_else(PoisonError::into_inner);
-    CAPTURED.lock().unwrap_or_else(PoisonError::into_inner).clear();
-    *TARGET.lock().unwrap_or_else(PoisonError::into_inner) = Some(dataset.open);
-    let spy: &'static Dataset = Box::leak(Box::new(Dataset { descriptor: dataset.descriptor, inputs: dataset.inputs, stored: dataset.stored, seed: dataset.seed, series: dataset.series, open: open_spy }));
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(spy), &instance, &[]);
-    *TARGET.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    std::mem::take(&mut *CAPTURED.lock().unwrap_or_else(PoisonError::into_inner)).into_iter().collect()
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 pub fn at(states: &BTreeMap<i32, State>, hour: u32) -> &State {

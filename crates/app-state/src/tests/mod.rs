@@ -18,7 +18,6 @@ mod country;
 mod choices;
 mod script;
 mod audit;
-mod bake;
 mod details;
 mod compare;
 

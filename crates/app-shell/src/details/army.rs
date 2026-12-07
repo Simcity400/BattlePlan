@@ -15,7 +15,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::ctx::baseline;
 use widget_core::date::format_date_time;
 use widget_core::format::format_shown;
-use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
+use crate::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
 use widget_core::{Art, Format, Value};
 
 use super::host::pixels;
@@ -25,17 +25,17 @@ use crate::headless::draw::PixelClip;
 
 pub const SIZE_DETAIL: &str = views::army_size::DETAIL;
 
-pub const SIZE_TITLE: &str = "Army breakdown";
+pub const SIZE_TITLE: &str = "Army Breakdown";
 
 pub const SIZE_SPEC: Spec = Spec { endpoint: SIZE_DETAIL, size: (400.0, 440.0), fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
 pub const FOLLOW_LABEL: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const CLOSE_NAME: &str = "Close";
-pub const SCOPE_NAME: &str = "Switch owned or hosted forces";
-pub const TRY_AGAIN: &str = "Try again";
+pub const SCOPE_NAME: &str = "Switch Owned or Hosted Forces";
+pub const TRY_AGAIN: &str = "Try Again";
 
 const DESCRIPTOR_SIZE: &str = "land.army-size-detail";
 
@@ -105,26 +105,30 @@ pub fn key(hit: Hit) -> Key {
     }
 }
 
-const FOCUS_ORDER: [Hit; 8] = [
+const FOCUS_ORDER: [Hit; 10] = [
     Hit::Close,
     Hit::Follow,
     Hit::Scope,
-    Hit::Measure(ArmyMeasure::Battalions),
-    Hit::Measure(ArmyMeasure::Manpower),
-    Hit::Measure(ArmyMeasure::Divisions),
-    Hit::Measure(ArmyMeasure::Strength),
+    Hit::Measure(ArmyMeasure::ALL[0]),
+    Hit::Measure(ArmyMeasure::ALL[1]),
+    Hit::Measure(ArmyMeasure::ALL[2]),
+    Hit::Measure(ArmyMeasure::ALL[3]),
+    Hit::Measure(ArmyMeasure::ALL[4]),
+    Hit::Measure(ArmyMeasure::ALL[5]),
     Hit::Retry,
 ];
 
-const ALL_HITS: [Hit; 9] = [
+const ALL_HITS: [Hit; 11] = [
     Hit::Title,
     Hit::Follow,
     Hit::Close,
     Hit::Scope,
-    Hit::Measure(ArmyMeasure::Battalions),
-    Hit::Measure(ArmyMeasure::Manpower),
-    Hit::Measure(ArmyMeasure::Divisions),
-    Hit::Measure(ArmyMeasure::Strength),
+    Hit::Measure(ArmyMeasure::ALL[0]),
+    Hit::Measure(ArmyMeasure::ALL[1]),
+    Hit::Measure(ArmyMeasure::ALL[2]),
+    Hit::Measure(ArmyMeasure::ALL[3]),
+    Hit::Measure(ArmyMeasure::ALL[4]),
+    Hit::Measure(ArmyMeasure::ALL[5]),
     Hit::Retry,
 ];
 
@@ -155,15 +159,15 @@ fn refused(refusal: Refusal) -> String {
         Refusal::Gap(gap) => format!("{RECORDING_GAP} \u{b7} {}", widget_core::date::format_date_range(gap.first, gap.last)),
         Refusal::Refused { detail, .. } => {
             widget_core::missing::met(&detail, None, None);
-            DATA_MISSING.to_owned()
+            NOT_RECORDED.to_owned()
         }
-        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late | Refusal::Superseded => DATA_MISSING.to_owned(),
+        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late | Refusal::Superseded => NOT_RECORDED.to_owned(),
     }
 }
 
 pub fn read_detail(live: &Live, kind: &WantedKind) -> Read<Loaded> {
     let WantedKind::Size { subject, hour, measure, scope } = kind;
-    let params = match dataset::army::ARMY.params([("count", scope.as_str())]) {
+    let params = match dataset::army::ARMY.params([("count", scope.as_str()), ("parts", measure.parts())]) {
         Ok(params) => params,
         Err(why) => return Read::Failed(why.to_string()),
     };
@@ -173,7 +177,7 @@ pub fn read_detail(live: &Live, kind: &WantedKind) -> Read<Loaded> {
         Ask { instance: countries.instance(countries.defaults()), at: live.at(*hour), sort: None, rows: None },
     ];
     let mut answers = live.answer(&asks, &Generation::new(0)).into_iter();
-    let (Some(army), Some(named)) = (answers.next(), answers.next()) else { return Read::Missing(DATA_MISSING.to_owned()) };
+    let (Some(army), Some(named)) = (answers.next(), answers.next()) else { return Read::Missing(NOT_RECORDED.to_owned()) };
     let army = match army {
         Ok(answer) => answer.state,
         Err(refusal) => return Read::Missing(refused(refusal)),
@@ -189,6 +193,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,18 +464,11 @@ impl Army {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        for &id in self.held.keys() {
-            let art = match self.loaded_of(id).map(Arc::as_ref) {
-                Some(Loaded::Size(detail)) => detail.country_art.as_ref(),
-                None => None,
-            };
-            if let Some(art) = art
-                && art.why_missing().is_none()
-                && !out.contains(&art.handle)
-            {
-                out.push(Arc::clone(&art.handle));
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
+        for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
+            if !out.contains(want) {
+                out.push(want.clone());
             }
         }
         out
@@ -733,11 +731,14 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) {
-    let sprite = art.filter(|a| a.why_missing().is_none()).and_then(|a| atlas.sprite(&a.handle));
-    match sprite {
+) -> Option<(Arc<str>, scene_marks::ArtSize)> {
+    let size = widget_core::art::pixels(rect);
+    let rect = widget_core::art::snapped(rect);
+    let wanted = art.filter(|a| a.why_missing().is_none());
+    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
         Some(id) => {
             b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+            None
         }
         None => {
             let stroke = tokens.space.get(SpaceRole::Hair);
@@ -758,6 +759,7 @@ fn draw_art(
                 &shaped,
                 tokens.colour(ColourRole::TextSecondary).into(),
             );
+            wanted.map(|a| (Arc::clone(&a.handle), size))
         }
     }
 }
@@ -900,7 +902,7 @@ fn lay_size(
     let flag_rect = Rect::new(pad, half(header_h - flag_h).max(0.0), pad + flag_w, half(header_h + flag_h));
     let country_art = detail_ref.and_then(|d| d.country_art.as_ref());
     let fallback_tag = detail_ref.map_or(subject.as_str(), |d| d.tag.as_str());
-    draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text);
+    let wants: Vec<(Arc<str>, scene_marks::ArtSize)> = draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text).into_iter().collect();
 
     let title_x = flag_rect.x1 + gap;
     let title_text = window_title(held, read);
@@ -936,6 +938,10 @@ fn lay_size(
     for m in ArmyMeasure::ALL {
         let label = m.short_label();
         let pw = button_width(label, styles.chrome.button_small_pad_x, btn_h, tokens, text);
+        if pill_x > pad && pill_x + pw > w - pad {
+            pill_x = pad;
+            top += btn_h + gap;
+        }
         let pill_rect = Rect::new(pill_x, top, (pill_x + pw).min(w - pad), top + btn_h);
         draw_button(&mut b, &mut hits, &mut nodes, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.focus == Some(Hit::Measure(m)), radius, tokens, styles, text);
         pill_x = pill_rect.x1 + gap;
@@ -992,12 +998,12 @@ fn lay_size(
                         y += btn_h + gap;
                     }
                     ArmyForceState::AbsentCountry => {
-                        let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                        let shaped = text.shape(NOT_RECORDED, &body_style, Some(content_w));
                         b.text(Key::of("army size absent"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                         y += row_h;
                     }
                     ArmyForceState::NoTotalsForCountry => {
-                        let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                        let shaped = text.shape(NOT_RECORDED, &body_style, Some(content_w));
                         b.text(Key::of("army size no totals"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                         y += row_h;
                     }
@@ -1058,7 +1064,7 @@ fn lay_size(
                         b.rect(Key::of("army size divider"), Rect::new(pad, y, w - pad, y + tokens.space.get(SpaceRole::Hair)), &RectStyle::fill(ink(ColourRole::Hairline)));
                         y += gap;
 
-                        let heading = text.shape("Battalions by unit group", &title_style, Some(content_w));
+                        let heading = text.shape(detail.measure.parts_heading(), &title_style, Some(content_w));
                         b.text(Key::of("army size parts heading"), Point::new(pad, baseline(y, row_h, &heading)), &heading, ink(ColourRole::TextPrimary));
                         y += row_h;
 
@@ -1067,8 +1073,13 @@ fn lay_size(
                             b.text(Key::of("army size zero force"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                             y += row_h;
                         } else if let Some(why) = &detail.parts_missing {
-                            widget_core::missing::met(why, None, Some(*hour));
-                            let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                            let said = if detail.measure.has_parts() {
+                                widget_core::missing::met(why, None, Some(*hour));
+                                NOT_RECORDED
+                            } else {
+                                why.as_str()
+                            };
+                            let shaped = text.shape(said, &body_style, Some(content_w));
                             b.text(Key::of("army size parts missing"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                             y += row_h;
                         } else {
@@ -1144,5 +1155,5 @@ fn lay_size(
 
     b.set_clip(ClipId::WIDGET);
     let content_height = (y - start_y).max(0.0);
-    Laid { build: b.finish(), hits, nodes, body, content_height }
+    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
 }

@@ -3,9 +3,6 @@ tiers = ["check", "main"]
 [toolchain.python]
 files = []
 
-[toolchain.node]
-files = ["package.json", "package-lock.json", ".npmrc", "ui/tsconfig.json"]
-
 [toolchain.comments]
 files = ["tools/comment-lint-requirements.txt"]
 
@@ -22,10 +19,10 @@ files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy
 implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
 
 [group.linux]
-setup = ["python", "node"]
+setup = ["python"]
 
 [group.windows]
-setup = ["python", "toolchain", "node"]
+setup = ["python", "toolchain"]
 
 [group.rust]
 setup = ["rust"]
@@ -34,7 +31,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app", "bake-check"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux"]
 exclude = ["app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"']
 
@@ -45,15 +42,6 @@ tier = "check"
 toolchain = "python"
 inputs = ["**"]
 command = ["{python}", "tools/check-machine-paths.py"]
-
-[[job]]
-name = "formal-models"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**", "crates/bake/src/**", "crates/dataset/src/store.rs"]
-ci-only = true
-command = ["{python}", "tools/tla.py"]
 
 [[job]]
 name = "game-content"
@@ -100,20 +88,20 @@ inputs = ["**"]
 command = ["{python}", "tools/check-patterns.py", "--against", "{base}"]
 
 [[job]]
-name = "colour-literals"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["ui/src/**", "tools/check-colour-literals.py"]
-command = ["{python}", "tools/check-colour-literals.py"]
-
-[[job]]
 name = "design-tokens"
 group = "linux"
 tier = "check"
 toolchain = "python"
 inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
 command = ["{python}", "tools/design.py", "check"]
+
+[[job]]
+name = "label-case"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/**/*.rs", "tools/check-label-case.py"]
+command = ["{python}", "tools/check-label-case.py"]
 
 [[job]]
 name = "widget-literals"
@@ -146,7 +134,7 @@ group = "linux"
 tier = "check"
 kind = "files"
 toolchain = "python"
-inputs = ["crates/**", "tools/**", "docs/**", "ui/src/**", "*.md"]
+inputs = ["crates/**", "tools/**", "docs/**", "*.md"]
 shared = ["tools/check-citations.py"]
 command = ["{python}", "tools/check-citations.py", "{files}"]
 whole = ["{python}", "tools/check-citations.py"]
@@ -212,67 +200,6 @@ ci-only = true
 command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/install-shader-compiler.tests.ps1"]
 
 [[job]]
-name = "ui-typecheck"
-group = "linux"
-tier = "check"
-toolchain = "node"
-inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js"]
-command = ["{npm}", "run", "check:ui"]
-
-[[job]]
-name = "widget-manifest"
-group = "linux"
-tier = "check"
-toolchain = "node"
-inputs = ["ui/src/widgets/**", "ui/src/families/**", "ui/src/dashboard/definitions.ts", "ui/src/dashboard/options.ts", "ui/src/draw/views/drawn.ts", "tools/check-widget-manifest.mjs", "tools/ui-import-graph.mjs"]
-command = ["{node}", "tools/check-widget-manifest.mjs"]
-
-[[job]]
-name = "future-reads"
-group = "linux"
-tier = "check"
-toolchain = "node"
-inputs = ["ui/src/widgets/**", "ui/src/families/**", "ui/src/dashboard/**", "tools/check-future-reads.mjs", "tools/future-reads-ratchet.json"]
-command = ["{node}", "tools/check-future-reads.mjs"]
-
-[[job]]
-name = "dead-code"
-group = "linux"
-tier = "check"
-toolchain = "node"
-base = true
-inputs = ["ui/**", "crates/**", "tools/**/*.mjs", "tools/**/*.ts", "tools/**/*.js", "tools/**/*.cjs", "tools/**/*.py", "tools/**/*.ps1", "tools/**/*.json", "tools/**/*.toml"]
-command = ["{node}", "tools/check-dead-code.mjs", "--against", "{base}"]
-
-[[job]]
-name = "ui-tests"
-group = "linux"
-tier = "check"
-toolchain = "node"
-inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "crates/**/*.json", "crates/**/*.golden"]
-ci-only = true
-command = ["{node}", "tools/test-ui.mjs", "--group", "node"]
-
-[[job]]
-name = "ui-parity-tests"
-group = "windows"
-tier = "check"
-toolchain = "node"
-ci-only = true
-inputs = ["ui/**", "crates/dashboard-core/src/map_settings.rs"]
-command = ["{npm}", "run", "test:parity"]
-
-[[job]]
-name = "ui-browser-tests"
-group = "windows"
-tier = "check"
-toolchain = "node"
-ci-only = true
-inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "tools/ci-weights.json", "crates/**/*.json", "crates/**/*.golden"]
-command = ["{node}", "tools/test-ui.mjs", "--group", "browser", "--shard", "{shard}"]
-shards = 4
-
-[[job]]
 name = "rust-clippy"
 group = "rust"
 tier = "check"
@@ -285,18 +212,6 @@ command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "ca
 ci-only = true
 shards = 1
 warm = ["cargo", "clippy", "--workspace", "--all-targets", "--keep-going", "--no-deps"]
-
-[[job]]
-name = "dashboard-contract"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["ui/src/generated/dashboard.ts"]
-package = "dashboard"
-ci-only = true
-command = ["cargo", "nextest", "run", "-p", "dashboard", "--lib", "--no-tests=fail", "the_ui_holds_the_current_contract"]
-warm = ["cargo", "test", "-p", "dashboard", "--lib", "--no-run"]
-widen = [".config/nextest.toml"]
 
 [[job]]
 name = "design-tests"
@@ -319,16 +234,6 @@ manifest = "tools/release-signer/Cargo.toml"
 ci-only = true
 command = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target"]
 warm = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target", "--no-run"]
-
-[[job]]
-name = "dashboard-shipped"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-package = "dashboard"
-ci-only = true
-command = ["cargo", "check", "-p", "dashboard", "--lib"]
-warm = ["cargo", "check", "-p", "dashboard", "--lib"]
 
 [[job]]
 name = "rust-test"

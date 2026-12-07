@@ -1,10 +1,11 @@
+
 use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Moving, Out};
-use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::out::{Eased, Moving, Out, Ranked};
+use widget_core::paint::{band, focus_ring, hatch, lift_plate, rank_cues};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -15,25 +16,28 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
     let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::DATA_MISSING.to_owned()), ..StateText::default() }))
+    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), ..StateText::default() }))
 }
 
-fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
+fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
     match m {
         Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
-        Mark::Fill { rect, colour, radius } => out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius)),
+        Mark::Fill { rect, colour, radius, eased } => {
+            if *eased {
+                out.eased(Eased::rect(key.child("eased"), within, *rect));
+            }
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius));
+            if *eased {
+                out.b.select_slot(within);
+            }
+        }
         Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
         Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Art { rect, art: a, radius } => {
             if a.handle.is_empty() {
-                out.b.rect(key, *rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(*radius));
-                let label = cx.shape(&a.short, TypeRole::Micro, Some(rect.width()));
-                if !label.truncated {
-                    let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
-                    out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
-                }
+                widget_core::art::not_recorded(out, key, *rect, cx);
             } else {
                 art(out, key, *rect, a, *radius, cx);
             }
@@ -126,13 +130,38 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         (p.pane, p.row.map_or((1, p.line), |r| (0, r)))
     });
     let mut slots = vec![SlotId::NONE; l.placed.len()];
+    for &i in &paint {
+        let p = &l.placed[i];
+        let opacity = if p.ghost { 0.0 } else { 1.0 };
+        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity });
+    }
+    let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
+    let below = (l.extent <= l.viewport).then_some(l.extent);
+    let bars = &cx.styles.bars;
+    if l.fit.rank_w > 0.0 {
+        let layered = out.layered(paint.iter().map(|&i| (Key::of(("table", "line", &l.placed[i].id)), l.placed[i].top)));
+        paint = layered.into_iter().map(|k| paint[k]).collect();
+    }
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
-        let opacity = if p.ghost { 0.0 } else { 1.0 };
-        slots[i] = out.moving(Moving { key: base, x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
+        let cue = ranked(p).then(|| {
+            let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
+            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
+            out.b.set_slot(slots.plate);
+            let pane = &l.panes[p.pane];
+            lift_plate(out, lift, Rect::new(pane.x, 0.0, pane.x + pane.width, p.height), cx);
+            (up, down)
+        });
+        out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
+        if let Some(keys) = cue.filter(|_| l.fit.markers) {
+            let size = bars.rank_cue_size;
+            let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
+            let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
+            rank_cues(out, base.child("cues"), keys, mark, cx);
+        }
     }
     out.b.set_clip(clip);
     for (p, &slot) in l.placed.iter().zip(&slots).filter(|(p, _)| !p.ghost) {
@@ -144,6 +173,16 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
+    if let Some((rect, text, stamp)) = &l.fresh {
+        let key = Key::of(("table", "fresh"));
+        out.group(key.child("group"), *stamp, |out| {
+            let st = &cx.styles.table;
+            out.b.rect(key, *rect, &RectStyle::fill(cx.ink(st.accent_mark)).radius(f32::midpoint(rect.height(), 0.0)));
+            out.b.text(key.child("text"), Point::new((rect.x0 + st.action_pad_x).round(), baseline(rect.y0, rect.height(), text)), text, cx.ink(scene_style::ColourRole::TextOnAccent));
+            out.area(TableTarget::Fresh, *rect);
+            out.b.node_in(Node::new(key, Role::Button, *rect).name(crate::layout::FRESH), table_key());
+        });
+    }
 }
 
 fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
@@ -190,18 +229,8 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             }
             if let Some(d) = head.sorted {
-                let s = st.chevron_size;
                 let ax = (head.x - f32::midpoint(st.sort_arrow_width, 0.0)).round();
-                let my = f32::midpoint(h.y0, h.y1);
-                let down = d == widget_core::value::Direction::Descending;
-                let reach = s + f32::midpoint(s, 0.0);
-                let (tip, tail) = if down { (my + reach, my - reach) } else { (my - reach, my + reach) };
-                let back = if down { tip - s } else { tip + s };
-                let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
-                let ink = cx.ink(st.accent_mark);
-                out.b.line(key.child("arrow-shaft"), (Point::new(ax, tail), Point::new(ax, tip)), w, ink);
-                out.b.line(key.child("arrow-a"), (Point::new(ax - s, back), Point::new(ax, tip)), w, ink);
-                out.b.line(key.child("arrow-b"), (Point::new(ax, tip), Point::new(ax + s, back)), w, ink);
+                widget_core::paint::sort_arrow(out, key, Point::new(ax, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
@@ -221,7 +250,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
                 said.extend(parts.iter().map(|part| match &part.missing {
-                    Some(_) => format!("{}, {}", part.label, widget_core::missing::DATA_MISSING),
+                    Some(_) => format!("{}, {}", part.label, widget_core::missing::NOT_RECORDED),
                     None => part.label.to_string(),
                 }));
             }
@@ -245,10 +274,17 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
     }
 
-    if let Some((r, t)) = &l.end_note {
+    if let Some(foot) = &l.foot {
         let key = Key::of(("table", "end-note"));
-        out.b.text(key, Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(st.secondary_ink));
-        out.b.node_in(Node::new(key, Role::Label, *r).name(spec.end_note.as_deref().unwrap_or_default()), table_key());
+        let r = foot.rect;
+        let ink = cx.ink(st.tertiary_ink);
+        let x0 = r.x0 + st.row_margin_x + st.cell_pad_x;
+        out.b.text(key, Point::new(x0.round(), baseline(r.y0, r.height(), &foot.left)), &foot.left, ink);
+        if let Some(t) = &foot.right {
+            let x = r.x1 - st.row_margin_x - st.cell_pad_x - t.width;
+            out.b.text(key.child("unit"), Point::new(x.round(), baseline(r.y0, r.height(), t)), t, ink);
+        }
+        out.b.node_in(Node::new(key, Role::Label, r).name(foot.said.clone()), table_key());
     }
 }
 
@@ -261,13 +297,13 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
             let own = if pinned { &p.marks } else { &p.scrolled };
             for (tag, m) in own.iter().filter(|(_, m)| !m.is_shown() && m.is_text() == text) {
                 let k = keys.next(*tag, kind_of(m));
-                emit(out, k, m, cx);
+                emit(out, k, m, base, cx);
             }
             for c in p.outs.iter().filter(|c| c.pinned == pinned) {
                 let tag = u16::try_from(c.column).unwrap_or(CELL);
                 for m in c.marks.iter().filter(|m| !m.is_shown() && m.is_text() == text) {
                     let k = keys.next(tag, kind_of(m));
-                    emit(out, k, m, cx);
+                    emit(out, k, m, base, cx);
                 }
             }
         }

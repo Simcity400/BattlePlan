@@ -14,26 +14,26 @@ use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View
 
 pub(crate) const MODE: OptionSpec = OptionSpec {
     name: "mode",
-    label: "Count",
-    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },
+    label: crate::MEASURE,
+    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top Bar")], default: "available" },
 };
 pub(crate) const TYPES: OptionSpec = OptionSpec {
     name: "types",
-    label: "Factory types",
+    label: "Factory Types",
     kind: OptionKind::Choice {
         choices: &[
-            ("all", "All types"),
+            ("all", "All Types"),
             ("military", "Military"),
             ("naval", "Naval"),
             ("civilian", "Civilian"),
-            ("military+naval", concat!("Military", " and naval")),
-            ("military+civilian", concat!("Military", " and civilian")),
-            ("naval+civilian", concat!("Naval", " and civilian")),
+            ("military+naval", concat!("Military", " And Naval")),
+            ("military+civilian", concat!("Military", " And Civilian")),
+            ("naval+civilian", concat!("Naval", " And Civilian")),
         ],
         default: "all",
     },
 };
-const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
+const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Type", kind: OptionKind::Toggle { default: false } };
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }];
 pub const DETAIL: &str = "economy:factory-parts";
 
@@ -48,7 +48,12 @@ fn total(o: &Options) -> String {
 const BUILT: &str = "built";
 
 fn groups(o: &Options) -> Parts {
-    Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{}", FACTORY_GROUPS[g], o.choice(MODE.name)))).collect())
+    let mode = o.choice(MODE.name);
+    if mode == BUILT {
+        return Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{mode}", FACTORY_GROUPS[g]))).collect());
+    }
+    let own = chosen(o).iter().map(|&g| Arc::from(format!("{}.own-{mode}", FACTORY_GROUPS[g])));
+    Parts::Columns(own.chain([Arc::from(format!("{}.received", o.choice(TYPES.name)))]).collect())
 }
 
 fn damaged(o: &Options, split: bool) -> Option<(Parts, Vec<Arc<str>>)> {
@@ -75,10 +80,13 @@ fn race(o: &Options) -> Bind {
     Bind { ranks: true, hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
 }
 
+const UNIT: &str = "Factories";
+
 fn mix(o: &Options) -> Bind {
+    let unit = Some(Arc::from(UNIT));
     match damaged(o, true) {
-        Some((parts, hatched)) => Bind { hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares(&total(o), parts), o) },
-        None => Bind { detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares(&total(o), groups(o)), o) },
+        Some((parts, hatched)) => Bind { hatched, unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
+        None => Bind { unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
     }
 }
 
@@ -103,7 +111,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]],
     choose: None,
     program: Program::Bars(mix),
 };
@@ -137,7 +145,7 @@ pub static COUNTRY_VIEW: View = View {
     view: "country",
     title: "Factories",
     group: "Economy",
-    label: "One country",
+    label: "One Country",
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY, MODE],

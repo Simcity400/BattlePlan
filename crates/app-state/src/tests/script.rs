@@ -4,13 +4,12 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::app::{App, AppEvent, Location, Section};
-use crate::bake::{BakeEvent, Chain, Exit, Order, Part, Rebaked, Wants};
 use crate::document::SaveEvent;
 use crate::export::{ExportConfig, ExportEvent, Progress, Target};
 use crate::files::{FilesEvent, ImageUse, Job};
 use crate::frame::{FramesEvent, Popover};
 use crate::input::{Button, Field, InputEvent, Key, Mods, PointerId, Surface};
-use crate::layout::{Cell, Change, Countries, Group, LayoutId, OptionValue, PageId, PlacementId, PresetId, Reads, TimeMode};
+use crate::layout::{Cell, Change, Countries, Group, OptionValue, PageId, PlacementId, PresetId, Reads, TimeMode};
 use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{EditsEvent, Entry, Finished, Flags, Job as EditJob, LibraryEvent};
 use crate::machine::{Kind, Token};
@@ -35,7 +34,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
     let path = PathBuf::from("/campaigns/one.battleplan");
     let id = PlacementId(3);
     let role = Role(1);
-    let theme = Theme { id: "dusk".into(), name: "Dusk".into(), dark: BTreeMap::from([("accent".into(), "#336699".into())]), light: BTreeMap::new() };
+    let mut theme = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
+    theme.dark.accent = "#336699".into();
     let camera = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("bomber".into()) };
     let recording = recording(&path, 2);
     let shown = crate::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: 1 };
@@ -44,9 +44,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Go(Location::Analytics),
         AppEvent::Go(Location::Settings(Section::Folders)),
         AppEvent::Go(Location::Settings(Section::Appearance)),
-        AppEvent::Go(Location::Settings(Section::Graphics)),
-        AppEvent::Go(Location::Settings(Section::Updates)),
-        AppEvent::Go(Location::Settings(Section::Diagnostics)),
+        AppEvent::Go(Location::Settings(Section::Map)),
+        AppEvent::Go(Location::Settings(Section::About)),
         AppEvent::Load(path.clone()),
         AppEvent::Open(path.clone()),
         AppEvent::Show(role),
@@ -131,7 +130,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             events.push(AppEvent::Notice(NoticeEvent::Post { about: about.clone(), text: "Preparing the widgets.".into(), dismissal }));
         }
     }
-    let images = [ImageUse::Backdrop, ImageUse::WorkspaceBackdrop, ImageUse::SidebarIcon("library".into()), ImageUse::WidgetIcon("bars".into())];
+    let images = [ImageUse::Backdrop, ImageUse::SidebarIcon("library".into()), ImageUse::WidgetIcon("bars".into())];
     events.extend(images.map(|use_for| AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for }))));
     events.extend(
         [
@@ -216,8 +215,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::MovePage(page.clone(), Shift::To(0)),
             PagesEvent::DeletePage(page),
             PagesEvent::ResetPages,
-            PagesEvent::ChooseLayout(LayoutId(2)),
-            PagesEvent::DeleteLayout(LayoutId(2)),
             PagesEvent::Edit,
             PagesEvent::Done,
             PagesEvent::Discard,
@@ -228,7 +225,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Query("bars".into()),
             PagesEvent::Pick(view("bars")),
             PagesEvent::Add(view("bars")),
-            PagesEvent::PickPreset(PresetId("bars:divisions".into())),
             PagesEvent::AddPreset(PresetId("bars:divisions".into())),
             PagesEvent::Move(id, 3, 4),
             PagesEvent::Resize(id, 6, 8),
@@ -286,6 +282,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Edit(ExportConfig { quality: crate::export::Quality::Standard, framing: crate::export::Framing::Viewport, ..config }),
             ExportEvent::Edit(ExportConfig { crop: crate::export::Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 }, follow_pinned: true, date_stamp: false, audio: true, ..config }),
             ExportEvent::Viewport([1600, 900]),
+            ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
             ExportEvent::Preview,
             ExportEvent::PreviewWhole,
             ExportEvent::PreviewShown { token: token(7) },
@@ -302,6 +299,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Cancel,
             ExportEvent::Retry,
             ExportEvent::Dismiss,
+            ExportEvent::Hide,
+            ExportEvent::Show,
         ]
         .map(AppEvent::Export),
     );
@@ -323,23 +322,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         .map(AppEvent::Update),
     );
     events.extend([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save].map(AppEvent::Leaving));
-    let part = Part { dataset: "army".into(), params: vec![("scope".into(), "land".into())], first: 0, last: 719 };
-    events.extend(
-        [
-            BakeEvent::Started { token: Token::raw(4), pid: 4242 },
-            BakeEvent::NotStarted { token: Token::raw(4), why: "Couldn’t start the background bake: Access is denied.".into() },
-            BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: Some(3) } },
-            BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: None } },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Done },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Held("readers present".into()) },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Failed("Access is denied.".into()) },
-        ]
-        .map(AppEvent::Bake),
-    );
-    events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
-    events.push(AppEvent::RetryBake { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
-    events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
-    events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
+    events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: crate::settings::Half::Dark }, ThemeEvent::Edit(theme), ThemeEvent::Half(crate::settings::Half::Light), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
     events.extend(surfaces.map(|surface| AppEvent::Input(InputEvent::Focus(surface))));
     let pointer = PointerId(1);
@@ -400,22 +383,16 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
         AppEvent::Frames(FramesEvent::Gone(PlacementId(1))),
         AppEvent::Export(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent, target: Target::Map, framed: crate::export::Framed::default() }),
-        AppEvent::Export(ExportEvent::Moved { recording: RecordingId("r".into()), branch: 1, extent }),
+        AppEvent::Export(ExportEvent::Moved { recording: RecordingId("r".into()), branch: 1, extent, hour: extent.first }),
         AppEvent::Export(ExportEvent::Closed(RecordingId("r".into()))),
         AppEvent::Update(UpdateEvent::Install),
         AppEvent::Update(UpdateEvent::ChannelChanged),
         AppEvent::Leaving(LeavingEvent::RestartFailed),
-        AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
-        AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
-        AppEvent::Bake(BakeEvent::Retry(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
-        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
-        AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 20] = [
+const INTERNAL: [(&str, &[&str]); 19] = [
     ("campaign", &["choose-join", "rejoin", "superseded"]),
-    ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
     ("library edits", &["loaded"]),
@@ -439,7 +416,6 @@ const INTERNAL: [(&str, &[&str]); 20] = [
 fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
     Some(match event {
         AppEvent::Campaign(_, event) => ("campaign", event.kind()),
-        AppEvent::Bake(event) => ("bake child", event.kind()),
         AppEvent::Header(_, event) => ("header country", event.kind()),
         AppEvent::Map(_, event) => ("map view", event.kind()),
         AppEvent::PopOut(event) => ("pop-out window", event.kind()),
@@ -459,7 +435,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) => return None,
     })
 }
 
@@ -475,7 +451,7 @@ fn every_event_a_user_or_a_script_can_send_round_trips_as_data_and_internal_ones
         assert!(serde_json::to_string(&event).is_err(), "the internal {event:?} serialised");
     }
     let areas: BTreeSet<&str> = events.iter().map(AppEvent::area).collect();
-    let all = ["navigation", "campaign", "bake", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick", "details"];
+    let all = ["navigation", "campaign", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick", "details"];
     assert_eq!(areas, all.into_iter().collect(), "an example of every kind of app event");
     let sent: BTreeSet<(&str, &str)> = events.iter().filter_map(machine_of).collect();
     for (name, table, _) in crate::tables() {
@@ -562,11 +538,11 @@ fn the_snapshot_names_are_a_contract() {
     let value = serde_json::to_value(app.snapshot()).unwrap();
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
-    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "bakes", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
+    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
-    assert_eq!(value["settings"]["appearance"]["contrast"], serde_json::json!(100.0));
+    assert_eq!(value["settings"]["appearance"]["theme"], serde_json::json!(crate::settings::DEFAULT_THEME));
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
     let awaited = serde_json::to_value(Awaited { request: Request::Map, token: Token::raw(9) }).unwrap();
     assert_eq!(awaited, serde_json::json!({ "for": "Map", "token": 9 }));

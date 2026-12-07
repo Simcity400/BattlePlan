@@ -1,8 +1,8 @@
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
-use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
+use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, Stamp};
+use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
@@ -32,6 +32,67 @@ pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
 
 pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
     RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
+}
+
+pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, layers: &[ShadowLayer]) {
+    for (i, layer) in layers.iter().enumerate() {
+        out.b.shadow(key.child(i), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() });
+    }
+}
+
+pub fn lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let radius = cx.radius(st.lift_radius);
+    let layers = cx.tokens.elevation.get(st.lift_shadow);
+    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+    let shadows = layers.map(|s| ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)));
+    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| {
+        shadow(out, key.child("shadow"), rect, radius, &layers);
+        out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+    });
+}
+
+pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let (up_ink, down_ink) = (cx.ink(st.rank_up_mark), cx.ink(st.rank_down_mark));
+    out.group(key, drawn_stamp((rect_bits(mark), up_ink, down_ink)), |out| {
+        for (cue, rising, ink) in [(up, true, up_ink), (down, false, down_ink)] {
+            let slot = out.b.select_slot(cue);
+            out.b.set_slot(slot);
+            triangle(out, cue.child("mark"), mark, rising, ink);
+        }
+    });
+}
+
+fn rect_bits(r: Rect) -> impl Hash {
+    [r.x0, r.y0, r.x1, r.y1].map(f32::to_bits)
+}
+
+fn drawn_stamp(drawn: impl Hash) -> Stamp {
+    let mut h = DefaultHasher::new();
+    drawn.hash(&mut h);
+    Stamp::of(h.finish())
+}
+
+pub fn triangle<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, up: bool, colour: Color) {
+    let (tip, base) = if up { (rect.y0, rect.y1) } else { (rect.y1, rect.y0) };
+    let mid = rect.centre().x;
+    let paint = AreaPaint::Solid(colour);
+    out.b.area(key.child("left"), Area { x0: rect.x0, x1: mid, top0: base, top1: tip, bottom: base }, &paint);
+    out.b.area(key.child("right"), Area { x0: mid, x1: rect.x1, top0: tip, top1: base, bottom: base }, &paint);
+}
+
+pub fn sort_arrow<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: bool, cx: &Ctx<'_>) {
+    let st = &cx.styles.table;
+    let s = st.chevron_size;
+    let reach = s + f32::midpoint(s, 0.0);
+    let (tip, tail) = if down { (at.y + reach, at.y - reach) } else { (at.y - reach, at.y + reach) };
+    let back = if down { tip - s } else { tip + s };
+    let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
+    let ink = cx.ink(st.accent_mark);
+    out.b.line(key.child("arrow-shaft"), (Point::new(at.x, tail), Point::new(at.x, tip)), w, ink);
+    out.b.line(key.child("arrow-a"), (Point::new(at.x - s, back), Point::new(at.x, tip)), w, ink);
+    out.b.line(key.child("arrow-b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
 }
 
 pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
@@ -147,16 +208,23 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             } else {
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
-            let t = cx.fit_label(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
             let tx = sw.x1 + l.swatch_gap;
-            out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
-            x = tx + t.width + l.entry_gap;
+            x = match cx.fit_words(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)) {
+                Some(t) => {
+                    out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
+                    tx + t.width + l.entry_gap
+                }
+                None => sw.x1 + l.entry_gap,
+            };
         }
         if r == 0
             && let Some(n) = note
         {
-            let t = cx.fit_label(n, l.font, rect.width() * l.unit_max_ratio);
-            out.b.text(key.child("note"), Point::new((rect.x1 - t.width).round(), baseline(top, row_h, &t)), &t, ink);
+            if let Some(t) = cx.fit_words(n, l.font, rect.width() * l.unit_max_ratio) {
+                let x = (rect.x1 - t.width).round();
+                out.b.text(key.child("note"), Point::new(x, baseline(top, row_h, &t)), &t, ink);
+                out.node(scene_marks::Node::new(key.child("note"), scene_marks::Role::Label, Rect::new(x, top, x + t.width, top + row_h)).name(n.to_owned()));
+            }
         }
     }
 }
@@ -164,6 +232,39 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
 pub fn tick_label(tick: Decimal, format: &Format) -> String {
     let fixed = Fixed::new(tick.units, tick.scale).unwrap_or(Fixed::ZERO);
     format_shown(fixed, format).unwrap_or_else(|_| fixed.to_string())
+}
+
+fn significant(text: &str) -> String {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_end_matches('0').to_owned()
+}
+
+pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
+    let compact: Option<Vec<String>> = ticks
+        .iter()
+        .map(|d| {
+            let fixed = Fixed::new(d.units, d.scale).ok()?;
+            let c = crate::format::format_compact(fixed, format).ok()?;
+            (!c.compacted || significant(&c.text) == significant(&d.units.to_string())).then_some(c.text)
+        })
+        .collect();
+    let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
+    whole_ticks(labels)
+}
+
+fn zero_decimals(label: &str) -> Option<(usize, usize)> {
+    let dot = label.find('.')?;
+    let digits = label[dot + 1..].chars().take_while(char::is_ascii_digit).count();
+    (digits > 0 && label[dot + 1..dot + 1 + digits].bytes().all(|b| b == b'0')).then_some((dot, dot + 1 + digits))
+}
+
+fn whole_ticks(labels: Vec<String>) -> Vec<String> {
+    let cut: Vec<Option<(usize, usize)>> = labels.iter().map(|l| zero_decimals(l)).collect();
+    let fractional = labels.iter().zip(&cut).any(|(l, c)| c.is_none() && l.contains('.'));
+    if fractional || cut.iter().all(Option::is_none) {
+        return labels;
+    }
+    labels.into_iter().zip(cut).map(|(l, c)| c.map_or_else(|| l.clone(), |(a, z)| format!("{}{}", &l[..a], &l[z..]))).collect()
 }
 
 pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {

@@ -9,6 +9,8 @@ struct U {
 
 struct Band {
     rects: array<vec4f, 4>,
+    low: vec4f,
+    high: vec4f,
     count: u32,
     pad0: u32,
     pad1: u32,
@@ -44,6 +46,8 @@ struct Slot {
     low: f32,
     period: f32,
     phase: f32,
+    nudge: vec4f,
+    shade: f32,
 };
 
 struct Glyph {
@@ -61,6 +65,22 @@ struct Art {
     pad2: u32,
 };
 
+struct Lens {
+    fill_in: vec4f,
+    fill_out: vec4f,
+    fill_shape: vec4f,
+    lit: vec4f,
+    shade: vec4f,
+    ring: vec4f,
+    glow: vec4f,
+    sheen: vec4f,
+    sheen_shape: vec4f,
+    stops: vec4f,
+    bend: vec4f,
+    edge: vec4f,
+    extra: vec4f,
+};
+
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> recs: array<Rec>;
 @group(0) @binding(2) var<storage, read> order: array<u32>;
@@ -72,6 +92,7 @@ struct Art {
 @group(0) @binding(8) var<storage, read> ramps: array<vec4f>;
 @group(0) @binding(9) var glyph_tex: texture_2d_array<f32>;
 @group(0) @binding(10) var art_tex: texture_2d_array<f32>;
+@group(0) @binding(11) var<storage, read> lenses: array<Lens>;
 @group(0) @binding(13) var lin: sampler;
 @group(1) @binding(0) var<uniform> band: Band;
 @group(1) @binding(1) var region0: texture_2d<f32>;
@@ -158,7 +179,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let slot_i = r.info_a >> 16u;
     let clip_i = r.info_b & 0xffffu;
     let w = widgets[r.info_b >> 16u];
-    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0);
+    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0);
     if (slot_i < w.slot_count) {
         s = slots[w.slot_base + slot_i];
     }
@@ -167,6 +188,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     if ((flags & 1u) != 0u) {
         a = mix(r.f, r.a, w.fraction);
     }
+    a = a + s.nudge;
     var clip = w.rect;
     if (clip_i > w.clip_count) {
         clip = vec4f(0.0);
@@ -243,7 +265,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let ro = a.y;
             quad = vec4f(c - vec2f(ro + 1.0), c + vec2f(ro + 1.0));
             o.g0 = vec4f(c, a.x, ro);
-            o.g1 = vec4f(a.z, a.w, r.b.z, 0.0);
+            let turned = select(0.0, fract(u.clock / r.b.w) * 6.2831853, r.b.w > 0.0);
+            o.g1 = vec4f(a.z + turned, a.w + turned, r.b.z, 0.0);
         }
         case 8u: {
             let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
@@ -266,7 +289,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
             quad = rr + vec4f(-1.0, -1.0, 1.0, 1.0);
             o.g0 = rr;
-            o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction), r.b.w);
+            o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction) + s.shade, r.b.w);
             o.g1 = r.f;
             if (kind == 6u) {
                 o.g2 = vec4f(r.b.x, r.b.y, r.b.z, 0.0);
@@ -399,20 +422,22 @@ fn at(px: vec2f, r: vec4f) -> vec2f {
     return (px - r.xy) / max(r.zw - r.xy, vec2f(1.0));
 }
 
-fn behind(px: vec2f, live: bool) -> vec4f {
+fn behind(px: vec2f, live: bool, sigma: f32) -> vec4f {
     if (!live) {
         return vec4f(textureSampleLevel(backdrop_tex, lin, px / u.page, 0.0).rgb, 1.0);
     }
-    if (band.count > 0u && inside(px, band.rects[0])) {
+    let s = vec4f(sigma);
+    let fits = (s >= band.low * 0.998 - vec4f(0.01)) & (s <= band.high * 1.002 + vec4f(0.01)) | vec4<bool>(sigma < 0.0);
+    if (band.count > 0u && fits.x && inside(px, band.rects[0])) {
         return vec4f(textureSampleLevel(region0, lin, at(px, band.rects[0]), 0.0).rgb, 1.0);
     }
-    if (band.count > 1u && inside(px, band.rects[1])) {
+    if (band.count > 1u && fits.y && inside(px, band.rects[1])) {
         return vec4f(textureSampleLevel(region1, lin, at(px, band.rects[1]), 0.0).rgb, 1.0);
     }
-    if (band.count > 2u && inside(px, band.rects[2])) {
+    if (band.count > 2u && fits.z && inside(px, band.rects[2])) {
         return vec4f(textureSampleLevel(region2, lin, at(px, band.rects[2]), 0.0).rgb, 1.0);
     }
-    if (band.count > 3u && inside(px, band.rects[3])) {
+    if (band.count > 3u && fits.w && inside(px, band.rects[3])) {
         return vec4f(textureSampleLevel(region3, lin, at(px, band.rects[3]), 0.0).rgb, 1.0);
     }
     return vec4f(0.0);
@@ -440,6 +465,95 @@ fn erf_approx(x: f32) -> f32 {
     let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
     let r = t * t;
     return s - s / (r * r);
+}
+
+fn soft(d: f32, blur: f32) -> f32 {
+    if (blur <= 0.0) {
+        return clamp(0.5 + d, 0.0, 1.0);
+    }
+    return 0.5 + 0.5 * erf_approx(d / (blur * 0.70710678));
+}
+
+fn inset_shadow(p: vec2f, h: vec2f, radius: f32, offset: vec2f, spread: f32, blur: f32) -> f32 {
+    let hh = max(h - vec2f(spread), vec2f(0.0));
+    let r = min(max(radius - spread, 0.0), min(hh.x, hh.y));
+    return soft(sd_rbox(p - offset, hh, vec4f(r)), blur);
+}
+
+fn bend(p: vec2f, h: vec2f, radius: f32, short: f32, lens: Lens) -> vec2f {
+    let s = select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    let q = abs(p) - (h - vec2f(radius));
+    var dist: f32;
+    var n: vec2f;
+    if (q.x > 0.0 && q.y > 0.0) {
+        let l = length(q);
+        dist = radius - l;
+        n = s * q / l;
+    } else if (q.x > q.y) {
+        dist = radius - q.x;
+        n = vec2f(s.x, 0.0);
+    } else {
+        dist = radius - q.y;
+        n = vec2f(0.0, s.y);
+    }
+    let bevel = round(max(lens.bend.y, short * lens.bend.x));
+    let scale = round(clamp(short * lens.bend.z, lens.bend.w, lens.edge.x));
+    let t = clamp(1.0 - dist / max(bevel, 1e-3), 0.0, 1.0);
+    let m = select(0.0, t * t, dist > 0.0 && dist < bevel);
+    return -0.5 * scale * m * n;
+}
+
+fn lens_glass(i: VOut, d: f32, cov: f32, packed: u32) -> vec4f {
+    let lens = lenses[packed & 0xffu];
+    let rr = i.g0;
+    let size = max(rr.zw - rr.xy, vec2f(1e-3));
+    let h = size * 0.5;
+    let p = i.px - (rr.xy + rr.zw) * 0.5;
+    let short = min(size.x, size.y);
+    let radius = min(i.g2.x, short * 0.5);
+    var col = premul(i.c1);
+    if (u.tier == 3u) {
+        col = vec4f(i.c1.rgb, 1.0);
+    } else if (u.tier == 0u || u.tier == 2u) {
+        var at = i.px;
+        if ((packed & 0x100u) != 0u) {
+            at = at + bend(p, h, radius, short, lens);
+        }
+        let through = unpack2x16float(bitcast<u32>(i.g1.y));
+        let found = behind(at, i.g1.z > 0.5, through.x);
+        if (found.a > 0.5) {
+            col = vec4f(clamp(i.c0.rgb + saturated(found.rgb, i.g2.z) * through.y, vec3f(0.0), vec3f(1.0)), 1.0);
+        }
+    }
+    let uv = (i.px - rr.xy) / size;
+    let ft = length((uv - lens.fill_shape.xy) / max(lens.fill_shape.zw, vec2f(1e-3)));
+    let fk = clamp((ft - lens.stops.x) / max(lens.stops.y - lens.stops.x, 1e-3), 0.0, 1.0);
+    col = over(mix(premul(lens.fill_in), premul(lens.fill_out), fk), col);
+    if (lens.glow.a > 0.0) {
+        col = over(premul(lens.glow) * soft(d, lens.extra.y), col);
+    }
+    if (lens.ring.a > 0.0 && lens.extra.x > 0.0) {
+        col = over(premul(lens.ring) * clamp(0.5 + d + lens.extra.x, 0.0, 1.0), col);
+    }
+    let off = vec2f(lens.edge.y);
+    if (lens.shade.a > 0.0) {
+        col = over(premul(lens.shade) * inset_shadow(p, h, radius, -off, lens.edge.z, lens.edge.w), col);
+    }
+    if (lens.lit.a > 0.0) {
+        col = over(premul(lens.lit) * inset_shadow(p, h, radius, off, lens.edge.z, lens.edge.w), col);
+    }
+    if (lens.sheen.a > 0.0) {
+        let st = length((uv - lens.sheen_shape.xy) / max(lens.sheen_shape.zw, vec2f(1e-3)));
+        col = over(premul(lens.sheen) * clamp(1.0 - st / max(lens.stops.z, 1e-3), 0.0, 1.0), col);
+    }
+    col = vec4f(min(col.rgb * i.g1.x, vec3f(col.a)), col.a);
+    var mask = 1.0;
+    if (i.g2.y > 0.0) {
+        mask = clamp((1.0 - uv.y) / max(1.0 - i.g2.y, 1e-3), 0.0, 1.0);
+    }
+    let dither = (noise(i.px, 1u) + noise(i.px, 2u) - 1.0) / 255.0;
+    col = vec4f(col.rgb + vec3f(dither) * col.a, col.a);
+    return col * cov * i.g1.w * mask;
 }
 
 @fragment
@@ -490,7 +604,9 @@ fn fs(i: VOut) -> @location(0) vec4f {
             }
             let uv = mix(i.g1.xy, i.g1.zw, clamp((i.px - rr.xy) / max(rr.zw - rr.xy, vec2f(1e-3)), vec2f(0.0), vec2f(1.0)));
             let dims = vec2f(textureDimensions(art_tex));
-            let tex = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
+            let raw = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
+            let lift = select(1.0, i.g2.y, i.g2.y > 0.0);
+            let tex = vec4f(min(raw.rgb * lift, vec3f(1.0)), raw.a);
             let d = rect_sd(i.px, rr, i.g2.x, 0u);
             let cov = clamp(0.5 - d, 0.0, 1.0);
             return premul(tex * i.c0) * cov * select(1.0, 0.0, i.g1.z <= i.g1.x);
@@ -611,12 +727,15 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let opacity = i.g1.w;
             let live = i.g1.z > 0.5;
             let packed = i.info.z;
+            if ((packed & 0xc0000000u) == 0xc0000000u) {
+                return lens_glass(i, d, cov, packed);
+            }
             let material = (packed & 0x80000000u) != 0u;
             let solid = u.tier == 3u || (material && (packed & 0x800000u) != 0u);
             let blurs = u.tier == 0u || u.tier == 2u;
             var found = vec4f(0.0);
             if (blurs && !solid) {
-                found = behind(i.px, live);
+                found = behind(i.px, live, -1.0);
             }
             var base: vec4f;
             if (solid) {

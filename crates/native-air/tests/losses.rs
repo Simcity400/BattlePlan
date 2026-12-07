@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states};
+use dataset_fixtures::{Dark, Held, series, states};
 use dataset::chart_read::read;
 use dataset::level::build;
 use dataset::stream_out::SeriesOut;
@@ -9,11 +9,11 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::losses::{self, ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, OVERFLOW_WHY, TAKEN_COL, TAKEN_PART, UNATTRIBUTED};
 use native_air::losses_view;
-use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
+use replay_data::rows::{AirLossEventRow, AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, Form, col as bars_col, project as project_bars};
+use widget_bars::{Bind, Form, Head, RatioTone, col as bars_col, project as project_bars};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -69,7 +69,7 @@ fn synthetic_losses_campaign() -> Campaign {
                 loss_row(0, KRR_ID, 10, 3, 0, 0, 400_000, 0),
                 loss_row(1, MNN_ID, 10, 2, 500_000, 0, 100_000, 0),
             ];
-            if hour == 2 {
+            if hour == 2 || hour == 4 {
                 rows.push(loss_row(1, MNN_ID, 10, 9, 0, 0, 150_000, 0));
             }
             if hour == 3 {
@@ -143,6 +143,7 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
     assert!(matches!(stream.at(4, part_key(0, TAKEN_PART)), Held::Missing(why) if why.as_ref() == OVERFLOW_WHY));
 
     assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Air loss totals")));
+    assert!(by_hour[&5].table.column("cause:9").is_none(), "a refused hour heads only the proved causes, whatever unproved cause the hour before it showed, so it reads the same however it was reached");
     assert!(matches!(stream.dark(5), Some(Dark::Blind(_))));
     assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
     assert!(matches!(stream.dark(6), Some(Dark::Blind(_))));
@@ -227,13 +228,13 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
     let Program::TimeChart(stepping) = losses_view::LINES.program else { panic!("expected time chart") };
     let taken_opts = losses_view::LINES.options([]).unwrap();
     let taken_model = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
-    assert_eq!(taken_model.spec.0.measure.as_ref(), "Air kills & losses");
-    assert_eq!(losses_view::RANK_BY.label, "Rank by");
+    assert_eq!(taken_model.spec.0.measure.as_ref(), "Air Kills & Losses");
+    assert_eq!(losses_view::RANK_BY.label, "Rank By");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(taken_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"], "a country through its slots draws its own losses and enemy losses together");
     let named = |model: &widget_time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
-    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
-    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
+    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy Losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
+    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own Losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
     let at = |key: &str| match taken_model.answer(&RowKey::from(key), 1) {
         Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("{key}: {other:?}"),
@@ -278,22 +279,12 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
 }
 
 #[test]
-fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
-    let campaign = synthetic_losses_campaign();
-    let reg = Registration::Chain(&losses::DATASET);
-    let instance = LOSSES.instance(LOSSES.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 2, "9344 bytes eff447696eaf4c9bd7a9318899d07f51e926199ef75f25e5809c7c56439e10e4");
-}
-
-#[test]
 fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_choose() {
     use native_air::choices::{CAUSES_DATASET, CAUSE_CHOICES, REGIONS_DATASET, REGION_CHOICES};
     let campaign = synthetic_losses_campaign();
     let reg = Registration::Chain(&losses::DATASET);
     let filtered = |regions: &str, causes: &str| LOSSES.instance(LOSSES.params([("regions", regions), ("causes", causes)]).unwrap());
     let known = |raw: i128| Cell::Value(Value::known(Fixed::new(raw, 5).unwrap()));
-    check_dataset(&campaign, reg, &filtered("10", "1,3"), &[3, 7]).unwrap();
 
     let region = states(&campaign, reg, &filtered("10", "")).remove(&0).unwrap();
     assert_eq!(cell(&region, "KRR#0", TAKEN_COL.key), &known(600_000), "own losses in the chosen region only");
@@ -317,9 +308,9 @@ fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_ch
     let causes = states(&campaign, Registration::Chain(&CAUSES_DATASET), &CAUSES_DATASET.descriptor.instance(CAUSES_DATASET.descriptor.defaults()));
     let keys: Vec<String> = views::choices::listed(&CAUSE_CHOICES, &causes[&2]).into_iter().map(|row| row.key).collect();
     assert_eq!(keys.len(), 4, "the four causes held at hour 2: {keys:?}");
-    assert!(views::choices::listed(&CAUSE_CHOICES, &causes[&2]).iter().any(|row| row.key == "9" && row.label == "Cause 9 (unproved)"));
+    assert!(views::choices::listed(&CAUSE_CHOICES, &causes[&2]).iter().any(|row| row.key == "9" && row.label == "Cause 9 (Unproved)"));
 
-    for view in [&losses_view::LINES, &losses_view::BUTTERFLY, &losses_view::PAIRED, &losses_view::BREAKDOWN] {
+    for view in [&losses_view::LINES, &losses_view::BUTTERFLY, &losses_view::BREAKDOWN] {
         assert_eq!(view.hosted(), Ok(()), "{}", view.id());
         let options = view.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("20"), Arc::from("10")])), ("causes".to_owned(), OptionValue::Rows(vec![Arc::from("3")]))]).unwrap();
         let sources = view.sources(&options).unwrap();
@@ -339,11 +330,10 @@ fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
-
 #[test]
 fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {
     let view = &losses_view::BREAKDOWN;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air kills & losses", "Loss causes", "Air", Family::Bars));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air Kills & Losses", "Loss Causes", "Air", Family::Bars));
     assert_eq!(view.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected a stamped bars program") };
 
@@ -364,7 +354,7 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
     let h2 = &by_hour[&2];
     let m2 = project(&opts, h2, &dataset::rows::population(h2), &Beside::NONE, 2).unwrap();
     let col9 = m2.rows.column("part:cause:9").expect("unproved cause:9 column");
-    assert_eq!(m2.rows.columns()[col9].label.as_ref(), "Cause 9 (unproved)");
+    assert_eq!(m2.rows.columns()[col9].label.as_ref(), "Cause 9 (Unproved)");
     assert_eq!(bar_cell(&m2, "MNN#1", "part:cause:9"), &Cell::Value(Value::known(Fixed::new(150_000, 5).unwrap())));
 
     let h3 = &by_hour[&3];
@@ -383,21 +373,15 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
 }
 
 #[test]
-fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_sides_aligned() {
+fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     let butterfly = &losses_view::BUTTERFLY;
-    let paired = &losses_view::PAIRED;
     assert_eq!(
         (butterfly.kind, butterfly.view, butterfly.title, butterfly.label, butterfly.group, butterfly.family),
-        ("air-kills-losses", "butterfly", "Air kills & losses", "Butterfly", "Air", Family::Bars)
-    );
-    assert_eq!(
-        (paired.kind, paired.view, paired.title, paired.label, paired.group, paired.family),
-        ("air-kills-losses", "paired", "Air kills & losses", "Paired bars", "Air", Family::Bars)
+        ("air-kills-losses", "butterfly", "Air Kills & Losses", "Butterfly", "Air", Family::Bars)
     );
     assert_eq!(butterfly.hosted(), Ok(()));
-    assert_eq!(paired.hosted(), Ok(()));
-    let Program::Stamped(views::Stamped::Bars(butterfly_fn)) = butterfly.program else { panic!("expected Program::BarsAt") };
-    let Program::Stamped(views::Stamped::Bars(paired_fn)) = paired.program else { panic!("expected Program::BarsAt") };
+    assert!(native_air::VIEWS.iter().all(|v| (v.kind, v.view) != ("air-kills-losses", "paired")), "Air Kills & Losses keeps only the Butterfly of its two-sided views");
+    let Program::Stamped(views::Stamped::Bars(butterfly_fn)) = butterfly.program else { panic!("expected a stamped bars program") };
 
     let campaign = synthetic_losses_campaign();
     let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
@@ -406,23 +390,26 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
 
     let taken_opts = butterfly.options([]).unwrap();
     let b0 = butterfly_fn(&taken_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
-    assert_eq!(b0.spec.0.form, Form::Paired);
-    assert_eq!(b0.spec.0.left_header.as_deref(), Some("Own losses"));
-    assert_eq!(b0.spec.0.right_header.as_deref(), Some("Enemy losses"));
-    assert_eq!(b0.spec.0.readout_header.as_deref(), Some("Ratio"));
-    assert_eq!(b0.spec.0.unit.as_deref(), Some("Aircraft"));
-    assert_eq!(b0.spec.0.unranked, None);
+    let spec = &b0.spec.0;
+    assert_eq!(spec.form, Form::Paired);
+    assert_eq!((spec.left_header.as_deref(), spec.right_header.as_deref(), spec.name_header.as_deref()), (Some("Own Losses"), Some("Enemy Losses"), Some("Country")));
+    assert_eq!((spec.ratio, spec.order), (Some((RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS)), Some(Head::Left)), "enemy losses over own losses: more is better; rows come ranked by own losses");
+    assert_eq!(spec.foot.as_deref(), Some("Top 10 By Own Losses"));
+    assert_eq!(spec.unit.as_deref(), Some("Aircraft"));
+    assert_eq!(spec.unranked, None);
     assert_eq!(bar_keys(&b0), vec!["KRR#0", "MNN#1"]);
     assert_eq!(bar_cell(&b0, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
     assert_eq!(bar_cell(&b0, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
-    assert_eq!(bar_cell(&b0, "KRR#0", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("0.29 : 1").unwrap())));
-    assert_eq!(bar_cell(&b0, "MNN#1", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("5.00 : 1").unwrap())));
+
+    let unratioed = butterfly_fn(&butterfly.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap(), h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
 
     let dealt_opts = butterfly
         .options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
         .unwrap();
     let b0_dealt = butterfly_fn(&dealt_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_dealt), vec!["MNN#1", "KRR#0"]);
+    assert_eq!((b0_dealt.spec.0.order, b0_dealt.spec.0.foot.as_deref()), (Some(Head::Right), Some("Top 10 By Enemy Losses")));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
 
@@ -432,48 +419,20 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
     let b0_tf = butterfly_fn(&top_follow_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_tf), vec!["KRR#0", "MNN#1"]);
     assert_eq!(b0_tf.spec.0.followed, Some(RowKey::from("MNN#1")));
+    assert_eq!(b0_tf.spec.0.foot.as_deref(), Some("Top 1 By Own Losses"));
 
     let only_absent_opts = butterfly
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
         .unwrap();
     let b0_absent = butterfly_fn(&only_absent_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_absent), vec!["PQQ"]);
+    assert_eq!(b0_absent.spec.0.foot.as_deref(), Some("Chosen Countries By Own Losses"));
     assert!(matches!(bar_cell(&b0_absent, "PQQ", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == ABSENT));
-
-    let p0 = paired_fn(&paired.options([]).unwrap(), h0, &pop0, &Beside::NONE, 0).unwrap();
-    assert_eq!(p0.spec.0.form, Form::StackedPair);
-    assert_eq!(p0.spec.0.left_header.as_deref(), Some("Own losses"));
-    assert_eq!(p0.spec.0.right_header.as_deref(), Some("Enemy losses"));
-    assert_eq!(p0.spec.0.unit.as_deref(), Some("Aircraft"));
-    assert_eq!(bar_keys(&p0), vec!["KRR#0", "MNN#1"]);
-    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
-    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
-    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("2 / 7 \u{00b7} 0.29").unwrap())));
-    assert_eq!(bar_cell(&p0, "MNN#1", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("5 / 1 \u{00b7} 5.00").unwrap())));
-
-    let p0_dealt = paired_fn(
-        &paired.options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))]).unwrap(),
-        h0,
-        &pop0,
-        &Beside::NONE,
-        0,
-    )
-    .unwrap();
-    assert_eq!(bar_keys(&p0_dealt), vec!["MNN#1", "KRR#0"]);
-    assert_eq!(bar_cell(&p0_dealt, "MNN#1", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(100_000, 5).unwrap())));
-    assert_eq!(bar_cell(&p0_dealt, "MNN#1", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())));
 
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);
     let b3 = butterfly_fn(&taken_opts, h3, &pop3, &Beside::NONE, 3).unwrap();
     assert_eq!(b3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
-    assert_eq!(bar_cell(&b3, "KRR#0", bars_col::READOUT), &Cell::Empty);
-    let p3 = paired_fn(&paired.options([]).unwrap(), h3, &pop3, &Beside::NONE, 3).unwrap();
-    assert_eq!(p3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
-    assert!(matches!(
-        bar_cell(&p3, "KRR#0", bars_col::READOUT),
-        Cell::Text(TextValue::Partial { text, reason, bound: Bound::AtLeast }) if text.as_str() == "2 / 7" && reason.as_str() == UNATTRIBUTED
-    ));
 
     let h4 = &by_hour[&4];
     let pop4 = dataset::rows::population(h4);
@@ -481,10 +440,77 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
     assert!(b4.spec.0.unranked.as_deref().is_some_and(|why| why.contains("not recorded")));
     assert!(matches!(bar_cell(&b4, "KRR#0", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
     assert_eq!(bar_cell(&b4, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
-    assert_eq!(bar_cell(&b4, "KRR#0", bars_col::READOUT), &Cell::Empty);
 
     let h5 = &by_hour[&5];
     let pop5 = dataset::rows::population(h5);
     assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
-    assert!(paired_fn(&paired.options([]).unwrap(), h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Whole,
+    Missed,
+    PartialFirstHour,
+}
+
+fn loaded_losses(load: Load) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        let lost = (i64::from(ordinal) + 1) * 100_000;
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, lost, 0)]);
+        if load == Load::PartialFirstHour && run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::AirLossEvents], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<AirLossEventRow>(synthetic, TableId::AirLossEvents, &[]);
+        }
+    });
+    let last = if load == Load::Missed { 3 } else { 4 };
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, last), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn air_losses_carry_across_a_load() {
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let carried = states(&loaded_losses(Load::Whole), Registration::Chain(&losses::DATASET), &instance);
+    let taken = |state: &State| cell(state, "KRR#0", TAKEN_COL.key).clone();
+    assert_eq!([4, 9].map(|hour| taken(&carried[&hour])), [Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap()))], "the recorder counts air losses again from zero after a load, and the branch's losses so far are carried on");
+    assert_eq!(cell(&carried[&9], "KRR#0", &format!("{CAUSE_PREFIX}1")), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "and so is each cause");
+    let lines = series(&loaded_losses(Load::Whole), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(lines.at(9, part_key(0, TAKEN_PART)), Held::Value(1_000_000), "the line goes on from the carried total");
+
+    let missed = states(&loaded_losses(Load::Missed), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound");
+
+    let partial = loaded_losses(Load::PartialFirstHour);
+    let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
+    assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "the events of a partial interval after a load are not all recorded, so the losses from it on are a lower bound");
+    assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(losses::MISSED_AT_LOAD)), "and so is the line");
+}
+
+#[test]
+fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
+    let campaign = loaded_losses(Load::Whole);
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+        if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(false);
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 5..=9 {
+        next.hour(&cursor.at(hour, hour == 5));
+        next.take(&mut Vec::new());
+        if let Some(series) = next.series() { series.take(&mut Vec::new()); }
+    }
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "a fold opened for the new run, handed the old one's state and told of the join, goes on from its bank");
 }

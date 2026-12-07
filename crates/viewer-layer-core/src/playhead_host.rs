@@ -281,7 +281,6 @@ pub struct Entry {
     anchors: Anchors,
     capture: std::sync::OnceLock<replay_data::scope::CaptureMode>,
     maps: std::sync::atomic::AtomicUsize,
-    rosters: std::sync::OnceLock<Option<Arc<viewer_counter_products::map::province_tooltips::air_region::Sampler>>>,
 }
 
 impl Entry {
@@ -338,12 +337,6 @@ impl Entry {
         &self.pages
     }
 
-    pub fn rosters(&self, replay: &Arc<replay::campaign::Replay>) -> Option<Arc<viewer_counter_products::map::province_tooltips::air_region::Sampler>> {
-        use viewer_counter_products::map::province_tooltips::air_region::Sampler;
-        self.rosters
-            .get_or_init(|| crate::lane_rows::rosters::Lanes::of(self, replay).map(|lanes| Arc::new(Sampler::new(Some(Arc::clone(replay)), Box::new(lanes)))))
-            .clone()
-    }
 
 }
 
@@ -367,7 +360,7 @@ pub fn open_private(units: Units, settings: Settings, side: Side) -> io::Result<
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    Ok(Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default(), rosters: Default::default() }))
+    Ok(Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default() }))
 }
 
 pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -> io::Result<Arc<Entry>> {
@@ -382,7 +375,7 @@ pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    let entry = Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default(), rosters: Default::default() });
+    let entry = Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default() });
     entries.push((key, Arc::downgrade(&entry)));
     Ok(entry)
 }

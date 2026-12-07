@@ -116,7 +116,7 @@ impl TableWindows {
         }
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
         self.research.wanted_art()
     }
 
@@ -340,14 +340,14 @@ mod tests {
         folder
     }
 
-    fn written(folder: &Path, native: bool) -> PathBuf {
-        let path = folder.join(if native { "native.battleplan" } else { "old.battleplan" });
-        dashboard_base::test_fixtures::bakeable_details_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, native);
+    fn written(folder: &Path) -> PathBuf {
+        let path = folder.join("native.battleplan");
+        dashboard_base::test_fixtures::fixture_details_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         path
     }
 
     fn opened(folder: &Path) -> crate::native::Opened {
-        let path = written(folder, true);
+        let path = written(folder);
         crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &Joins::new()).unwrap()
     }
 
@@ -393,14 +393,14 @@ mod tests {
             let _ = details.step(DetailsEvent::Open(opening(endpoint, subject, 30, &shown)));
             let id = details.top().unwrap().id;
             let mut windows = TableWindows::default();
-            let handle = |_: &Window| Handle::over(&live);
+            let handle = |_: &Window| Some(Handle::over(&live));
             let jobs = windows.follow(&details, &mut Vec::new(), &handle);
             assert_eq!(jobs.len(), 1, "{endpoint}: one ask for the first picture");
             for job in jobs {
                 windows.delivered(job.run());
             }
             let counts = windows.handle(id).unwrap().counts();
-            assert_eq!(counts.batches, 1, "{endpoint}: the first picture is one batch through the reader");
+            assert_eq!(counts.batches, 1, "{endpoint}: the first picture is one batch at the hour through the reader: a stateless chain form needs no hour before");
             assert!(opened.native.reader().interest_held().len() > before.len(), "{endpoint}: an open window declares its own tables");
             let rows = windows.handle(id).unwrap().row_batches();
             assert_eq!(rows, u64::from(endpoint == research::SLOT), "{endpoint}: the slot window's technology effects are one batch of the hour's recorded rows; no other window reads rows");
@@ -418,20 +418,16 @@ mod tests {
     }
 
     #[test]
-    fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_on_the_older_format_at_a_spread_of_hours() {
+    fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_at_a_spread_of_hours() {
         let held = folder("detail-dual");
         let opened = opened(&held.0);
-        let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
-        let old_path = written(&held.0, false);
-        let cache = held.0.join("cache");
-        std::fs::create_dir_all(&cache).unwrap();
-        let (recording, reader) = crate::io::open(&old_path, &cache, &Joins::new()).unwrap();
-        let old = reader.live(recording.branches[0].id, &cache).unwrap();
-        let ask = |instance: dataset::Instance, hour: i32| old.answer(&[Ask { instance, at: old.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
+        let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
+        let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+        let ask = |instance: dataset::Instance, hour: i32| live.answer(&[Ask { instance, at: live.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
         let on_reader = |instance: dataset::Instance, hour: i32| handle.read(&[instance], hour).remove(0).unwrap_or_else(|why| panic!("{hour}: the reader answers the dataset: {why:?}"));
         let (mut tracks, mut slots, mut lines) = (0, 0, 0);
         for hour in HOURS {
-            let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers the doctrine dataset: {why:?}"));
+            let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the recording holds the doctrine dataset: {why:?}"));
             match research::read(Some(&handle), research::Kind::Doctrine, TRACK, hour) {
                 Ok(research::Data::Doctrine(detail)) => {
                     assert_eq!(detail.mastery_fixed5.ok(), units(&doctrine, TRACK, COL_MASTERY, 5), "{hour}: mastery");
@@ -454,10 +450,10 @@ mod tests {
                     slots += 1;
                 }
                 (Err(_), Ok(state)) => assert!(units(&state, SLOT, COL_PROGRESS, 3).is_none(), "{hour}: the slot window refuses only what the dashboard does not show"),
-                (_, Err(why)) => panic!("{hour}: the older format answers research slots: {why:?}"),
+                (_, Err(why)) => panic!("{hour}: the recording holds research slots: {why:?}"),
                 (Ok(other), _) => panic!("{hour}: the slot window read {other:?}"),
             }
-            let production_lines = ask(LINES.instance(LINES.defaults()), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers production lines: {why:?}"));
+            let production_lines = ask(LINES.instance(LINES.defaults()), hour).unwrap_or_else(|why| panic!("{hour}: the recording holds production lines: {why:?}"));
             if let Ok(line) = production::read_line_detail(Some(&handle), LINE, hour) {
                 assert_eq!(Some(i64::from(line.run.active_factories)), units(&production_lines, LINE, "active", 0), "{hour}: active factories");
                 assert_eq!(Some(i64::from(line.run.max_factories)), units(&production_lines, LINE, "max", 0), "{hour}: maximum factories");

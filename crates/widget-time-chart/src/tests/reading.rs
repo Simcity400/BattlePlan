@@ -31,9 +31,13 @@ fn the_reading_says_what_each_line_point_column_gap_and_end_label_shows() {
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 20), ..ChartState::default() }, 700.0, 300.0);
     let r = read(&m, &d.layout);
     let gap = m.gap_spans()[0].key.as_str().to_owned();
-    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "point", Shown::Exact), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
+    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
         assert!(has(&r, s, f, x), "{s} {f} {x:?} in {r:?}");
     }
+    assert!(!r.iter().any(|(_, f, _)| f == "point"), "a line without parts draws no point at the hover, so the reading says none: {r:?}");
+    let m = parted(false);
+    let r = read(&m, &draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 10 * 24), line: Some(RowKey::from("ITA")), ..ChartState::default() }, 800.0, 320.0).layout);
+    assert!(has(&r, "ITA", "point", Shown::Exact), "the point drawn on the nearest parted line is in the reading: {r:?}");
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, at_least(12))]);
@@ -81,7 +85,7 @@ fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_head_
         let m = head(v);
         let d = draw(&kit, &m, None, &hover, 600.0, 240.0);
         let r = read(&m, &d.layout);
-        for fact in ["end label", "head", "point"] {
+        for fact in ["end label", "head"] {
             assert!(has(&r, "A", fact, Shown::Exact), "{fact} in {r:?}");
         }
         assert_eq!(words(&d), words(&base), "a partial head draws as the exact one");
@@ -181,7 +185,7 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
 struct Placeholder;
 
 impl widget_core::ArtAtlas for Placeholder {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(1))
     }
 
@@ -190,10 +194,10 @@ impl widget_core::ArtAtlas for Placeholder {
     }
 }
 
-struct Placed;
+pub(super) struct Placed;
 
 impl widget_core::ArtAtlas for Placed {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(2))
     }
 }
@@ -224,6 +228,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.legend(true);
     for e in 0..40 {
         b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
     }

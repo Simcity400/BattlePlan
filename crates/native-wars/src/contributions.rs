@@ -22,26 +22,26 @@ pub const WAR: ColumnSpec = ColumnSpec::new(
 )
 .label("War");
 pub const SIDE: ColumnSpec = ColumnSpec::new("side", CellKind::Value, "0 for the viewpoint's side of the war, 1 for the opposing side").label("Side");
-pub const ATTACKS: ColumnSpec = ColumnSpec::new("attacks", CellKind::Value, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends").label("Attacking side");
+pub const ATTACKS: ColumnSpec = ColumnSpec::new("attacks", CellKind::Value, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends").label("Attacking Side");
 pub const PARTICIPANTS: ColumnSpec = ColumnSpec::new("participants", CellKind::Value, "How many countries take part in the war, both sides together").label("Participants");
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "1 while the war is ongoing at this hour, 0 once it has ended and its last figures are carried").label("Active");
-pub const AS_OF: ColumnSpec = ColumnSpec::new("as-of", CellKind::Value, "The game hour these figures were last recorded; equals the playhead hour while the war is active, and stays at its last active hour once ended").label("As of");
-pub const OUTSIDE: ColumnSpec = ColumnSpec::new("outside", CellKind::Value, "How many countries on the war's roster are outside the recorded contribution group").label("Outside group");
+pub const AS_OF: ColumnSpec = ColumnSpec::new("as-of", CellKind::Value, "The game hour these figures were last recorded; equals the playhead hour while the war is active, and stays at its last active hour once ended").label("As Of");
+pub const OUTSIDE: ColumnSpec = ColumnSpec::new("outside", CellKind::Value, "How many countries on the war's roster are outside the recorded contribution group").label("Outside Group");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The member country's canonical holder slot at the hour these figures were recorded").label("Slot");
 
 pub const MEASURE_COLUMNS: [ColumnSpec; 12] = [
-    ColumnSpec::new("participation", CellKind::Value, "The country's share of its side's war participation, as the game scores it").label("War participation").decimals(5),
-    ColumnSpec::new("equipment-damage", CellKind::Value, "War score for equipment destroyed, against the enemies the country fights in this war").label("Equipment destroyed").decimals(5),
-    ColumnSpec::new("occupation", CellKind::Value, "War score for territory occupied").label("Territory occupied").decimals(5),
-    ColumnSpec::new("air-damage", CellKind::Value, "War score for air damage").label("Air damage").decimals(5),
-    ColumnSpec::new("strategic-bombing", CellKind::Value, "War score for strategic bombing").label("Strategic bombing").decimals(5),
-    ColumnSpec::new("ship-damage", CellKind::Value, "War score for ships sunk").label("Naval damage").decimals(5),
-    ColumnSpec::new("convoy-damage", CellKind::Value, "War score for convoys sunk").label("Convoy raiding").decimals(5),
-    ColumnSpec::new("casualties", CellKind::Value, "War score for casualties inflicted").label("Casualties inflicted").decimals(5),
-    ColumnSpec::new("unknown-casualties", CellKind::Value, "War score for casualties inflicted that the game attributes to no single enemy").label("Unattributed casualties").decimals(5),
-    ColumnSpec::new("lend-lease-sent", CellKind::Value, "War score for lend-lease sent to allies the country is not at war with").label("Lend-lease sent").decimals(5),
-    ColumnSpec::new("lend-lease-received", CellKind::Value, "War score for lend-lease received, negative as the game scores it").label("Lend-lease received").decimals(5),
-    ColumnSpec::new("score", CellKind::Value, "The country's whole war score, never below zero").label("War score").decimals(5),
+    ColumnSpec::new("participation", CellKind::Value, "The country's share of its side's war participation, as the game scores it").label("War Participation").decimals(5),
+    ColumnSpec::new("equipment-damage", CellKind::Value, "War score for equipment destroyed, against the enemies the country fights in this war").label("Equipment Destroyed").decimals(5),
+    ColumnSpec::new("occupation", CellKind::Value, "War score for territory occupied").label("Territory Occupied").decimals(5),
+    ColumnSpec::new("air-damage", CellKind::Value, "War score for air damage").label("Air Damage").decimals(5),
+    ColumnSpec::new("strategic-bombing", CellKind::Value, "War score for strategic bombing").label("Strategic Bombing").decimals(5),
+    ColumnSpec::new("ship-damage", CellKind::Value, "War score for ships sunk").label("Naval Damage").decimals(5),
+    ColumnSpec::new("convoy-damage", CellKind::Value, "War score for convoys sunk").label("Convoy Raiding").decimals(5),
+    ColumnSpec::new("casualties", CellKind::Value, "War score for casualties inflicted").label("Casualties Inflicted").decimals(5),
+    ColumnSpec::new("unknown-casualties", CellKind::Value, "War score for casualties inflicted that the game attributes to no single enemy").label("Unattributed Casualties").decimals(5),
+    ColumnSpec::new("lend-lease-sent", CellKind::Value, "War score for lend-lease sent to allies the country is not at war with").label("Lend-Lease Sent").decimals(5),
+    ColumnSpec::new("lend-lease-received", CellKind::Value, "War score for lend-lease received, negative as the game scores it").label("Lend-Lease Received").decimals(5),
+    ColumnSpec::new("score", CellKind::Value, "The country's whole war score, never below zero").label("War Score").decimals(5),
 ];
 
 pub const PARTICIPATION: usize = 0;
@@ -61,7 +61,7 @@ const ACTIVE_COL: usize = 8;
 
 pub static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
-    version: 1,
+    version: 2,
     title: "War contributions",
     shape: Shape::Table,
     key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour",
@@ -94,7 +94,7 @@ pub static CONTRIBUTIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour, and a war seen again after a gap is a new war",
+    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour; a war seen again after a gap or a load is the war that held one of its war relations when last seen, as wars.participants follows it",
 };
 
 const PARTICIPATION_COLUMNS: [&str; 12] = [
@@ -391,13 +391,11 @@ fn measure_cells((s, share): (Scores, i64)) -> [Cell; 12] {
 impl Fold for WarContributions {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.follow.restart();
             self.end_all_active();
         }
         let read = match self.reader.read(at) {
             Ok(read) => read,
             Err(why) => {
-                self.follow.reset();
                 self.end_all_active();
                 self.refuse(format!("War contributions are not known at this hour: {why}"));
                 return;
@@ -434,7 +432,6 @@ impl Fold for WarContributions {
     }
 
     fn gap(&mut self, why: &str) {
-        self.follow.restart();
         self.end_all_active();
         self.refuse(why.to_owned());
     }

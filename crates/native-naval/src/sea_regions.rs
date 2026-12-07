@@ -18,7 +18,7 @@ pub static SEA_REGIONS: Descriptor = Descriptor {
     title: "Recorded sea regions",
     shape: Shape::Table,
     key: "The sea region's recorded strategic region id; one row for every region WeatherRegions holds at the hour that the recording's strategic region definitions do not name as land",
-    columns: &[ColumnSpec::new("name", CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea region")],
+    columns: &[ColumnSpec::new("name", CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea Region")],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -40,12 +40,13 @@ pub static SEA_CHOICES: Choices = Choices {
     label: "name",
     art: None,
     group: None,
-    choose: "Choose sea regions",
-    find: "Find a sea region",
+    choose: "Choose Sea Regions",
+    find: "Find A Sea Region",
+    every: None,
     unset: Unset::Every,
 };
 
-pub const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea regions", kind: OptionKind::Rows(&SEA_CHOICES) };
+pub const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea Regions", kind: OptionKind::Rows(&SEA_CHOICES) };
 
 pub fn picked(options: &Options) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
@@ -245,7 +246,7 @@ mod tests {
     #[test]
     fn sea_regions_list_every_recorded_region_but_land_named_as_the_game_does_and_refuse_an_incomplete_hour() {
         let (campaign, names, definitions) = sea_campaign();
-        let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &SEA_REGIONS.instance(SEA_REGIONS.defaults()));
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &SEA_REGIONS.instance(SEA_REGIONS.defaults()));
 
         let keys = |hour: i32| -> Vec<String> { states[&hour].table.rows().iter().map(|r| r.key.as_str().to_owned()).collect() };
         let name = |hour: i32, region: &str| states[&hour].table.cell(states[&hour].table.position(&RowKey::new(region)).unwrap(), 0).clone();
@@ -264,14 +265,6 @@ mod tests {
         assert!(matches!(name(1, "9"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 9"));
 
         assert!(states[&2].missing.as_deref().is_some_and(|why| why.starts_with("Sea regions are not known at this hour")));
-    }
-
-    #[test]
-    fn sea_regions_are_a_function_of_the_recording_and_pinned() {
-        let (campaign, ..) = sea_campaign();
-        let instance = SEA_REGIONS.instance(SEA_REGIONS.defaults());
-        bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[1]).unwrap();
-        bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[1], 1, "616 bytes 310f875e7484df625d23dbcd91d2b9da8488c3b0da221a34987a40060cfbb5bc");
     }
 
     #[test]

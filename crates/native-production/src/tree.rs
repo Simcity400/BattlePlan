@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use dataset::categories::{self, Category};
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Design};
 use dataset::keyed::{Keyed, NameKey};
 use dataset::{Facts, Names, Shown};
@@ -25,6 +27,23 @@ pub(crate) fn ic(raw: i128) -> Value {
 
 pub(crate) fn not_recorded(why: &str) -> Value {
     Value::NotRecorded(reason(why))
+}
+
+pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnSpec; 12] {
+    let [owner, part, parent, name, paint, art, value, composition] = parts::columns(value);
+    let [factory, category, category_art, category_key] = categories::COLUMNS;
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key]
+}
+
+pub const CAN_REFIT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-refit", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be refit: Yes when it or its archetype has module slots, No otherwise; only equipment type rows hold it").label("Can Refit");
+pub const CAN_CONVERT: dataset::ColumnSpec = dataset::ColumnSpec::new("can-convert", dataset::CellKind::Text, "Whether the recorded content lets the equipment type be converted: Yes when it or its archetype says is_convertable = yes, lists can_convert_from, or is listed in another type's can_convert_from, No otherwise; only equipment type rows hold it").label("Can Convert");
+const YES: &str = "Yes";
+const NO: &str = "No";
+
+pub(crate) fn moves_cells(definitions: &Definitions, key: &NameKey) -> [Cell; 2] {
+    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] = key.list() else { return [Cell::Empty, Cell::Empty] };
+    let cell = |found: Result<bool, String>| Cell::Text(found.map_or_else(|why| TextValue::NotRecorded(reason(&why)), |yes| known_text(if yes { YES } else { NO })));
+    [cell(definitions.can_refit(spelling)), cell(definitions.can_convert(spelling))]
 }
 
 pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
@@ -72,6 +91,10 @@ impl Sum {
         self.partial.get_or_insert_with(|| reason(why));
     }
 
+    pub(crate) fn at_least(&mut self, why: &str) {
+        self.missing.get_or_insert_with(|| reason(why));
+    }
+
     pub(crate) fn value(&self) -> Value {
         let total = self.total.unwrap_or(Fixed::ZERO);
         match (&self.missing, &self.partial) {
@@ -91,6 +114,7 @@ pub(crate) struct Part {
     pub paint: Option<Paint>,
     pub art: Option<Art>,
     pub named: Option<NameKey>,
+    pub category: Option<Result<Option<Category>, String>>,
 }
 
 const FIXED: u8 = 0;
@@ -113,40 +137,57 @@ fn paint_cell(key: &NameKey) -> Cell {
 impl Part {
     pub(crate) fn named(code: u64, key: &str, name: &str, paint: Option<Paint>) -> Part {
         let named = NameKey::List(vec![NameKey::Code(FIXED), NameKey::Recorded(Arc::from(name)), paint_key(paint)]);
-        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named) }
+        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named), category: None }
     }
 
-    pub(crate) fn looked(code: u64, key: String, names: &Names, spelling: &str) -> Part {
+    pub(crate) fn looked(code: u64, key: String, names: &Names, definitions: &Definitions, spelling: &str) -> Part {
         let named = NameKey::List(vec![NameKey::Code(LOOKED), NameKey::Spelling(Arc::from(spelling))]);
-        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named) }
+        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named), category: Some(type_category(definitions, spelling)) }
     }
 
     pub(crate) fn missing(code: u64, key: String, why: &str) -> Part {
         let named = NameKey::List(vec![NameKey::Code(MISSING), NameKey::Recorded(Arc::from(why))]);
-        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named) }
+        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named), category: None }
     }
 
     pub(crate) fn designed(code: u64, key: String, (design, query): (Design, NameKey)) -> Part {
         let named = NameKey::List(vec![NameKey::Code(DESIGNED), query]);
-        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named) }
+        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named), category: Some(design.category) }
     }
 
-    pub(crate) fn designed_only(code: u64, key: String, design: Design) -> Part {
-        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: None }
-    }
 }
 
 pub(crate) fn part_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    named_cells(facts, key).map(|(cells, _)| cells)
+}
+
+pub(crate) fn categorised_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    let (mut cells, category) = named_cells(facts, key)?;
+    cells.extend(category_cells(&facts.names, category.as_ref()));
+    Some(cells)
+}
+
+type Categorised = Option<Result<Option<Category>, String>>;
+
+fn named_cells(facts: &Facts, key: &NameKey) -> Option<(Vec<Cell>, Categorised)> {
     Some(match key.list() {
-        [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty],
-        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty],
-        [NameKey::Code(MISSING), NameKey::Recorded(why)] => vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty],
+        [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => (vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty], None),
+        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
+        [NameKey::Code(MISSING), NameKey::Recorded(why)] => (vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty], None),
         [NameKey::Code(DESIGNED), query] => {
             let design = designs::design_of_key(&facts.names, &facts.definitions, query)?;
-            vec![Cell::Text(design.name), Cell::Empty, Cell::Art(design.art)]
+            (vec![Cell::Text(design.name), Cell::Empty, Cell::Art(design.art)], Some(design.category))
         }
         _ => return None,
     })
+}
+
+pub(crate) fn type_category(definitions: &Definitions, spelling: &str) -> Result<Option<Category>, String> {
+    definitions.equipment_category(spelling).and_then(|token| Category::of_type(token.as_deref(), false))
+}
+
+pub(crate) fn category_cells(names: &Names, category: Option<&Result<Option<Category>, String>>) -> [Cell; 4] {
+    category.map_or([Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], |category| categories::cells(names, category))
 }
 
 pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
@@ -157,28 +198,70 @@ pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
 struct Branch {
     part: Part,
     sum: Sum,
+    ic: Sum,
     kids: BTreeMap<u64, Branch>,
 }
 
 #[derive(Default)]
 pub(crate) struct Tree {
     whole: Sum,
+    whole_ic: Option<Sum>,
+    unpriced: &'static str,
     tops: BTreeMap<u64, Branch>,
+    names: Option<Arc<Names>>,
+    moves: Option<Arc<Definitions>>,
 }
 
 impl Tree {
+    pub(crate) fn categorised(names: Arc<Names>) -> Tree {
+        Tree { names: Some(names), ..Tree::default() }
+    }
+
+    pub(crate) fn moved(names: Arc<Names>, definitions: Arc<Definitions>) -> Tree {
+        Tree { names: Some(names), moves: Some(definitions), ..Tree::default() }
+    }
+
+    pub(crate) fn priced(names: Arc<Names>, unpriced: &'static str) -> Tree {
+        Tree { names: Some(names), whole_ic: Some(Sum::default()), unpriced, ..Tree::default() }
+    }
+
     pub(crate) fn add(&mut self, path: &[Part], value: &Value) {
+        self.add_priced(path, value, None);
+    }
+
+    pub(crate) fn add_priced(&mut self, path: &[Part], value: &Value, ic: Option<&Value>) {
+        let part_ic = ic.map(|ic| match ic {
+            Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => not_recorded(self.unpriced),
+            ic => ic.clone(),
+        });
         self.whole.add(value);
+        if let (Some(whole), Some(ic)) = (&mut self.whole_ic, &part_ic) {
+            whole.add(ic);
+        }
         let mut level = &mut self.tops;
-        for part in path {
-            let branch = level.entry(part.code).or_insert_with(|| Branch { part: part.clone(), sum: Sum::default(), kids: BTreeMap::new() });
+        for (at, part) in path.iter().enumerate() {
+            let branch = level.entry(part.code).or_insert_with(|| Branch { part: part.clone(), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
             branch.sum.add(value);
+            match (at + 1 == path.len(), ic, &part_ic) {
+                (true, Some(ic), _) | (false, _, Some(ic)) => branch.ic.add(ic),
+                _ => {}
+            }
             level = &mut branch.kids;
         }
     }
 
     pub(crate) fn qualify(&mut self, why: &str) {
         self.whole.qualify(why);
+        if let Some(whole) = &mut self.whole_ic {
+            whole.qualify(why);
+        }
+    }
+
+    pub(crate) fn at_least(&mut self, why: &str) {
+        self.whole.at_least(why);
+        if let Some(whole) = &mut self.whole_ic {
+            whole.at_least(why);
+        }
     }
 
     pub(crate) fn whole(&self) -> &Sum {
@@ -195,7 +278,17 @@ pub(crate) struct Whole {
     pub composition: Option<String>,
 }
 
+fn ic_of(tree: &Tree, sum: &Sum) -> Option<Value> {
+    tree.whole_ic.is_some().then(|| sum.value())
+}
+
 pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: Whole, tree: &Tree, ids: &mut Vec<Id>, mut keyed: Option<&mut Keyed>) {
+    let names = tree.names.as_deref();
+    let moves = tree.moves.as_deref();
+    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<&Result<Option<Category>, String>>, ic: Option<Value>| {
+        let moved = moves.map(|definitions| named.as_ref().map_or([Cell::Empty, Cell::Empty], |(_, key)| moves_cells(definitions, key)));
+        put(shown, ids, id, row, named, names.map(|names| category_cells(names, category)), moved, ic);
+    };
     let owner = country.key.as_str();
     let text = |cell: &Cell| match cell {
         Cell::Text(t) => t.clone(),
@@ -210,28 +303,33 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
         _ => None,
     };
     let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole.value, composition: whole.composition.as_deref().map(known_text) };
-    put(shown, ids, (slot, 0, 0, 0), row, None);
+    put(shown, ids, (slot, 0, 0, 0), row, None, None, tree.whole_ic.as_ref().map(Sum::value));
     for top in tree.tops.values() {
         let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()));
+        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref(), ic_of(tree, &top.ic));
         for mid in top.kids.values() {
             let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()));
+            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref(), ic_of(tree, &mid.ic));
             let parent = format!("{}/{}", top.part.key, mid.part.key);
             for leaf in mid.kids.values() {
                 let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()));
+                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref(), ic_of(tree, &leaf.ic));
             }
         }
     }
 }
 
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>) {
+#[expect(clippy::too_many_arguments, reason = "a part row is written with its cells, its kept name key, its category and move cells and its IC together")]
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>, moves: Option<[Cell; 2]>, ic: Option<Value>) {
     let key: RowKey = row.key();
     if let Some((keyed, named)) = named {
         keyed.set(&key, named.clone());
     }
-    shown.set(id, key, row.cells());
+    let mut cells = row.cells();
+    cells.extend(category.into_iter().flatten());
+    cells.extend(moves.into_iter().flatten());
+    cells.extend(ic.map(Cell::Value));
+    shown.set(id, key, cells);
     ids.push(id);
 }
 

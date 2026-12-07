@@ -169,7 +169,7 @@ fn a_playing_visual_reload_waits_for_the_first_bounded_picture_and_artwork() {
     map(&mut viewer).anchor(2, true, 1.0, true);
     frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
     whole_at(&mut viewer, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     assert!(!viewer.finish_first_picture(&mut playback, false, true), "the first bounded picture needs its Buildings installation");
     assert!(!viewer.shown_whole);
     assert!(map(&mut viewer).entry().playhead().playing());
@@ -208,7 +208,7 @@ fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
     installed.store(true, Ordering::Release);
     shown(map(&mut viewer), 2);
     whole_at(&mut viewer, 2);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     viewer.complete_first_picture(&mut playback);
     assert!(viewer.shown_whole);
 
@@ -384,7 +384,7 @@ fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is
     shown(map(&mut viewer), 4);
     whole_at(&mut viewer, 4);
     drawn(&mut viewer);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
     assert!(viewer.finish_first_picture(&mut playback, false, true));
     assert!(viewer.presentation_ready(at(4), false));
 
@@ -784,7 +784,7 @@ fn the_map_target_keeps_its_readiness_policy_without_an_orders_product() {
         };
         let mut viewer = viewer(side, 2);
         viewer.dashboard_map = dashboard;
-        let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+        let mut playback = viewer_playback::playback::Playback::reading(viewer_playback::on_reader::fixture()).unwrap();
         map(&mut viewer).anchor(2, false, 0.0, true);
         shown(map(&mut viewer), 2);
         whole_at(&mut viewer, 2);

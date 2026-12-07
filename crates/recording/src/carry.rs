@@ -31,9 +31,29 @@ fn seeded<'r>(ctx: &Ctx<'r>, join: &Join, title: &str, suffix: &str) -> Result<O
     Ok(companion(ctx.run(join.child)?, title, suffix))
 }
 
-fn stopped(ctx: &Ctx<'_>, join: &Join, form: FormId, title: &str) -> Result<Reason, Refusal> {
+fn dataset_of(title: &str) -> &str {
+    title.split('#').next().unwrap_or(title)
+}
+
+fn carry_table<'r>(run: &'r RunInfo, title: &str) -> Option<&'r TableInfo> {
+    let dataset = dataset_of(title);
+    run.tables.iter().find(|held| matches!(held.table, TableId::Carry(_)) && *held.title == *dataset)
+}
+
+fn seeds<'r>(ctx: &Ctx<'r>, run: RunId, title: &str) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
+    let held = ctx.run(run)?;
+    match carry_table(held, title) {
+        None => Ok(None),
+        Some(info) => match &info.refused {
+            Some(refused) => Err(refused.clone().into()),
+            None => Ok(Some((held, info))),
+        },
+    }
+}
+
+fn stopped(ctx: &Ctx<'_>, join: &Join, title: &str) -> Result<Reason, Refusal> {
     if join.carried
-        && let Some((child, seeds)) = ctx.table_if_held(join.child, TableId::Carry(form))?
+        && let Some((child, seeds)) = seeds(ctx, join.child, title)?
         && let Some(reason) = unseeded(&seeds.standing_at(child.first))
     {
         return Ok(Arc::from(format!("{}: {reason}", not_carried(title))));
@@ -54,7 +74,7 @@ pub(crate) struct Walk {
 }
 
 pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Result<Walk, Refusal> {
-    let form = form_of(info.table)?;
+    form_of(info.table)?;
     let line = &placed.line.line;
     let mut walk = Walk { stretches: vec![placed.index], note: None };
     let mut index = placed.index;
@@ -70,7 +90,7 @@ pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Resu
             };
             if !goes_on {
                 if info.carry == Carry::None {
-                    walk.note = Some(stopped(ctx, join, form, &info.title)?);
+                    walk.note = Some(stopped(ctx, join, &info.title)?);
                 }
                 break;
             }
@@ -125,8 +145,7 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
     let stretches = Arc::clone(&plan.placed.line.line.stretches);
     let mut index = plan.placed.index;
     let mut hour = plan.placed.hour;
-    let dataset = info.title.split('#').next().unwrap_or(&info.title);
-    let through_dark = ctx.run(plan.placed.stretch.run)?.tables.iter().any(|held| matches!(held.table, TableId::Carry(_)) && *held.title == *dataset);
+    let through_dark = carry_table(ctx.run(plan.placed.stretch.run)?, &info.title).is_some();
     loop {
         let run = stretches[index].run;
         let (_, held) = match ctx.table_if_held(run, table)? {
@@ -163,7 +182,7 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
         }
         plan.groups.push(group);
         if join.carried
-            && let Some((child, seeds)) = ctx.table_if_held(run, TableId::Carry(form))?
+            && let Some((child, seeds)) = seeds(ctx, run, &info.title)?
         {
             if let Some(reason) = unseeded(&seeds.standing_at(child.first)) {
                 plan.note = Some(Arc::from(format!("{}: {reason}", not_carried(&info.title))));

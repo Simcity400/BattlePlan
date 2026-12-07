@@ -28,6 +28,32 @@ pub enum AxisChoice {
 
 const AXES: &[AxisChoice] = &[AxisChoice::Auto, AxisChoice::On, AxisChoice::Off];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Head {
+    Name,
+    Left,
+    Right,
+    Ratio,
+}
+
+const HEADS: &[Head] = &[Head::Name, Head::Left, Head::Right, Head::Ratio];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RatioTone {
+    Neutral,
+    HigherIsBetter,
+}
+
+const TONES: &[RatioTone] = &[RatioTone::Neutral, RatioTone::HigherIsBetter];
+
+fn tag_of<T: PartialEq>(all: &[T], it: &T) -> u8 {
+    all.iter().position(|x| x == it).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
+}
+
+fn of_tag<T: Copy>(all: &[T], tag: u8) -> Result<T, CodecError> {
+    all.get(usize::from(tag)).copied().ok_or(CodecError::BadTag(tag))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarsSpec {
     pub form: Form,
@@ -49,6 +75,16 @@ pub struct BarsSpec {
     pub warnings: Arc<[Arc<str>]>,
     pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
+    pub counts: bool,
+    pub segment_labels: bool,
+    pub name_header: Option<Arc<str>>,
+    pub bar_header: Option<(Arc<str>, Arc<str>)>,
+    pub ratio: Option<(RatioTone, u8)>,
+    pub order: Option<Head>,
+    pub foot: Option<Arc<str>>,
+    pub balance: bool,
+    pub drill: Option<widget_core::Drillable>,
+    pub total: Option<widget_core::frame::Total>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -488,6 +524,16 @@ impl BarsBuilder {
                 warnings: Arc::from([]),
                 info: None,
                 hatched: Arc::from([]),
+                counts: false,
+                segment_labels: true,
+                name_header: None,
+                bar_header: None,
+                ratio: None,
+                order: None,
+                foot: None,
+                balance: false,
+                drill: None,
+                total: None,
             },
             table: Table::new(columns),
             error: None,
@@ -753,6 +799,36 @@ impl BarsBuilder {
         self
     }
 
+    pub fn name_header(&mut self, header: &str) -> &mut Self {
+        self.spec.name_header = Some(header.into());
+        self
+    }
+
+    pub fn bar_header(&mut self, full: &str, short: &str) -> &mut Self {
+        self.spec.bar_header = Some((full.into(), short.into()));
+        self
+    }
+
+    pub fn ratio(&mut self, tone: RatioTone, decimals: u8) -> &mut Self {
+        self.spec.ratio = Some((tone, decimals));
+        self
+    }
+
+    pub fn ordered_by(&mut self, head: Head) -> &mut Self {
+        self.spec.order = Some(head);
+        self
+    }
+
+    pub fn foot(&mut self, text: &str) -> &mut Self {
+        self.spec.foot = Some(text.into());
+        self
+    }
+
+    pub fn balance(&mut self) -> &mut Self {
+        self.spec.balance = true;
+        self
+    }
+
     pub fn readout_header(&mut self, header: &str) -> &mut Self {
         self.spec.readout_header = Some(header.into());
         self
@@ -770,6 +846,16 @@ impl BarsBuilder {
 
     pub fn ranked(&mut self) -> &mut Self {
         self.spec.ranks = true;
+        self
+    }
+
+    pub fn counted(&mut self) -> &mut Self {
+        self.spec.counts = true;
+        self
+    }
+
+    pub fn unlabelled(&mut self) -> &mut Self {
+        self.spec.segment_labels = false;
         self
     }
 
@@ -825,7 +911,7 @@ impl BarsBuilder {
         if self.split && self.spec.unsplit.is_none() && !self.table.columns().iter().any(|c| c.key.starts_with(col::PART)) {
             self.spec.unsplit = Some(NO_PARTS.into());
         }
-        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
+        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE).or_else(|| self.table.column(col::WHOLE))) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
             let has_sections = self.table.rows().iter().any(|r| !matches!(r.cells[section], Cell::Empty));
@@ -881,7 +967,7 @@ impl BarsBuilder {
             if self.spec.unranked.is_none() && open > 0 {
                 self.spec.unranked = Some(incomplete(open, LOWER_BOUND).into());
             }
-            if self.spec.ranks && self.spec.unranked.is_none() {
+            if self.spec.ranks && self.spec.unranked.is_none() && !matches!(self.spec.form, Form::Shares | Form::Stacked) {
                 let rank = self.table.column(col::RANK).expect("rank column");
                 let mut last: Option<(Option<Fixed>, i64)> = None;
                 let mut place = 0i64;
@@ -928,6 +1014,22 @@ impl Codec for BarsSpec {
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
+        w.bool(self.counts);
+        w.bool(self.segment_labels);
+        w.opt(&self.name_header, |w, s| w.str(s));
+        w.opt(&self.bar_header, |w, (full, short)| {
+            w.str(full);
+            w.str(short);
+        });
+        w.opt(&self.ratio, |w, (t, decimals)| {
+            w.u8(tag_of(TONES, t));
+            w.u8(*decimals);
+        });
+        w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
+        w.opt(&self.foot, |w, s| w.str(s));
+        w.bool(self.balance);
+        w.opt(&self.drill, |w, d| d.encode(w));
+        w.opt(&self.total, |w, t| t.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -952,7 +1054,47 @@ impl Codec for BarsSpec {
         let warnings = r.list(Reader::str)?.into();
         let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info, hatched })
+        let counts = r.bool()?;
+        let segment_labels = r.bool()?;
+        let name_header = r.opt(Reader::str)?;
+        let bar_header = r.opt(|r| Ok((r.str()?, r.str()?)))?;
+        let ratio = r.opt(|r| Ok((of_tag(TONES, r.u8()?)?, r.u8()?)))?;
+        let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
+        let foot = r.opt(Reader::str)?;
+        let balance = r.bool()?;
+        let drill = r.opt(widget_core::Drillable::decode)?;
+        let total = r.opt(widget_core::frame::Total::decode)?;
+        Ok(BarsSpec {
+            form,
+            axis,
+            scale_max,
+            axis_format,
+            unit,
+            caption,
+            caption_right,
+            left_header,
+            right_header,
+            readout_header,
+            ranks,
+            top,
+            followed,
+            unranked,
+            unsplit,
+            empty,
+            warnings,
+            info,
+            hatched,
+            counts,
+            segment_labels,
+            name_header,
+            bar_header,
+            ratio,
+            order,
+            foot,
+            balance,
+            drill,
+            total,
+        })
     }
 }
 

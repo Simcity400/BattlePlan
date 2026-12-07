@@ -8,7 +8,6 @@ The recorder's declared air and navy totals supply counts and rankings. A ranked
 
 Part labels and grouping come from the recorded content. Plane variants group by archetype when resolved. A wing composition groups by its shared archetype or as a mix. Its signature is consulted at the last hour it is live in the window because the recorded signature belongs to one unbroken lifetime. Navy classes group by registered sub-unit or by the role indicated by the category mask. The reply keeps unresolved recorded identifiers distinct and groups neither missing data nor unsupported content under a guessed label.
 
-[Force products](../../crates/dashboard-land/src/products/forces.rs)
 
 ## Treat sparse naval rows as zero only after a complete observation
 
@@ -18,4 +17,4 @@ Naval control projects the game's recorded rule operands with the recorded conte
 
 The yard and naval orders panels stage reads from canonical owners through fleets, queues, ships, models, designs and tokens. A repair queue preserves duplicate entries and the separate count requires a complete census. A line's hourly progress decides whether it is active. Daily line metadata can describe limits and targets when present. The panel uses the recorded ship name first. If that is unavailable, it can reconstruct the name from the design's group and ordinal or its recorded override. The design or class can stand in for an unavailable name with the reason. Figures derived from unavailable or sentinel values stay unavailable.
 
-[Naval losses](../../crates/dashboard-naval/src/products/naval/losses.rs) · [Sinking windows](../../crates/dashboard-naval/src/products/naval/sunk.rs) · [Control](../../crates/dashboard-naval/src/products/naval_supremacy.rs) · [Mines](../../crates/dashboard-naval/src/products/minefields.rs) · [Orders](../../crates/dashboard-naval/src/products/naval_management.rs) · [Yards](../../crates/dashboard-naval/src/products/naval_yards.rs)
+[Losses](../../crates/native-naval/src/losses.rs) · [Sinkings log](../../crates/native-naval/src/sinkings_log.rs)

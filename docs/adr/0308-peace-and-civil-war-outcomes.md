@@ -10,7 +10,6 @@ Peace countries use event-hour identity. A changed government reads the dated pa
 
 Place names resolve from recorded rows and the recording's content stack. A province first uses its nonempty stored rename, which can localize to empty text. Otherwise it looks for a victory-point name under its state owner's original or current tag, then the state's own name. A province with no state can use its strategic region except on the Land naming path. Two regions claiming a province produce a named ambiguity. State names use a recorded custom or owner-specific name before the authored template. Requests read the necessary province and state rows in two steps and reuse forward readers over the requested hours.
 
-[Peace deals](../../crates/dashboard-wars/src/products/peace.rs) · [Place names](../../crates/dashboard-world/src/products/place_names.rs)
 
 ## Build political episodes and balances from dated recorded operands
 
@@ -20,4 +19,4 @@ Civil war episodes connect listings through a shared holder while their interval
 
 Balance positions identify records only within a recorded hour. The game's chosen balance is the first record listing the holder and requires resolved membership. The history reads relevant records per stretch. The state and history products resolve names, ranges and sides through the recording's content. A known numeric value stays visible if content withholds a name or range. Moving quantities use live cells. Drift sources are named in recorded static-modifier order, separately from members' contributions. The breakdown requires a name for every source.
 
-[Civil wars](../../crates/dashboard-politics/src/products/politics/civil_wars.rs) · [Political history](../../crates/dashboard-politics/src/products/politics/history.rs) · [Political state](../../crates/dashboard-politics/src/products/politics/state.rs)
+[Peace log](../../crates/native-diplomacy/src/peace_log.rs) · [Civil wars](../../crates/native-diplomacy/src/civil_wars.rs)

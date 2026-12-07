@@ -2,10 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_RECORDED_LABEL: &str = "Not recorded";
 pub const NOT_APPLICABLE_LABEL: &str = DASH;
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
@@ -373,6 +372,16 @@ pub fn format_rational(
     ))
 }
 
+pub fn format_rational_nearest(numerator: i128, denominator: i128, options: RationalOptions<'_>) -> Result<String, FormatError> {
+    if denominator <= 0 {
+        return Err(FormatError::NonPositiveDenominator);
+    }
+    let step = 10_i128.checked_pow(u32::from(options.max_decimals)).ok_or(FormatError::Overflow)?;
+    let scaled = numerator.checked_mul(step).ok_or(FormatError::Overflow)?;
+    let rounded = scaled.checked_abs().and_then(|magnitude| magnitude.checked_add(denominator / 2)).ok_or(FormatError::Overflow)? / denominator * scaled.signum();
+    if rounded == 0 && numerator != 0 { format_rational(numerator, denominator, options) } else { format_rational(rounded, step, options) }
+}
+
 pub fn format_exact_rational(
     raw: i128,
     denominator: i128,
@@ -570,6 +579,28 @@ fn exact_clock(value: Fixed) -> String {
 pub fn format_share(share: Fixed) -> Result<String, FormatError> {
     let denominator = 10_i128.pow(u32::from(share.scale()));
     format_share_ratio(share.units(), denominator)
+}
+
+pub fn format_part_share(share: f64) -> String {
+    let pct = share * 100.0;
+    if pct <= 0.0 {
+        "0%".to_owned()
+    } else if pct >= 99.995 {
+        "100%".to_owned()
+    } else if pct >= 99.5 {
+        ">99%".to_owned()
+    } else if pct >= 10.0 {
+        format!("{}%", pct.round().min(99.0))
+    } else if pct >= 1.0 {
+        let tenths = (pct * 10.0).round() / 10.0;
+        if tenths >= 10.0 { "10%".to_owned() } else { format!("{tenths:.1}%") }
+    } else {
+        "<1%".to_owned()
+    }
+}
+
+pub fn format_whole_percent(fraction: f64) -> String {
+    format!("{:.0}%", (fraction * 100.0).clamp(0.0, 999.0))
 }
 
 pub fn format_progress(fraction: Fixed) -> String {
@@ -779,7 +810,7 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, DATA_MISSING, reason)
+    missing(Look::NotRecorded, DASH, NOT_RECORDED, reason)
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
@@ -841,6 +872,13 @@ pub fn format_value(
     })
 }
 
+fn said_share(formatted: Formatted) -> Formatted {
+    match formatted.exact.contains('/') {
+        true => Formatted { spoken: formatted.drawn.clone(), ..formatted },
+        false => formatted,
+    }
+}
+
 pub fn format_share_value(
     value: &Value<Ratio>,
     options: &FormatOptions<'_>,
@@ -859,12 +897,12 @@ pub fn format_share_value(
     Ok(match value {
         Value::Known(known) => {
             let (drawn, exact) = texts(known.get())?;
-            figure(Look::Figure, drawn, exact, None)
+            said_share(figure(Look::Figure, drawn, exact, None))
         }
         Value::Zero => figure(Look::Zero, "0%".to_owned(), "0%".to_owned(), None),
         Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
-            figure(Look::Figure, drawn, exact, Some((reason, options)))
+            said_share(figure(Look::Figure, drawn, exact, Some((reason, options))))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
@@ -897,6 +935,17 @@ pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
         Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
         _ => name,
     }
+}
+
+pub fn share_samples() -> impl Iterator<Item = String> {
+    [(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
+}
+
+pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
+    let sign = bound.signum();
+    let most = bound.abs();
+    let repunits = (0..24).map(|digits| (10f64.powi(digits) - 1.0) / 9.0 + 0.111_111).take_while(move |f| *f <= most);
+    std::iter::once(most).chain(repunits).map(move |figure| sign * figure)
 }
 
 pub fn widest_sample(format: &Format) -> String {

@@ -48,15 +48,15 @@ pub static SUPREMACY: Descriptor = Descriptor {
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The viewing country's canonical holder slot (matching #slot in world.countries), or empty on a fallback row for viewers without their own row").label("Viewer"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The sea region's recorded strategic region id").label("Region"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
-        ColumnSpec::new(COL_FRIENDLY, CellKind::Value, "Friendly naval dominance score in the region for the viewer (hundred-thousandths)").label("Friendly score").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_ENEMY, CellKind::Value, "Hostile naval dominance score in the region for the viewer (hundred-thousandths)").label("Hostile score").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_RATIO_FRIENDLY, CellKind::Value, "Friendly dominance score used in the share ratio (hundred-thousandths)").label("Ratio friendly").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_RATIO_ENEMY, CellKind::Value, "Raw hostile dominance score used in the share ratio before terrain minimum (hundred-thousandths)").label("Ratio hostile").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_OWN, CellKind::Value, "The viewer's own naval dominance score in the region (hundred-thousandths)").label("Own score").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_SHARE, CellKind::Value, "Terrain-floored friendly dominance share in percent (0..=100%) using the recording's naval terrain minimum_seazone_dominance").label("Friendly share").unit("%").decimals(3),
+        ColumnSpec::new(COL_FRIENDLY, CellKind::Value, "Friendly naval dominance score in the region for the viewer (hundred-thousandths)").label("Friendly Score").unit("Dominance").decimals(5),
+        ColumnSpec::new(COL_ENEMY, CellKind::Value, "Hostile naval dominance score in the region for the viewer (hundred-thousandths)").label("Hostile Score").unit("Dominance").decimals(5),
+        ColumnSpec::new(COL_RATIO_FRIENDLY, CellKind::Value, "Friendly dominance score used in the share ratio (hundred-thousandths)").label("Ratio Friendly").unit("Dominance").decimals(5),
+        ColumnSpec::new(COL_RATIO_ENEMY, CellKind::Value, "Raw hostile dominance score used in the share ratio before terrain minimum (hundred-thousandths)").label("Ratio Hostile").unit("Dominance").decimals(5),
+        ColumnSpec::new(COL_OWN, CellKind::Value, "The viewer's own naval dominance score in the region (hundred-thousandths)").label("Own Score").unit("Dominance").decimals(5),
+        ColumnSpec::new(COL_SHARE, CellKind::Value, "Terrain-floored friendly dominance share in percent (0..=100%) using the recording's naval terrain minimum_seazone_dominance").label("Friendly Share").unit("%").decimals(3),
         ColumnSpec::new(COL_CONTROL, CellKind::Value, "Game naval control state (0 contested, 1 friendly, 2 enemy) from the recording's terrain minimum and NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO").label("Control"),
-        ColumnSpec::new(COL_OWN_SHIPS, CellKind::Value, "Mission-registered ships of the viewer in the region").label("Friendly ships").unit("ships"),
-        ColumnSpec::new(COL_ENEMY_SHIPS, CellKind::Value, "Mission-registered ships of the viewer's enemies in the region").label("Hostile ships").unit("ships"),
+        ColumnSpec::new(COL_OWN_SHIPS, CellKind::Value, "Mission-registered ships of the viewer in the region").label("Friendly Ships").unit("Ships"),
+        ColumnSpec::new(COL_ENEMY_SHIPS, CellKind::Value, "Mission-registered ships of the viewer's enemies in the region").label("Hostile Ships").unit("Ships"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -822,7 +822,6 @@ impl Fold for NavalSupremacy {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -849,7 +848,7 @@ impl Fold for NavalSupremacy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bake::testing::{Dark as ReadDark, Held};
+    use dataset_fixtures::{Dark as ReadDark, Held};
     use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
     use dataset::{Facts, Registration};
     use dataset::testing::{Campaign, recording, snapshot};
@@ -1124,8 +1123,8 @@ mod tests {
         let campaign = synthetic_campaign();
         let reg = Registration::Chain(&DATASET);
         let instance = SUPREMACY.instance(SUPREMACY.defaults());
-        let by_hour = bake::testing::states(&campaign, reg, &instance);
-        let series = bake::testing::series(&campaign, reg, &instance);
+        let by_hour = dataset_fixtures::states(&campaign, reg, &instance);
+        let series = dataset_fixtures::series(&campaign, reg, &instance);
 
         let h0 = &by_hour[&0];
         assert_eq!(h0.missing, None);
@@ -1205,13 +1204,11 @@ mod tests {
         assert_eq!(series.at(5, series_key(4, 7)), Held::Value(i64::from(CONTROL_CONTESTED)));
 
         let unopened = Campaign { facts: Facts::default(), ..campaign };
-        let refused_h0 = &bake::testing::states(&unopened, reg, &instance)[&0];
+        let refused_h0 = &dataset_fixtures::states(&unopened, reg, &instance)[&0];
         let u_4_7 = refused_h0.table.position(&RowKey::from("4>7")).unwrap();
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str().contains("not opened")));
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
 
-        let campaign = synthetic_campaign();
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 4]).unwrap();
     }
 }

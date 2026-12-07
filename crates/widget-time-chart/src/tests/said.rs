@@ -156,7 +156,16 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
         if let Some(shown) = reported(m, l, key, "end label") {
             let want = last.as_ref().ok_or("an end label with no reading")?;
             let e = l.labels.iter().find(|e| &e.key == key).ok_or("an end label reported but not placed")?;
-            if shown != widget_core::Shown::of(want.look) || printed(&e.value) != want.drawn {
+            let reading = s.line(key).and_then(|x| x.history.last()).map(|p| s.value(&p.reading));
+            let share = (m.spec().form == crate::Form::Share).then(|| crate::facts::share_texts(m).into_iter().find(|(k, _)| k == key).map(|(_, t)| t)).flatten();
+            let label = match (share, reading) {
+                (Some(share), _) => share,
+                (None, Some(v)) if m.spec().form != crate::Form::Share && !matches!(v, Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_)) => {
+                    format_value(&v, &m.spec().format, &FormatOptions { compact: true, ..FormatOptions::default() }).map_or_else(|_| want.drawn.clone(), |f| f.drawn)
+                }
+                _ => want.drawn.clone(),
+            };
+            if shown != widget_core::Shown::of(want.look) || printed(&e.value) != label {
                 return Err(format!("{key:?}: end label {:?} drawn {shown:?}, reading {want:?}", printed(&e.value)));
             }
         }

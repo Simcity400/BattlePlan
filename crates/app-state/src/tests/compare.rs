@@ -216,7 +216,7 @@ fn a_widget_reading_another_campaign_takes_its_dates_and_its_hour_now_from_that_
     layout.placements[1].reads = Reads::Role(B);
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let start = Start { catalogue: super::pages::catalogue(), pages: Restored::Read(document), settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: super::app::GRID };
+    let start = Start { catalogue: super::pages::catalogue(), pages: Restored::Read(document), settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: super::app::GRID };
     let (mut app, _) = App::new(start);
     assert_eq!(opened(&mut app, 0, 100, 200), A);
     assert_eq!(opened(&mut app, 1, 5000, 5100), B);

@@ -10,7 +10,7 @@ use game_model::battle_link::LandBattleKey;
 use game_model::division_career::HISTORY_OPERATION;
 use native_land::division_choices::{self, DIVISION_CHOICES_DESC, DIVISION_OPTION};
 use native_land::service_record::{self, KIND_AWARD, KIND_BATTLE, KIND_CAREER, KIND_CREATED, KIND_REMOVED, SERVICE_RECORD};
-use native_land::service_record_view::{self, CHOOSE, EMPTY, SHOW_OPTION};
+use native_land::service_record_view::{self, CHOOSE, SHOW_OPTION};
 use replay_data::rows::{
     CountryLinkRow, DivisionEventRow, DivisionHistoryRow, DivisionKillsRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow,
     DivisionTemplateRow, EquipmentDestructionCause as Cause, LandBattleRow, LandCombatRow, LandCombatSideRow, LexicalTokenRow, NameOperands, ProvinceNameRow, ProvinceRow, Recorded, StateRow,
@@ -22,7 +22,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, Text, TextValue, Value};
 use widget_table::TableCell;
 
-const CUTS: [i32; 2] = [7, 16];
 const BLIND_HOUR: u32 = 15;
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -266,7 +265,7 @@ fn whole(n: i128) -> Value {
 fn division_choices_tracks_active_and_removed_divisions_with_summary_figures() {
     let campaign = service_record_campaign();
     let instance = DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&division_choices::DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&division_choices::DATASET), &instance);
 
     let active = &states[&10];
     assert_eq!(cell(active, "701", "name").text().and_then(TextValue::text).map(Text::as_str), Some("1st Zorr Guard"));
@@ -304,7 +303,7 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
     let campaign = service_record_campaign();
     let reg = Registration::Stream(&service_record::DATASET);
     let instance = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
     let both = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::DIVISION as u8, 701)) });
     assert_eq!(both.total, 5, "created, battle (deduplicated across 2 hours), career, award, removed");
@@ -339,18 +338,18 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
 #[test]
 fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_gone_division() {
     let view: &View = &service_record_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-service-record", "default", "Division service record", "Army", "Log"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-service-record", "default", "Division Service Record", "Army", "Log"));
     assert_eq!(view.choose.as_ref().map(|c| (c.option, c.prompt)), Some((DIVISION_OPTION.name, CHOOSE)));
     view.hosted().expect("division-service-record must pass hosted() checks");
 
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division service record is a log view") };
     let unset = view.options(Vec::new()).unwrap();
-    assert!(matches!(view.prompt(&unset), Some(widget_core::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose a division"));
+    assert!(matches!(view.prompt(&unset), Some(widget_core::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose A Division"));
     assert_eq!((program.filter)(&unset), Some(Filter::new(service_record::DIVISION as u8, Vec::new())));
 
     let campaign = service_record_campaign();
-    let choices_states = bake::testing::states(&campaign, Registration::Chain(&division_choices::DATASET), &DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults()));
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&service_record::DATASET), &SERVICE_RECORD.instance(SERVICE_RECORD.defaults()));
+    let choices_states = dataset_fixtures::states(&campaign, Registration::Chain(&division_choices::DATASET), &DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&service_record::DATASET), &SERVICE_RECORD.instance(SERVICE_RECORD.defaults()));
 
     let holders = holders_table();
     let choices_24 = Arc::new(choices_states[&24].clone());
@@ -389,7 +388,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
         TableCell::Status(st) => assert_eq!(st.word.text().map(Text::as_str), Some("Destroyed")),
         other => panic!("expected destroyed status: {other:?}"),
     }
-    assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last seen"));
+    assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last Seen"));
     assert_eq!(model.spec().gaps.len(), 2);
 
     let opt_awards = pick_701("awards");
@@ -406,7 +405,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     let page_702 = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_702) });
     let model_702 = (program.project)(&opt_702, &page_702, &beside, 24).unwrap();
     assert_eq!(model_702.len(), 1, "summary row stays even with zero log entries");
-    assert_eq!(model_702.spec().end_note.as_deref(), Some(EMPTY));
+    assert_eq!(model_702.spec().end_note.as_deref(), Some("0 Service Record Entries"));
 
     let opt_gone = view.options([(DIVISION_OPTION.name.to_owned(), OptionValue::Row(Some(Arc::from("9999"))))]).unwrap();
     let page_gone = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_gone) });
@@ -418,39 +417,15 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
 #[test]
 fn division_choices_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
-    let fixed = bake::testing::fixed_campaign();
     let choices_reg = Registration::Chain(&division_choices::DATASET);
     let choices_inst = DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults());
-    bake::testing::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
-    bake::shapes::property(&campaign, choices_reg, &choices_inst, 16).unwrap();
-    bake::testing::check_dataset(&fixed, choices_reg, &choices_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        choices_reg,
-        &choices_inst,
-        &CUTS,
-        1,
-        "7758 bytes 455d523d7355bc3951fcb593afa4322741eb36779a6dba53ebb7bca207f24367",
-    );
+    dataset_fixtures::shapes::property(&campaign, choices_reg, &choices_inst, 16).unwrap();
 }
 
 #[test]
 fn service_record_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
-    let fixed = bake::testing::fixed_campaign();
     let log_reg = Registration::Stream(&service_record::DATASET);
     let log_inst = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
-    bake::testing::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
-    bake::shapes::property(&campaign, log_reg, &log_inst, 16).unwrap();
-    bake::testing::check_dataset(&fixed, log_reg, &log_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        log_reg,
-        &log_inst,
-        &CUTS,
-        1,
-        "1509 bytes be8dacbf8b2134c81ac8a369bb23efca3b82651f50a4071d33d01faa4095b849",
-    );
+    dataset_fixtures::shapes::property(&campaign, log_reg, &log_inst, 16).unwrap();
 }

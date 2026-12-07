@@ -43,6 +43,70 @@ pub fn choices(view: &ViewRef, option: &str) -> Option<(&'static views::OptionSp
     Some((spec, spec.kind.choices()?))
 }
 
+pub fn labelled(view: &ViewRef, option: &str) -> Vec<(&'static str, &'static str)> {
+    let Some(spec) = find(view).and_then(|found| found.options.iter().find(|spec| spec.name == option)) else { return Vec::new() };
+    match spec.kind.plain() {
+        views::OptionKind::Choice { choices, .. } => choices.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn choice_label(view: &ViewRef, option: &str, choice: &str) -> Option<&'static str> {
+    labelled(view, option).into_iter().find(|(name, _)| *name == choice).map(|(_, label)| label)
+}
+
+pub fn measure(view: &ViewRef) -> Option<&'static views::OptionSpec> {
+    find(view)?.measure()
+}
+
+pub fn header_rows(view: &ViewRef) -> Option<(&'static views::OptionSpec, &'static str)> {
+    find(view)?.header_rows()
+}
+
+pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl Fn(&str) -> Option<String>, shown: Option<usize>) -> Option<String> {
+    let (spec, many) = header_rows(view)?;
+    let choices = spec.kind.choices()?;
+    let chosen: Vec<&str> = match options.get(spec.name) {
+        Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    Some(match chosen.as_slice() {
+        [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
+        [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
+        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
+        keys => format!("{} {many}", keys.len()),
+    })
+}
+
+pub fn unoffered(view: &ViewRef, measure: &str) -> Option<&'static str> {
+    find(view).and_then(|found| views::unoffered(found, measure))
+}
+
+pub fn measure_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>) -> Option<&'static str> {
+    let spec = measure(view)?;
+    let chosen = match (options.get(spec.name), spec.kind.plain()) {
+        (Some(OptionValue::Choice(choice)), _) => choice.clone(),
+        (_, views::OptionKind::Choice { default, .. }) => default.to_owned(),
+        _ => return None,
+    };
+    choice_label(view, spec.name, &chosen)
+}
+
+pub fn live_window(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>) -> Option<&'static str> {
+    let spec = find(view)?.options.iter().find(|spec| spec.name == views::chart::WINDOW.name)?;
+    match (options.get(spec.name), spec.kind.plain()) {
+        (Some(OptionValue::Choice(chosen)), _) => views::chart::WINDOWS.iter().find(|(key, _)| *key == chosen.as_str()).map(|(key, _)| *key),
+        (_, views::OptionKind::Choice { default, .. }) => Some(default),
+        _ => None,
+    }
+}
+
+pub fn window_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> Option<String> {
+    let window = live_window(view, options).filter(|_| time == app_state::layout::TimeMode::Follow)?;
+    views::chart::window_days(window)?;
+    views::chart::window_label(window).map(|label| label.trim_start_matches("Last ").to_owned())
+}
+
 pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
@@ -89,7 +153,6 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "diplomatic-relations",
             "volunteers",
             "diplomatic-pacts",
-            "territory-breakdown",
             "faction-strength",
         ],
     ),
@@ -98,8 +161,8 @@ const CATEGORIES: &[(&str, &[&str])] = &[
         &[
             "factories",
             "equipment-produced",
+            "ships-produced",
             "production-lines",
-            "production-spending",
             "equipment-stockpile",
             "equipment-designs",
             "resource-balance",
@@ -150,18 +213,21 @@ const CATEGORIES: &[(&str, &[&str])] = &[
 
 const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("air-force-size", &["race", "lines", "mix"]),
-    ("air-kills-losses", &["butterfly", "paired", "lines", "breakdown"]),
+    ("air-kills-losses", &["butterfly", "lines", "breakdown"]),
     ("air-superiority", &["region", "timeline", "timeline-sides"]),
     ("army-size", &["race", "lines", "mix", "breakdown"]),
     ("autonomy", &["meters", "lines"]),
     ("casualties", &["butterfly", "race"]),
+    ("bombing-damage-breakdown", &["parts", "ring", "mosaic"]),
     ("casualties-between", &["matrix", "opponents"]),
-    ("construction-spending", &["parts", "default", "mosaic"]),
+    ("casualties-breakdown", &["parts", "ring", "mosaic"]),
+    ("construction-spending", &["parts", "ring", "mosaic"]),
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
     ("eapm", &["graph", "table"]),
-    ("equipment-produced", &["race", "lines"]),
+    ("equipment-losses", &["parts", "ring", "mosaic"]),
+    ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
     ("faction-strength", &["race", "lines"]),
@@ -174,11 +240,11 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("naval-losses", &["race", "lines", "mix"]),
     ("naval-supremacy", &["shares", "timeline"]),
     ("navy-size", &["race", "lines", "mix"]),
+    ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
     ("occupation-trend", &["race", "lines", "mix"]),
-    ("political-power-spending-breakdown", &["parts", "default", "mosaic"]),
-    ("production-spending", &["parts", "default", "mosaic"]),
+    ("political-power-spending-breakdown", &["parts", "ring", "mosaic"]),
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
     ("special-projects", &["live", "history"]),
@@ -242,12 +308,11 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("diplomatic-relations", Icon::Handshake),
     ("volunteers", Icon::Flows),
     ("diplomatic-pacts", Icon::Link),
-    ("territory-breakdown", Icon::Sunburst),
     ("faction-strength", Icon::Shield),
     ("factories", Icon::Factory),
-    ("equipment-produced", Icon::Layers),
+    ("equipment-produced", Icon::Factory),
+    ("ships-produced", Icon::Ship),
     ("production-lines", Icon::Grid),
-    ("production-spending", Icon::Sunburst),
     ("equipment-stockpile", Icon::Grid),
     ("equipment-designs", Icon::Layers),
     ("resource-balance", Icon::Layers),
@@ -377,10 +442,31 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
         label: format!("{title} view"),
         choices: kin.iter().map(|other| view_label(other).to_owned()).collect(),
         current: u16::try_from(current).unwrap_or(u16::MAX),
+        icon: view_icon(kin[current]),
     })
 }
 
-pub const MAP_TITLE: &str = "Campaign map";
+pub fn view_icon(view: &views::View) -> Icon {
+    use views::Family;
+    match view.family {
+        Family::Table => Icon::Table,
+        Family::Bars if view.view == "mix" => Icon::Layers,
+        Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,
+        Family::Bars => Icon::ChartBars,
+        Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
+        Family::TimeChart if view.view == "months" => Icon::ChartBars,
+        Family::TimeChart => Icon::ChartLine,
+        Family::Breakdown if view.view == "mosaic" => Icon::Grid,
+        Family::Breakdown => Icon::Sunburst,
+        Family::Meter => Icon::Sliders,
+        Family::Card => Icon::Layout,
+        Family::Flow => Icon::Flows,
+        Family::HeatMatrix => Icon::Grid,
+        Family::Timeline | Family::HeatLanes => Icon::Calendar,
+    }
+}
+
+pub const MAP_TITLE: &str = "Campaign Map";
 
 pub fn map_view() -> ViewRef {
     ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
@@ -442,8 +528,8 @@ const RANGED: &[&str] = &[
     "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
     "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
     "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
-    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "production-spending", "raid-log", "raid-tally", "resource-balance",
-    "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
+    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "raid-log", "raid-tally", "resource-balance",
+    "ruling-party", "ships-produced", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
     "weather-by-region", "world-tension",
 ];
 
@@ -465,10 +551,13 @@ fn old_kind(view: &views::View) -> &str {
 }
 
 fn spans_time(program: views::Program) -> bool {
-    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
+    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HistoryTable(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
+    if view.ranked() || view.family == views::Family::Breakdown {
+        return vec![TimeKind::Follow, TimeKind::Pin];
+    }
     let kind = old_kind(view);
     let mut kinds = vec![TimeKind::Follow];
     if !FOLLOW_AND_PIN.contains(&kind) {
@@ -509,22 +598,29 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
 
 pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
     let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
-    if !recent || time == app_state::layout::TimeMode::Follow {
+    let windowed = matches!(given.get(views::chart::WINDOW.name), Some(OptionValue::Choice(window)) if window != views::chart::START);
+    if !(recent || windowed) || time == app_state::layout::TimeMode::Follow {
         return std::borrow::Cow::Borrowed(given);
     }
     let mut grown = given.clone();
-    grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    if recent {
+        grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    }
+    if windowed {
+        grown.insert(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::START.to_owned()));
+    }
     std::borrow::Cow::Owned(grown)
 }
 
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
-    let given = given.iter().map(|(name, value)| {
+    let given = given.iter().filter(|(name, _)| view.options.iter().any(|spec| spec.name == name.as_str())).map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
             OptionValue::Count(count) => views::OptionValue::Count(*count),
             OptionValue::Number(number) => views::OptionValue::Number(*number),
             OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
+            OptionValue::NoCountry => views::OptionValue::Country(None),
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
             OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
@@ -537,6 +633,14 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_saved_option_the_view_no_longer_offers_is_dropped_instead_of_refusing_the_widget() {
+        let view = super::find(&app_state::layout::ViewRef { kind: "world-tension".to_owned(), view: "tension".to_owned() }).expect("World Tension's stack view");
+        assert!(!view.options.iter().any(|spec| spec.name == "markers"), "the stack view no longer offers threat markers");
+        let saved = std::collections::BTreeMap::from([("markers".to_owned(), app_state::layout::OptionValue::Toggle(true))]);
+        assert!(super::options(view, &saved).is_ok(), "a page saved while the view offered markers still draws");
+    }
 
     #[test]
     fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
@@ -570,6 +674,39 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_option_the_view_no_longer_offers_is_left_out_and_the_widget_still_reads() {
+        use app_state::layout::OptionValue;
+        let view = super::find(&app_state::layout::ViewRef { kind: "equipment-stockpile".into(), view: "bars".into() }).expect("the stockpile table is catalogued");
+        let saved: std::collections::BTreeMap<String, OptionValue> = [("layout".to_owned(), OptionValue::Choice("sum".to_owned()))].into();
+        assert!(super::options(view, &saved).is_ok(), "a page saved before the stockpile's layout choice was retired still opens");
+    }
+
+    #[test]
+    fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
+        use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
+        let built = super::build();
+        let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
+        let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
+        let lined = ["air-force-size", "army-size", "factories", "territory"];
+        let areas = ["ruling-party", "supply-health", "world-tension"];
+        let timelines = ["factions", "idea-timeline", "research", "spirit-history", "wars"];
+        let months = ["army-losses-by-month", "dockyard-spending", "military-factory-spending"];
+        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).chain(months).collect(), "the line views, the area charts and the signed-off timelines offer the Live windows");
+        for entry in &lines {
+            assert_eq!(entry.times, [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "{:?}: Live windows, then Whole Campaign, Up To A Date and Date Range", entry.view);
+            let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();
+            assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: "start".into() }, "{:?}: a new line chart grows from the campaign start", entry.view);
+            assert!(!entry.options.iter().any(|option| option.name == views::chart::PLAYBACK || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
+        }
+        let year = std::collections::BTreeMap::from([(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::YEAR.to_owned()))]);
+        let view = app_state::layout::ViewRef { kind: "army-size".into(), view: "lines".into() };
+        assert_eq!(super::window_label(&view, &year, TimeMode::Follow).as_deref(), Some("Year"), "the time chip reads Live · Year");
+        assert_eq!(super::window_label(&view, &year, TimeMode::Campaign), None);
+        assert_eq!(super::while_following(&year, TimeMode::Campaign)[views::chart::WINDOW.name], OptionValue::Choice(views::chart::START.to_owned()), "a fixed time mode draws every hour");
+        assert_eq!(*super::while_following(&year, TimeMode::Follow), year);
+    }
+
+    #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
         let built = super::build();
         let mut groups: Vec<&str> = CATEGORIES.iter().map(|(name, _)| *name).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
@@ -597,12 +734,20 @@ mod tests {
     }
 
     #[test]
-    fn each_view_offers_its_old_widget_s_time_modes_and_date_range_where_the_old_app_did() {
+    fn each_view_offers_its_old_widget_s_time_modes_and_a_race_offers_only_live_and_a_pinned_date() {
         use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
         let built = super::build();
         let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
-        for (kind, view) in [("army-size", "race"), ("army-size", "mix"), ("casualties", "butterfly"), ("casualties", "race"), ("air-force-size", "race"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("navy-size", "race"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "race"), ("territory", "share"), ("occupation-trend", "race"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("raid-tally", "race")] {
+        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "share"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
             assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
+        }
+        for (kind, view) in [("army-size", "race"), ("factories", "race"), ("air-force-size", "race"), ("territory", "race"), ("casualties", "race"), ("navy-size", "race"), ("occupation-trend", "race"), ("raid-tally", "race"), ("army-size", "mix"), ("factories", "mix"), ("air-force-size", "mix"), ("navy-size", "mix"), ("naval-losses", "mix")] {
+            assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: a race or a mix shows one moment, so a range or the whole campaign only ever showed its end");
+        }
+        let races: Vec<_> = catalogue::views().filter(|view| view.ranked()).collect();
+        assert!(races.len() >= 8, "the catalogue holds its races: {}", races.len());
+        for race in races {
+            assert_eq!(super::time_kinds(race), [Follow, Pin], "{}", race.id());
         }
         for (kind, view) in [("agency-comparison", "default"), ("air-missions", "default"), ("operatives-roster", "default"), ("air-superiority", "region")] {
             assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: the old time menu offered Live and Pinned only");
@@ -615,41 +760,43 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_heads_its_groups_in_the_default_pages_order_and_lists_every_view_of_a_widget_as_its_own_entry() {
+    fn each_ranked_widget_names_its_measure_in_its_own_order_and_reads_the_label_of_the_chosen_one() {
+        use app_state::layout::{OptionValue, ViewRef};
+        let race = |kind: &str| ViewRef { kind: kind.into(), view: "race".into() };
+        let measures = |kind: &str| super::measure(&race(kind)).map(|spec| super::labelled(&race(kind), spec.name).into_iter().map(|(_, label)| label).collect::<Vec<_>>());
+        assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Line Battalions", "Support Companies", "Strength", "Equipment Value"]));
+        assert_eq!(measures("factories"), Some(vec!["Available", "Built", "Top Bar"]));
+        assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings", "Manpower", "Equipment Value"]));
+        assert_eq!(measures("territory"), Some(vec!["States", "Provinces", "Victory Points", "Map Area"]));
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(["army-size", "factories", "air-force-size", "territory"].map(|kind| super::measure_label(&race(kind), &none)), [Some("Fielded Manpower"), Some("Available"), Some("Aircraft"), Some("States")], "an unset measure reads its default");
+        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
+        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
+        assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
+    }
+
+    #[test]
+    fn the_catalogue_heads_its_groups_in_the_default_pages_order_and_lists_a_widgets_views_in_the_switchs_order() {
         let built = super::build();
         let pages: Vec<&str> = built.pages.iter().map(|page| page.label.as_str()).collect();
-        let heads = |query: &str| crate::arrange::picker_groups(&built, query).into_iter().map(|(group, _)| group).collect::<Vec<_>>();
-        assert_eq!(heads(""), pages, "the picker's headings follow the old app's category order, as the default pages do");
+        let all = crate::add_widgets::cards(&built);
+        let heads = |query: &str| crate::add_widgets::listing(&all, query, &crate::add_widgets::Filter::All, &[]).into_iter().map(|(group, _)| group).collect::<Vec<_>>();
+        assert_eq!(heads(""), pages, "the catalogue's headings follow the old app's category order, as the default pages do");
         let narrowed = heads("s");
         assert!(narrowed.len() < pages.len() || narrowed == pages);
         assert!(narrowed.iter().map(|group| pages.iter().position(|page| page == group).unwrap()).is_sorted(), "a search keeps that order: {narrowed:?}");
-        let listed: Vec<&app_state::layout::ViewRef> = crate::arrange::picker_groups(&built, "").into_iter().flat_map(|(_, entries)| entries.into_iter().map(|entry| &entry.view)).collect();
-        let mut kinds: Vec<&str> = catalogue::views().map(|view| view.kind).collect();
-        kinds.dedup();
-        let mut multi = 0;
-        for kind in kinds {
-            let kin = super::kin(kind);
-            if kin.len() > 1 {
-                multi += 1;
-                for view in kin {
-                    assert_eq!(listed.iter().filter(|listed| ***listed == super::view_ref(view)).count(), 1, "{} is its own picker entry", view.id());
-                }
-            }
-        }
-        assert!(multi > 0, "the catalogue holds widgets with more than one view");
+        let views_of = |kind: &str| all.iter().find(|card| card.kind == kind).map(|card| card.views.iter().map(|entry| entry.view.view.as_str()).collect::<Vec<_>>()).unwrap_or_default();
         for (kind, order) in VIEW_ORDER {
             let kin = super::kin(kind);
             let named: Vec<&str> = kin.iter().map(|view| view.view).filter(|view| order.contains(view)).collect();
             assert!(named.iter().map(|view| order.iter().position(|known| known == view)).is_sorted(), "{kind}: the views the old app had keep its order: {named:?}");
             assert!(kin.iter().skip(named.len()).all(|view| !order.contains(&view.view)), "{kind}: a view the old app did not have follows them");
-            let picked: Vec<&str> = listed.iter().filter(|listed| listed.kind == *kind).map(|listed| listed.view.as_str()).collect();
-            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _)| view.view).collect();
-            assert_eq!(picked, kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the picker lists the views in the switch's order");
-            assert_eq!(owned, picked, "{kind}: the View tab lists them in that order too");
+            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _, _)| view.view).collect();
+            assert_eq!(views_of(kind), kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the card lists its views in the switch's order");
+            assert_eq!(owned, views_of(kind), "{kind}: the View tab lists them in that order too");
         }
         let factories: Vec<&str> = super::kin("factories").iter().map(|view| view.view).collect();
         assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
-        assert_eq!(listed.len(), built.views.len(), "every view is listed once");
     }
 
     #[test]
@@ -675,15 +822,15 @@ mod tests {
     fn the_page_order_does_not_depend_on_the_order_views_register_in() {
         let registered = [
             ("zeta", "Logistics", "Zeta", "Lines", "lines"),
-            ("army-size", "Army", "Army size", "Table", "table"),
-            ("nuclear-arsenal", "World", "Nuclear arsenal", "Lines", "lines"),
-            ("navy-size", "Naval", "Navy size", "Lines", "lines"),
+            ("army-size", "Army", "Army Size", "Table", "table"),
+            ("nuclear-arsenal", "World", "Nuclear Arsenal", "Lines", "lines"),
+            ("navy-size", "Naval", "Navy Size", "Lines", "lines"),
             ("unlisted", "Army", "Bridges", "Table", "table"),
             ("casualties", "Army", "Casualties", "Lines", "lines"),
             ("alpha", "Engineering", "Alpha", "Lines", "lines"),
-            ("army-size", "Army", "Army size", "Lines", "lines"),
-            ("game-score", "World", "Game score", "Table", "table"),
-            ("army-size", "Army", "Army size", "Race", "race"),
+            ("army-size", "Army", "Army Size", "Lines", "lines"),
+            ("game-score", "World", "Game Score", "Table", "table"),
+            ("army-size", "Army", "Army Size", "Race", "race"),
         ];
         let order = |views: &[(&'static str, &'static str, &'static str, &'static str, &'static str)]| {
             let mut sorted = views.to_vec();
@@ -744,6 +891,13 @@ mod tests {
         let race = built.view(&app_state::layout::ViewRef { kind: "naval-losses".into(), view: "race".into() }).expect("the naval losses race is catalogued");
         let shown = |count: &str| Catalogue::shown(race, &std::collections::BTreeMap::from([("kind".to_owned(), OptionValue::Choice(count.to_owned()))])).iter().any(|option| option.name == "split");
         assert_eq!((shown("ships"), shown("convoys"), shown("both")), (false, false, true), "Split bars by kind is offered only while Count is Ships and convoys (V141.07)");
+        let army = built.view(&app_state::layout::ViewRef { kind: "army-size".into(), view: "race".into() }).expect("the army size race is catalogued");
+        let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
+        assert_eq!(
+            ["manpower", "divisions", "battalions", "support", "strength", "equipment"].map(by_type),
+            [false, false, true, true, false, true],
+            "Split Bars Into Parts is offered only while the measure has parts"
+        );
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }

@@ -70,11 +70,11 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     let who = b.who("type", "Equipment").pinned().id();
-    let held = b.figure("held", "In divisions", Format::Integer).absent(chosen::absent()).id();
+    let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).id();
     let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).id();
     let missing = b.figure("missing", "Missing", Format::Integer).absent(chosen::absent()).id();
     let fill = b.figure("fill", "Fill", Format::Progress).absent(chosen::absent()).bars().id();
-    let short = b.figure("short", "Divisions short", Format::Integer).absent(chosen::absent()).id();
+    let short = b.figure("short", "Divisions Short", Format::Integer).absent(chosen::absent()).id();
     b.sort(missing, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "country") {
         b.warn(&why);
@@ -118,8 +118,8 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let mut b = TableBuilder::new(hour);
     let who = b.who("template", "Template").pinned().id();
     let divisions = b.figure("divisions", "Divisions", Format::Integer).absent(chosen::absent()).id();
-    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
-    let short = b.figure("short", "Types short", Format::Integer).absent(chosen::absent()).id();
+    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment Fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
+    let short = b.figure("short", "Types Short", Format::Integer).absent(chosen::absent()).id();
     b.sort(shares[2], Direction::Ascending);
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);
@@ -153,9 +153,9 @@ fn templates(options: &Options, state: &State, population: &Population, _: &Besi
 pub static EQUIPMENT: View = View {
     kind: "division-equipment",
     view: "equipment",
-    title: "Division equipment",
+    title: "Division Equipment",
     group: "Army",
-    label: "By equipment",
+    label: "By Equipment",
     family: Family::Table,
     reads: &[Read { dataset: &DIVISION_EQUIPMENT, params: &[] }],
     options: &[COUNTRY],
@@ -166,9 +166,9 @@ pub static EQUIPMENT: View = View {
 pub static TEMPLATE: View = View {
     kind: "division-equipment",
     view: "template",
-    title: "Division equipment",
+    title: "Division Equipment",
     group: "Army",
-    label: "By template",
+    label: "By Template",
     family: Family::Table,
     reads: &[Read { dataset: &TEMPLATE_EQUIPMENT, params: &[] }],
     options: &[COUNTRY],

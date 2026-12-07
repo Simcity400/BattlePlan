@@ -8,48 +8,46 @@ use egui::{Id, Order, Ui, Vec2};
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kit};
-use crate::icons::Icon;
 
-pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, matches, option_control, picker_groups, popover_name};
+pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, option_control, popover_name};
 
-pub const EDIT: &str = "Edit layout";
+pub const EDIT: &str = "Edit Layout";
 pub const EDIT_SHORT: &str = "Edit";
-pub const SAVE_LAYOUT: &str = "Save layout";
+pub const SAVE_LAYOUT: &str = "Save Layout";
 pub const DONE: &str = "Done";
 pub const DISCARD: &str = "Discard";
 pub const RESET: &str = "Reset";
-pub const ADD_WIDGET: &str = "Add widget";
-pub const ADD_PAGE: &str = "Add page";
+pub const ADD_WIDGET: &str = "Add Widget";
+pub const ADD_PAGE: &str = "Add Page";
 pub const LAYOUT_MENU: &str = "Layout";
-pub const RENAME: &str = "Rename page…";
-pub const DELETE_PAGE: &str = "Delete page…";
-pub const RESET_PAGES: &str = "Reset all pages…";
-pub const SAVE_NEW: &str = "Save as a new layout";
+pub const RENAME: &str = "Rename Page…";
+pub const DELETE_PAGE: &str = "Delete Page…";
+pub const RESET_PAGES: &str = "Reset All Pages…";
+pub const SAVE_AS_PAGE: &str = "Save As A New Page…";
 pub const CANCEL: &str = "Cancel";
-pub const CONFIRM_DELETE: &str = "Delete page";
+pub const CONFIRM_DELETE: &str = "Delete Page";
 pub const UNDO: &str = "Undo";
-pub const CLOSE: &str = "Close settings";
-pub const CLOSE_PICKER: &str = "Done adding";
-pub const CONFIRM_DISCARD: &str = "Discard changes";
-pub const CONFIRM_RESET: &str = "Reset layout";
+pub const CLOSE: &str = "Close Settings";
+pub const CLOSE_PICKER: &str = "Done Adding";
+pub const CONFIRM_DISCARD: &str = "Discard Changes";
+pub const CONFIRM_RESET: &str = "Reset Layout";
 pub const ADD: &str = "Add";
-pub const FIND_VIEW: &str = "Find a widget";
+pub const FIND_VIEW: &str = "Find A Widget";
 pub const NAME: &str = "Name";
 pub const SAVE: &str = "Save";
-pub const RESET_WIDGET: &str = "Reset widget";
-pub const REMOVE: &str = "Remove widget";
-pub const ADD_BELOW: &str = "Add below";
+pub const RESET_WIDGET: &str = "Reset Widget";
+pub const REMOVE: &str = "Remove Widget";
+pub const ADD_BELOW: &str = "Add Below";
+pub const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
-pub const ZOOM: &str = "Zoom %";
+pub const ZOOM: &str = "Zoom";
 pub const NOT_AVAILABLE: &str = "Not available";
-pub const MOVE_OR_RESIZE: &str = "Move or resize";
+pub const MOVE_OR_RESIZE: &str = "Move or Resize";
 pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
-pub const FOLLOW_HEADER: &str = "Follow header country";
+pub const FOLLOW_HEADER: &str = "Follow Header Country";
 pub const CLEAR_COUNTRY: &str = "Clear";
-pub const CLEAR_COUNTRIES: &str = "Clear selection";
-pub const CHANGE_COUNTRY: &str = "Change country…";
-pub const CHANGE_COUNTRIES: &str = "Change countries…";
+pub const CLEAR_COUNTRIES: &str = "Clear Selection";
 pub const CHOICES: &str = "Choices";
 pub const NOT_READ_YET: &str = "The choices come with this widget’s reading of the hour; it has not been read yet.";
 pub const NOTHING_TO_CHOOSE: &str = "Nothing to choose at this hour.";
@@ -64,7 +62,6 @@ const TRASH: &str = "edit focus trash";
 
 pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
-    pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
     pub rows: Option<&'a RowChoices>,
     pub shown: Option<&'a str>,
 }
@@ -97,10 +94,12 @@ pub struct SpotControls {
     pub country: Option<egui::Rect>,
     pub time: Option<egui::Rect>,
     pub view_menu: Option<egui::Rect>,
+    pub measure: Option<egui::Rect>,
     pub icon: Option<egui::Rect>,
     pub country_label: Option<String>,
     pub time_label: Option<String>,
     pub view_label: Option<String>,
+    pub measure_label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +109,8 @@ pub struct Spot {
     pub rect: egui::Rect,
     pub controls: SpotControls,
     pub table: Option<widget_table::Menu>,
+    pub drilled: Option<(Vec<String>, String)>,
+    pub held: Vec<widget_core::HeldOption>,
 }
 
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
@@ -121,94 +122,6 @@ pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
 
 fn pages(event: PagesEvent) -> Act {
     Act::app(AppEvent::Pages(event))
-}
-
-pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, medium: bool, narrow: bool, acts: &mut Vec<Act>) {
-    if editing(app).is_none() {
-        crate::popovers::layout_menu(ui, kit, app, medium, acts);
-    }
-    edit_buttons(ui, kit, app, narrow, acts);
-}
-
-pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = c.toolbar_gap;
-        let Some((draft, _)) = editing(app) else {
-            if !narrow && labelled_tool(ui, kit, Icon::Edit, EDIT_SHORT, EDIT, false).clicked() {
-                acts.push(pages(PagesEvent::Edit));
-            }
-            return;
-        };
-        let page = app.pages().shown();
-        let dirty = app.pages().dirty(page);
-        if tool(ui, kit, Icon::Plus, ADD_WIDGET, true, false).clicked() {
-            acts.push(pages(PagesEvent::Picker));
-        }
-        if draft != app.pages().catalogue().defaults(page).as_slice() && tool(ui, kit, Icon::Refresh, RESET, true, false).clicked() {
-            acts.push(pages(PagesEvent::Reset));
-        }
-        if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
-            acts.push(pages(PagesEvent::Discard));
-        }
-        if tool(ui, kit, Icon::Save, SAVE_LAYOUT, dirty, dirty).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-        if labelled_tool(ui, kit, Icon::Check, DONE, DONE, true).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-    });
-}
-
-fn tool_band(kit: &Kit, response: &egui::Response, enabled: bool) -> egui::Color32 {
-    let c = &kit.c;
-    if enabled && response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if enabled && (response.hovered() || response.has_focus()) {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
-    }
-}
-
-fn tool(ui: &mut Ui, kit: &Kit, icon: Icon, name: &str, enabled: bool, dirty: bool) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(c.button_height), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    let radius = kit.radius(c.control_radius);
-    let painter = ui.painter();
-    painter.rect(rect, radius, tool_band(kit, &response, enabled), egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
-    let ink = if dirty { kit.ink(c.guide_line) } else { kit.ink(c.button_ink) };
-    let ink = if enabled { ink } else { ink.gamma_multiply(c.disabled_opacity) };
-    crate::icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(c.toolbar_icon_size)), icon, ink);
-    if dirty {
-        let dot = egui::Rect::from_min_size(egui::pos2(rect.right() - c.dirty_dot_inset - c.dirty_dot_size, rect.top() + c.dirty_dot_inset), Vec2::splat(c.dirty_dot_size));
-        painter.rect_filled(dot, kit.radius(c.round_radius), kit.ink(c.guide_line));
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
-    }
-    response.on_hover_text(name)
-}
-
-fn labelled_tool(ui: &mut Ui, kit: &Kit, icon: Icon, text: &str, name: &str, primary: bool) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(c.edit_button_width, c.button_height), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    let radius = kit.radius(c.control_radius);
-    let (band, ink) = if primary { (kit.ink(c.primary_band), kit.ink(c.primary_ink)) } else { (tool_band(kit, &response, true), kit.ink(c.button_ink)) };
-    let line = if primary { egui::Stroke::NONE } else { egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)) };
-    let painter = ui.painter();
-    painter.rect(rect, radius, band, line, egui::StrokeKind::Inside);
-    let galley = painter.layout_no_wrap(text.to_owned(), kit.font(c.button_font), ink);
-    let content = Vec2::new(c.toolbar_icon_size + c.edit_button_gap + galley.size().x, c.toolbar_icon_size.max(galley.size().y));
-    let inner = egui::Align2::CENTER_CENTER.align_size_within_rect(content, rect);
-    crate::icons::paint(painter, egui::Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(c.toolbar_icon_size), inner), icon, ink);
-    painter.galley(egui::Align2::RIGHT_CENTER.align_size_within_rect(galley.size(), inner).min, galley, ink);
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
-    }
-    response.on_hover_text(name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,6 +306,7 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
         (spot.controls.country, Popover::Countries, format!("{title}: choose countries")),
         (spot.controls.time, Popover::Time, format!("{title}: time, {}", spot.controls.time_label.as_deref().unwrap_or_default())),
         (spot.controls.view_menu, Popover::View, format!("{title} view: {}", spot.controls.view_label.as_deref().unwrap_or_default())),
+        (spot.controls.measure, Popover::Measure, format!("{title}: measure, {}", spot.controls.measure_label.as_deref().unwrap_or_default())),
     ];
     for (rect, popover, name) in controls {
         let Some(rect) = rect else { continue };
@@ -649,11 +563,16 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
         _ => ui.data_mut(|data| data.remove::<Glide>(Id::new(GLIDE))),
     }
     let radius = kit.radius(scene_style::RadiusRole::Panel);
+    let rects: Vec<(PlacementId, egui::Rect)> = draft.iter().map(|placement| (placement.id, drawn.iter().find(|(id, _)| *id == placement.id).map_or_else(|| grid.rect(placement.cell), |(_, state)| state.rect))).collect();
+    let revealed = revealing(ui, kit, grid, &rects);
     let mut under = Vec::new();
     for (id, state) in &drawn {
         let raised = lift.is_some_and(|lift| lift.placement == *id);
         if raised {
             continue;
+        }
+        if revealed == Some(*id) {
+            under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside));
         }
         let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
         under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
@@ -680,6 +599,43 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
     }
 }
 
+pub const GRID_REVEAL: &str = "grid reveal";
+const REVEAL: &str = "catalogue reveal";
+
+#[derive(Clone, Copy, Debug)]
+struct Reveal {
+    placement: PlacementId,
+    since: Option<f64>,
+}
+
+pub fn reveal(ctx: &egui::Context, placement: PlacementId) {
+    ctx.data_mut(|data| data.insert_temp(Id::new(REVEAL), Reveal { placement, since: None }));
+    ctx.request_repaint();
+}
+
+fn revealing(ui: &Ui, kit: &Kit, grid: &Grid, drawn: &[(PlacementId, egui::Rect)]) -> Option<PlacementId> {
+    let c = &kit.c;
+    let mut held = ui.data(|data| data.get_temp::<Reveal>(Id::new(REVEAL)))?;
+    let Some((_, rect)) = drawn.iter().find(|(id, _)| *id == held.placement) else {
+        ui.data_mut(|data| data.remove::<Reveal>(Id::new(REVEAL)));
+        return None;
+    };
+    let now = ui.input(|input| input.time);
+    if held.since.is_none() {
+        let within = rect.translate(-grid.origin.to_vec2()).expand2(Vec2::new(0.0, c.catalogue_inset));
+        ui.data_mut(|data| data.insert_temp(Id::new(GRID_REVEAL), within));
+        held.since = Some(now);
+    }
+    if held.since.is_some_and(|since| now - since >= std::time::Duration::from_millis(u64::from(c.catalogue_reveal_ms)).as_secs_f64()) {
+        ui.data_mut(|data| data.remove::<Reveal>(Id::new(REVEAL)));
+        ui.ctx().request_repaint();
+        return None;
+    }
+    ui.data_mut(|data| data.insert_temp(Id::new(REVEAL), held));
+    ui.ctx().request_repaint();
+    Some(held.placement)
+}
+
 fn focus_trash(ui: &Ui, app: &App) {
     let wanted = ui.data(|data| data.get_temp::<PlacementId>(Id::new(TRASH)));
     match app.frames() {
@@ -695,8 +651,8 @@ fn focus_trash(ui: &Ui, app: &App) {
     }
 }
 
-pub fn own_views(kind: &str) -> Vec<(ViewRef, String)> {
-    crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned())).collect()
+pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
+    crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned(), crate::catalogue::view_icon(view))).collect()
 }
 
 pub fn view_name(entry: &ViewEntry) -> String {
@@ -707,17 +663,20 @@ pub fn view_name(entry: &ViewEntry) -> String {
 }
 
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
-pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, unavailable: &BTreeMap<ViewRef, String>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
+pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
-        egui::Area::new(Id::new("edit overlay")).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
+        let picking = matches!(panel, Panel::Picker { .. });
+        egui::Area::new(Id::new("edit overlay")).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(grid);
             ui.set_min_size(grid.size());
-            edit_spot(ui, kit, app, draft, spots, cells, acts);
+            if !picking {
+                edit_spot(ui, kit, app, draft, spots, cells, acts);
+            }
         });
-        crate::popovers::panel_overlays(ctx, kit, app, panel, unavailable, acts);
+        crate::popovers::panel_overlays(ctx, kit, app, panel, offer, acts);
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
-    crate::popovers::frame_overlay(ctx, kit, app, spots, grid, chooser, icon_menu, pointer, acts);
+    crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, pointer, acts);
 }
 
 #[cfg(test)]
@@ -738,8 +697,7 @@ mod tests {
             hour: 0,
             within: BTreeMap::from([("leader".to_owned(), BTreeSet::from(["11".to_owned(), "12".to_owned()]))]),
         };
-        let flags = BTreeMap::new();
-        let chooser = CountryChooser { list: &[], flags: &flags, rows: Some(&rows), shown: None };
+        let chooser = CountryChooser { list: &[], rows: Some(&rows), shown: None };
         let offered = |placement: u32, option: &str, key: &str, chosen: bool| chooser.offered(PlacementId(placement), option, &row(key), chosen);
         assert!(offered(4, "leader", "11", false), "a row of the scope's countries is offered");
         assert!(!offered(4, "leader", "31", false), "a row of another country is not");

@@ -70,15 +70,15 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
     let mut unread: Option<(&RowKey, Reason)> = None;
+    let pinned = |i: usize| t.cell(i, cols.held).int().is_some_and(|h| h != 0);
     for i in (0..t.len()).filter(|&i| crate::facts::side_of(t, cols, i) == side) {
         let figure = &reads[i].figure;
-        let pinned = t.cell(i, cols.held).int().is_some_and(|h| h != 0);
         let bound = match figure {
             Value::Partial { reason, .. } => Some(reason.clone()),
             _ => None,
         };
         match figure.measured() {
-            Some(v) if !pinned => ranked.push((i, v, bound)),
+            Some(v) => ranked.push((i, v, bound)),
             _ => {
                 if figure.measured().is_none()
                     && let Some(r) = figure.reason()
@@ -94,18 +94,26 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     let key = |i: usize| &t.rows()[i].key;
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
     held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
-    let limit = limit.saturating_sub(held.len()).max(1);
-    let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
-    let keep = match (m.spec.0.top, &unread) {
-        (Some(top), None) => (top as usize).min(ranked.len()),
-        _ => shown,
+    let keep_with = |reserved: usize| {
+        let limit = limit.saturating_sub(reserved).max(1);
+        let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
+        match (m.spec.0.top, &unread) {
+            (Some(top), None) => (top as usize).min(ranked.len()),
+            _ => shown,
+        }
     };
-    let unsure = (keep < ranked.len()).then(|| unread.clone().or_else(|| ranked[keep..].iter().find_map(|(_, _, b)| b.clone()))).flatten();
-    let mut entries: Vec<Entry> = ranked[..keep].iter().map(|(i, _, _)| Entry { end: End::Node(key(*i).clone()), side, members: vec![key(*i).clone()] }).collect();
-    if keep < ranked.len() {
-        entries.push(Entry { end: End::Others(side), side, members: ranked[keep..].iter().map(|(i, _, _)| key(*i).clone()).collect() });
+    let mut keep = keep_with(held.len());
+    if ranked[keep..].iter().any(|(i, _, _)| pinned(*i)) {
+        keep = keep_with(held.len() + ranked.iter().filter(|(i, _, _)| pinned(*i)).count());
     }
-    entries.extend(held.into_iter().map(|i| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] }));
+    let unsure = (keep < ranked.len()).then(|| unread.clone().or_else(|| ranked[keep..].iter().find_map(|(_, _, b)| b.clone()))).flatten();
+    let alone = |i: usize| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] };
+    let (added, folded): (Vec<usize>, Vec<usize>) = ranked[keep..].iter().map(|(i, _, _)| *i).partition(|&i| pinned(i));
+    let mut entries: Vec<Entry> = ranked[..keep].iter().map(|(i, _, _)| alone(*i)).chain(added.into_iter().map(alone)).collect();
+    if !folded.is_empty() {
+        entries.push(Entry { end: End::Others(side), side, members: folded.into_iter().map(|i| key(i).clone()).collect() });
+    }
+    entries.extend(held.into_iter().map(alone));
     (entries, unsure)
 }
 

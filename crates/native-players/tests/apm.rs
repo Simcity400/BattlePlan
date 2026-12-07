@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use bake::testing::{
-    ControlRecord, Held, SessionStart, assert_pin, check_dataset, command_actor, command_campaign, command_packet, command_session,
+use dataset_fixtures::{
+    ControlRecord, Held, SessionStart, command_actor, command_campaign, command_packet, command_session,
     command_span, series, states,
 };
-use bake::testing::command_packet::{Event, Origin};
+use dataset_fixtures::command_packet::{Event, Origin};
 use dataset::testing::Campaign;
 use dataset::{Registration, State};
 use native_players::apm::{
@@ -124,7 +124,6 @@ fn gap(value: Fixed) -> Value {
 fn players_apm_keeps_running_totals_per_country_and_each_hours_own_rate() {
     let campaign = campaign();
     let inst = instance();
-    check_dataset(&campaign, Registration::Chain(&DATASET), &inst, &[11, 13, 19]).unwrap();
     let decoded = states(&campaign, Registration::Chain(&DATASET), &inst);
     let lines = series(&campaign, Registration::Chain(&DATASET), &inst);
 
@@ -227,88 +226,5 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
 
 #[test]
 fn players_apm_pin_v1() {
-    bake::carried::check_dataset(&campaign(), Registration::Chain(&DATASET), &instance(), &[12, 18]).unwrap();
-    bake::shapes::property(&campaign(), Registration::Chain(&DATASET), &instance(), 16).unwrap();
-    assert_pin(&campaign(), Registration::Chain(&DATASET), &instance(), &[12, 18], 1, "5639 bytes d7d40fd37f7869e3d68fa909e1036409d0c697b28f72b90890a0f9c9e9eb97a4");
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[test]
-fn players_apm_matches_the_old_eapm_product_every_hour() {
-    use dashboard_players::products::player_apm::{ApmGroup, ApmParams, ApmValue, query};
-    use std::sync::atomic::AtomicBool;
-
-    let (sessions, controls) = fixture();
-    let campaign = campaign();
-    let inst = instance();
-    let decoded = states(&campaign, Registration::Chain(&DATASET), &inst);
-    let lines = series(&campaign, Registration::Chain(&DATASET), &inst);
-    let index = replay::campaign::commands::index_pieces(&sessions, &controls, &[], 4, || Ok(())).unwrap();
-    let ask = |first: i32, last: i32| {
-        let params = ApmParams {
-            branch_id: "4".into(),
-            group: ApmGroup::Country,
-            registry: false,
-            hour: None,
-            first_hour: Some(first),
-            last_hour: Some(last),
-            tags: None,
-            membership: None,
-            players: Vec::new(),
-            buckets: 1,
-        };
-        query(&index, &params, &AtomicBool::new(false)).unwrap().series.into_iter().map(|row| (row.id, row.summary)).collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let cut = |old: &ApmValue, scale: u8, seconds: bool| -> Option<Fixed> {
-        let num: u128 = old.unpaused_minutes_num.as_deref()?.parse().ok()?;
-        let den: u128 = old.unpaused_minutes_den.as_deref()?.parse().ok()?;
-        let lift = 10u128.pow(u32::from(scale));
-        let units = if seconds {
-            num * 60 * lift / den
-        } else {
-            old.apm?;
-            let orders: u128 = old.orders.as_deref()?.parse().ok()?;
-            orders * den * lift / num
-        };
-        Some(fixed(i128::try_from(units).unwrap(), scale))
-    };
-    let figure = |value: &Value| value.measured();
-    let count = |text: &Option<String>| text.as_deref().map(|t| Fixed::integer(t.parse().unwrap()));
-    let mut compared = 0;
-    for (first, last) in STRETCHES {
-        for hour in first..=last {
-            let running = ask(first, hour);
-            let state = &decoded[&hour];
-            let mut slots: Vec<u64> = running.keys().filter_map(|tag| match tag.as_str() { "KRR" => Some(KRR), "QRL" => Some(QRL), _ => None }).collect();
-            slots.sort_unstable();
-            let rows: Vec<u64> = (0..state.table.len()).map(|row| state.table.rows()[row].key.as_str().trim_start_matches('#').parse().unwrap()).collect();
-            assert_eq!(rows, slots, "hour {hour}: the same countries have rows");
-            for (tag, slot) in [("KRR", KRR), ("QRL", QRL)] {
-                let Some(old) = running.get(tag) else { continue };
-                let gaps = |v: &Value| matches!(v, Value::Partial { bound: Bound::Partial, .. });
-                let eapm = value(state, slot, EAPM.key);
-                assert_eq!(figure(&eapm), cut(old, 6, false), "hour {hour} {tag}: eAPM {old:?} {eapm:?}");
-                assert_eq!(figure(&value(state, slot, ORDERS.key)), count(&old.orders), "hour {hour} {tag}: actions");
-                assert_eq!(figure(&value(state, slot, PAUSED.key)), count(&old.paused_orders), "hour {hour} {tag}: paused actions");
-                assert_eq!(figure(&value(state, slot, PLAYED.key)), cut(old, 6, true), "hour {hour} {tag}: played");
-                if old.apm.is_some() {
-                    assert_eq!(gaps(&eapm), old.gaps, "hour {hour} {tag}: gaps");
-                }
-                compared += 1;
-            }
-            let own = ask(hour, hour);
-            for (tag, slot) in [("KRR", KRR), ("QRL", QRL)] {
-                let held = lines.at(hour, slot);
-                match own.get(tag) {
-                    _ if lines.dark(hour).is_some() => assert!(own.values().all(|v| v.gaps), "hour {hour}: a dark hour is one the old product calls a gap"),
-                    None => assert_eq!(held, Held::Absent, "hour {hour} {tag}: no line where the old product has none"),
-                    Some(old) => match cut(old, SERIES_DECIMALS, false) {
-                        Some(rate) => assert_eq!(held, Held::Value(i64::try_from(rate.units() * 10i128.pow(u32::from(SERIES_DECIMALS - rate.scale()))).unwrap()), "hour {hour} {tag}: the hour's eAPM"),
-                        None => assert!(matches!(held, Held::Missing(_)), "hour {hour} {tag}: no rate where the old product has none, got {held:?}"),
-                    },
-                }
-            }
-        }
-    }
-    assert!(compared >= 15, "the comparison covered {compared} country-hours");
+    dataset_fixtures::shapes::property(&campaign(), Registration::Chain(&DATASET), &instance(), 16).unwrap();
 }

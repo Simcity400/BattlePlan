@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod compress;
 mod flags;
 mod host;
 mod kit;
@@ -452,11 +451,7 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() {
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next();
-    if first.as_ref().is_some_and(|arg| arg == compress::ARGUMENT) {
-        std::process::exit(compress::child(args.next()));
-    }
+    let first = std::env::args_os().nth(1);
     if first.is_some_and(|arg| arg == replay_settings::recorder_settings::STARTED_WITH_REPLAY) && startup::held_by_a_job() {
         return;
     }
@@ -483,10 +478,9 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
     let _ = exiting.proxy.set(Mutex::new(proxy.clone()));
-    let jobs = Arc::new(compress::Jobs::default());
-    let recorder = Arc::new(worker::Recorder::with(Arc::clone(&jobs)));
+    let recorder = Arc::new(worker::Recorder::default());
     let sender = Mutex::new(proxy.clone());
-    let host = Host::new(Box::new(move |event| drop(sender.lock().unwrap_or_else(PoisonError::into_inner).send_event(event))), Arc::clone(&recorder), Arc::clone(&jobs));
+    let host = Host::new(Box::new(move |event| drop(sender.lock().unwrap_or_else(PoisonError::into_inner).send_event(event))), Arc::clone(&recorder));
     let tray_sender = proxy.clone();
     let tray = match tray::NotifyIcon::create(Box::new(move |event| drop(tray_sender.send_event(event)))) {
         Ok(tray) => tray,
@@ -495,11 +489,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let changed = host.clone();
-    if let Err(error) = jobs.serve(move || worker::recordings_changed(&changed)) {
-        tell(&format!("BattlePlan Recorder couldn’t start its compression worker: {error}"));
-        std::process::exit(2);
-    }
     let service = Arc::new(app_update::prepare(app_update::Role::Recorder, Arc::new(updates::Host(Arc::clone(&recorder)))));
     if let Err(error) = app_update::session::watch(Arc::new(worker::SessionEnding(host.clone(), &exiting.done)), app_update::recorder_name()) {
         eprintln!("BattlePlan Recorder can’t hear Windows end the session, so a sign-out or shutdown may not wait for its recording to be saved: {error}");

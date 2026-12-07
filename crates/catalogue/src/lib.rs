@@ -19,6 +19,7 @@ pub static BATCHES: &[Batch] = &[
     Batch { datasets: native_naval::DATASETS, views: native_naval::VIEWS },
     Batch { datasets: native_economy::DATASETS, views: native_economy::VIEWS },
     Batch { datasets: native_production::DATASETS, views: native_production::VIEWS },
+    Batch { datasets: native_production::detail::QUERIES, views: &[] },
     Batch { datasets: native_politics::DATASETS, views: native_politics::VIEWS },
     Batch { datasets: native_intelligence::DATASETS, views: native_intelligence::VIEWS },
     Batch { datasets: native_wars::DATASETS, views: native_wars::VIEWS },
@@ -56,11 +57,6 @@ pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
         name if name == native_economy::fuel::FUEL.name => Some(native_economy::fuel::SERIES),
         _ => None,
     }
-}
-
-pub fn read_live(registration: Registration) -> bool {
-    let descriptor = registration.descriptor();
-    dataset::live::whole(registration) || dataset::live::charted(registration, recorded_series(&descriptor.instance(descriptor.defaults()))).is_some()
 }
 
 pub fn views() -> impl Iterator<Item = &'static View> {

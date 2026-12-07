@@ -105,6 +105,14 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     assert_eq!(model.rows.cell(2, rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
     let model = project(&bind, &army_read(), 0).unwrap();
     assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
+
+    bind.followed = Some(RowKey::from("SPR"));
+    bind.followed_who = Some(crate::model::Who::new(TextValue::from_option(Some("Nationalist Spain"), Reason::new("no name").unwrap()), Paint::Series(4)).art(widget_core::Art::new("flag:SPR", "Nationalist Spain")));
+    let model = project(&bind, &army(), 0).unwrap();
+    let spain = model.rows.position(&RowKey::from("SPR")).expect("the followed country with no row is still shown");
+    assert_eq!(model.rows.cell(spain, model.rows.column(col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Nationalist Spain"), "the followed row is named, never by its tag");
+    assert!(model.rows.cell(spain, model.rows.column(col::ART).unwrap()).art().is_some(), "the followed row keeps its flag");
+    assert_eq!(kind(&model, "SPR", col::VALUE), ValueKind::NotRecorded, "its figure is not recorded, never zero");
 }
 
 #[test]
@@ -326,6 +334,9 @@ fn a_declared_breakdown_with_no_part_columns_is_a_missing_breakdown() {
     let refused = Population { breakdown: Some(Reason::new("The composition table is unavailable at this hour.").unwrap()), ..Population::default() };
     let model = project_population(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &army(), &refused, 0).unwrap();
     assert_eq!(model.spec.0.unsplit.as_deref(), Some("The composition table is unavailable at this hour."), "a breakdown-level refusal arrives as data");
+    let partless = Population { breakdown: Some(Reason::new("Fielded manpower is recorded per division, not per unit group.").unwrap()), ..Population::default() };
+    let model = project_population(&Bind::race_with_parts("battalions", Parts::Prefix(Arc::from("part:"))), &t, &partless, 0).unwrap();
+    assert_eq!(model.spec.0.unsplit.as_deref(), Some("Fielded manpower is recorded per division, not per unit group."), "a split race of a measure without parts says why by name");
 }
 
 fn fronts() -> Table {

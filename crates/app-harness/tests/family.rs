@@ -42,10 +42,7 @@ fn render(gpu: &Gpu, text: &Arc<TextSystem>, base: (f32, f32), mode: Mode, scale
     let styles = FamilyStyles::at(s);
     let size = ((base.0 * scale).round(), (base.1 * scale).round());
     let mut off = Offscreen::new(gpu, (size.0 as u32, size.1 as u32), RendererOptions::default(), text.clone());
-    let l = look(&tokens);
-    off.renderer.set_backdrop(l.backdrop);
-    off.renderer.set_tier(l.tier);
-    off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
+    look(&tokens).dress(&mut off.renderer);
     for (id, w, h, px) in flags(&styles, &tokens) {
         off.renderer.set_art(&gpu.queue, id, &format!("flag {}", id.0), w, h, &px).expect("the flag uploads");
     }
@@ -119,6 +116,9 @@ fn chart_name(c: Chart) -> &'static str {
         Chart::Gaps => "gaps",
         Chart::Labels => "labels",
         Chart::Zoom => "zoom",
+        Chart::Campaign => "campaign",
+        Chart::Parts => "parts",
+        Chart::Split => "split",
     }
 }
 

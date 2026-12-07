@@ -16,7 +16,7 @@ Industrial organisation policy quotes use the organisation owner’s resolved li
 
 Resource balance and trade share the same resource identities and presentation cache. The native index distinguishes every declaration, and a repeated token matches its occurrence in content load order. If recorded lexer text has yet to appear, leave that index for a later frame. A refused definition file can make offsets after it undecidable. Plain localisation uses the authored resource key, leaving the key itself visible when missing. The trade view’s selected icon sprite uses the declaration’s recorded one-based frame. Read names independently of GUI assets, and when a prepared reply shows visual mods, redo the icon transaction from the same recorded frame. Report the selected draw’s diagnostics without contaminating name-only replies. Missing game folders leave resource tokens and a named reason.
 
-[Modifier formatting](../../crates/dashboard-base/src/products/idea_format.rs) · [Politics content](../../crates/dashboard-base/src/products/politics_content.rs) · [Organisation cost cases](../../crates/dashboard-text/src/organisation_quote/tests.rs)
+[Organisation cost cases](../../crates/dashboard-text/src/organisation_quote/tests.rs) · [Ideas](../../crates/native-politics/src/ideas.rs)
 
 ## Derive modifier and political descriptions from recorded inputs
 

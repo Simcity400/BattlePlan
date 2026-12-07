@@ -39,33 +39,33 @@ pub const NO_BRANCH: &str = "the branch is not in economy.fuel-consumers at this
 pub const FUEL_LABEL: &str = "Fuel";
 pub const CAPACITY_LABEL: &str = "Capacity";
 pub const FULL_LABEL: &str = "Full";
-pub const DAY_LABEL: &str = "Day read";
-pub const GAINED_LABEL: &str = "Gained (own production)";
+pub const DAY_LABEL: &str = "Day Read";
+pub const GAINED_LABEL: &str = "Gained (Own Production)";
 pub const OTHER_LABEL: &str = "Other";
 pub const BURNED_LABEL: &str = "Burned";
-pub const CONVERSION_LABEL: &str = "Hourly conversion difference";
+pub const CONVERSION_LABEL: &str = "Hourly Conversion Difference";
 pub const NET_LABEL: &str = "Net";
-pub const DEMAND_LABEL: &str = "Demand per day";
-pub const KNOWN_LABEL: &str = "Known demand per day";
-pub const POSITIVE_LABEL: &str = "Positive demand per day";
-pub const REQUESTED_LABEL: &str = "Requested per day";
-pub const RECEIVED_LABEL: &str = "Received per day";
-pub const SHARE_LABEL: &str = "Received share";
+pub const DEMAND_LABEL: &str = "Demand per Day";
+pub const KNOWN_LABEL: &str = "Known Demand per Day";
+pub const POSITIVE_LABEL: &str = "Positive Demand per Day";
+pub const REQUESTED_LABEL: &str = "Requested per Day";
+pub const RECEIVED_LABEL: &str = "Received per Day";
+pub const SHARE_LABEL: &str = "Received Share";
 pub const RECIPIENTS: &str = "recipients";
 pub const HISTORY_LABEL: &str = "History";
-pub const CONSUMERS_LABEL: &str = "Each consumer's demand";
+pub const CONSUMERS_LABEL: &str = "Each Consumer's Demand";
 
 pub const STABILITY_HISTORY: &str = "stability: the parts over time and the next or previous change are not read on the reader; the window's query is assembled at one hour";
 pub const NOT_DRAWN: &str = "none of the chart's countries is drawn at this hour";
 pub const NO_PARTS: &str = "No breakdown was recorded for this date";
 pub const STABILITY_TITLE: &str = "What makes up stability and war support";
 pub const CHOOSE_PROMPT: &str = "Choose a country from the drawn lines for this moment.";
-pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War support"];
+pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War Support"];
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
     match endpoint {
         FUEL => Some("Fuel"),
-        BRANCH => Some("Fuel by branch"),
+        BRANCH => Some("Fuel By Branch"),
         STABILITY => Some(STABILITY_TITLE),
         NAVY => Some(super::navy::TITLE),
         _ => None,
@@ -103,7 +103,7 @@ pub(super) fn refused(label: &str, name: &str) -> TipRow {
 pub(super) const SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
 
 pub fn amount(value: &Value) -> TipValue {
-    format_value(value, &Format::Number(NumberFormat::new(2)), &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(Some("fuel")))
+    format_value(value, &Format::Number(NumberFormat::new(2)), &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(Some("Fuel")))
 }
 
 pub(super) fn label_text(text: Option<&TextValue>, fallback: &str) -> String {
@@ -420,7 +420,7 @@ mod tests {
     use crate::details::reading::Handle;
     use app_state::Machine;
     use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
-    use dashboard_base::test_fixtures::{FUEL_DIVISION_RATES, FUEL_HOURS, FUEL_TASK_FORCE_RATE, bakeable_fuel_recording, fuel_read_at};
+    use dashboard_base::test_fixtures::{FUEL_DIVISION_RATES, FUEL_HOURS, FUEL_TASK_FORCE_RATE, fixture_fuel_recording, fuel_read_at};
 
     struct Folder(std::path::PathBuf);
     impl Drop for Folder {
@@ -468,7 +468,7 @@ mod tests {
     fn each_fuel_window_asks_its_own_reader_once_for_its_hour_and_leaves_no_interest_when_closed() {
         let folder = folder("asks");
         let path = folder.0.join("native.battleplan");
-        bakeable_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+        fixture_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
         let dashboard = opened.native.live(branch).unwrap();
@@ -489,8 +489,8 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.endpoint);
-            assert_eq!(handle.counts().batches, 1, "{} {}: one batch of the reader for the first picture", job.endpoint, job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
+            assert_eq!(handle.counts().batches, 1, "{} {}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.endpoint, job.subject);
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }
@@ -510,9 +510,9 @@ mod tests {
     fn the_fuel_windows_show_the_recorded_day_by_the_old_windows_rules_at_every_hour() {
         let folder = folder("figures");
         let path = folder.0.join("native.battleplan");
-        bakeable_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+        fixture_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
-        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let (q, g) = (day::QUANTITY, day::GAIN);
         let burned = 98_304 * g;
         let dash = crate::missing::DASH.to_owned();
@@ -565,14 +565,14 @@ mod tests {
             let branch = read(&window, BRANCH, "7/0", hour).unwrap();
             assert_eq!(values(&branch), values(&read(&window, BRANCH, "ZZA/part0", hour).unwrap()), "a point of the branch chart opens the bar's window");
             assert_eq!(branch.title, "Zedland · Land forces fuel");
-            assert_eq!(value_of(&branch, REQUESTED_LABEL), units(200_000, g));
-            assert_eq!(value_of(&branch, RECEIVED_LABEL), units(150_000, g));
+            assert_eq!(value_of(&branch, REQUESTED_LABEL), units(200_000 * 24, g), "the hourly request over 24 hours, as the game shows it a day");
+            assert_eq!(value_of(&branch, RECEIVED_LABEL), units(150_000 * 24, g));
             assert_eq!(value_of(&branch, SHARE_LABEL), "75.00%", "received over requested by the dataset's rule");
             assert_eq!(value_of(&branch, DEMAND_LABEL), units(native_army, g));
             assert_eq!(value_of(&branch, KNOWN_LABEL), units(native_army, g), "known demand sums the units whose rate is recorded");
             assert_eq!(value_of(&branch, POSITIVE_LABEL), units(positive_army, g), "positive demand leaves out units that give fuel back");
             assert_eq!(branch.rows.iter().filter(|row| row.indent).map(|row| row.label.as_str()).collect::<Vec<_>>(), ["First Army", "zz_raw_army"]);
-            assert_eq!(value_of(&read(&window, BRANCH, "7/3", hour).unwrap_or_else(|why| crate::details::reader::missing("", hour, &why)), crate::missing::DATA_MISSING), dash, "a branch the recording does not hold is Data missing once");
+            assert_eq!(value_of(&read(&window, BRANCH, "7/3", hour).unwrap_or_else(|why| crate::details::reader::missing("", hour, &why)), crate::missing::NOT_RECORDED), dash, "a branch the recording does not hold is not recorded once");
         }
         let seen: Vec<(i32, Option<i64>, Option<i64>, String)> = [0, 17, 23, 40, 41, 47, 65, 71]
             .into_iter()
@@ -590,7 +590,7 @@ mod tests {
     fn stability_window(name: &str) -> (Folder, crate::native::Opened) {
         let folder = folder(name);
         let path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_stability_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
+        dashboard_base::test_fixtures::fixture_stability_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         (folder, opened)
     }
@@ -620,8 +620,8 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
-            assert_eq!(handle.counts().batches, 1, "{}: one batch of the reader for the first picture", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_eq!(handle.counts().batches, 1, "{}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.subject);
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             if job.subject == CHOOSER {
                 let chosen = pick(STABILITY, &facts, 2).expect("a chooser row opens its country's drill");
                 assert_eq!((chosen.endpoint.0.as_ref(), chosen.subject.0.as_ref(), chosen.hour), (STABILITY, "ZZB", Some(12)), "the second drawn country, at the mark's hour");
@@ -700,7 +700,7 @@ mod tests {
     fn the_stability_drill_names_every_part_by_the_old_rule_and_shows_its_recorded_effect_at_every_hour() {
         let (_folder, opened) = stability_window("stability-figures");
         let (native, recording) = (&opened.native, &opened.recording);
-        let window = Handle::over(&native.live(recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&native.live(recording.branches[0].id).unwrap());
         let mut changes = 0;
         let mut last = Vec::new();
         for hour in 0..dashboard_base::test_fixtures::STABILITY_HOURS {

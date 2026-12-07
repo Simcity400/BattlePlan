@@ -145,8 +145,170 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     assert_eq!(withheld.definitions.define_i32("NGame", "ZZ_ANY"), Err(warning), "withheld content refuses its definitions with the warning");
     let unread = broken.definitions.idea("zz_idea").expect_err("an unreadable pack gives no definition");
     assert!(unread.contains("cannot be read"), "{unread}");
-    assert_eq!(broken.definitions.sprite("GFX_zz_any"), Err(NO_DEFINITIONS.to_owned()), "a definition not yet read from this format is refused by name");
+    let query = dataset::definitions::VariantIconQuery { equipment: "zz_any".to_owned(), entry: dataset::definitions::RecordedIcon::Pool, capital: false, designer: Ok(None), owner: Ok(None) };
+    assert_eq!(broken.definitions.variant_icon(&query), Err(NO_DEFINITIONS.to_owned()), "a definition not yet read from this format is refused by name");
+    let group = broken.definitions.division_name_group(b"ZZ_ANY", 1, true).expect_err("an unreadable pack gives no division name");
+    assert!(group.contains("cannot be read"), "{group}");
+    let sprite = broken.definitions.sprite("GFX_zz_any").expect_err("an unreadable pack gives no sprite");
+    assert!(sprite.contains("cannot be read"), "{sprite}");
     let folder = broken.definitions.technology_details("zz_tech", None).expect_err("an unreadable pack gives no technology");
     assert!(folder.contains("cannot be read"), "{folder}");
 }
 
+struct Held {
+    layers: content_reader_layers::ResolvedLayers,
+    tables: Option<engine_executable::executable_tables::Tables>,
+    localisation: Option<content_reader_localisation::localisation::Localisation>,
+}
+
+impl crate::definitions::Holder for Held {
+    fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
+        Ok(&self.layers)
+    }
+    fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+        self.tables
+    }
+    fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
+        self.localisation.as_ref().ok_or_else(|| "no localisation in this test".to_owned())
+    }
+    fn politics(&self) -> Result<crate::definitions::Politics<'_>, String> {
+        Err("no politics in this test".to_owned())
+    }
+    fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
+        Err("no events in this test".to_owned())
+    }
+}
+
+#[test]
+fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by_name_without_its_registries() {
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-templates-{}", std::process::id()));
+    let path = root.join("common/factions/templates/a.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "zz_pact = { name = ZZ_PACT visible = { always = yes } }").unwrap();
+    let held = |tables| Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables, localisation: None };
+    let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
+    let read = on_worker(held(Some(content_reader_script::test_game::tables())));
+    let without = on_worker(held(None));
+    let loaders = std::thread::spawn({
+        let held = held(None);
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            [
+                ("strategic regions", decoded.strategic_region(&held, 1).map(drop)),
+                ("terrain", decoded.terrain(&held, "zz_any").map(drop)),
+                ("states", decoded.state(&held, 1).map(drop)),
+                ("buildings", decoded.building(&held, "zz_any").map(drop)),
+                ("interface", decoded.gui_button_tooltip(&held, "zz_any", "zz_any").map(drop)),
+                ("medals", decoded.medal(&held, 0, "zz_any").map(drop)),
+                ("operations", decoded.operation(&held, "zz_any").map(drop)),
+                ("ideologies", decoded.ideology(&held, "zz_any").map(drop)),
+                ("power balances", decoded.power_balance(&held, "zz_any").map(drop)),
+                ("province terrain", decoded.province_terrain(&held, 1).map(drop)),
+            ]
+        }
+    })
+    .join();
+    std::fs::remove_dir_all(&root).unwrap();
+    let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
+    let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
+    assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");
+    let read = read.expect("a worker with no tables in scope reads the templates in the recording's own tables, never panicking");
+    assert_eq!(read, Err("Faction template \"zz_pact\": no localisation in this test".to_owned()), "the template is found and only its name waits on the localisation");
+    let without = without.expect("a recording with no tables is refused, never a panic");
+    assert!(without.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES)), "the missing registries are named: {without:?}");
+}
+
+#[test]
+fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_content() {
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-goals-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/factions/goals/zz_goals.txt", "zz_goal_unity = { name = ZZ_GOAL_UNITY_NAME description = ZZ_GOAL_UNITY_DESC category = long_term }\nzz_goal_scripted = { name = ZZ_GOAL_SCRIPTED_NAME category = medium_term }\n"),
+        ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_GOAL_UNITY_NAME:0 \"Unity of the Pact\"\n ZZ_GOAL_UNITY_DESC:0 \"Stand together across every front.\"\n ZZ_GOAL_SCRIPTED_NAME:0 \"[Root.GetName] Pledge\"\n LONG_TERM:0 \"Long Term\"\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let localisation = content_reader_localisation::localisation::read(&layers, "english").unwrap();
+    let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: Some(localisation) };
+    let decoded = crate::definitions::Decoded::default();
+    let unity = decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None));
+    let scripted = decoded.faction_goal_details(&held, "zz_goal_scripted", &mut |_| Ok(None));
+    let absent = decoded.faction_goal_details(&held, "zz_goal_absent", &mut |_| Ok(None));
+    std::fs::remove_dir_all(&root).unwrap();
+    let unity = unity.expect("the recording's goals are read").expect("the goal is defined");
+    assert_eq!(unity.name, Ok("Unity of the Pact".to_owned()));
+    assert_eq!(unity.description, Ok(Some("Stand together across every front.".to_owned())));
+    assert_eq!((unity.term.as_deref(), unity.term_name.as_deref()), (Some("long_term"), Some("Long Term")));
+    let scripted = scripted.expect("the recording's goals are read").expect("the goal is defined");
+    assert!(scripted.name.as_ref().is_err_and(|why| why.contains("[Root.GetName]")), "a name the game evaluates at the hour is not named, with why: {:?}", scripted.name);
+    assert_eq!(scripted.description, Ok(None), "a goal with no description has none");
+    assert_eq!((scripted.term.as_deref(), scripted.term_name.as_deref()), (Some("medium_term"), None), "a term the localisation does not name is kept unnamed");
+    assert_eq!(absent, Ok(None), "a goal the content does not define is absent, not refused");
+}
+
+#[test]
+fn a_focus_with_an_alternate_icon_is_drawn_with_the_icon_the_focus_window_shows_by_default() {
+    let root = std::env::temp_dir().join(format!("recording-facts-focus-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/national_focus/zz.txt", "focus_tree = { id = zz_tree focus = { id = ZZ_plan icon = GFX_focus_zz_plan alternate_icon = GFX_focus_zz_plan_historical } }"),
+        ("interface/zz.gfx", "spriteTypes = { spriteType = { name = GFX_focus_zz_plan texturefile = gfx/zz_plan.dds } spriteType = { name = GFX_focus_zz_plan_historical texturefile = gfx/zz_plan_historical.dds } }"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let details = crate::definitions::Decoded::default().focus_details(&held, "ZZ_plan", false, Some("ZZA"));
+    std::fs::remove_dir_all(&root).unwrap();
+    let details = details.expect("the recording's focuses are read").expect("the focus is defined");
+    assert_eq!(details.icon, Ok(Some("GFX_focus_zz_plan".to_owned())), "the alternate icon shows only while a viewer turns on the focus window's alternate-icon toggle, so the icon is the one the window shows with it off");
+}
+
+#[test]
+fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_game_does() {
+    let root = std::env::temp_dir().join(format!("recording-facts-categories-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/units/equipment/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "equipments = { zz_chassis = { is_archetype = yes interface_category = interface_category_armor } zz_chassis_1 = { archetype = zz_chassis } zz_chassis_own = { archetype = zz_chassis interface_category = interface_category_land } zz_bare = { is_archetype = yes } }",
+    )
+    .unwrap();
+    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let category = |token: &str| decoded.equipment_category(&held, token);
+    let read = [category("zz_chassis"), category("zz_chassis_1"), category("zz_chassis_own"), category("zz_bare")];
+    let absent = category("zz_absent");
+    std::fs::remove_dir_all(&root).unwrap();
+    let armor = Ok(Some("interface_category_armor".to_owned()));
+    assert_eq!(read, [armor.clone(), armor, Ok(Some("interface_category_land".to_owned())), Ok(None)]);
+    assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
+}
+
+#[test]
+fn a_type_refits_by_its_module_slots_and_converts_by_the_game_s_conversion_rules() {
+    let root = std::env::temp_dir().join(format!("recording-facts-moves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/units/equipment/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "equipments = { zz_hull = { is_archetype = yes module_slots = { fixed_ship_battery_slot = { required = yes allowed_module_categories = { ship_light_battery } } } } zz_hull_1 = { archetype = zz_hull } zz_convoy = { is_archetype = yes } zz_convoy_1 = { archetype = zz_convoy } zz_frame = { is_archetype = yes is_convertable = yes } zz_frame_1 = { archetype = zz_frame } zz_carrier = { is_archetype = yes can_convert_from = { zz_hull_1 } } }",
+    )
+    .unwrap();
+    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let refits = ["zz_hull_1", "zz_convoy_1", "zz_frame_1"].map(|t| decoded.equipment_can_refit(&held, t));
+    let converts = ["zz_frame_1", "zz_carrier", "zz_hull_1", "zz_convoy_1"].map(|t| decoded.equipment_can_convert(&held, t));
+    let absent = decoded.equipment_can_convert(&held, "zz_absent");
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(refits, [Ok(true), Ok(false), Ok(false)], "a type with module slots, its own or its archetype's, refits; a convoy has none");
+    assert_eq!(converts, [Ok(true), Ok(true), Ok(true), Ok(false)], "is_convertable, a can_convert_from list, or being listed in one makes a type convertible; a convoy is none of them");
+    assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
+}

@@ -9,6 +9,7 @@ use widget_core::model::{Cell, Column, Paint, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
 
 pub const DECIMALS: u8 = 5;
+pub const HOURS_A_DAY: i128 = 24;
 pub const REQUESTED: &str = "requested";
 pub const RECEIVED: &str = "received";
 pub const BRANCH_LABELS: [&str; 3] = ["TOPBAR_ARMY", "TOPBAR_AIR", "TOPBAR_NAVY"];
@@ -19,7 +20,7 @@ const UNHELD: &str = "Some fuel consumers belong to a country that holds no tag 
 
 pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     name: "economy.fuel-consumers",
-    version: 1,
+    version: 2,
     title: "Fuel requested and received by branch",
     shape: Shape::Table,
     key: "branch#<index> for a branch's name row (the fuel panel's three and any further consumer index recorded), or <slot>/<index> for one country slot's consumer of that branch",
@@ -27,8 +28,8 @@ pub static FUEL_CONSUMERS: Descriptor = Descriptor {
         ColumnSpec::new(NAME.key, CellKind::Text, "The branch's name from the recording's own localisation on a branch row; empty on a consumer row").label("Branch"),
         ColumnSpec::new(PAINT.key, CellKind::Paint, "The branch's series paint by its consumer index on a branch row; empty on a consumer row").label("Paint"),
         ColumnSpec::new(ART.key, CellKind::Art, "Empty: the branch insignia comes from an interface window the recording does not describe").label("Icon"),
-        ColumnSpec::new(REQUESTED, CellKind::Value, "Fuel the branch requested a day (recorded in hundred-thousandths); empty on a branch row").label("Requested").unit("per day").decimals(DECIMALS),
-        ColumnSpec::new(RECEIVED, CellKind::Value, "Fuel the branch received a day (recorded in hundred-thousandths); empty on a branch row").label("Received").unit("per day").decimals(DECIMALS),
+        ColumnSpec::new(REQUESTED, CellKind::Value, "Fuel the branch requested a day, as the game's fuel panel shows it: the hourly request (recorded in hundred-thousandths) times 24; empty on a branch row").label("Requested").unit("Fuel Per Day").decimals(DECIMALS),
+        ColumnSpec::new(RECEIVED, CellKind::Value, "Fuel the branch received a day, as the game's fuel panel shows it: the hourly receipt (recorded in hundred-thousandths) times 24; empty on a branch row").label("Received").unit("Fuel Per Day").decimals(DECIMALS),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -42,7 +43,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &FUEL_CONSUMERS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FuelConsumers::new(facts), facts, DATASET.inputs),
 };
@@ -61,7 +62,7 @@ fn branch_id(index: u32) -> u64 {
 
 fn amount(raw: Option<i64>) -> Cell {
     Cell::Value(match raw {
-        Some(raw) => Fixed::new(i128::from(raw), DECIMALS).map_or_else(|_| Value::NotRecorded(reason(OUT_OF_RANGE)), Value::known),
+        Some(raw) => Fixed::new(i128::from(raw) * HOURS_A_DAY, DECIMALS).map_or_else(|_| Value::NotRecorded(reason(OUT_OF_RANGE)), Value::known),
         None => Value::NotRecorded(reason(UNREAD)),
     })
 }

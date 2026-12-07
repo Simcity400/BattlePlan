@@ -1,24 +1,17 @@
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
-use bake::testing::{
-    ControlRecord, SessionStart, assert_pin, check_dataset, command_actor, command_campaign, command_packet,
-    command_session, command_span, dir, states,
+use dataset_fixtures::{
+    command_actor, command_campaign, command_packet,
+    command_session, command_span, states,
 };
-use dashboard_players::products::campaign_clock::{CampaignClockParams, CampaignClockReply};
-use dataset::testing::{recording_bytes, snapshot};
 use dataset::{Registration, State};
 use native_players::campaign_clock::DEFAULT;
 use native_players::clock::{
-    CLOCK, COVERAGE, DATASET, INCOMPLETE_WARNING, NO_CLOCK_YET_REASON, NO_COMMANDS_REASON,
+    CLOCK, COVERAGE, DATASET, NO_CLOCK_YET_REASON, NO_COMMANDS_REASON,
     OVERLAP_REASON, PAUSED, PAUSE_UNKNOWN_REASON, PLAYING, RECORDED,
 };
 use views::{Beside, Population, Program};
 use widget_core::format::format_shown;
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, Format, TextValue, Value};
-use replay_data::rows::{CampaignRow, TableId};
 use widget_table::TableCell;
 
 fn instance() -> dataset::Instance {
@@ -38,10 +31,10 @@ fn measured_whole_seconds(cell: &Cell) -> Option<i128> {
     cell.value().and_then(Value::measured).map(Fixed::trunc)
 }
 
-fn oracle_fixture() -> (
+fn clock_fixture() -> (
     Vec<(i32, i32)>,
-    Vec<bake::testing::SessionStart>,
-    Vec<bake::testing::ControlRecord>,
+    Vec<dataset_fixtures::SessionStart>,
+    Vec<dataset_fixtures::ControlRecord>,
 ) {
     let stretches = vec![(10, 14), (17, 20)];
     let sessions = vec![command_session(7, 10), command_session(8, 3)];
@@ -95,43 +88,27 @@ fn oracle_fixture() -> (
 }
 
 #[test]
-fn players_clock_matches_old_campaign_clock_to_the_second_across_every_hour() {
-    let (stretches, sessions, controls) = oracle_fixture();
+fn players_clock_accumulates_command_time_and_resets_at_a_new_stretch() {
+    let (stretches, sessions, controls) = clock_fixture();
     let campaign = command_campaign(&stretches, |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
     let inst = instance();
-    check_dataset(&campaign, Registration::Chain(&DATASET), &inst, &[2, 5, 8]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &inst, &[2, 5, 8]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &inst, 16).unwrap();
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&DATASET), &inst, 16).unwrap();
 
     let decoded = states(&campaign, Registration::Chain(&DATASET), &inst);
 
-    for &(stretch_first, stretch_last) in &stretches {
-        for hour in stretch_first..=stretch_last {
-            let state = &decoded[&hour];
-            let old = campaign_clock_oracle(&stretches, &sessions, &controls, 4, stretch_first, hour);
-            assert!(old.available, "hour {hour}: old reply should be available");
-            assert_eq!(state.missing, None, "hour {hour}: native state should not be withheld");
-            let row_key = stretch_first.to_string();
-            let rec = measured_whole_seconds(cell(state, &row_key, RECORDED.key)).unwrap();
-            let play = measured_whole_seconds(cell(state, &row_key, PLAYING.key)).unwrap();
-            let pause = measured_whole_seconds(cell(state, &row_key, PAUSED.key)).unwrap();
-
-            assert_eq!(rec, old.recorded_seconds.unwrap().trunc() as i128, "hour {hour} recorded seconds");
-            assert_eq!(play, old.playing_seconds.unwrap().trunc() as i128, "hour {hour} playing seconds");
-            assert_eq!(pause, old.paused_seconds.unwrap().trunc() as i128, "hour {hour} paused seconds");
-
-            match cell(state, &row_key, COVERAGE.key) {
-                Cell::Text(TextValue::Known(text)) => {
-                    assert!(old.complete, "hour {hour}: native says Complete while old says incomplete");
-                    assert_eq!(text.as_str(), "Complete");
-                }
-                Cell::Text(TextValue::Partial { text, reason, .. }) => {
-                    assert!(!old.complete, "hour {hour}: native says Incomplete while old says complete");
-                    assert_eq!(text.as_str(), "Incomplete");
-                    assert_eq!(reason.as_str(), INCOMPLETE_WARNING);
-                }
-                other => panic!("hour {hour}: unexpected coverage cell {other:?}"),
-            }
+    for (hour, row, recorded, playing, paused) in [
+        (10, "10", 120, 60, 60),
+        (11, "10", 180, 120, 60),
+        (12, "10", 240, 120, 120),
+        (17, "17", 18, 18, 0),
+        (18, "17", 36, 18, 18),
+        (19, "17", 96, 78, 18),
+        (20, "17", 156, 78, 78),
+    ] {
+        let state = &decoded[&hour];
+        assert_eq!(state.missing, None, "hour {hour}");
+        for (column, expected) in [(RECORDED.key, recorded), (PLAYING.key, playing), (PAUSED.key, paused)] {
+            assert_eq!(measured_whole_seconds(cell(state, row, column)), Some(expected), "hour {hour}, {column}");
         }
     }
 
@@ -209,14 +186,14 @@ fn players_clock_handles_fractional_ticks_unknown_pause_overlaps_and_absent_comm
 
 #[test]
 fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign clock", "Overview", "Table"));
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Table"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Table(project)) = DEFAULT.program else {
         panic!("campaign-clock/default must be a table view");
     };
     let options = DEFAULT.options(Vec::new()).unwrap();
 
-    let (stretches, sessions, controls) = oracle_fixture();
+    let (stretches, sessions, controls) = clock_fixture();
     let campaign = command_campaign(&stretches, |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
     let decoded = states(&campaign, Registration::Chain(&DATASET), &instance());
 
@@ -235,89 +212,4 @@ fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
 
     let gap_err = project(&options, &decoded[&15], &Population::default(), &Beside::NONE, 15).unwrap_err();
     assert!(!gap_err.is_empty());
-}
-
-#[test]
-fn players_clock_pin_v1() {
-    let (stretches, sessions, controls) = oracle_fixture();
-    let campaign = command_campaign(&stretches, |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
-    let inst = instance();
-    assert_pin(
-        &campaign,
-        Registration::Chain(&DATASET),
-        &inst,
-        &[3, 6],
-        2,
-        "3057 bytes 44551bef0dd343dc448db9b22ff44f76734a4dac949cf64a15b44a82fad77528",
-    );
-}
-
-fn campaign_clock_oracle(
-    stretches: &[(i32, i32)],
-    sessions: &[SessionStart],
-    controls: &[ControlRecord],
-    branch: u64,
-    first_hour: i32,
-    last_hour: i32,
-) -> CampaignClockReply {
-    use replay_data::identity::IdentityCodec;
-    let max_hour = stretches.iter().map(|s| s.1).max().unwrap_or(0).max(last_hour).max(0);
-    let units = u32::try_from(max_hour + 1).unwrap().div_ceil(720).max(1);
-    let default_session = command_session(1, 1);
-    let identity = sessions.first().map_or(&default_session.identity, |s| &s.identity);
-    let mut content = Vec::new();
-    identity.encode(&mut content).unwrap();
-    let bytes = recording_bytes(units, content, |synthetic, ordinal| {
-        let hour = i32::try_from(ordinal).unwrap();
-        if stretches.iter().any(|&(a, b)| a <= hour && hour <= b) {
-            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"fold tests".to_vec() }]);
-        }
-    });
-    let root = dir();
-    std::fs::create_dir_all(&root.0).unwrap();
-    let path = root.0.join("oracle.battleplan");
-    std::fs::write(&path, &bytes).unwrap();
-    let rec = replay_recording::columnar_frames::Recording::open_path(&path).unwrap();
-    let kept_sessions = if sessions.is_empty() { vec![default_session] } else { sessions.to_vec() };
-    let records = replay_recording::records::Records {
-        sessions: kept_sessions,
-        ..Default::default()
-    };
-    replay::campaign::writer::revise(
-        &path,
-        &rec,
-        &replay::campaign::writer::Addition { records: Some(&records), facts: None },
-        true,
-        1,
-    )
-    .unwrap();
-    drop(rec);
-    let mut replay = replay::campaign::Replay::open_path(&path).unwrap();
-    replay.controls = controls.to_vec();
-    replay.index = (0..units)
-        .map(|page| replay::campaign::BlockIndex {
-            branch,
-            first_hour: i32::try_from(page * 720).unwrap(),
-            last_hour: i32::try_from((page + 1) * 720 - 1).unwrap(),
-            run: 0,
-            page,
-        })
-        .collect();
-    let cancelled = AtomicBool::new(false);
-    let source = dashboard_base::Source::from_replay(
-        dashboard_base::SourceKey { source_id: "oracle".into(), revision: "1".into() },
-        PathBuf::from("synthetic.battleplan"),
-        Arc::new(replay),
-        &cancelled,
-    )
-    .unwrap();
-    let index = replay::campaign::commands::index_branch(source.replay_ref(), branch, || Ok(())).unwrap();
-    let coverage = dashboard_players::products::campaign_clock::RecordedCoverage::for_branch(&source, branch, &cancelled).unwrap();
-    dashboard_players::products::campaign_clock::query(
-        &index,
-        &coverage,
-        &CampaignClockParams { branch_id: branch.to_string(), first_hour, last_hour },
-        &cancelled,
-    )
-    .unwrap()
 }

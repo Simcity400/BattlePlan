@@ -204,6 +204,9 @@ impl PreparedPass for crate::chrome::Chrome {
 }
 
 pub enum Layer<'a> {
+    Backdrop { renderer: usize },
+    Page { renderer: usize, clip: PixelClip },
+    Above { renderer: usize },
     Scene { renderer: usize, backdrop: bool, only: Option<Vec<scene_render::WidgetId>>, clip: Option<PixelClip> },
     Map { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
     Sprite { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
@@ -212,6 +215,9 @@ pub enum Layer<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drawn {
+    Backdrop { renderer: usize },
+    Page { renderer: usize, clip: PixelClip },
+    Above { renderer: usize },
     Scene { renderer: usize, widgets: Option<Vec<scene_render::WidgetId>>, clip: PixelClip },
     Map(PixelClip),
     Sprite(PixelClip),
@@ -267,7 +273,10 @@ fn checked(layers: &[Layer<'_>], renderers: usize) -> Result<(), CaptureError> {
     for (at, layer) in layers.iter().enumerate() {
         match layer {
             Layer::Chrome(_) if at != last => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
-            Layer::Scene { backdrop: true, .. } if at != 0 => return Err(CaptureError::InvalidLayout(BACKDROP_FIRST.into())),
+            Layer::Scene { backdrop: true, .. } | Layer::Backdrop { .. } if at != 0 => return Err(CaptureError::InvalidLayout(BACKDROP_FIRST.into())),
+            Layer::Backdrop { renderer } | Layer::Above { renderer } | Layer::Page { renderer, .. } if *renderer >= renderers => {
+                return Err(CaptureError::InvalidLayout(format!("layer {at} names renderer {renderer}, but the frame has {renderers}")));
+            }
             Layer::Scene { renderer, .. } if *renderer >= renderers => {
                 return Err(CaptureError::InvalidLayout(format!("scene layer {at} names renderer {renderer}, but the frame has {renderers}")));
             }
@@ -296,6 +305,15 @@ pub fn encode_frame(
     let mut used = vec![false; renderers.len()];
     for layer in &mut layers {
         let clip = match layer {
+            Layer::Backdrop { renderer } | Layer::Above { renderer } => {
+                used[*renderer] = true;
+                PixelClip::full(size)
+            }
+            Layer::Page { renderer, clip } => {
+                let clip = resolved(Some(*clip), size);
+                used[*renderer] |= clip.is_some();
+                clip
+            }
             Layer::Scene { renderer, clip, .. } => {
                 let clip = resolved(*clip, size);
                 used[*renderer] |= clip.is_some();
@@ -325,7 +343,7 @@ pub fn encode_frame(
     }
 
     let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let base_clears = matches!(layers.first(), Some(Layer::Scene { backdrop: true, only: None, .. }));
+    let base_clears = matches!(layers.first(), Some(Layer::Scene { backdrop: true, only: None, .. } | Layer::Backdrop { .. }));
     if !base_clears
         && let Some(colour) = canvas_clear
     {
@@ -336,6 +354,18 @@ pub fn encode_frame(
     for (layer, clip) in layers.into_iter().zip(clips) {
         let Some(clip) = clip else { continue };
         match layer {
+            Layer::Backdrop { renderer } => {
+                renderers[renderer].render_backdrop(device, queue, encoder, &scene_target(true));
+                drawn.push(Drawn::Backdrop { renderer });
+            }
+            Layer::Above { renderer } => {
+                renderers[renderer].render_above_page(device, queue, encoder, &scene_target(false));
+                drawn.push(Drawn::Above { renderer });
+            }
+            Layer::Page { renderer, .. } => {
+                renderers[renderer].render_page(device, queue, encoder, &scene_target(false), [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height]);
+                drawn.push(Drawn::Page { renderer, clip });
+            }
             Layer::Scene { renderer, backdrop, only: None, .. } => {
                 renderers[renderer].render(device, queue, encoder, &scene_target(backdrop));
                 drawn.push(Drawn::Scene { renderer, widgets: None, clip });

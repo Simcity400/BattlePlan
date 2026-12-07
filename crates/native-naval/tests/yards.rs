@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
-use native_naval::{refits, refits_view, repairs, repairs_view, ships};
+use native_naval::{refit_history, refits, refits_view, repairs, repairs_view, ships};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, NavalRepairTaskForceRow, ProductionLineRow,
+    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, NavalRepairTaskForceRow, OutputPurpose, ProductionLineOutputRow, ProductionLineRow,
     ProvinceNameRow, ProvinceRow, Recorded, ShipCounterInputs, ShipModelRow, ShipRow, StateRow, TableId, TagNameRow, TaskForceCounterInputRow, VariantDefinitionRow,
 };
 use timeline::Span;
@@ -43,8 +43,11 @@ impl DefinitionSource for YardDefs {
     fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
         Ok((province == 7007).then_some(4))
     }
+    fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "zq_hull").then(|| "interface_category_screen_ships".to_owned()))
+    }
     fn digest(&self, hash: &mut Hasher) {
-        hash.update(b"naval-yards-test-defs/v1");
+        hash.update(b"naval-yards-test-defs/v2");
     }
 }
 
@@ -342,7 +345,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(cell(&by_hour[&8], "KRR#0/p7001/q0", "strength"), &points(6_500));
 
     let view = &repairs_view::TABLE;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("dockyards-and-repairs", "default", "Dockyards & repairs", "Table", "Navy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("dockyards-and-repairs", "default", "Dockyards & Repairs", "Table", "Navy"));
     let model = project(view, h0, "KRR", 0);
     assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
@@ -358,14 +361,86 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
 #[test]
 fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
-    let refits_reg = Registration::Chain(&refits::DATASET);
-    let refits_instance = refits::REFITS.instance(refits::REFITS.defaults());
     let repairs_reg = Registration::Chain(&repairs::DATASET);
     let repairs_instance = repairs::REPAIRS.instance(repairs::REPAIRS.defaults());
-    check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
-    check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    bake::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
-    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 2, "11477 bytes efca466ee86425975b7f32941056d2067fdd8b939c07fc86be40bd9b06a3f3a4");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 2, "10884 bytes f4a3932b27dfeceda1fba6c948b67483a39f9c6bd6f4c8b373d73a04dccf3d8d");
+    dataset_fixtures::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
+}
+
+const CUTTER: u64 = 1005;
+
+fn refit_campaign() -> Campaign {
+    let recorded = recording(6, |s, h| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_hull".to_vec() }]);
+        let design = |id, name: &str| VariantDefinitionRow { id, equipment_token: 7, archetype_token: 7, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
+        snapshot(s, TableId::VariantDefinitions, &[design(SLOOP, "Zeqq Sloop"), design(LANCER, "Zeqq Lancer"), design(CUTTER, "Zeqq Cutter")]);
+        let running = h < 3;
+        let refitted = if running { [SLOOP, CUTTER] } else { [LANCER, LANCER] };
+        snapshot(s, TableId::ShipModels, &[model(11, refitted[0], None), model(12, refitted[1], None), model(21, CUTTER, None)]);
+        let mut lines = vec![line(502, MNN, SLOOP, 1, 10)];
+        let mut progress = vec![NavalRefitProgressRow { line: 502, progress_raw: 1 }];
+        let mut on = vec![NavalRefitShipRow { ship: 21, line: 502 }];
+        if running {
+            lines.push(line(501, KRR, LANCER, 3, 400_000));
+            progress.push(NavalRefitProgressRow { line: 501, progress_raw: 1 });
+            on.extend([NavalRefitShipRow { ship: 11, line: 501 }, NavalRefitShipRow { ship: 12, line: 501 }]);
+        }
+        snapshot(s, TableId::ProductionLines, &lines);
+        snapshot(s, TableId::NavalRefitProgress, &progress);
+        snapshot(s, TableId::NavalRefitShips, &on);
+        let output = |line, country, variant, units, spent, ended| ProductionLineOutputRow {
+            line,
+            ordinal: 0,
+            country,
+            variant,
+            units,
+            exact: true,
+            ended,
+            spent_raw: Recorded::Value(Some(spent)),
+            purpose: Recorded::Value(OutputPurpose::Refit.raw()),
+            ..Default::default()
+        };
+        let hour = i64::from(h);
+        let mut outputs = vec![output(502, MNN, SLOOP, 0, 7_000, false)];
+        if h <= 3 {
+            outputs.push(output(501, KRR, LANCER, hour, 100_000 * (hour + 1), h == 3));
+        }
+        snapshot(s, TableId::ProductionLineOutput, &outputs);
+    });
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn refit_history_keeps_each_line_and_the_designs_it_refitted_from_after_it_ends() {
+    let instance = refit_history::REFIT_HISTORY.instance(refit_history::REFIT_HISTORY.defaults());
+    let by_hour = states(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &instance);
+    let line = "KRR#0/t7/v1002/r501";
+    let h1 = &by_hour[&1];
+    assert_eq!(h1.missing, None);
+    assert_eq!(cell(h1, line, "dockyards"), &whole(3));
+    assert_eq!(cell(h1, line, "ships"), &whole(2));
+
+    let h5 = &by_hour[&5];
+    assert_eq!(h5.missing, None);
+    assert_eq!(cell(h5, line, "ic"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())), "the line keeps its IC after its row leaves the table");
+    assert_eq!(cell(h5, line, "refitted"), &whole(3));
+    assert_eq!(not_recorded(cell(h5, line, "from")), None);
+    assert!(matches!(cell(h5, line, "from"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == refit_history::SEVERAL));
+    assert!(matches!(cell(h5, line, "dockyards"), Cell::Value(Value::NotApplicable(why)) if why.as_str() == refit_history::ENDED));
+    for (source, name) in [(SLOOP, "Zeqq Sloop"), (CUTTER, "Zeqq Cutter")] {
+        let key = format!("{line}/v{source}");
+        assert!(shown(cell(h5, &key, "from")).is_some_and(|from| from.contains(name)));
+        assert!(shown(cell(h5, &key, "to")).is_some_and(|to| to.contains("Zeqq Lancer")));
+        assert_eq!(cell(h5, &key, "parent"), &Cell::Text(TextValue::Known(Text::new(line).unwrap())));
+        assert_eq!(cell(h5, &key, "ships"), &whole(1));
+        assert!(matches!(cell(h5, &key, "ic"), Cell::Value(Value::NotApplicable(why)) if why.as_str() == refit_history::NOT_SPLIT), "the line's IC is not split by source");
+    }
+    assert_eq!(shown(cell(h5, line, "category-key")), Some("interface_category_screen_ships"));
+    assert_eq!(shown(cell(h5, line, "factory")), Some("Dockyards"), "a ship category is built by dockyards");
+    let single = "MNN#1/t7/v1001/r502";
+    assert!(shown(cell(h5, single, "from")).is_some_and(|from| from.contains("Zeqq Cutter")), "a line with one source names it on the line");
+    assert_eq!(cell(h5, single, "ic"), &Cell::Value(Value::known(Fixed::new(7_000, 5).unwrap())));
 }

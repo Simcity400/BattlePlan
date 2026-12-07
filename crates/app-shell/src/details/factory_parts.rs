@@ -17,21 +17,21 @@ pub const NOT_WHOLE: &str = "a factory count does not fit a whole number the gam
 pub const SEVERAL: &str = "more than one recorded country holds this tag at this hour";
 pub const BAD_SUBJECT: &str = "the window's subject names no country";
 
-pub const MODES: [(&str, &str); 3] = [("built", "Built"), ("available", "Available"), ("top-bar", "Top bar")];
-pub const CONTROLLED: &str = "In controlled states";
-pub const OWNED: &str = "In owned states";
+pub const MODES: [(&str, &str); 3] = [("built", "Built"), ("available", "Available"), ("top-bar", "Top Bar")];
+pub const CONTROLLED: &str = "In Controlled States";
+pub const OWNED: &str = "In Owned States";
 pub const DAMAGED: &str = "Damaged";
-pub const FROM_SUBJECTS: &str = "From subjects";
-pub const TO_OVERLORD: &str = "To overlord";
-pub const FROM_OTHERS: &str = "From other countries";
-pub const TO_OTHERS: &str = "To other countries";
-pub const TRADE_EXPORTS: &str = "Earned by trade";
-pub const LICENCE_EXPORTS: &str = "Earned by licences";
-pub const CONSUMER_GOODS: &str = "Consumer goods";
-pub const CONTRACTS: &str = "Market contracts";
-pub const PROJECTS: &str = "National projects";
-pub const LICENCE_IMPORTS: &str = "Licence imports";
-pub const TRADE_IMPORTS: &str = "Trade imports";
+pub const FROM_SUBJECTS: &str = "From Subjects";
+pub const TO_OVERLORD: &str = "To Overlord";
+pub const FROM_OTHERS: &str = "From Other Countries";
+pub const TO_OTHERS: &str = "To Other Countries";
+pub const TRADE_EXPORTS: &str = "Earned by Trade";
+pub const LICENCE_EXPORTS: &str = "Earned by Licences";
+pub const CONSUMER_GOODS: &str = "Consumer Goods";
+pub const CONTRACTS: &str = "Market Contracts";
+pub const PROJECTS: &str = "National Projects";
+pub const LICENCE_IMPORTS: &str = "Licence Imports";
+pub const TRADE_IMPORTS: &str = "Trade Imports";
 pub const UNEXPLAINED: &str = "Unexplained";
 
 pub fn tables() -> [TableId; 2] {

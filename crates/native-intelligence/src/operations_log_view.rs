@@ -19,10 +19,10 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No espionage operations match these settings.";
-pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
-    label: "Country role",
+    label: "Country Role",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("target", "Target"), ("either", "Either")], default: "owner" },
 };
 const NOT_TEXT: &str = "The operations log holds no text here";
@@ -186,9 +186,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
             .text(outcome, text_of(&cells[OUTCOME]))
             .tips(dates(cells, when));
     }
-    let noun = if page.total == 1 { "operation" } else { "operations" };
-    let shown = format!("{} {noun}", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -199,7 +197,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
 pub static DEFAULT: View = View {
     kind: "espionage-log",
     view: "default",
-    title: "Espionage operations",
+    title: "Espionage Operations",
     group: "Intelligence",
     label: "Table",
     family: Family::Table,

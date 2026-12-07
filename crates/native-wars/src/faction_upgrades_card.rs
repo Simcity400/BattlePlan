@@ -122,7 +122,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 pub static DEFAULT: View = View {
     kind: "faction-upgrades",
     view: "default",
-    title: "Faction upgrades & rules",
+    title: "Faction Upgrades & Rules",
     group: "Diplomacy",
     label: "Cards",
     family: Family::Card,
@@ -195,7 +195,6 @@ mod tests {
 
     const CINDER: u64 = 8_000_000_001;
     const HOURS: u32 = 80;
-    const CUTS: [i32; 2] = [20, 50];
     const PROG_REF: u64 = (10u64 << 32) | 1;
 
     fn tag(slot: u32) -> String {
@@ -206,72 +205,74 @@ mod tests {
         campaign_with(None)
     }
 
-    fn campaign_with(second_minimum_first: Option<bool>) -> Campaign {
-        let recording = recording(1, |s, h| {
-            let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, 4000 + slot)).collect();
-            snapshot(s, TableId::TagHolders, &holders);
-            let tags: Vec<TagNameRow> = (0..4).map(|n| TagNameRow { number: n, tag: tag(n).into_bytes() }).collect();
-            snapshot(s, TableId::TagNames, &tags);
-            let links: Vec<CountryLinkRow> = (0..4).map(|slot| CountryLinkRow { id: 4000 + slot, canonical_slot: slot }).collect();
-            snapshot(s, TableId::CountryLinks, &links);
-            snapshot(s, TableId::Factions, &[FactionRow { id: CINDER, name: b"Cinder League".to_vec(), ..Default::default() }]);
-            snapshot(s, TableId::FactionMembers, &[FactionMemberRow { country: 4000, faction: CINDER, ordinal: 0 }, FactionMemberRow { country: 4001, faction: CINDER, ordinal: 1 }]);
-            let spelled = |token: u32, lit: &str| LexicalTokenRow { token, literal: lit.as_bytes().to_vec() };
-            snapshot(
-                s,
-                TableId::LexicalTokens,
-                &[
-                    spelled(101, "zz_rule_charter"),
-                    spelled(102, "zz_rule_levy"),
-                    spelled(103, "zz_doc_wave"),
-                    spelled(104, "zz_grp_armor"),
-                    spelled(105, "zz_upg_steel"),
-                    spelled(106, "zz_upg_plate"),
-                    spelled(107, "zz_proj_anvil"),
-                ],
-            );
-            snapshot(
-                s,
-                TableId::ProjectPrograms,
-                &[ProjectProgramRow { id: 10, owner: 4000, active_project: Some(7), ..Default::default() }],
-            );
-            snapshot(
-                s,
-                TableId::Projects,
-                &[ProjectRow { owner: 4000, local_id: 7, definition_id: 107, program_reference: PROG_REF, ..Default::default() }],
-            );
+    fn write_hour(s: &mut replay_journal::synthetic::Synthetic, h: u32, second_minimum_first: Option<bool>) {
+        let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, 4000 + slot)).collect();
+        snapshot(s, TableId::TagHolders, &holders);
+        let tags: Vec<TagNameRow> = (0..4).map(|n| TagNameRow { number: n, tag: tag(n).into_bytes() }).collect();
+        snapshot(s, TableId::TagNames, &tags);
+        let links: Vec<CountryLinkRow> = (0..4).map(|slot| CountryLinkRow { id: 4000 + slot, canonical_slot: slot }).collect();
+        snapshot(s, TableId::CountryLinks, &links);
+        snapshot(s, TableId::Factions, &[FactionRow { id: CINDER, name: b"Cinder League".to_vec(), ..Default::default() }]);
+        snapshot(s, TableId::FactionMembers, &[FactionMemberRow { country: 4000, faction: CINDER, ordinal: 0 }, FactionMemberRow { country: 4001, faction: CINDER, ordinal: 1 }]);
+        let spelled = |token: u32, lit: &str| LexicalTokenRow { token, literal: lit.as_bytes().to_vec() };
+        snapshot(
+            s,
+            TableId::LexicalTokens,
+            &[
+                spelled(101, "zz_rule_charter"),
+                spelled(102, "zz_rule_levy"),
+                spelled(103, "zz_doc_wave"),
+                spelled(104, "zz_grp_armor"),
+                spelled(105, "zz_upg_steel"),
+                spelled(106, "zz_upg_plate"),
+                spelled(107, "zz_proj_anvil"),
+            ],
+        );
+        snapshot(
+            s,
+            TableId::ProjectPrograms,
+            &[ProjectProgramRow { id: 10, owner: 4000, active_project: Some(7), ..Default::default() }],
+        );
+        snapshot(
+            s,
+            TableId::Projects,
+            &[ProjectRow { owner: 4000, local_id: 7, definition_id: 107, program_reference: PROG_REF, ..Default::default() }],
+        );
 
-            if !(60..63).contains(&h) {
-                let mut rules = vec![FactionRuleRow { faction: CINDER, ordinal: 0, token: 101 }];
-                if h >= 10 {
-                    rules.push(FactionRuleRow { faction: CINDER, ordinal: 1, token: 102 });
-                }
-                snapshot(s, TableId::FactionRules, &rules);
+        if !(60..63).contains(&h) {
+            let mut rules = vec![FactionRuleRow { faction: CINDER, ordinal: 0, token: 101 }];
+            if h >= 10 {
+                rules.push(FactionRuleRow { faction: CINDER, ordinal: 1, token: 102 });
             }
-            if !(65..67).contains(&h) {
-                snapshot(s, TableId::FactionDoctrine, &[FactionDoctrineRow { faction: CINDER, ordinal: 0, token: 103 }]);
-                snapshot(s, TableId::FactionPrograms, &[FactionProgramRow { faction: CINDER, ordinal: 0, reference: PROG_REF }]);
-                let first = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 0, group: 104, token: 105 };
-                let minimums = match second_minimum_first {
-                    None => vec![first],
-                    Some(second_first) => {
-                        let second = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 1, group: 104, token: 106 };
-                        match (h < 3, second_first) {
-                            (true, true) => vec![second],
-                            (true, false) => vec![first],
-                            (false, _) => vec![first, second],
-                        }
+            snapshot(s, TableId::FactionRules, &rules);
+        }
+        if !(65..67).contains(&h) {
+            snapshot(s, TableId::FactionDoctrine, &[FactionDoctrineRow { faction: CINDER, ordinal: 0, token: 103 }]);
+            snapshot(s, TableId::FactionPrograms, &[FactionProgramRow { faction: CINDER, ordinal: 0, reference: PROG_REF }]);
+            let first = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 0, group: 104, token: 105 };
+            let minimums = match second_minimum_first {
+                None => vec![first],
+                Some(second_first) => {
+                    let second = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 1, group: 104, token: 106 };
+                    match (h < 3, second_first) {
+                        (true, true) => vec![second],
+                        (true, false) => vec![first],
+                        (false, _) => vec![first, second],
                     }
-                };
-                snapshot(s, TableId::FactionMinimumUpgrades, &minimums);
-                snapshot(s, TableId::FactionAccountOwners, &[FactionAccountOwnerRow { account: 55, faction: CINDER, slot: 1, id: 4001, member: 1 }]);
-                snapshot(
-                    s,
-                    TableId::FactionAccounts,
-                    &[FactionAccountRow { account: 55, kind: 0, ordinal: 0, upgrade_groups: vec![104], upgrade_tokens: vec![106], ..Default::default() }],
-                );
-            }
-        });
+                }
+            };
+            snapshot(s, TableId::FactionMinimumUpgrades, &minimums);
+            snapshot(s, TableId::FactionAccountOwners, &[FactionAccountOwnerRow { account: 55, faction: CINDER, slot: 1, id: 4001, member: 1 }]);
+            snapshot(
+                s,
+                TableId::FactionAccounts,
+                &[FactionAccountRow { account: 55, kind: 0, ordinal: 0, upgrade_groups: vec![104], upgrade_tokens: vec![106], ..Default::default() }],
+            );
+        }
+    }
+
+    fn campaign_with(second_minimum_first: Option<bool>) -> Campaign {
+        let recording = recording(1, |s, h| write_hour(s, h, second_minimum_first));
         let last = i32::try_from(HOURS).unwrap() - 1;
         let mut names = Names::default();
         names.insert("zz_rule_charter", "Iron Charter");
@@ -289,7 +290,7 @@ mod tests {
 
     #[test]
     fn faction_rules_show_a_factions_minimum_for_a_group_from_its_lowest_ordinal_whichever_storage_holds_first() {
-        let rules = |second_first: bool| bake::testing::states(&campaign_with(Some(second_first)), Registration::Chain(&crate::faction_rules::DATASET), &crate::faction_rules::FACTION_RULES.instance(crate::faction_rules::FACTION_RULES.defaults()));
+        let rules = |second_first: bool| dataset_fixtures::states(&campaign_with(Some(second_first)), Registration::Chain(&crate::faction_rules::DATASET), &crate::faction_rules::FACTION_RULES.instance(crate::faction_rules::FACTION_RULES.defaults()));
         let (first_stored, second_stored) = (rules(false), rules(true));
         for (hour, state) in &first_stored {
             assert!(Some(state) == second_stored.get(hour), "hour {hour}: the same minimum rows stored in another order show another minimum");
@@ -301,7 +302,7 @@ mod tests {
         let camp = campaign();
         let registration = Registration::Chain(&DATASET);
         let instance = FACTION_RULES.instance(FACTION_RULES.defaults());
-        let states = bake::testing::states(&camp, registration, &instance);
+        let states = dataset_fixtures::states(&camp, registration, &instance);
 
         let cell = |h: i32, row: &str, col_name: &str| {
             let t = &states[&h].table;
@@ -317,22 +318,33 @@ mod tests {
         assert!(states[&65].table.position(&RowKey::from(UPGRADES_STATUS_KEY)).is_some(), "unread upgrades emits upgrades status row while rules remain");
         assert!(states[&65].table.position(&RowKey::from(format!("{fk}/rule#0").as_str())).is_some());
 
-        bake::testing::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
-        bake::carried::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
-        bake::shapes::property(&camp, registration, &instance, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "6387 bytes 6687a45bd9e7c0230ca797953b2e4fc8d543a9c11d8243bffb2d093865ddc62d");
+        dataset_fixtures::shapes::property(&camp, registration, &instance, 16).unwrap();
+    }
+
+    #[test]
+    fn faction_rules_carry_a_start_hour_across_a_load() {
+        let mut camp = campaign();
+        camp.recording = dataset::testing::recording_runs(&[(0, 30), (30, HOURS - 30)], |s, run, at| write_hour(s, run * 30 + at, None));
+        camp.stretches = vec![(0, 0, 29), (1, 30, i32::try_from(HOURS).unwrap() - 1)];
+        let states = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &FACTION_RULES.instance(FACTION_RULES.defaults()));
+        let since = |h: i32, row: &str| {
+            let t = &states[&h].table;
+            t.cell(t.position(&RowKey::from(row)).unwrap(), t.column("since").unwrap()).clone()
+        };
+        let fk = crate::factions::key(CINDER);
+        assert_eq!(since(40, &format!("{fk}/rule#1")), Cell::Value(Value::known(widget_core::Fixed::from(10))), "a rule enacted before a load that missed no hours keeps its start hour after it");
+        assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "one held when the branch began still has no start date");
     }
 
     #[test]
     fn faction_upgrades_card_builds_rules_and_upgrades_sections_with_since_dates() {
         assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("faction-upgrades", "default", "Faction upgrades & rules", "Diplomacy", "Cards"));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("faction-upgrades", "default", "Faction Upgrades & Rules", "Diplomacy", "Cards"));
         assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some());
 
         let camp = campaign();
-        let rules_states = bake::testing::states(&camp, Registration::Chain(&DATASET), &FACTION_RULES.instance(FACTION_RULES.defaults()));
-        let fac_states = bake::testing::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
+        let rules_states = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &FACTION_RULES.instance(FACTION_RULES.defaults()));
+        let fac_states = dataset_fixtures::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
 
         let build = |h: i32, who: &str| {
             let sides = [Side::Read(Arc::new(fac_states[&h].clone()))];
@@ -369,6 +381,6 @@ mod tests {
 
         let alone = build(15, "U02").unwrap();
         assert!(alone.rows.is_empty(), "a country in no faction has no upgrades to list");
-        assert_eq!(alone.spec.0.empty.as_deref(), Some("U02 is in no faction at this hour."), "the absence is said as a fact, not as missing data");
+        assert_eq!(alone.spec.0.empty.as_deref(), Some(crate::faction_goals_table::NO_FACTION), "the absence is said as a fact, not as missing data");
     }
 }

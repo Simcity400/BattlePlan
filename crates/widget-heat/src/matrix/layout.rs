@@ -128,8 +128,6 @@ pub struct Geo {
     pub flags: bool,
     pub wide: bool,
     pub column_names: bool,
-    pub use_row_tags: bool,
-    pub use_col_tags: bool,
     pub trailing: f32,
     pub extent_x: f32,
     pub extent_y: f32,
@@ -388,7 +386,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::rows(legend, width, cx) as f32 };
+    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::lines(legend, width, 1 + 1, st.legend_step_width, cx) as f32 };
     let top = (body.y0 + legend_h).min(body.y1);
     let band_h = if sums.group_cols { st.group_band_height } else { 0.0 };
     let flags = sums.flags();
@@ -422,51 +420,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         let side = clamp(fit_w.min(fit_h), st.cell_min, st.cell_max);
         (side, side)
     };
-    let sample = cx.styles.frame.label_sample_count as usize;
-    let row_name_room = fits(gutter - flag_part - st.pad);
-    let row_name_style = cx.ty(st.name_font);
-    let use_row_tags = if names {
-        let row_indices: Vec<usize> = (0..model.rows.len()).collect();
-        widget_core::fit::use_alt_for_group_with(
-            &row_indices,
-            sample,
-            |&i| {
-                let h = facts::row_head(model, i);
-                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
-            },
-            |&i| {
-                let h = facts::row_head(model, i);
-                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
-                    return None;
-                }
-                Some(cx.text.width(&h.name.drawn, &row_name_style) <= fits(row_name_room))
-            },
-        )
-    } else {
-        false
-    };
-    let col_label_room = fits(cw - st.cell_gap);
-    let col_head_style = cx.ty(st.head_font);
-    let use_col_tags = if column_names {
-        let col_indices: Vec<usize> = (0..model.columns.len()).collect();
-        widget_core::fit::use_alt_for_group_with(
-            &col_indices,
-            sample,
-            |&c| {
-                let h = facts::column_head(model, c);
-                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
-            },
-            |&c| {
-                let h = facts::column_head(model, c);
-                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
-                    return None;
-                }
-                Some(cx.text.width(&h.name.drawn, &col_head_style) <= col_label_room)
-            },
-        )
-    } else {
-        false
-    };
     let extent_x = model.columns.len() as f32 * cw + trailing_w;
     let extent_y = model.rows.len() as f32 * ch;
     Geo {
@@ -485,8 +438,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         wide: spec.wide,
         column_names,
-        use_row_tags,
-        use_col_tags,
         trailing: trailing_w,
         extent_x,
         extent_y,
@@ -499,14 +450,14 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let mut entries: Vec<Entry> = spec
         .categories
         .iter()
-        .map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) })
+        .map(|c| Entry::key(&c.label, c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens)))))
         .collect();
-    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry { label: w.to_string(), look: Sample::Fill(cx.ink(st.track_ground)) }));
+    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry::key(w, Sample::Fill(cx.ink(st.track_ground)))));
     if let Some(own) = &spec.own {
-        entries.push(Entry { label: own.to_string(), look: Sample::Outline(cx.ink(st.own_line)) });
+        entries.push(Entry::key(own, Sample::Outline(cx.ink(st.own_line))));
     }
-    let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format));
-    Legend { states: legend::states(&census.seen), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries }
+    let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
+    Legend { states: legend::states(&census.seen, false), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries, states_last: false }
 }
 
 fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
@@ -541,7 +492,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, 
     let max_w = fits(rect.width() - st.cell_text_pad);
     match (&cf.said, look) {
         (Said::Word(w), CellLook::Nothing) if is_dash(w) => {
-            let t = cx.shape(w, st.head_font, Some(max_w));
+            let t = cx.fit_whole(w, st.head_font, max_w);
             let tx = (rect.x0 + f32::midpoint(rect.width(), -t.width)).round();
             Some((tx, t, cx.ink(st.muted_ink)))
         }
@@ -598,15 +549,11 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let name_room = fits(name_right - x);
     let name = if g.names {
-        let tag = (!name_look.is_missing()).then_some(rf.head.short).flatten();
-        let t = cx.fit_group_label(&rf.head.name.drawn, tag, g.use_row_tags, st.name_font, name_room);
-        Some((x, t, ink))
+        Some((x, cx.fit_whole(&rf.head.name.drawn, st.name_font, name_room), ink))
     } else if g.flags && art.is_some() {
         None
     } else {
-        let s = rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned);
-        let t = cx.fit_label(&s, st.name_font, name_room);
-        Some((x, t, ink))
+        Some((x, cx.fit_whole(&rf.head.name.drawn, st.name_font, name_room), ink))
     };
     let name_shown = Shown::of(name_look);
     let group_at = m.rows.column(col::GROUP);
@@ -643,7 +590,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
             _ => rf.margin_printed(),
         };
         let text = margin_drawn.map(|s| {
-            let t = cx.shape(&s, st.margin_font, Some(st.margin_figure_width));
+            let t = cx.fit_whole(&s, st.margin_font, st.margin_figure_width);
             (fig_x1 - t.width, t)
         });
         match (shown, fact.amount(), f.most) {
@@ -670,8 +617,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
         let x = c as f32 * geo.cw;
         let paint = model.columns.column(col::PAINT).and_then(|p| model.columns.get(c, p)).and_then(|p| p.paint());
         let label = geo.column_names.then(|| {
-            let tag = (!h.name.look.is_missing()).then_some(h.short).flatten();
-            let t = cx.fit_group_label(&h.name.drawn, tag, geo.use_col_tags, st.head_font, fits(geo.cw - st.cell_gap));
+            let t = cx.fit_whole(&h.name.drawn, st.head_font, fits(geo.cw - st.cell_gap));
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, cx.ink(st.muted_ink))
         });
         let art = h.art.filter(|_| geo.flags).map(|a| {
@@ -680,8 +626,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
             (Rect::from_size((x + f32::midpoint(geo.cw, -w)).round(), (head_y0 + f32::midpoint(geo.col_head_h, -fh) - lift).round(), w, fh), a.clone())
         });
         let code = (art.is_none() && !geo.column_names).then(|| {
-            let s = h.short.map_or_else(|| h.name.drawn.clone(), str::to_owned);
-            let t = cx.fit_label(&s, st.head_font, fits(geo.cw - st.cell_gap));
+            let t = cx.fit_whole(&h.name.drawn, st.head_font, fits(geo.cw - st.cell_gap));
             let ink = if h.name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, ink)
         });
@@ -700,7 +645,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
             if e > cols.0 && c < cols.1 {
                 let (x0, x1) = (c as f32 * geo.cw, e as f32 * geo.cw);
                 let label = g.map(|(_, l)| {
-                    let t = cx.fit_label(&l, TypeRole::Label, fits(x1 - x0 - st.pad));
+                    let t = cx.fit_whole(&l, TypeRole::Label, fits(x1 - x0 - st.pad));
                     (x0 + f32::midpoint(st.pad, 0.0), t)
                 });
                 bands.push(Band { x0, x1, label, divider: c > 0 });
@@ -787,12 +732,12 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let rows_window = window(scroll_y, viewport.1, geo.ch, model.rows.len());
     let most = sums.most();
     let (columns, bands) = place_columns(model, &geo, cols, cx);
-    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0, cx.fit_label(c, st.head_font, fits(geo.gutter - st.pad))));
+    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0, cx.fit_whole(c, st.head_font, fits(geo.gutter - st.pad))));
     let margin_head = geo.margin.zip(model.spec.0.margin.as_ref()).map(|(r, mg)| {
-        let t = cx.fit_label(&mg.header, st.head_font, fits(r.width() - st.pad));
+        let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width() - st.pad));
         (r.x1 - t.width, t)
     });
-    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
+    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, 1 + 1, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
     let ctx = Context { geo, cols };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());

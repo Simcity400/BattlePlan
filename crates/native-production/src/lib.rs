@@ -1,22 +1,25 @@
 pub mod construction;
+pub mod conversions;
 pub mod repairs;
-pub mod rings;
 pub mod spending;
 mod tree;
-pub mod spending_forms;
+pub mod spending_views;
 pub mod designs;
 pub mod designs_view;
 pub mod lines;
 pub mod lines_view;
 pub mod organisations;
 pub mod organisations_view;
+mod design_costs;
 pub mod losses;
 pub mod losses_view;
 pub mod produced;
 pub mod produced_types;
+pub mod produced_tree;
 pub mod produced_view;
 pub mod stockpile;
 pub mod stockpile_view;
+pub mod month_totals;
 pub mod months;
 pub mod months_view;
 pub mod construction_log;
@@ -28,6 +31,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&repairs::DATASET),
     dataset::Registration::Chain(&construction::DATASET),
     dataset::Registration::Chain(&lines::DATASET),
+    dataset::Registration::Chain(&conversions::DATASET),
     dataset::Registration::Chain(&designs::DATASET),
     dataset::Registration::Chain(&organisations::DATASET),
     dataset::Registration::Stream(&produced::DATASET),
@@ -35,7 +39,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&stockpile::DATASET),
     dataset::Registration::Chain(&losses::DATASET),
     dataset::Registration::Stream(&months::DATASET),
+    dataset::Registration::Chain(&month_totals::DATASET),
     dataset::Registration::Stream(&construction_log::DATASET),
 ];
 
-pub static VIEWS: &[&views::View] = &[&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING, &spending_forms::DOCKYARDS_MOSAIC, &spending_forms::DOCKYARDS_PARTS, &spending_forms::MILITARY_FACTORY_MOSAIC, &spending_forms::MILITARY_FACTORY_PARTS, &spending_forms::PRODUCTION_PARTS, &spending_forms::PRODUCTION_MOSAIC, &spending_forms::CONSTRUCTION_PARTS, &spending_forms::CONSTRUCTION_MOSAIC, &lines_view::DEFAULT, &designs_view::DEFAULT, &organisations_view::DEFAULT, &produced_view::LINES, &produced_view::RACE, &stockpile_view::BARS, &stockpile_view::TIME, &losses_view::DEFAULT, &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];
+pub static VIEWS: &[&views::View] = &[&spending_views::FACTORY_PARTS, &spending_views::FACTORY_RING, &spending_views::FACTORY_MOSAIC, &spending_views::DOCKYARD_PARTS, &spending_views::DOCKYARD_RING, &spending_views::DOCKYARD_MOSAIC, &spending_views::BUILDING_PARTS, &spending_views::BUILDING_RING, &spending_views::BUILDING_MOSAIC, &lines_view::DEFAULT, &designs_view::DEFAULT, &organisations_view::DEFAULT, &produced_view::RACE, &produced_view::LINES, &produced_view::MIX, &produced_view::TABLE, &produced_view::SHIPS_RACE, &produced_view::SHIPS_LINES, &produced_view::SHIPS_MIX, &produced_view::SHIPS_TABLE, &stockpile_view::BARS, &stockpile_view::TIME, &losses_view::PARTS, &losses_view::RING, &losses_view::MOSAIC, &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];

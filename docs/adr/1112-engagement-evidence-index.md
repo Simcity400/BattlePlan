@@ -4,7 +4,7 @@ The per-hour engagement index folded from recorded history, and the combat marke
 
 ## Fold engagement at each recorded hour and keep the client's viewpoint
 
-A seek needs historical native refreshes, so each timeline folds engagement and icon frames through its pieces in order. Lanes decode only the participating tables and columns, preserving the original row format of old recordings and defaulting unselected columns before typed decoding. Their block-page ranges can skip hours that cannot alter a selected row or table status. The air roster history uses its own block-local lanes and keeps the samples around the daily tick. Input identity avoids rebuilding unchanged viewer operands.
+A seek needs historical native refreshes, so each timeline folds engagement and icon frames through its pieces in order. Input identity avoids rebuilding unchanged viewer operands.
 
 An index is shared by recording, timeline pieces, branch and viewing country, closing when the last holder goes away. Each physical block is folded once per piece even if several branches reference it. A native load is a load signal at its recorded load hour. A session join, unreadable gap or lost load origin cannot establish a previous side's flag, so coverage remains unknown until a witnessed refresh. Do not equate unreadable hours with an hour that contains no combat.
 
@@ -14,7 +14,7 @@ The recording client's viewpoint is resolved from `LocalPlayer` and `CountryLink
 
 Recorded naval engagement bytes settle undecided flags for that client only. A definite derivation remains independently comparable to the recorded byte, and the summary counts every mismatch while retaining a bounded prefix of examples. The diagnostic reports missing bytes, incomplete census, unidentified viewpoint and unreadable hours separately. Naval icon admission needs primary countries on both sides. Convoy variants count current forward-group members, withholding records with an invalid side, and the frame advances only while the combat is engaged. Unknown or missing icon inputs do not become a valid frame on behalf of other viewers.
 
-[Engagement fold](../../crates/viewer-playback/src/engaged_index.rs) · [Lane fold](../../crates/viewer-playback/src/engaged_index/lanes.rs) · [Naval refreshes](../../crates/viewer-engagements/src/naval_sides.rs) · [Naval byte check](../../crates/viewer-engagements/src/naval_check.rs) · [Icon admission](../../crates/viewer-engagements/src/naval_icon_frames.rs)
+[Engagement fold](../../crates/viewer-playback/src/engaged_index.rs) · [Lane fold](../../crates/viewer-playback/src/engaged_index/reading.rs) · [Naval refreshes](../../crates/viewer-engagements/src/naval_sides.rs) · [Naval byte check](../../crates/viewer-engagements/src/naval_check.rs) · [Icon admission](../../crates/viewer-engagements/src/naval_icon_frames.rs)
 
 ## Scope fog and combat products to recorded evidence
 

@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use app_state::app::{App, AppEvent};
 use app_state::library::{EditsEvent, Finished, Flags, Job, Task};
@@ -15,13 +13,13 @@ use crate::components::{self as kit_ui, AnchorRect, Kind, Kit, MenuItem, Size};
 use crate::icons::Icon;
 
 pub const RENAME: &str = "Rename";
-pub const CHANGE_FLAG: &str = "Change flag";
+pub const CHANGE_FLAG: &str = "Change Flag";
 pub const SHOWN_FLAG: &str = "Use the shown country’s flag";
 pub const UNLOAD: &str = "Unload";
-pub const CAMPAIGN_NAME: &str = "Campaign name";
-pub const CAMPAIGN_ACTIONS: &str = "Campaign actions";
-pub const CAMPAIGN_FLAG: &str = "Campaign flag";
-pub const FLAGS: &str = "Campaign flags";
+pub const CAMPAIGN_NAME: &str = "Campaign Name";
+pub const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
+pub const CAMPAIGN_FLAG: &str = "Campaign Flag";
+pub const FLAGS: &str = "Campaign Flags";
 pub const NAME_REFUSED: &str = "Choose a name with a letter or number Windows allows in file names.";
 pub const NOT_A_RECORDING: &str = "Choose a BattlePlan recording to rename.";
 pub const RECORDER_SAVING: &str = "BattlePlan Recorder is saving into this folder. Try again in a moment.";
@@ -164,7 +162,7 @@ pub fn rename_field(ui: &mut Ui, kit: &Kit, acts: &mut Vec<Act>) {
     ctx.data_mut(|data| data.insert_temp(rename_id(), renaming));
 }
 
-pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], flags: &BTreeMap<Arc<str>, egui::TextureId>, acts: &mut Vec<Act>) {
+pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
     if kit_ui::popover_is_open(ctx, menu_id())
         && let Some((row, anchor)) = ctx.data(|data| data.get_temp::<(Row, egui::Rect)>(menu_id()))
     {
@@ -192,27 +190,26 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
         && let Some((row, anchor)) = ctx.data(|data| data.get_temp::<(Row, egui::Rect)>(flag_popover_id()))
         && let Some(recording) = row.recording
     {
-        flag_picker(ctx, kit, app.edits().flag(&recording), AnchorRect::of(anchor), countries, flags, &mut |tag| {
+        flag_picker(ctx, kit, app.edits().flag(&recording), AnchorRect::of(anchor), countries, &mut |tag| {
             acts.push(Act::app(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording: recording.clone(), tag: Some(tag) }))));
         });
     }
 }
 
-fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], flags: &BTreeMap<Arc<str>, egui::TextureId>, choose: &mut dyn FnMut(String)) {
+fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], choose: &mut dyn FnMut(String)) {
     use crate::components::picker::{self, PickerAction, PickerConfig};
     let id = flag_popover_id();
     let entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
     let config = kit_ui::PopoverConfig::new(id, anchor, CAMPAIGN_FLAG)
         .align(kit_ui::PopoverAlign::Start)
-        .width(kit.c.header_picker_width)
+        .min_width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
-        kit_ui::group(ui, kit, CAMPAIGN_FLAG);
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        let c = m.kit.c;
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(CAMPAIGN_FLAG));
         let picked = picker::picker(
-            ui,
-            kit,
-            scope,
+            m,
             PickerConfig {
                 id: id.with("list"),
                 search_label: crate::header::FIND_COUNTRY,
@@ -225,14 +222,14 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
                 no_match: &|query| format!("{query} isn’t in this recording at this date."),
                 gone: &[],
                 autofocus_search: true,
+                head: None,
                 retry: false,
             },
             &entries,
-            flags,
         );
         if let Some(PickerAction::Choose(tag)) = picked {
             choose(tag);
-            scope.close();
+            m.scope.close();
         }
     });
     if out.closed {

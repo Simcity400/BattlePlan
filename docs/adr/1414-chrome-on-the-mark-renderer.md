@@ -1,0 +1,11 @@
+# 1414. Draw the desktop chrome with the mark renderer; egui stays inside text fields
+
+The desktop app's chrome (sidebar, top bar, menus and popovers) is drawn by the same mark renderer as the widgets (`scene-marks`, `scene-render`), laid out with taffy, and exposed to assistive technology through an accesskit tree built from the same layout nodes. egui could not draw the liquid glass the redesign needs, which bends what lies behind a control and lights its edges, and it kept a second styling system that `style.rs` mapped onto the design tokens by hand. With one renderer every surface takes its look from the same tokens.
+
+Glass bends what lies behind it only at its rim. The mark shader shifts the backdrop sample along the rounded rectangle's edge normal inside a bevel band, computed in the shader, so a control needs no displacement texture. Only the Full and Lite glass tiers refract and frost; Flat and Solid never sample the backdrop. A proof that drew the whole shell offscreen measured the chrome at about 0.4 ms of a 1.27 ms frame at 1080p on an integrated GPU, with the map and background taking the rest. Moving the timeline added about 0.4 ms, mostly re-blurring. Refraction itself was within timer noise.
+
+Blur radius belongs to the glass region, not the layer: a layer captures each region at its own blur, so the top bar's 18 px veil and the sidebar's 2 px controls share one layer. A layer still sees only what lies beneath it, so the top bar's controls, which show the veil and the timeline through them, sit one layer up. A control nested inside another samples its parent's region and lays the parent's frost and fill under its own, so it shares its parent's layer.
+
+Text fields stay on egui. Marks draw a field's glass, focus ring and placeholder, and a frameless egui `TextEdit` at the laid-out rectangle draws the text, caret and selection and owns input while focused. egui already gives the caret, selection, clipboard, input-method composition, undo and an accessible text node, and nothing cheaper reproduces them. parley's `PlainEditor`, which shares scene-text's font stack, is the untried candidate to replace it.
+
+[Lens](../../crates/scene-render/src/lens.rs) · [Mark shader](../../crates/scene-render/src/marks.wgsl) · [Shell proof](../../crates/app-harness/src/bin/shell-shot/main.rs)

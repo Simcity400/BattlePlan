@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use app_harness::{Gpu, Offscreen, Shot};
 use scene_marks::{ArtId, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Tint, Who};
+use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Who};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Valid};
 use widget_core::value::{Bound, Reason};
@@ -52,25 +52,11 @@ struct Shape {
     #[serde(default)]
     unit: Option<String>,
     #[serde(default)]
-    period: Option<String>,
-    #[serde(default)]
-    comparison: Option<Comparison>,
-    #[serde(default)]
     parts: Vec<Part>,
     #[serde(default)]
     missing_parts: Vec<Part>,
     #[serde(default)]
-    missing_unrecorded: Option<String>,
-    #[serde(default)]
     missing_reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Comparison {
-    label: String,
-    value: i64,
-    #[serde(default)]
-    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +75,6 @@ struct Part {
 struct Child {
     key: String,
     name: String,
-    tint: u8,
     value: i64,
 }
 
@@ -134,15 +119,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
     if let Some(u) = &shape.unit {
         b.unit(u);
     }
-    if let Some(p) = &shape.period {
-        b.period(text_value(p)?);
-    }
-    if missing && let Some(u) = &shape.missing_unrecorded {
-        b.unrecorded(u);
-    }
-    if let Some(c) = &shape.comparison {
-        b.comparison(&c.label, whole(c.value), c.note.as_deref());
-    }
+    b.title(&shape.label);
     let extra: &[Part] = if missing { &shape.missing_parts } else { &[] };
     for p in shape.parts.iter().chain(extra) {
         let name = text_value(&p.name)?;
@@ -152,7 +129,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
         };
         b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(reason("Not recorded.")), whole));
         for c in &p.children {
-            b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), Tint::Of(c.tint), whole(c.value));
+            b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), whole(c.value));
         }
     }
     b.build().map_err(|e| format!("{e:?}"))
@@ -163,7 +140,7 @@ fn frame(spec: &Spec) -> FrameContent {
     FrameContent {
         title: spec.title.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -201,9 +178,7 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     if let Some(icon) = &spec.icon {
         let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
         let (w, h, px) = icon_pixels(Path::new(&path))?;

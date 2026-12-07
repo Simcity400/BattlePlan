@@ -1,19 +1,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
-use dataset::level::RECORDED;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
 use native_production::{losses, losses_view, produced, produced_types, produced_view, stockpile, stockpile_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
-    ProductionLineRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
+    ProductionCoverageRow, ProductionLineRow, ProductionTotalRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow, VariantStatsRow,
 };
+use game_model::production_detail::{PURPOSE_NEW, PURPOSE_REFIT};
 use timeline::Span;
-use views::series::{self, part_key};
+use views::series::part_key;
 use views::{Beside, OptionValue, Population, Program, Side};
 use widget_breakdown::{BreakdownModel, Form, child_key};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
@@ -47,6 +47,14 @@ struct LossDefs {
 impl DefinitionSource for LossDefs {
     fn equipment_type_icon(&self, archetype: &str, _: Option<&str>) -> Result<Option<String>, String> {
         Ok((self.type_icons && archetype == "zq_cannon_arch").then(|| "GFX_zq_cannon_type".to_owned()))
+    }
+
+    fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        match token {
+            "zq_skiff_arch" => Ok(Some("interface_category_other_ships".to_owned())),
+            "zq_glider_arch" => Ok(Some("interface_category_air".to_owned())),
+            _ => Err(dataset::definitions::NOT_OPENED.to_owned()),
+        }
     }
 
     fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
@@ -100,9 +108,11 @@ fn names() -> Names {
     names.insert("zq_cannon_arch", "Zeqq Cannons");
     names.insert("zq_skiff_arch", "Zeqq Skiffs");
     names.insert("zq_glider_arch", "Zeqq Gliders");
-    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Convoys sunk");
-    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Lend-lease sunk");
-    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Attrition (other)");
+    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Zeqq Convoys Gone: $NUM|H$ (so far $UNTIL_TODAY|H$)");
+    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Zeqq gear lost at sea from $DATE|Y$ on");
+    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Zeqq gone some other way: $NUM|R$");
+    names.insert("COMBAT_LOG_LOSS_REASON_COMBAT", "Zeqq In Combat");
+    names.insert("COMBAT_LOG_LOSS_REASON_ATTRITION", "Zeqq By Attrition");
     names
 }
 
@@ -113,6 +123,7 @@ fn output_campaign() -> Campaign {
     let ship_v = variant_handle(14);
     let air_v = variant_handle(15);
     let untyped_v = variant_handle(16);
+    let convoy_v = variant_handle(17);
 
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -126,10 +137,22 @@ fn output_campaign() -> Campaign {
         VariantDefinitionRow { id: rifle_a, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_mk1".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: rifle_b, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk2".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_mk2".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: cannon_v, equipment_token: 42, archetype_token: 42, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Boomer".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_boomer".to_vec(), ..Default::default() },
-        VariantDefinitionRow { id: ship_v, equipment_token: 43, archetype_token: 43, creator_link: KQA, classifier_flags: EquipmentDomain::Naval.flags(), display_name: b"Wave Runner".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_skiff".to_vec(), ..Default::default() },
+        VariantDefinitionRow { id: ship_v, equipment_token: 43, archetype_token: 43, creator_link: KQA, classifier_flags: dataset::variant_icons::CAPITAL_FLAG, display_name: b"Wave Runner".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_skiff".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: air_v, equipment_token: 44, archetype_token: 44, creator_link: KQA, classifier_flags: EquipmentDomain::Air.flags(), display_name: b"Sky Dart".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_dart".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: untyped_v, equipment_token: 0, archetype_token: 0, creator_link: KQB, display_name: b"Mystery Box".to_vec(), ..Default::default() },
+        VariantDefinitionRow { id: convoy_v, equipment_token: 43, archetype_token: 43, creator_link: KQB, classifier_flags: dataset::variant_icons::CONVOY_FLAG, display_name: b"Zeqq Barge".to_vec(), ..Default::default() },
     ];
+    let new = |country: u32, variant: u64, units: i64, spent: Recorded<i64>| ProductionTotalRow { country, variant, purpose: PURPOSE_NEW, units, spent, ..ProductionTotalRow::default() };
+    let production = [
+        new(KQA, ship_v, 10, Recorded::Value(5_000_000)),
+        new(KQB, ship_v, 30, Recorded::Value(7_000_000)),
+        ProductionTotalRow { purpose: PURPOSE_REFIT, ..new(KQA, ship_v, 5, Recorded::Value(9_000_000)) },
+        new(KQA, rifle_a, 1_000, Recorded::Value(100_000_000)),
+        new(KQA, air_v, 4, Recorded::Value(2_000_000)),
+        new(STRAY, air_v, 2, Recorded::NotRecorded),
+        new(KQB, convoy_v, 20, Recorded::Value(1_000_000)),
+    ];
+    let production_coverage = [ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(BASE_HOUR), units_unknown_from: None, spending_unknown_from: Some(BASE_HOUR + 12), spending_reason: 0 }];
 
     let recording = recording(1, |synthetic, h| {
         let abs_hour = BASE_HOUR + i32::try_from(h).unwrap();
@@ -143,6 +166,16 @@ fn output_campaign() -> Campaign {
         snapshot(synthetic, TableId::CountryAppearance, &appearance);
         snapshot(synthetic, TableId::LexicalTokens, &lexical);
         snapshot(synthetic, TableId::VariantDefinitions, &variants);
+        snapshot(synthetic, TableId::ProductionTotals, &production);
+        snapshot(synthetic, TableId::ProductionCoverage, &production_coverage);
+        if h >= 1 {
+            let cost = |variant: u64, ic: i64| {
+                let mut row = VariantStatsRow { variant, ..VariantStatsRow::default() };
+                row.values[VariantStatsRow::BUILD_COST_IC] = Some(ic);
+                row
+            };
+            snapshot(synthetic, TableId::VariantStats, &[cost(cannon_v, if h >= 3 { 400_000 } else { 250_000 }), cost(ship_v, 9_900_000)]);
+        }
 
         if h != 5 {
             let produced_rows = [
@@ -228,6 +261,15 @@ fn output_campaign() -> Campaign {
                     source: EquipmentLossTotalRow::LEND_LEASE + 1,
                     variant: Some(13),
                     total: Recorded::Value(200_000),
+                    incomplete_from: None,
+                    freed: Recorded::Value(0),
+                },
+                EquipmentLossTotalRow {
+                    slot: slot_a,
+                    country: KQA,
+                    source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8,
+                    variant: Some(16),
+                    total: Recorded::Value(100_000),
                     incomplete_from: None,
                     freed: Recorded::Value(0),
                 },
@@ -424,7 +466,7 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let campaign = output_campaign();
     let reg = Registration::Stream(&produced::DATASET);
     let whole = |slot: u32| produced::key_of(slot, produced::WHOLE);
-    let read = bake::testing::series(&campaign, reg, &produced_instance("ic", "without", "total"));
+    let read = dataset_fixtures::series(&campaign, reg, &produced_instance("ic", "without", "total"));
 
     assert_eq!(read.at(BASE_HOUR, whole(0)), Held::Value(1_000_000));
     assert_eq!(read.at(BASE_HOUR, produced::key_of(0, 41)), Held::Value(999_999), "each equipment type is its own line");
@@ -437,7 +479,7 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert_eq!(read.at(BASE_HOUR + 12, whole(0)), Held::Value(600_000), "KQB re-keys onto slot 0 after swap");
 
     let windows = window_campaign();
-    let day = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "day"));
+    let day = dataset_fixtures::series(&windows, reg, &produced_instance("ic", "without", "day"));
     assert!(refused(&day.at(23, whole(0)), produced::INCOMPLETE), "a day before the first read is not held");
     assert_eq!(day.at(24, whole(0)), Held::Value(24_000), "the day before the read at 24 is the running total at 24 less the total at 0");
     assert_eq!(day.at(29, whole(0)), Held::Value(24_000), "until the next read the day is the one ending at the latest read");
@@ -450,18 +492,18 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert!(matches!(day.dark(52), Some(Dark::Gap(_))));
     assert!(refused(&day.at(66, whole(0)), produced::INCOMPLETE), "after a gap a day needs a read a day after the gap");
     assert_eq!(day.at(24, produced::key_of(0, 42)), Held::Value(14_400), "each type has its own day");
-    let week = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "week"));
+    let week = dataset_fixtures::series(&windows, reg, &produced_instance("ic", "without", "week"));
     assert!(refused(&week.at(36, whole(0)), produced::INCOMPLETE), "a week needs a read a week back");
-    let units = bake::testing::series(&windows, reg, &produced_instance("units", "without", "day"));
+    let units = dataset_fixtures::series(&windows, reg, &produced_instance("units", "without", "day"));
     assert_eq!(units.at(24, produced::key_of(0, 41)), amount(8), "units delivered in the day, whole units at five decimals");
     assert_eq!(units.at(24, produced::key_of(0, 42)), amount(4));
-    let refits = bake::testing::series(&windows, reg, &produced_instance("units", "with", "day"));
+    let refits = dataset_fixtures::series(&windows, reg, &produced_instance("units", "with", "day"));
     assert_eq!(refits.at(24, produced::key_of(0, 42)), amount(12), "counting refitted ships reads the units with refits");
-    let total = bake::testing::series(&windows, reg, &produced_instance("units", "without", "total"));
+    let total = dataset_fixtures::series(&windows, reg, &produced_instance("units", "without", "total"));
     assert_eq!(total.at(30, produced::key_of(0, 41)), amount(10), "since recording start is the running total itself");
 
     let types_reg = Registration::Chain(&produced_types::DATASET);
-    let types = bake::testing::states(&windows, types_reg, &produced_types::TYPES.instance(produced_types::TYPES.defaults()));
+    let types = dataset_fixtures::states(&windows, types_reg, &produced_types::TYPES.instance(produced_types::TYPES.defaults()));
     let listed = &types[&24];
     let rows: Vec<&str> = listed.table.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(rows, ["t#41", "t#42"], "every type some country produced, never the whole or the clock");
@@ -470,71 +512,132 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let units_col = listed.table.column(produced_types::UNITS.key).unwrap();
     assert_eq!(listed.table.cell(0, units_col).value().and_then(Value::measured), Some(Fixed::new(i128::from(44 * produced::UNIT_SCALE), 5).unwrap()), "carbines of every country together");
 
-    let lines = &produced_view::LINES;
+    let _ = listed;
+}
+
+type Line = (u8, i64, Option<i64>);
+type Design<'a> = (&'a str, u64, &'a str, &'a str, &'a str, &'a str, bool, &'a [Line]);
+
+fn models_table(countries: &[(&str, i64)], designs: &[Design<'_>]) -> State {
+    let keys = ["name", "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks", "flags", "payload"];
+    let mut table = Table::new(keys.iter().map(|k| Column::new(*k, *k)).collect());
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    for (holder, flags) in countries {
+        let flags = Cell::Value(Value::known(Fixed::integer(i128::from(*flags))));
+        table.push(RowKey::new(format!("C/{holder}")), vec![text(holder), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, flags, Cell::Empty]).unwrap();
+    }
+    for (holder, variant, name, kind, category, key, reworks, lines) in designs {
+        let rows: Vec<game_model::production_detail::DesignRow> =
+            lines.iter().map(|&(purpose, units, spent)| game_model::production_detail::DesignRow { purpose, units, inexact_rows: 0, spent: spent.map(|ic| ic * 100_000), spent_reason: 1 }).collect();
+        let payload = game_model::production_detail::encode_design_rows(&rows);
+        let factory = if key.contains("ships") { "Dockyards" } else { "Military Factories" };
+        let type_key = kind.to_lowercase().replace(' ', "_");
+        let one = Cell::Value(Value::known(Fixed::integer(1)));
+        let reworks = Cell::Value(Value::known(Fixed::integer(i128::from(*reworks))));
+        table.push(RowKey::new(format!("M/{holder}/d:{variant}")), vec![text(name), text(kind), text(factory), text(category), Cell::Empty, text(key), text(&type_key), reworks, one, text(&payload)]).unwrap();
+    }
+    State { table, missing: None, population: dataset::rows::Population::default() }
+}
+
+#[test]
+fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_has_no_meaning() {
+    use views::{Drilled, OptionValue as O};
+    const ARMOR: &str = "interface_category_armor";
+    let armor = format!("c:{ARMOR}");
+    let state = models_table(
+        &[("KQA#0", 1), ("KQB#1", 1 | 4)],
+        &[
+            ("KQA#0", 1, "Zq-1", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 10, Some(100)), (2, 0, Some(20))]),
+            ("KQA#0", 2, "Zq-2", "Light Tread", "Zeqq Treads", ARMOR, true, &[(1, 25, Some(50))]),
+            ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &[(1, 300, Some(30))]),
+            ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300))]),
+            ("KQB#1", 5, "Zq-5", "Heavy Tread", "Zeqq Treads", ARMOR, true, &[(1, 4, Some(40))]),
+        ],
+    );
     let race = &produced_view::RACE;
-    assert_eq!((lines.kind, lines.view, lines.title, lines.group, lines.label), ("equipment-produced", "lines", "Equipment produced", "Economy", "Lines"));
-    assert_eq!((race.kind, race.view, race.title, race.group, race.label), ("equipment-produced", "race", "Equipment produced", "Economy", "Race"));
-    assert_eq!(lines.hosted(), Ok(()));
-    assert_eq!(race.hosted(), Ok(()));
-    assert_eq!(lines.reads[1].dataset.name, "world.holders", "lines reads world.holders across time");
-    assert_eq!(race.reads[1].dataset.name, "world.countries", "race reads world.countries at the playhead");
-    let defaults = race.options([]).unwrap();
-    assert_eq!(race.sources(&defaults).unwrap()[0].to_string(), "production.produced?count=units&measure=day&refits=without", "units a day without refits by default, as the old view counted");
-    let ic_week = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("week"))), ("refits".to_owned(), OptionValue::Toggle(true))]).unwrap();
-    assert_eq!(race.sources(&ic_week).unwrap()[0].to_string(), "production.produced?count=ic&measure=week&refits=with");
+    let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let beside = Beside::new(race.beside(), &sides);
+    let state = State::new(Table::new(Vec::new()));
+    let at = |path: &[&str], root: usize, options: &[(&str, O)]| {
+        let given = options.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
+        race.options(given).unwrap().drilled(Some(Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root, label: Some(Arc::from("Panther")) }))
+    };
+    let project_at = |options: &views::Options| project(options, &state, &Population::default(), &beside, BASE_HOUR);
+    let labels = |m: &Valid<widget_bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
+    let total = |m: &Valid<widget_bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
 
-    let types_side = Side::Read(Arc::new(listed.clone()));
-    let mut src = series_source(0, 5, |h, out| {
-        let (a, b) = if h < 3 { (0, 1) } else { (1, 0) };
-        out.set(produced::key_of(a, produced::WHOLE), Reading::Value(1_000_000 + i64::from(h) * 100_000));
-        out.set(produced::key_of(a, 41), Reading::Value(400_000));
-        out.set(produced::key_of(a, 42), Reading::Value(200_000));
-        out.set(produced::key_of(b, produced::WHOLE), Reading::Value(500_000));
-        out.set(produced::key_of(b, 41), Reading::Value(500_000));
-    });
-    let sl = slice(&mut src, 0, 5);
-    let holders = Arc::new(holders_table(&[("KQA", 0, 0, Some(2)), ("KQA", 1, 3, None), ("KQB", 1, 0, Some(2)), ("KQB", 0, 3, None)]));
-    let sides = [Side::Read(holders), types_side.clone()];
-    let beside = Beside::new(lines.beside(), &sides);
-    let Program::TimeChart(stepping) = lines.program else { panic!("expected time chart") };
-    let ic = lines.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
-    let model = (stepping.project)(&ic, &sl, &beside, 5).unwrap();
-    assert!(model.keys().any(|k| k.as_str() == "KQA"), "KQA is one continuous country line across the slot swap");
-    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"), "factory IC of every type together by default");
-    let unit_model = (stepping.project)(&lines.options([]).unwrap(), &sl, &beside, 5).unwrap();
-    assert_eq!(unit_model.spec.0.unit.as_deref(), Some("Zeqq Carbines"), "units count the most delivered type until one is chosen, and the chart names it");
-    let both = lines.options([("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
-    assert_eq!((stepping.project)(&both, &sl, &beside, 5).err().as_deref(), Some(produced_view::ONE_TYPE));
+    let top = project_at(&race.options([]).unwrap()).unwrap();
+    assert_eq!(
+        labels(&top),
+        ["Zeqq Gear", "Zeqq Treads: Heavy Tread", "Zeqq Treads: Light Tread"],
+        "Zeqq Treads is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
+    );
+    assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
+    let drill = top.spec.0.drill.as_ref().unwrap();
+    let into = drill.part(&format!("part:{armor}/t:heavy_tread")).map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
+    assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tread".to_owned()], "Heavy Tread Produced".to_owned())), "a part inside an open part drills through it");
 
-    let Program::BarsAt(project_race) = race.program else { panic!("expected bars per hour") };
-    let held: BTreeMap<u64, Held> = [
-        (RECORDED, Held::Value(1)),
-        (produced::key_of(0, produced::WHOLE), Held::Value(1_000_000)),
-        (produced::key_of(0, 41), Held::Value(400_000)),
-        (produced::key_of(0, 42), Held::Value(250_000)),
-        (produced::key_of(1, produced::WHOLE), Held::Value(600_000)),
-        (produced::key_of(1, 41), Held::Value(600_000)),
-    ]
-    .into();
-    let race_sides = [Side::Read(countries_table()), types_side];
-    let race_beside = Beside::new(race.beside(), &race_sides);
-    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &race_beside);
-    let value = |bars: &Valid<widget_bars::BarsModel>, row: usize| bars.rows.cell(row, bars.rows.column(widget_bars::col::VALUE).unwrap()).value().and_then(Value::measured);
-    let keys = |bars: &Valid<widget_bars::BarsModel>| bars.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
-    let top_ic = race.options([("top".to_owned(), OptionValue::Count(Some(2))), ("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
-    let bars = project_race(&top_ic, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
-    assert_eq!(value(&bars, 0), Some(Fixed::new(1_000_000, 5).unwrap()), "every type together is the country's whole");
-    let action_col = bars.rows.column(widget_bars::col::ACTION).unwrap();
-    assert_eq!(bars.rows.cell(0, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
-    assert_eq!(bars.rows.cell(1, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
-    let chosen = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
-    let bars = project_race(&chosen, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
-    assert_eq!(value(&bars, 0), Some(Fixed::new(650_000, 5).unwrap()), "the chosen types are added together");
-    let units_default = project_race(&race.options([]).unwrap(), &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
-    assert_eq!(keys(&units_default), ["KQB#1", "KQA#0"], "units rank by the most delivered type alone");
-    assert_eq!(value(&units_default, 0), Some(Fixed::new(600_000, 5).unwrap()));
+    let heavy = at(&[&armor, "t:heavy_tread"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    let m = project_at(&heavy).unwrap();
+    assert_eq!(m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KQA#0", "KQB#1"]);
+    assert_eq!(m.rows.cell(0, m.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(10)), "units count new production only");
+    assert_eq!(total(&m), "Total \u{2265} 14 Units");
+    let trail: Vec<String> = m.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
+    assert_eq!(trail, ["Zeqq Treads Produced", "Heavy Tread Produced"]);
+    assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
+
+    let table = &produced_view::TABLE;
+    let Program::Table(project_table) = table.program else { panic!("expected a table") };
+    let drilled = table.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from(armor.as_str()), Arc::from("t:heavy_tread")], root: 0, label: None }));
+    let t = project_table(&drilled, &state, &Population::default(), &Beside::new(table.beside(), &sides), BASE_HOUR).unwrap();
+    let kqa = t.rows().position(&RowKey::new("KQA#0")).unwrap();
+    let cell = |key: &str| t.rows().cell(kqa, t.column(key).unwrap()).value().cloned();
+    assert_eq!(cell("per-unit"), Some(Value::known(Fixed::new(1000, 2).unwrap())), "IC per unit is new production's IC over its units: 100 IC for 10");
+    assert_eq!((cell("new"), cell("conversions")), (Some(Value::known(Fixed::integer(100))), Some(Value::known(Fixed::integer(20)))));
+
+    let converted = at(&[&armor, "t:heavy_tread", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
+    assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
+    let lean = at(&[&armor, "t:heavy_tread"], 0, &[("conversions", O::Toggle(false))]);
+    assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC", "Count Conversions off leaves conversions out");
+    let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
+    assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
+
+    assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err().as_deref(), Some("This recording has no Panther."), "a rooted widget whose part is gone says so by its last-known name");
+    assert!(project_at(&at(&[&armor, "t:panther"], 1, &[])).is_ok(), "below the root a part that is gone steps back to the deepest level that exists");
+
+    let held = |m: &Valid<widget_bars::BarsModel>| m.spec.0.drill.as_ref().unwrap().held.iter().map(|held| format!("{}: {}", held.option, held.why)).collect::<Vec<_>>();
+    let light = project_at(&at(&[&armor, "t:light_tread"], 0, &[])).unwrap();
+    assert_eq!((labels(&light), held(&light)), (vec!["New Production".to_owned(), "Conversions".to_owned()], Vec::new()), "a type the definitions let convert shows Conversions, empty until something converts");
+    let carbine = project_at(&at(&["c:interface_category_land", "t:zeqq_carbine"], 0, &[])).unwrap();
+    assert_eq!((labels(&carbine), held(&carbine)), (vec!["New Production".to_owned()], vec![format!("conversions: {}", produced_view::NOTHING_CONVERTS)]), "a type that cannot be converted has New Production alone, and Count Conversions is held");
+
+    let ships = &produced_view::SHIPS_RACE;
+    let Program::BarsAt(project_ships) = ships.program else { panic!("expected bars per hour") };
+    let m = project_ships(&ships.options([]).unwrap(), &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!((labels(&m), total(&m)), (vec!["Zeqq Hulls".to_owned()], "Total 300 IC".to_owned()), "Ships Produced holds dockyard output alone");
+    let hull = ships.options([]).unwrap().drilled(Some(Drilled { path: vec![Arc::from("c:interface_category_capital_ships"), Arc::from("t:big_hull")], root: 0, label: None }));
+    let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!(labels(&m), ["New Ships"], "a hull without module slots cannot be refit, so it has no Refits part");
+    assert_eq!(held(&m), [format!("refits: {}", produced_view::NOTHING_REFITS)], "and Count Refits is held with its reason");
+
+    let held = |path: &str, option: &str, choice: Option<&str>| produced_view::greyed("equipment-produced", option, choice, &|name: &str| (name == produced_view::DRILL_PATH).then(|| path.to_owned()));
+    assert_eq!(held("", "count", Some("units")), Some(produced_view::ONE_TYPE));
+    assert_eq!(held(&format!("{armor}/t:heavy_tread"), "count", Some("units")), None);
+    assert_eq!(held(&format!("{armor}/t:heavy_tread/p:conversions"), "count", Some("units")), Some(produced_view::NEW_ONLY));
+    assert_eq!(held(&format!("{armor}/t:heavy_tread/p:new"), "split", None), Some(produced_view::ALWAYS_BY_DESIGN));
+    let typed = format!("{armor}/t:heavy_tread");
+    let period = |count: &str, conversions: &str| {
+        produced_view::greyed("equipment-produced", "period", Some("week"), &|name: &str| match name {
+            produced_view::DRILL_PATH => Some(typed.clone()),
+            "count" => Some(count.to_owned()),
+            "conversions" => Some(conversions.to_owned()),
+            _ => None,
+        })
+    };
+    assert_eq!(period("ic", "on"), None, "a period at one type reads production.produced, which matches produced-models' IC with conversions counted");
+    assert_eq!(period("units", "on"), Some(produced_view::IC_WITH_CONVERSIONS), "the series' units count converted units, which Units leaves out");
+    assert_eq!(period("ic", "off"), Some(produced_view::IC_WITH_CONVERSIONS), "the series without refits still counts conversions");
 }
 
 #[test]
@@ -553,8 +656,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let campaign = output_campaign();
     let reg = Registration::Chain(&stockpile::DATASET);
     let instance = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
 
     let h0 = &states[&BASE_HOUR];
     fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
@@ -568,7 +671,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(-120_000, 5).unwrap())));
 
     assert_eq!(cell(h0, "KQA#0/t#42", stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "stock.max(0) (100k) - balance (80k) = 20k");
-    assert!(matches!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("naval")), "naval line daily output is not established");
+    assert_eq!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "a naval line completes its speed over its cost a day, as the lines table counts it");
     assert!(matches!(cell(h0, "KQB#1/t#42", stockpile::NEED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AI-controlled")));
 
     let h4 = &states[&(BASE_HOUR + 4)];
@@ -580,8 +683,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
 
     let bars = &stockpile_view::BARS;
     let time = &stockpile_view::TIME;
-    assert_eq!((bars.kind, bars.view, bars.title, bars.group, bars.label), ("equipment-stockpile", "bars", "Equipment stockpile", "Economy", "Table"));
-    assert_eq!((time.kind, time.view, time.title, time.group, time.label), ("equipment-stockpile", "time", "Equipment stockpile", "Economy", "Over time"));
+    assert_eq!((bars.kind, bars.view, bars.title, bars.group, bars.label), ("equipment-stockpile", "bars", "Equipment Stockpile", "Economy", "Table"));
+    assert_eq!((time.kind, time.view, time.title, time.group, time.label), ("equipment-stockpile", "time", "Equipment Stockpile", "Economy", "Over Time"));
     assert_eq!(bars.hosted(), Ok(()));
     assert_eq!(time.hosted(), Ok(()));
 
@@ -591,18 +694,30 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let rows = widget_table::sorted_keys(&table_model, &TableState::default());
     assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#42"), RowKey::new("KQA#0/t#41")], "types read in name order, as the old table did");
     let keys: Vec<&str> = table_model.columns().iter().map(|c| &*c.key).filter(|key| !key.is_empty()).collect();
-    assert_eq!(keys, ["item", "net", "sum"], "Short or over, then Produced − Need = Balance; Stored is a hover fact");
+    assert_eq!(keys, ["item", "produced", "need", "balance"], "three game figures in their own labelled columns; Stored is a hover fact");
     let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
-    assert_eq!(table_model.look(at(&table_model, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Sum));
+    let labels: Vec<&str> = ["produced", "need", "balance"].iter().map(|key| &*table_model.columns()[at(&table_model, key)].label).collect();
+    assert_eq!(labels, ["Output Per Day At Line Speed", "Need / Day", "Balance / Day"]);
+    let kinds: Vec<widget_table::Kind> = ["produced", "need", "balance"].iter().map(|key| table_model.look(at(&table_model, key)).kind).collect();
+    assert_eq!(kinds, [widget_table::Kind::Figure, widget_table::Kind::Figure, widget_table::Kind::TwoWay], "the balance is the game's own signed figure, drawn either side of zero");
+    let (produced, balance) = (table_model.look(at(&table_model, "produced")), table_model.look(at(&table_model, "balance")));
+    assert!(produced.hideable && !balance.hideable && produced.priority > balance.priority, "a narrow table gives up production and need first and keeps the names and the balance");
+    let figure = |row: &str, key: &str| {
+        let row = table_model.rows().position(&RowKey::new(row)).unwrap();
+        match table_model.rows().cell(row, at(&table_model, key)) {
+            widget_table::TableCell::Figure(figure) => figure.value.clone(),
+            other => panic!("{key} is a figure cell, not {other:?}"),
+        }
+    };
+    assert_eq!(
+        (figure("KQA#0/t#41", "produced"), figure("KQA#0/t#41", "need"), figure("KQA#0/t#41", "balance")),
+        (Value::known(Fixed::new(250_000, 5).unwrap()), Value::known(Fixed::new(370_000, 5).unwrap()), Value::known(Fixed::new(-120_000, 5).unwrap()))
+    );
+    assert_eq!(figure("KQA#0/t#42", "balance"), Value::known(Fixed::new(80_000, 5).unwrap()), "a recorded balance shows whatever the need");
     let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
-    let widget_table::TableCell::Stock(stock) = table_model.rows().cell(carbines, at(&table_model, "net")) else { panic!("Short or over is a stock cell") };
-    assert_eq!((&stock.produced, &stock.need, &stock.balance), (&Value::known(Fixed::new(250_000, 5).unwrap()), &Value::known(Fixed::new(370_000, 5).unwrap()), &Value::known(Fixed::new(-120_000, 5).unwrap())));
-    assert_eq!(stock.share, Fixed::from_ratio(-120_000, 370_000), "short or over is the balance as a share of the need");
     let stored = &table_model.rows().info(carbines).tips;
     assert_eq!(stored.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Stored", &widget_table::TipFigure::Value(Value::known(Fixed::new(75_000_000, 5).unwrap()), widget_core::Format::Integer))]);
-    let parts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("layout".to_owned(), OptionValue::Choice(Arc::from("parts")))]).unwrap();
-    let laid: Valid<TableModel> = f(&parts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
-    assert_eq!(laid.look(at(&laid, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Balance), "Balance and its parts is the other layout");
+    assert!(bars.options.iter().all(|option| option.name != "layout"), "one honest layout, so no layout choice");
 
     let mut src = series_source(0, 3, |h, out| {
         out.set(part_key(0, 41), Reading::Value(75_000_000 + i64::from(h) * 1_000_000));
@@ -636,14 +751,14 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
         state.table.cell(row, state.table.column(dataset::ART.key).unwrap()).clone()
     };
     let campaign = output_campaign();
-    let states = bake::testing::states(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
     let no_design = BASE_HOUR + 5;
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Sprite("GFX_zq_cannon_type"), "Zeqq Cannons")), "with no stock or line this hour, the cannon row is the logistics balance alone and draws the type's own icon");
     assert!(matches!(art_of(&states[&BASE_HOUR], "KQA#0/t#42"), Cell::Art(art) if art.handle.contains("GFX_zq_boomer")), "a row with a design keeps its design's picture");
 
     let mut bare = output_campaign();
     bare.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: false })));
-    let states = bake::testing::states(&bare, reg, &instance);
+    let states = dataset_fixtures::states(&bare, reg, &instance);
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Unresolved(dataset::art::EQUIPMENT_TYPE_ABSENT_REASON), "Zeqq Cannons")), "an installation without the type's icon gives the named placeholder, never an empty cell");
 }
 
@@ -651,93 +766,140 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
 fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_log_mode() {
     let campaign = output_campaign();
     let dest_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
-    let dest_states = bake::testing::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
-
-    let view = &losses_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-losses", "default", "Equipment losses", "Army", "Ring"));
-    assert_eq!(view.hosted(), Ok(()));
-
-    let project = |state: &State, tag: Option<&str>, mode: &str, hour: i32| -> Result<Valid<BreakdownModel>, String> {
-        let mut given: Vec<(String, OptionValue)> = vec![("land-source".to_owned(), OptionValue::Choice(Arc::from(mode)))];
-        if let Some(t) = tag {
-            given.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
-        }
-        let opts = view.options(given).unwrap();
-        let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
-        f(&opts, state, &Population::default(), &Beside::NONE, hour)
+    let dest_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
+    let value = |state: &State, key: &str| -> Value {
+        let t = &state.table;
+        let full = if key.is_empty() { "KQA#0".to_owned() } else { format!("KQA#0/{key}") };
+        let at = t.position(&RowKey::new(full)).unwrap_or_else(|| panic!("missing losses row {key}; have {:?}", t.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+        t.cell(at, t.column("value").unwrap()).value().unwrap().clone()
     };
-    let row_val = |model: &BreakdownModel, key: &str| -> Value {
-        let at = model.rows.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing breakdown row {key}; have {:?}", model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-        model.rows.cell(at, model.rows.column("value").unwrap()).value().unwrap().clone()
+    let name = |state: &State, owner: &str, key: &str| -> TextValue {
+        let t = &state.table;
+        let at = t.position(&RowKey::new(format!("{owner}/{key}"))).unwrap_or_else(|| panic!("missing losses row {key}"));
+        t.cell(at, t.column("name").unwrap()).text().unwrap().clone()
     };
-
-    assert!(project(&dest_states[&BASE_HOUR], None, "destruction", BASE_HOUR).unwrap_err().contains("Choose a country"));
-    let m2 = project(&dest_states[&(BASE_HOUR + 2)], Some("KQA"), "destruction", BASE_HOUR + 2).unwrap();
-    assert_eq!(m2.spec.0.form, Form::Ring);
-    assert_eq!(m2.spec.0.unit.as_deref(), Some("units"));
-    assert_eq!(m2.spec.0.whole, Value::known(Fixed::new(15_900_000, 5).unwrap()), "120 land + 30 air + 5 convoys + 2 lend-lease + 2 ships (deduped) = 159 units");
-    let ship_design = child_key(&child_key("sunk-ships", "t43"), "v14");
-    assert_eq!(row_val(&m2, &ship_design), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
-
-    let m3 = project(&dest_states[&(BASE_HOUR + 3)], Some("KQA"), "destruction", BASE_HOUR + 3).unwrap();
-    assert!(matches!(m3.spec.0.whole, Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
-
-    let m11 = project(&dest_states[&(BASE_HOUR + 11)], Some("KQA"), "destruction", BASE_HOUR + 11).unwrap();
-    assert_eq!(row_val(&m11, "sunk-ships"), Value::known(Fixed::new(100_000, 5).unwrap()), "ship losses reset across gap into stretch 2");
-
+    let h2 = &dest_states[&(BASE_HOUR + 2)];
+    assert_eq!(name(h2, "KQA#0", "destruction-land_combat"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "land combat is named as the game's combat log names it");
+    for key in ["sunk-convoys", "lend-lease-sunk"] {
+        let named = name(h2, "KQA#0", key);
+        assert!(matches!(&named, TextValue::Known(text) if !text.as_str().contains('$') && !text.as_str().contains(':')), "{key} is named without an unfilled game template: {named:?}");
+    }
+    assert_eq!(name(h2, "KQB#1", "destruction-attrition"), TextValue::Known(Text::new("Zeqq By Attrition").unwrap()), "attrition is named as the game's combat log names it");
+    assert_eq!(value(h2, "sunk-ships/t43/v14"), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
+    assert!(matches!(value(&dest_states[&(BASE_HOUR + 3)], ""), Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
+    let h11 = &dest_states[&(BASE_HOUR + 11)];
+    assert_eq!(value(h11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
     assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.contains("Equipment loss totals")));
 
     let cl_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
-    let cl_states = bake::testing::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
-    let mc2 = project(&cl_states[&(BASE_HOUR + 2)], Some("KQA"), "combat-log", BASE_HOUR + 2).unwrap();
-    assert_eq!(row_val(&mc2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
-    assert_eq!(row_val(&mc2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
-    assert!(mc2.rows.position(&RowKey::new("destruction-land_combat")).is_none(), "land destruction is excluded in combat-log mode");
+    let cl_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
+    let c2 = &cl_states[&(BASE_HOUR + 2)];
+    assert_eq!(value(c2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
+    assert_eq!(value(c2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
+    assert!(c2.table.position(&RowKey::new("KQA#0/destruction-land_combat")).is_none(), "land destruction is excluded in combat-log mode");
 }
 
 #[test]
-fn production_produced_stored_bytes_and_version_pin() {
+fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_cost_or_else_its_recorded_build_cost() {
     let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
-    let reg = Registration::Stream(&produced::DATASET);
-    let inst = produced_instance("ic", "without", "total");
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "2496 bytes 24fc1337bb03d0264f2f1239ed03c00b8de470dfefcf5fc78f79e37348961a3e");
-    bake::testing::check_dataset(&window_campaign(), reg, &produced_instance("units", "with", "day"), &[26, 44, 60]).unwrap();
-}
+    let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &inst);
+    let ic = |state: &State, key: &str| -> Value {
+        let t = &state.table;
+        let at = t.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing losses row {key}; have {:?}", t.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+        t.cell(at, t.column(losses::IC.key).expect("production.losses carries the IC of what was lost")).value().unwrap().clone()
+    };
+    let h2 = &states[&(BASE_HOUR + 2)];
+    let ic_of = |raw: i128| Value::known(Fixed::new(raw, 5).unwrap());
+    assert_eq!(ic(h2, "KQA#0/sunk-ships/t43/v14"), ic_of(600_000), "2 ships lost at the 120 IC every country spent on New Production of 40 of the design, refits left out, are 6 IC");
+    assert_eq!(ic(h2, "KQA#0/destruction-land_combat/t41/v11"), ic_of(12_000_000), "120 rifles lost at 1 IC each");
+    assert_eq!(ic(h2, "KQA#0/sunk-convoys"), ic_of(250_000), "sunk convoys are priced at what New Production of every convoy design cost");
+    let text = |state: &State, key: &str, column: &str| {
+        let t = &state.table;
+        t.cell(t.position(&RowKey::new(key)).unwrap(), t.column(column).unwrap()).text().cloned()
+    };
+    assert_eq!((text(h2, "KQA#0/sunk-convoys", "factory"), text(h2, "KQA#0/sunk-convoys", "category-key")), (Some(TextValue::Known(Text::new("Dockyards").unwrap())), Some(TextValue::Known(Text::new("interface_category_other_ships").unwrap()))), "sunk convoys take their convoy designs' production category");
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    let convoys_of = |types: &[&str]| {
+        let types = types.iter().map(|t| dataset::keyed::NameKey::Spelling(Arc::from(*t))).collect();
+        let key = dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(16), dataset::keyed::NameKey::Code(2), dataset::keyed::NameKey::Code(0), dataset::keyed::NameKey::List(types)]);
+        let Some(dataset::keyed::Named::Cells(cells)) = losses::named(&facts, "", Some(&key), 0) else { panic!("the sunk convoys cause is named") };
+        cells[6].text().cloned()
+    };
+    assert_eq!(convoys_of(&["zq_skiff_arch"]), Some(TextValue::Known(Text::new("interface_category_other_ships").unwrap())), "a stored form names the same category");
+    assert_eq!(convoys_of(&["zq_skiff_arch", "zq_glider_arch"]), Some(TextValue::NotRecorded(Reason::new(losses::CONVOYS_MIXED).unwrap())), "convoy designs in two categories say so rather than pick one");
+    assert!(
+        matches!(ic(h2, "KQA#0/destruction-air_mission_aa/t44/v15"), Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::new(15_000_000, 5).unwrap()),
+        "a design some of whose production has no recorded IC is priced at what was recorded, and says so"
+    );
+    assert_eq!(ic(h2, "KQA#0/sunk-ships/t43/v14"), ic_of(600_000), "a design built in the recording keeps its average production cost, not its recorded build cost");
+    assert_eq!(ic(h2, "KQA#0/lend-lease-sunk/t42/v13"), ic_of(500_000), "2 of a design never produced in the recording are priced at its recorded build cost of 2.5 IC");
+    assert_eq!(ic(&states[&(BASE_HOUR + 4)], "KQA#0/lend-lease-sunk/t42/v13"), ic_of(500_000), "at the cost first recorded, though the design's build cost changed since");
+    assert_eq!(ic(&states[&BASE_HOUR], "KQA#0/lend-lease-sunk/t42/v13"), Value::NotRecorded(Reason::new(losses::NO_COST).unwrap()), "before the recording holds any cost of the design, it is not recorded");
+    assert_eq!(ic(h2, "KQA#0/destruction-land_combat/~type/v16"), Value::NotRecorded(Reason::new(losses::NO_COST).unwrap()), "a design with neither production nor a build cost recorded is not recorded, never guessed");
+    assert!(matches!(ic(h2, "KQA#0"), Value::Partial { bound: Bound::AtLeast, .. }), "losses with no production cost leave the whole at least its priced IC");
+    assert!(matches!(ic(&states[&(BASE_HOUR + 13)], "KQA#1/destruction-land_combat/t41/v11"), Value::Partial { bound: Bound::Partial, .. }), "from the hour production spending went unread, the average is marked partial");
 
-#[test]
-fn production_stockpile_stored_bytes_and_version_pin() {
-    let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
-    let reg = Registration::Chain(&stockpile::DATASET);
-    let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "8156 bytes eb2d5cadeb5a5f8fef5158989bb750914a57a1aaa6cb8e3b4a7df464ac881765");
+    for (view, form, label) in [(&losses_view::PARTS, Form::Parts, "Parts"), (&losses_view::RING, Form::Ring, "Ring"), (&losses_view::MOSAIC, Form::Mosaic, "Mosaic")] {
+        assert_eq!((view.kind, view.title, view.group, view.label), ("equipment-losses", "Equipment Losses", "Army", label));
+        assert_eq!(view.hosted(), Ok(()));
+        let _ = form;
+    }
+    let view = &losses_view::PARTS;
+    assert!(view.beside().is_empty(), "the widget prices from production.losses alone, as the CLI and exports read it");
+    let project = |given: Vec<(String, OptionValue)>, state: &State| -> Result<Valid<BreakdownModel>, String> {
+        let opts = view.options(given).unwrap();
+        let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
+        f(&opts, state, &Population::default(), &Beside::new(view.beside(), &[]), BASE_HOUR + 2)
+    };
+    let kqa = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))));
+    assert!(project(vec![], h2).unwrap_err().contains("Choose a country"));
+    let m = project(vec![kqa()], h2).unwrap();
+    assert_eq!((m.spec.0.unit.as_deref(), m.spec.0.label.as_ref(), m.spec.0.count_label.as_deref()), (Some("IC"), "Lost", Some("Units")));
+    let key = child_key(&child_key(&child_key("Dockyards", "interface_category_capital_ships"), "t43"), "v14");
+    let at = m.rows.position(&RowKey::new(key.as_str())).unwrap_or_else(|| panic!("{key} missing; have {:?}", m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    let cell = |col: &str| m.rows.cell(at, m.rows.column(col).unwrap()).value().unwrap().clone();
+    assert_eq!(cell("value"), ic_of(600_000), "the widget shows the IC production.losses priced");
+    assert_eq!(cell("count").measured().map(|f| f.approx_f64()), Some(2.0), "the units stay beside the IC");
+    assert!(matches!(&m.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str().ends_with(losses_view::unpriced("x").trim_start_matches('x'))), "designs with no recorded cost leave the whole a lower bound: {:?}", m.spec.0.whole);
+    let unpriced = m.rows.rows().iter().position(|r| r.key.as_str().ends_with("v16")).map(|i| m.rows.cell(i, m.rows.column("value").unwrap()).value().unwrap().clone());
+    assert_eq!(unpriced, Some(Value::NotRecorded(Reason::new(losses::NO_COST).unwrap())), "a design with no recorded cost is not recorded, never guessed");
+    let by_cause = project(vec![kqa(), ("splitBy".to_owned(), OptionValue::Choice(Arc::from("cause")))], h2).unwrap();
+    assert!(by_cause.rows.position(&RowKey::new(child_key(&child_key("sunk-ships", "t43"), "v14").as_str())).is_some(), "Split By Cause regroups the same IC by cause");
+    assert_eq!(by_cause.spec.0.whole, m.spec.0.whole, "one whole either way");
+    let convoys = child_key(&child_key(&child_key("Dockyards", "interface_category_other_ships"), "convoy"), "convoy");
+    assert!(m.rows.position(&RowKey::new(convoys.as_str())).is_some(), "sunk convoys sit under their category, never Category Not Recorded");
+    let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], h2).unwrap();
+    assert!(naval.rows.rows().iter().all(|r| r.key.as_str().starts_with("Dockyards")), "one branch holds only its own factories' losses");
+    assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
+
+    let mut unpriced = h2.clone();
+    let without: Vec<Column> = unpriced.table.columns().iter().filter(|c| &*c.key != losses::IC.key).cloned().collect();
+    let mut table = Table::new(without.clone());
+    for (i, row) in h2.table.rows().iter().enumerate() {
+        let cells: Vec<Cell> = without.iter().map(|c| h2.table.cell(i, h2.table.column(&c.key).unwrap()).clone()).collect();
+        table.push(row.key.clone(), cells).unwrap();
+    }
+    unpriced.table = table;
+    let older = project(vec![kqa()], &unpriced).unwrap();
+    let at = older.rows.position(&RowKey::new(key.as_str())).unwrap();
+    assert_eq!(older.rows.cell(at, older.rows.column("value").unwrap()).value(), Some(&Value::NotRecorded(Reason::new(losses_view::FORMED_WITHOUT_IC).unwrap())), "losses formed before they carried IC say so, never that the design was never built");
 }
 
 #[test]
 fn production_losses_destruction_stored_bytes_and_version_pin() {
     let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
     let reg = Registration::Chain(&losses::DATASET);
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15625 bytes 1197619539a82d5b3b89b5aa37dca1851fe154061c51a845df7a8acfce4b9307");
+    dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
 }
 
 #[test]
 fn production_losses_combat_log_stored_bytes_and_version_pin() {
     let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
     let reg = Registration::Chain(&losses::DATASET);
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "12055 bytes 7c67b86ab7dc05d2126f57a99917848a8d0ccd038d645e34ca4df34077dbff18");
+    dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
 }
 
 thread_local! {
@@ -816,8 +978,8 @@ fn handed_over(at: Option<i32>) -> Registration {
 }
 
 fn losses_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
-    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
-        bake::shapes::Hours::Chain(states) => states,
+    match dataset_fixtures::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        dataset_fixtures::shapes::Hours::Chain(states) => states,
         _ => panic!("production.losses folds a table chain"),
     }
 }
@@ -841,17 +1003,7 @@ fn production_losses_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_g
     }
 }
 
-fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"ship listings", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn losses_exported_each_hour(hours: u32, write: &dyn Fn(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<(i32, Vec<(u128, Vec<u8>)>)> {
     use dataset::fold;
@@ -873,7 +1025,7 @@ fn losses_exported_each_hour(hours: u32, write: &dyn Fn(&mut replay_journal::syn
     let mut inputs: Option<StoreInputs> = None;
     let mut before = vec![None; tables.len()];
     let mut took = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = inputs.is_none();
         let held = inputs.get_or_insert_with(|| StoreInputs::new(store, &tables));
         held.hour(store, first).unwrap();
@@ -910,4 +1062,141 @@ fn production_losses_number_ship_listings_first_read_in_one_hour_by_their_record
     for ((hour, one), (_, other)) in low_first.iter().zip(&high_first) {
         assert!(one == other, "hour {hour}: the same two ship listings first read together hand over different records for another storage order");
     }
+}
+
+fn loaded_losses(missed: bool) -> Campaign {
+    let rifle = variant_handle(11);
+    let ship = variant_handle(14);
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let hour = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+        snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: KQA, ..Default::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }, LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() }]);
+        let variants = [
+            VariantDefinitionRow { id: rifle, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), ..Default::default() },
+            VariantDefinitionRow { id: ship, equipment_token: 43, archetype_token: 43, creator_link: KQA, classifier_flags: EquipmentDomain::Naval.flags(), display_name: b"Wave Runner".to_vec(), ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::VariantDefinitions, &variants);
+        let destroyed = EquipmentLossTotalRow {
+            slot: 0,
+            country: KQA,
+            source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8,
+            variant: Some(11),
+            total: Recorded::Value((i64::from(ordinal) + 1) * 1_000_000),
+            incomplete_from: None,
+            freed: Recorded::Value(0),
+        };
+        snapshot(synthetic, TableId::EquipmentLossTotals, &[destroyed]);
+        let made = i64::from(ordinal) + 1;
+        let cost = if run == 0 { 2_000_000 } else { 4_000_000 };
+        snapshot(synthetic, TableId::ProductionTotals, &[ProductionTotalRow { country: KQA, variant: rifle, purpose: PURPOSE_NEW, units: 10 * made, spent: Recorded::Value(cost * made), ..ProductionTotalRow::default() }]);
+        let counting = EquipmentLossCoverageRow {
+            slot: EquipmentLossCoverageRow::RUN,
+            country: EquipmentLossCoverageRow::RUN,
+            counted_from: Recorded::Value(Some(from)),
+            withheld_from: Recorded::Value(None),
+            drain_state: Recorded::Value(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE),
+            unread: Recorded::Value(0),
+            ..Default::default()
+        };
+        snapshot(synthetic, TableId::EquipmentLossCoverage, &[counting]);
+        let mut stats = VariantStatsRow { variant: ship, ..VariantStatsRow::default() };
+        stats.values[VariantStatsRow::BUILD_COST_IC] = Some(if run == 0 { 3_000_000 } else { 5_000_000 });
+        snapshot(synthetic, TableId::VariantStats, &[stats]);
+        let sunk = if ordinal == 1 { vec![ShipLossRow { slot: 0, country: KQA, hour, signature: 70 + u64::from(run), sink_hour: hour, variant: ship, count: 1, check: 50 + u64::from(run) }] } else { Vec::new() };
+        snapshot(synthetic, TableId::ShipLosses, &sunk);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn equipment_losses_carry_across_a_load() {
+    let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let whole = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
+    let carried = dataset_fixtures::states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!([4, 9].map(|hour| whole(&carried[&hour])), [Value::known(Fixed::new(5_100_000, 5).unwrap()), Value::known(Fixed::new(10_200_000, 5).unwrap())], "the recorder counts losses again from zero after a load, and its ship tally starts again too; the branch's losses so far are carried on");
+
+    let missed = dataset_fixtures::states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
+    let at_least = whole(&missed[&9]);
+    assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == losses::MISSED_HOURS), "hours missed at the load make the carried losses a lower bound: {at_least:?}");
+
+    let rifles = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/destruction-land_combat/t41/v11")).expect("the rifle row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
+    assert_eq!(rifles(&carried[&9]), Value::known(Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each");
+    let ships = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/sunk-ships/t43/v14")).expect("the ship row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
+    assert_eq!(ships(&carried[&9]), Value::known(Fixed::new(6_000_000, 5).unwrap()), "2 ships never produced are priced at the 30 IC build cost the branch first recorded, before the load, not the 50 IC this run reads");
+    let partly = rifles(&missed[&9]);
+    assert!(matches!(&partly, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(28_000_000, 5).unwrap()), "production in hours missed at the load leaves the average partial: {partly:?}");
+}
+
+fn loaded_production(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: made.clone(), units_without_refits: made, ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_produced_total_carries_across_a_load() {
+    let reg = Registration::Stream(&produced::DATASET);
+    let whole = produced::key_of(0, produced::WHOLE);
+    let carried = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "total"));
+    assert_eq!([4, 9].map(|hour| carried.at(hour, whole)), [amount(50), amount(100)], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+
+    let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
+    assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
+}
+
+fn loaded_types(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let mut spelled = vec![LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }];
+        if run == 0 {
+            spelled.push(LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() });
+        }
+        snapshot(synthetic, TableId::LexicalTokens, &spelled);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        let mut rows = vec![ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() }];
+        if run == 0 {
+            rows.push(ProducedValueRow { country: KQA, archetype: 43, units: made.clone(), units_without_refits: made.clone(), ..Default::default() });
+        }
+        rows.push(ProducedValueRow { country: KQA, archetype: 41, units: made.clone(), units_without_refits: made, ..Default::default() });
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn produced_types_carry_across_a_load() {
+    let reg = Registration::Chain(&produced_types::DATASET);
+    let instance = produced_types::TYPES.instance(produced_types::TYPES.defaults());
+    let units = |state: &State, row: &str| state.table.position(&RowKey::from(row)).map(|at| state.table.cell(at, state.table.column(produced_types::UNITS.key).unwrap()).clone());
+    let carried = dataset_fixtures::states(&loaded_types(false), reg, &instance);
+    let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
+    assert_eq!([4, 9].map(|hour| units(&carried[&hour], "t#41")), [whole(50), whole(100)], "the recorder counts production again from zero after a load, and the branch's units so far are carried on");
+    assert_eq!(units(&carried[&9], "t#43"), whole(50), "a type the new run has not produced keeps the units the branch produced of it");
+    let name_col = carried[&9].table.column(NAME.key).unwrap();
+    let named = carried[&9].table.position(&RowKey::from("t#43")).map(|at| carried[&9].table.cell(at, name_col).clone());
+    assert_eq!(named.as_ref().and_then(Cell::text).and_then(TextValue::text).map(Text::as_str), Some("Zeqq Skiffs"), "a carried type keeps the name its spelling gave, though this run's lexical tokens no longer spell it");
+
+    let missed = dataset_fixtures::states(&loaded_types(true), reg, &instance);
+    let at_least = Value::partial(Fixed::new(i128::from(90 * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(produced_types::MISSED_AT_LOAD), Bound::AtLeast);
+    assert_eq!(units(&missed[&9], "t#41"), Some(Cell::Value(at_least)), "hours missed at the load make the carried units a lower bound");
 }

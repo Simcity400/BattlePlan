@@ -1,5 +1,4 @@
 use crate::{
-    compress::Jobs,
     host::Host,
     recordings::{Live, Recordings},
     startup,
@@ -7,7 +6,6 @@ use crate::{
 };
 use replay_data::{identity::is_campaign_uuid, scope::CaptureMode};
 use replay_settings::{
-    compression::Compression,
     exit::What,
     recorder_settings::{NextLoad, RecorderSettings},
 };
@@ -109,8 +107,6 @@ pub struct SettingsPatch {
     pub start_with_windows: Option<bool>,
     pub start_with_replay: Option<bool>,
     pub capture_mode: Option<CaptureMode>,
-    pub compression: Option<Compression>,
-    pub auto_compress: Option<bool>,
 }
 
 pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, String> {
@@ -126,10 +122,6 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
             set(&mut settings.record_every_campaign, patch.record_every_campaign);
             set(&mut settings.auto_save, patch.auto_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
-            set(&mut settings.auto_compress, patch.auto_compress);
-            if let Some(compression) = patch.compression {
-                settings.choose_compression(compression);
-            }
             if let Some(mode) = patch.capture_mode {
                 settings.capture_mode = mode;
             }
@@ -221,18 +213,8 @@ pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Re
         names: &names,
     };
     let named = host.clone();
-    let mut listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
-    let jobs = host.jobs();
-    for row in &mut listed.saved {
-        row.job = jobs.job(Path::new(&row.path));
-    }
+    let listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
     Ok(listed)
-}
-
-pub fn compress_recording(host: &Host, path: &str) -> Result<(), String> {
-    host.jobs().request(Path::new(path))?;
-    recordings_changed(host);
-    Ok(())
 }
 
 fn waiting_part(
@@ -273,20 +255,17 @@ pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool)
     }
     let result = recorder::controller::lock_waiting(&session, campaign).and_then(|waiting| {
         let receipt = recorder.admit(What::WaitingRecording)?;
-        receipt.carry(|| finish_waiting(&waiting, discard, host.jobs()))
+        receipt.carry(|| finish_waiting(&waiting, discard))
     });
     recordings_changed(host);
     result
 }
 
-fn finish_waiting(waiting: &recorder::controller::WaitingLock, discard: bool, jobs: &Jobs) -> Result<Option<String>, String> {
+fn finish_waiting(waiting: &recorder::controller::WaitingLock, discard: bool) -> Result<Option<String>, String> {
     if discard {
         return waiting.discard().map(|()| None);
     }
     waiting.save().map(|saved| {
-        if let Some(path) = &saved.recording {
-            jobs.saved(path);
-        }
         saved.by_tag.map(|why| format!("Saved. Country names couldn’t be read, so countries show by tag: {why}"))
     })
 }

@@ -21,7 +21,7 @@ pub const VIEW: &str = "View";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
-pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
 const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, LABELS];
@@ -160,7 +160,7 @@ fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
 
 fn token_tip(cell: &Cell) -> Option<TipLine> {
     match cell {
-        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content identity", token.clone())),
+        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
         _ => None,
     }
 }
@@ -265,28 +265,24 @@ fn lifecycle(o: &dataset::log::Occurrence, hour: i32) -> String {
 fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     let mut tips = vec![TipLine::text("Lifecycle", known(&lifecycle(o, hour)))];
     if let Some(failed) = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD)) {
-        tips.push(TipLine::text("Failure observed", known(&format_date_time(failed.hour))));
+        tips.push(TipLine::text("Failure Observed", known(&format_date_time(failed.hour))));
     }
     tips.extend(token_tip(&o.cells[decision::TOKEN]));
     tips
-}
-
-fn end_note(page: &Page, noun: &str) -> String {
-    format!("{} {noun}", page.total)
 }
 
 pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
+    let date = t.date("date", "Date").keep().id();
     let kind = t.icons("kind", "Kind").unsortable().id();
-    let name = t.who("decision", "Decision").id();
+    let name = t.who("decision", "Decision").keep().id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").id();
     let state = t.status("status", "Status").id();
-    let left = t.figure_as("left", "Days left", Format::Integer, Kind::Track).id();
+    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
     let spent = t.text("cost", "Cost").id();
     let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
@@ -338,7 +334,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
                 .text(spent, cost(&child.cells[decision::PP_COST], &child.cells[decision::CP_COST]));
         }
     }
-    t.end_note(&end_note(page, "decisions"));
+    t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(NO_DECISIONS, None);
@@ -350,8 +346,8 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let name = t.who("event", "Event").id();
+    let date = t.date("date", "Date").keep().id();
+    let name = t.who("event", "Event").keep().id();
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
@@ -417,7 +413,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 .text(description, text(&child.cells[choice::DESCRIPTION]));
         }
     }
-    t.end_note(&end_note(page, "events"));
+    t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(NO_CHOICES, None);
@@ -441,7 +437,7 @@ pub static DECISIONS_VIEW: View = View {
 pub static CHOICES_VIEW: View = View {
     kind: "event-choices",
     view: "default",
-    title: "Event choices",
+    title: "Event Choices",
     group: "Politics",
     label: "Table",
     family: Family::Table,

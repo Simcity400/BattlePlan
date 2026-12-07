@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, Reason, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Readout, Who};
+use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, Head, PartSpec, RatioTone, Readout, Who};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -41,12 +41,19 @@ pub struct Bind {
     pub ranks: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
+    pub followed_who: Option<Who>,
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
+    pub readout_header: Option<Arc<str>>,
     pub hatched: Vec<Arc<str>>,
+    pub counts: bool,
+    pub segment_labels: bool,
+    pub nothing: Option<Arc<str>>,
+    pub ratio: Option<(RatioTone, u8)>,
+    pub name_header: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -65,12 +72,19 @@ impl Bind {
             ranks: false,
             top: None,
             followed: None,
+            followed_who: None,
             only: None,
             detail: None,
             facts: Vec::new(),
             info: None,
             readout: None,
+            readout_header: None,
             hatched: Vec::new(),
+            counts: false,
+            segment_labels: true,
+            nothing: None,
+            ratio: None,
+            name_header: None,
         }
     }
 
@@ -111,6 +125,14 @@ impl Bind {
     }
 }
 
+pub fn top_by(n: u32, measure: &str) -> String {
+    format!("Top {n} By {measure}")
+}
+
+pub fn chosen_by(measure: &str) -> String {
+    format!("Chosen Countries By {measure}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BindError {
     Column(Arc<str>),
@@ -135,8 +157,11 @@ fn no_row() -> Value {
     Value::NotRecorded(Reason::new(NO_ROW).expect("fixed reason"))
 }
 
-fn absent_who(key: &RowKey) -> Who {
-    Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")))
+fn absent_who(bind: &Bind, key: &RowKey) -> Who {
+    match &bind.followed_who {
+        Some(who) if bind.followed.as_ref() == Some(key) => who.clone(),
+        _ => Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason"))),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +197,9 @@ fn ambiguous(table: &Table, key: &RowKey, held: &[usize]) -> Value {
 }
 
 fn choose(bind: &Bind, table: &Table) -> Chosen {
+    if bind.nothing.is_some() {
+        return Chosen { picks: Vec::new(), followed: None };
+    }
     let mut seen: std::collections::HashSet<&RowKey> = std::collections::HashSet::new();
     let requested: Vec<&RowKey> = bind.only.iter().flatten().chain(bind.followed.as_ref()).filter(|key| seen.insert(*key)).collect();
     let mut qualified = None;
@@ -375,7 +403,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
             b.empty(&format!("No {} at this date.", label.to_lowercase()));
             if split && columns.is_empty() {
-                b.unsplit(NO_PARTS);
+                b.unsplit(population.breakdown.as_ref().map_or(NO_PARTS, Reason::as_str));
             }
             let need = match &bind.measure {
                 Measure::Need { need, .. } => Some(column(need)?),
@@ -412,7 +440,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         }
                     }
                     Pick::Missing { key, value } => {
-                        let mut r = b.row(key.as_str(), absent_who(&key), value.clone());
+                        let mut r = b.row(key.as_str(), absent_who(bind, &key), value.clone());
                         if need.is_some() {
                             r = r.target(value.clone());
                         }
@@ -449,7 +477,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
-                        b.share_row(key.as_str(), absent_who(&key), value.clone(), declared.iter().map(|p| (p.key.clone(), value.clone())));
+                        b.share_row(key.as_str(), absent_who(bind, &key), value.clone(), declared.iter().map(|p| (p.key.clone(), value.clone())));
                         continue;
                     }
                 };
@@ -472,6 +500,21 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| table.columns()[l].format.clone());
             let (left, right) = (&table.columns()[l].label, &table.columns()[r].label);
             let mut b = if *stacked { BarsBuilder::stacked_pair(hour, left, right, format) } else { BarsBuilder::butterfly(hour, left, right, format) };
+            if !*stacked {
+                if let Some((tone, decimals)) = bind.ratio {
+                    b.ratio(tone, decimals);
+                }
+                if let Some(header) = &bind.name_header {
+                    b.name_header(header);
+                }
+                if bind.direction == Direction::Descending {
+                    b.ordered_by(Head::Left);
+                }
+                match (bind.top, &bind.only) {
+                    (Some(n), None) => b.foot(&top_by(n, left)),
+                    _ => b.foot(&chosen_by(left)),
+                };
+            }
             for pick in order(bind, table, l, &[r], name, chosen).0 {
                 match pick {
                     Pick::Row(i) => {
@@ -481,7 +524,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), left, right);
                     }
                     Pick::Missing { key, value } => {
-                        b.sides_row(key.as_str(), absent_who(&key), value.clone(), value);
+                        b.sides_row(key.as_str(), absent_who(bind, &key), value.clone(), value);
                     }
                 }
             }
@@ -501,7 +544,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
                     }
                     Pick::Missing { key, value } => {
-                        b.row(key.as_str(), absent_who(&key), value.clone()).in_out(value.clone(), value);
+                        b.row(key.as_str(), absent_who(bind, &key), value.clone()).in_out(value.clone(), value);
                     }
                 }
             }
@@ -525,7 +568,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.pair_row(row.key.as_str(), Some((who(table, i, name, paint, art), value_of(&row.cells[v]))), Some(them));
                     }
                     Pick::Missing { key, value } => {
-                        b.pair_row(key.as_str(), Some((absent_who(&key), value)), None);
+                        b.pair_row(key.as_str(), Some((absent_who(bind, &key), value)), None);
                     }
                 }
             }
@@ -543,8 +586,20 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             builder.ranked();
         }
     }
+    if let Some(header) = bind.readout_header.as_deref().filter(|_| bind.readout.is_some()) {
+        builder.readout_header(header);
+    }
     if let Some(unit) = &bind.unit {
         builder.unit(unit);
+    }
+    if bind.counts {
+        builder.counted();
+    }
+    if !bind.segment_labels {
+        builder.unlabelled();
+    }
+    if let Some(why) = &bind.nothing {
+        builder.empty(why);
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());

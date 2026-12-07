@@ -3,7 +3,7 @@ use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, CONTRAST_RANGE, FOCUS_RING_WIDTH, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH,
     GLASS_HIGHLIGHT, GLASS_SATURATION, SPRING_OMEGA_SETTLE,
 };
-use crate::theme::{Anchor, Floor, FloorOn, Input, Keep, ModeDesign, Rule, Source};
+use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, ModeDesign, Rule, Source};
 use crate::*;
 
 fn hex(text: &str) -> Srgb8 {
@@ -93,8 +93,13 @@ impl Design {
     }
 }
 
-fn literal(srgb: &str, alpha: f32, keep: Keep, fade: bool, floor: Option<Floor>) -> Source {
-    Source::Literal { srgb: hex(srgb), alpha, rule: Rule { keep, floor, fade } }
+fn literal(srgb: &str, alpha: f32, keep: Keep, contrast: Option<Ends>, floor: Option<Floor>) -> Source {
+    Source::Literal { srgb: hex(srgb), alpha, rule: Rule { keep, floor, contrast } }
+}
+
+fn softens(soft: &str, alpha: f32) -> Option<Ends> {
+    let soft = Colour::new(hex(soft), alpha);
+    Some(Ends { soft, strong: soft })
 }
 
 fn text_pairing(name: &'static str, role: ColourRole) -> &'static [Pairing] {
@@ -650,7 +655,7 @@ fn a_floor_measured_on_a_translucent_colour_is_refused_by_name() {
     let [target, floored] = labels();
     let mut design = Design::new(Mode::Dark);
     design.set(target, Source::Input { input: Input::Accent, alpha: Some(0.8) });
-    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, false, Some(Floor { ratio: 4.5, on: FloorOn::Role(target) })));
+    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, None, Some(Floor { ratio: 4.5, on: FloorOn::Role(target) })));
     let refused = design.derive(design.reference).unwrap_err();
     assert!(matches!(refused, ThemeError::FloorOnTranslucent { role, on, .. } if role == floored && on == target), "{refused}");
 }
@@ -660,7 +665,7 @@ fn at_lower_contrast_a_floor_on_a_role_is_met_on_that_role_s_final_colour() {
     let [target, floored] = labels();
     let mut design = Design::new(Mode::Light);
     design.set(target, Source::Input { input: Input::Accent, alpha: None });
-    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Role(target) })));
+    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, softens("#eceef2", 1.0), Some(Floor { ratio: 4.5, on: FloorOn::Role(target) })));
     let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).unwrap();
     let ratio = contrast_ratio(theme.colour().get(floored).srgb, theme.colour().get(target).srgb);
     assert!(ratio >= 4.5, "{ratio}");
@@ -670,9 +675,9 @@ fn at_lower_contrast_a_floor_on_a_role_is_met_on_that_role_s_final_colour() {
 fn an_alias_of_a_fading_colour_is_measured_at_its_final_opacity_as_a_floor_target() {
     let [faded, alias, floored] = labels();
     let mut design = Design::new(Mode::Light);
-    design.set(faded, literal("#000000", 1.0, Keep::Fixed, true, None));
+    design.set(faded, literal("#000000", 1.0, Keep::Fixed, softens("#000000", 0.5), None));
     design.set(alias, Source::Role { role: faded, alpha: None });
-    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, false, Some(Floor { ratio: 4.5, on: FloorOn::Role(alias) })));
+    design.set(floored, literal("#ffffff", 1.0, Keep::Fixed, None, Some(Floor { ratio: 4.5, on: FloorOn::Role(alias) })));
     assert!(design.derive(design.reference).is_ok());
     let refused = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).unwrap_err();
     assert!(matches!(refused, ThemeError::FloorOnTranslucent { role, on, .. } if role == floored && on == alias), "{refused}");
@@ -683,8 +688,8 @@ fn a_floor_on_a_role_holds_when_only_its_target_fades() {
     let [target, ink] = labels();
     for (ratio, reached) in [(4.0, true), (12.0, false)] {
         let mut design = Design::new(Mode::Dark);
-        design.set(target, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
-        design.set(ink, literal("#3a3f46", 1.0, Keep::Fixed, false, Some(Floor { ratio, on: FloorOn::Role(target) })));
+        design.set(target, literal("#e9edf3", 1.0, Keep::Fixed, softens("#7a7f86", 1.0), Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+        design.set(ink, literal("#3a3f46", 1.0, Keep::Fixed, None, Some(Floor { ratio, on: FloorOn::Role(target) })));
         let full = design.derive(design.reference).unwrap();
         assert!(f64::from(contrast_ratio(full.colour().get(ink).srgb, full.colour().get(target).srgb)) >= ratio.min(9.0), "{ratio}");
         match design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }) {
@@ -704,10 +709,10 @@ fn a_floor_on_a_role_holds_when_only_its_target_fades() {
 fn at_lower_contrast_a_text_role_clears_the_surfaces_its_aliases_are_drawn_on() {
     let [ink, alias, faint, band] = labels();
     let mut design = Design::new(Mode::Dark);
-    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, softens("#7a7f86", 1.0), Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
     design.set(alias, Source::Role { role: ink, alpha: None });
     design.set(faint, Source::Role { role: alias, alpha: Some(0.9) });
-    design.set(band, literal("#5a5f66", 1.0, Keep::Fixed, false, None));
+    design.set(band, literal("#5a5f66", 1.0, Keep::Fixed, None, None));
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::PANEL, &[] as &[_]), (Ground::PANEL, Box::leak(Box::new([(band, 1.0)])))]));
     let pairing = |name, role| Pairing { name, ink: PairingInk::Role(role), text: true, on, opacity: 1.0 };
     design.gate.pairings = Box::leak(Box::new([pairing("fixture.aliasInk", alias), pairing("fixture.faintInk", faint)]));
@@ -768,10 +773,10 @@ fn a_custom_theme_derives_from_its_inputs_and_clears_every_floor() {
     let mut design = Design::new(Mode::Dark);
     design.set(glow, Source::Input { input: Input::Glow, alpha: Some(0.3) });
     design.set(accent, Source::Input { input: Input::Accent, alpha: None });
-    design.set(fixed, literal("#2c9e48", 1.0, Keep::Fixed, false, None));
-    design.set(offset, literal("#171b22", 0.72, Keep::Offset(Anchor::Input(Input::Canvas)), false, None));
-    design.set(ink, literal("#a2c4f0", 1.0, Keep::Hue(Anchor::Input(Input::Accent)), false, Some(Floor { ratio: 7.0, on: FloorOn::Panels })));
-    design.set(on_accent, literal("#ffffff", 1.0, Keep::Fixed, false, Some(Floor { ratio: 4.5, on: FloorOn::Role(accent) })));
+    design.set(fixed, literal("#2c9e48", 1.0, Keep::Fixed, None, None));
+    design.set(offset, literal("#171b22", 0.72, Keep::Offset(Anchor::Input(Input::Canvas)), None, None));
+    design.set(ink, literal("#a2c4f0", 1.0, Keep::Hue(Anchor::Input(Input::Accent)), None, Some(Floor { ratio: 7.0, on: FloorOn::Panels })));
+    design.set(on_accent, literal("#ffffff", 1.0, Keep::Fixed, None, Some(Floor { ratio: 4.5, on: FloorOn::Role(accent) })));
     design.set(ramped, Source::Ramp { ramp: RampKind::Sequential, step: 1 });
     design.keep = Keep::Hue(Anchor::Input(Input::Accent));
     design.gate.pairings = text_pairing("fixture.ink", ink);
@@ -802,12 +807,12 @@ fn a_custom_theme_derives_from_its_inputs_and_clears_every_floor() {
 fn a_custom_theme_that_cannot_hold_contrast_is_refused_with_its_reason() {
     let [ink, faint] = labels();
     let mut design = Design::new(Mode::Dark);
-    design.set(ink, literal("#ffffff", 1.0, Keep::Fixed, false, Some(Floor { ratio: 7.0, on: FloorOn::Panels })));
+    design.set(ink, literal("#ffffff", 1.0, Keep::Fixed, None, Some(Floor { ratio: 7.0, on: FloorOn::Panels })));
     let grey = ThemeInputs { canvas: hex("#777777"), ..design.reference };
     let refused = design.derive(grey).unwrap_err();
     assert!(matches!(refused, ThemeError::FloorUnreachable { role, on: FloorTarget::EveryPanel, .. } if role == ink), "{refused}");
     assert!(refused.to_string().contains(ink.name()), "{refused}");
-    design.set(faint, literal("#222222", 1.0, Keep::Fixed, false, None));
+    design.set(faint, literal("#222222", 1.0, Keep::Fixed, None, None));
     design.gate.pairings = text_pairing("fixture.faint", faint);
     let refused = design.derive(design.reference).unwrap_err();
     assert!(matches!(refused, ThemeError::TextBelowGate { name, .. } if name == design.gate.pairings[0].name), "{refused}");
@@ -818,27 +823,36 @@ fn a_custom_theme_that_cannot_hold_contrast_is_refused_with_its_reason() {
 }
 
 #[test]
-fn lower_contrast_pulls_inks_and_hairlines_toward_the_canvas() {
+fn contrast_moves_inks_and_hairlines_between_their_ends_through_the_reference() {
     let [accent, fixed, hairline, ink, alias, faint] = labels();
-    for (mode, rule_ink, start) in [(Mode::Dark, "#ffffff", "#e9edf3"), (Mode::Light, "#000000", "#161a21")] {
+    for (mode, rule_ink, ends, start) in [(Mode::Dark, "#ffffff", ["#d6dbe2", "#ffffff"], "#ebedf1"), (Mode::Light, "#141820", ["#2a2f36", "#000000"], "#15181b")] {
         let mut design = Design::new(mode);
+        design.reference.contrast = 75.0;
         design.set(accent, Source::Input { input: Input::Accent, alpha: None });
-        design.set(fixed, literal("#2c9e48", 0.5, Keep::Fixed, false, None));
-        design.set(hairline, literal(rule_ink, 0.5, Keep::Fixed, true, None));
-        design.set(ink, literal(start, 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+        design.set(fixed, literal("#2c9e48", 0.5, Keep::Fixed, None, None));
+        let rule = |a: f32| Colour::new(hex(rule_ink), a);
+        design.set(hairline, literal(rule_ink, 0.12, Keep::Fixed, Some(Ends { soft: rule(0.05), strong: rule(0.19) }), None));
+        let [soft, strong] = ends.map(|e| Colour::opaque(hex(e)));
+        design.set(ink, literal(start, 1.0, Keep::Fixed, Some(Ends { soft, strong }), Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
         design.set(alias, Source::Role { role: ink, alpha: None });
         design.set(faint, Source::Role { role: ink, alpha: Some(0.6) });
-        let full = design.derive(design.reference).unwrap();
-        let at = least(design.range);
-        let half = design.derive(ThemeInputs { contrast: at, ..design.reference }).unwrap();
-        let (f, h) = (|r| full.colour().get(r), |r| half.colour().get(r));
+        let at = |contrast: f32| design.derive(ThemeInputs { contrast, ..design.reference }).unwrap();
+        let (low, mid, reference, high) = (at(least(design.range)), at(62.5), at(75.0), at(100.0));
+        let c = |theme: &Theme, role| theme.colour().get(role);
+        assert_eq!(c(&reference, ink), Colour::opaque(hex(start)), "{mode:?}");
+        assert_eq!(c(&reference, hairline).alpha, 0.12, "{mode:?}");
+        assert_eq!((c(&low, hairline).alpha, c(&high, hairline).alpha), (0.05, 0.19), "{mode:?}: the ends are reached at the ends of the range");
+        assert!((c(&mid, hairline).alpha - 0.085).abs() < 1e-6, "{mode:?}: halfway to the soft end is halfway in alpha: {}", c(&mid, hairline).alpha);
+        assert_eq!(c(&high, ink), strong, "{mode:?}");
         let canvas = design.reference.canvas;
-        assert!(contrast_ratio(h(ink).srgb, canvas) < contrast_ratio(f(ink).srgb, canvas), "{mode:?}");
-        assert!(bound(&Panel::of(&design.gate, h), h(ink)) >= design.gate.text, "{mode:?}");
-        assert_eq!(h(hairline).alpha, f(hairline).alpha * (f64::from(at) / 100.0) as f32, "{mode:?}");
-        assert_eq!((h(fixed), h(accent)), (f(fixed), f(accent)), "{mode:?}");
-        assert_eq!(h(alias), h(ink), "{mode:?}");
-        assert_eq!(h(faint), h(ink).with_alpha(0.6), "{mode:?}");
+        let ratio = |theme: &Theme| contrast_ratio(c(theme, ink).srgb, canvas);
+        assert!(ratio(&low) < ratio(&mid) && ratio(&mid) < ratio(&reference) && ratio(&reference) < ratio(&high), "{mode:?}: contrast rises with the setting");
+        assert!(bound(&Panel::of(&design.gate, |r| c(&low, r)), c(&low, ink)) >= design.gate.text, "{mode:?}: the soft end is held at the text floor");
+        for theme in [&low, &mid, &high] {
+            assert_eq!((c(theme, fixed), c(theme, accent)), (c(&reference, fixed), c(&reference, accent)), "{mode:?}");
+            assert_eq!(c(theme, alias), c(theme, ink), "{mode:?}");
+            assert_eq!(c(theme, faint), c(theme, ink).with_alpha(0.6), "{mode:?}");
+        }
     }
 }
 
@@ -1070,7 +1084,7 @@ fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
     for theme in appearance_themes() {
         let same = theme.with_appearance(&Appearance::REFERENCE);
         assert_eq!(same, theme, "{:?}", theme.inputs());
-        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic }).with_appearance(&Appearance::default());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, corners: Corners { scale: 30.0, ..Appearance::REFERENCE.corners }, chart_motion: ChartMotion::Cinematic, ..Appearance::REFERENCE }).with_appearance(&Appearance::default());
         assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
         for scale in scales() {
             assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
@@ -1127,11 +1141,11 @@ fn a_flat_tint_changed_in_the_design_changes_what_chrome_glass_is_held_at() {
 }
 
 #[test]
-fn radius_scales_every_radius_role_but_the_round_one() {
+fn the_corner_scale_scales_every_radius_role_but_a_round_one() {
     for scale in scales() {
         let plain = Tokens::resolve(Theme::light(), scale);
-        let at = |radius: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { radius, ..Appearance::REFERENCE }), scale);
-        let (double, square) = (at(16.0), at(0.0));
+        let at = |by: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { corners: Corners { scale: by, ..Appearance::REFERENCE.corners }, ..Appearance::REFERENCE }), scale);
+        let (double, square) = (at(200.0), at(0.0));
         for role in RadiusRole::ALL {
             let (want_double, want_square) = if role == RadiusRole::Round { (plain.radius.get(role), plain.radius.get(role)) } else { (plain.radius.get(role) * 2.0, 0.0) };
             assert_eq!(double.radius.get(role), want_double, "{role:?} at {scale:?}");
@@ -1174,8 +1188,10 @@ fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
 
 #[test]
 fn an_appearance_outside_its_ranges_is_clamped_into_them() {
-    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0, ..Appearance::REFERENCE });
-    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0, ..Appearance::REFERENCE });
+    let corners = Corners { scale: 900.0, radii: Radii { panel: -3.0, chip: f32::NAN, overlay: 40.0, ..Appearance::REFERENCE.corners.radii } };
+    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, corners, ..Appearance::REFERENCE });
+    let held = Corners { scale: *Corners::SCALE.end(), radii: Radii { panel: 0.0, chip: 0.0, overlay: crate::ROUND, ..Appearance::REFERENCE.corners.radii } };
+    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, corners: held, ..Appearance::REFERENCE });
 }
 
 #[test]
@@ -1196,8 +1212,9 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
         }
     }
     let rank = |t: &Tokens| (t.followers.rank_follower.interval_count, t.followers.rank_follower.min_ms, t.followers.rank_follower.max_ms);
-    assert_eq!(rank(&snappy), (2, 60, 200));
-    assert_eq!(rank(&cinematic), (2, 213, 711));
+    assert_eq!(rank(&smooth), (2, 520, 520));
+    assert_eq!(rank(&snappy), (2, 260, 260));
+    assert_eq!(rank(&cinematic), (2, 924, 924));
     let axis = |t: &Tokens| (t.followers.axis_follower.grow_ratio, t.followers.axis_follower.shrink_ratio, t.followers.axis_follower.shrink_delay_ms);
     assert_eq!(axis(&snappy), (0.4, 0.18, 200));
     assert_eq!(axis(&cinematic), (0.4, 0.18, 711));
@@ -1240,8 +1257,8 @@ fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
     let mut colour = *base.colour();
-    colour.surface_canvas = Colour::opaque(hex("#202020"));
-    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.31)];
+    colour.surface_canvas = Colour::opaque(hex("#a0a0a0"));
+    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
     let design = GateDesign { pairings, pending: &[], ..GATE };
@@ -1258,7 +1275,7 @@ fn a_passing_joint_glass_request_is_preserved() {
 fn lower_contrast_honours_a_pending_chrome_pairings_recorded_floor() {
     let [ink, faint] = labels();
     let mut design = Design::new(Mode::Dark);
-    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, softens("#7a7f86", 1.0), Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
     design.set(faint, Source::Role { role: ink, alpha: None });
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = &[(Ground::PANEL, &[])];
     design.gate.pairings = Box::leak(Box::new([
@@ -1282,19 +1299,11 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
 }
 
 #[test]
-fn accepted_radius_bounds_include_the_rounded_runtime_factor() {
-    let reference = 1.322_431_2e-36_f32;
-    let scaled = crate::appearance::scaled_radius(25.0, 18.0, reference);
-    assert!(scaled.is_finite(), "a radius the generator accepts resolves finite: {scaled}");
-    assert_eq!(crate::appearance::scaled_radius(7.0, 12.0, 8.0), 10.5);
-}
-
-#[test]
 fn returning_to_reference_restores_a_contrast_faded_chrome_tint() {
     let live = ModeDesign::live(Mode::Dark);
     let mut sources = *live.sources;
     let Source::Literal { rule, .. } = sources[ColourRole::GlassChromeFlat as usize] else { panic!("the flat chrome tint is a literal") };
-    sources[ColourRole::GlassChromeFlat as usize] = Source::Literal { srgb: Srgb8::new(41, 52, 64), alpha: 0.97, rule: Rule { fade: true, ..rule } };
+    sources[ColourRole::GlassChromeFlat as usize] = Source::Literal { srgb: Srgb8::new(41, 52, 64), alpha: 0.97, rule: Rule { contrast: softens("#293440", 0.485), ..rule } };
     let view = ModeDesign { sources: Box::leak(Box::new(sources)), ..live };
     let theme = Theme::derive(ThemeInputs { contrast: least(view.contrast_range), ..view.reference }, &view).expect("the faded design derives");
     let faded = theme.colour().get(ColourRole::GlassChromeFlat).alpha;
@@ -1309,7 +1318,7 @@ fn returning_to_reference_restores_a_contrast_faded_chrome_tint() {
 fn a_floored_colour_reference_follows_its_referent_and_solves_its_floor() {
     let mut design = Design::new(Mode::Dark);
     let custom_warning = Srgb8::from_hex("#22d3ee").unwrap();
-    design.set(ColourRole::Warning, literal("#22d3ee", 1.0, Keep::Fixed, false, None));
+    design.set(ColourRole::Warning, literal("#22d3ee", 1.0, Keep::Fixed, None, None));
     design.set(
         ColourRole::TextWarning,
         Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
@@ -1319,7 +1328,7 @@ fn a_floored_colour_reference_follows_its_referent_and_solves_its_floor() {
     assert_eq!(theme.colour().get(ColourRole::TextWarning).srgb, custom_warning);
 
     let mut dim = Design::new(Mode::Dark);
-    dim.set(ColourRole::Warning, literal("#7a4a00", 1.0, Keep::Fixed, false, None));
+    dim.set(ColourRole::Warning, literal("#7a4a00", 1.0, Keep::Fixed, None, None));
     dim.set(
         ColourRole::TextWarning,
         Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
@@ -1337,7 +1346,7 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         .map(|p| p.name)
         .collect();
     assert!(!required_text.is_empty());
-    for canvas in ["#050505", "#08090b", "#0a0a0a"] {
+    for canvas in ["#000000", "#040404", "#050505", "#08090b", "#0a0a0a"] {
         for contrast in [100.0, least_contrast()] {
             let inputs = ThemeInputs { canvas: hex(canvas), contrast, ..ThemeInputs::DARK };
             let theme = Theme::custom(inputs).unwrap_or_else(|e| panic!("{canvas} at contrast {contrast} must be accepted: {e}"));
@@ -1348,14 +1357,13 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
             }
         }
     }
-    let refused = ["#000000", "#040404", "#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    let refused = ["#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
     for canvas in refused {
         let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#000000" | "#040404" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
-            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { .. }), "{canvas}: {err}"),
+            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
             "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
@@ -1371,8 +1379,11 @@ fn typography_scales_each_role_by_its_own_size_and_the_defaults_are_exactly_toda
     let plain = Tokens::resolve(Theme::dark(), scale);
     assert_eq!(plain.clone().typed(Typography::default()), plain, "the default typography is the resolved tokens, bit for bit");
     assert_eq!(plain.type_scale.title.family, TypeFamily::Display);
-    assert!(TypeRole::ALL.iter().filter(|&&r| r != TypeRole::Title).all(|&r| plain.type_scale.get(r).family == TypeFamily::Interface));
-    let typed = plain.clone().typed(Typography { interface: 20.0 / 16.0, display: 12.0 / 14.0, diagnostics: 8.0 / 12.0, own: [true, false, false, true] });
+    for role in TypeRole::ALL.into_iter().filter(|&r| r != TypeRole::Title) {
+        let spec = plain.type_scale.get(role);
+        assert_eq!(spec.family, if spec.tabular { TypeFamily::Figures } else { TypeFamily::Interface }, "{role:?}: figures draw in the Figures family, the rest in the interface family");
+    }
+    let typed = plain.clone().typed(Typography { interface: 20.0 / 16.0, display: 12.0 / 14.0, diagnostics: 8.0 / 12.0, own: [true, false, false, true, false] });
     for role in TypeRole::ALL {
         let (at, was) = (typed.type_scale.get(role), plain.type_scale.get(role));
         let by = if role == TypeRole::Title { 12.0 / 14.0 } else { 20.0 / 16.0 };
@@ -1381,4 +1392,109 @@ fn typography_scales_each_role_by_its_own_size_and_the_defaults_are_exactly_toda
     assert_eq!(typed.type_min_size, plain.type_min_size * 20.0 / 16.0);
     assert_eq!((typed.diagnostics.size, typed.diagnostics.family), (plain.type_scale.data.size * 8.0 / 12.0, TypeFamily::Diagnostics));
     assert!(typed.typography.owns(TypeFamily::Interface) && !typed.typography.owns(TypeFamily::Display));
+}
+
+#[test]
+fn liquid_glass_derives_and_passes_the_gate_across_the_contrast_range_in_both_modes() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let reference = ThemeInputs::reference(mode);
+        let mut moved = Vec::new();
+        for contrast in [least_contrast(), reference.contrast, CONTRAST_RANGE.1 as f32] {
+            let theme = Theme::custom(ThemeInputs { contrast, ..reference }).unwrap_or_else(|e| panic!("{mode:?} at contrast {contrast}: {e}"));
+            let measured: Vec<&str> = theme.gate_report().text.iter().map(|i| i.name).collect();
+            for face in LensFaceRole::ALL.map(|f| format!("lens.faces.{}.", f.name())).into_iter().chain(["lens.veil.".to_owned()]) {
+                assert!(measured.iter().any(|n| n.starts_with(&face)), "{mode:?} at contrast {contrast}: the gate measures the inks on {face}");
+            }
+            let glass = Tokens::resolve(&theme, Scale::ONE).lens;
+            let plain = glass.face(LensFaceRole::Plain);
+            assert_eq!(glass.face(LensFaceRole::Tint).ink, theme.colour().get(ColourRole::LensTintInk));
+            moved.push([plain.fill.alpha, plain.fill_edge.alpha, theme.colour().get(ColourRole::Hairline).alpha, theme.colour().get(ColourRole::RowHover).alpha, plain.sheen.alpha]);
+        }
+        let rises = |k: usize| moved[0][k] < moved[1][k] && moved[1][k] < moved[2][k];
+        assert!((0..4).all(rises), "{mode:?}: glass fill, separators and soft fills strengthen with contrast: {moved:?}");
+        assert!(moved[0][4] < moved[1][4] && moved[1][4] == moved[2][4], "{mode:?}: the sheen is full from the reference up, as the mock's opacity is: {moved:?}");
+    }
+}
+
+#[test]
+fn a_custom_accent_reaches_the_tinted_glass_its_ink_and_its_shadow() {
+    let hue = |s: Srgb8| s.oklch().h;
+    let apart = |a: f64, b: f64| (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0));
+    for (mode, accent) in [(Mode::Dark, "#dfa370"), (Mode::Light, "#9d3f00")] {
+        let reference = ThemeInputs::reference(mode);
+        let inputs = ThemeInputs { accent: hex(accent), ..reference };
+        let theme = Theme::custom(inputs).unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        let (was, now) = (Tokens::resolve(Theme::built_in(mode), Scale::ONE).lens, Tokens::resolve(&theme, Scale::ONE).lens);
+        let (before, tint) = (was.face(LensFaceRole::Tint), now.face(LensFaceRole::Tint));
+        for (part, a, b) in [("fill", before.fill, tint.fill), ("rim", before.fill_edge, tint.fill_edge), ("shadow", before.shadow[1].colour, tint.shadow[1].colour)] {
+            let (kept, held) = (apart(hue(a.srgb), hue(reference.accent)), apart(hue(b.srgb), hue(inputs.accent)));
+            assert!((kept - held).abs() < 12.0, "{mode:?}: the tint's {part} keeps its hue to the accent: {a:?} to {b:?}");
+        }
+        assert_ne!(tint.ink, before.ink, "{mode:?}");
+        let ink = theme.gate_report().text.iter().find(|i| i.name == "lens.faces.tint.lens-tint-ink").expect("the tint ink is measured");
+        assert!(ink.worst >= 4.5, "{mode:?}: the tint ink clears the text floor on the tint: {ink:?}");
+        let prominent = now.face(LensFaceRole::Prominent);
+        assert!(apart(hue(prominent.fill.srgb), hue(inputs.accent)) < 12.0, "{mode:?}: the prominent fill follows the accent: {prominent:?}");
+        assert!(contrast_ratio(prominent.ink.srgb, theme.colour().get(ColourRole::LensProminent).srgb) >= 4.5, "{mode:?}");
+    }
+}
+
+#[test]
+fn every_built_in_theme_derives_and_clears_the_gate_in_both_modes_with_its_style() {
+    use crate::library::BuiltInTheme;
+    let mut failed = Vec::new();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let half = built_in.half(mode);
+            match Theme::overridden(half.inputs, &built_in.overrides(mode)) {
+                Ok(theme) => {
+                    let styled = theme.with_appearance(&Appearance::of(&built_in.style, crate::ChartMotion::Smooth));
+                    assert_eq!(styled.appearance().corners, built_in.style.corners.within(), "{} {mode:?} keeps its corners", built_in.id);
+                    for &(role, colour) in half.colours {
+                        let drawn = styled.colour().get(role);
+                        if !crate::GlassSurface::ALL.iter().any(|surface| surface.spec().tint == role || surface.spec().flat_tint == role) {
+                            assert_eq!(drawn, colour, "{} {mode:?} draws its own {}", built_in.id, role.name());
+                        }
+                    }
+                    for (slot, &colour) in half.series.iter().enumerate() {
+                        assert_eq!(styled.series().slot(slot).map(|c| c.srgb), Some(colour), "{} {mode:?} series slot {}", built_in.id, slot + 1);
+                    }
+                }
+                Err(error) => failed.push(format!("{} {mode:?}: {error}", built_in.id)),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "every built-in theme clears the gate:\n{}", failed.join("\n"));
+    assert_eq!(BuiltInTheme::all().iter().filter(|theme| theme.kind != crate::ThemeKind::BuiltIn).count(), 14);
+    let reference = BuiltInTheme::reference();
+    assert_eq!(Appearance::of(&reference.style, crate::ChartMotion::Smooth), Appearance::REFERENCE);
+    assert_eq!(Theme::overridden(reference.half(Mode::Dark).inputs, &reference.overrides(Mode::Dark)).as_ref(), Ok(Theme::dark()));
+}
+
+#[test]
+fn an_overridden_role_is_kept_and_what_derives_from_it_follows_while_back_to_derived_restores_it() {
+    use crate::library::Overrides;
+    let inputs = ThemeInputs::DARK;
+    let plain = Theme::custom(inputs).unwrap();
+    let negative = Colour::opaque(Srgb8::new(230, 60, 160));
+    let changed = Theme::overridden(inputs, &Overrides { colours: vec![(ColourRole::Negative, negative)], series: vec![] }).unwrap();
+    assert_eq!(changed.colour().get(ColourRole::Negative), negative);
+    assert_ne!(changed.colour().get(ColourRole::TextNegative), plain.colour().get(ColourRole::TextNegative), "text-negative derives from the edited negative");
+    assert_eq!(Theme::overridden(inputs, &Overrides::default()).unwrap(), plain);
+    let past = Theme::overridden(inputs, &Overrides { colours: vec![], series: vec![(crate::SERIES_SLOTS, Srgb8::new(1, 2, 3))] });
+    assert_eq!(past.err(), Some(ThemeError::NoSeriesSlot { slot: crate::SERIES_SLOTS, slots: crate::SERIES_SLOTS }));
+    let grey = Theme::overridden(inputs, &Overrides { colours: vec![], series: vec![(0, Srgb8::new(128, 128, 128))] });
+    assert!(matches!(grey, Err(ThemeError::SeriesBelowChroma { slot: 0, .. })), "a grey chart colour is refused by the colour-blind gate: {grey:?}");
+}
+
+#[test]
+fn a_colour_survives_hsv_and_back_and_the_corners_of_hsv_are_the_primaries() {
+    for hex_text in ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#3a55b8", "#9aaef0", "#c58d04", "#808080", "#123456"] {
+        let colour = hex(hex_text);
+        assert_eq!(Hsv::of(colour).srgb(), colour, "{hex_text}");
+    }
+    assert_eq!(Hsv { h: 0.0, s: 1.0, v: 1.0 }.srgb(), hex("#ff0000"));
+    assert_eq!(Hsv { h: 1.0 / 3.0, s: 1.0, v: 1.0 }.srgb(), hex("#00ff00"));
+    assert_eq!(Hsv { h: 1.0, s: 1.0, v: 1.0 }.srgb(), hex("#ff0000"), "hue wraps");
+    assert_eq!(Hsv { h: 0.4, s: 0.0, v: 1.0 }.srgb(), hex("#ffffff"));
 }

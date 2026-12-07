@@ -7,6 +7,7 @@ use widget_core::model::Cell;
 use widget_core::{Art, Text, TextValue};
 
 use crate::art::{self, EquipmentIcon};
+use crate::categories::Category;
 use crate::definitions::{Continent, ContinentFact, Definitions, IconDesigner, IconOwner, IconPlace, Picture, RecordedIcon, VariantIconQuery};
 use crate::fold::{self, Holder, Holders, Hour, In, Input};
 use crate::keyed::NameKey;
@@ -59,11 +60,16 @@ fn not_recorded(why: &str) -> TextValue {
 pub struct Design {
     pub name: TextValue,
     pub art: Art,
+    pub category: Result<Option<Category>, String>,
 }
 
 impl Design {
     fn missing(why: &str) -> Self {
-        Design { name: not_recorded(why), art: art::equipment(EquipmentIcon::Unresolved(why), "Equipment") }
+        Design { name: not_recorded(why), art: art::equipment(EquipmentIcon::Unresolved(why), "Equipment"), category: Err(why.to_owned()) }
+    }
+
+    pub fn category_cells(&self, names: &Names) -> [Cell; 4] {
+        crate::categories::cells(names, &self.category)
     }
 
     pub fn name_cell(&self) -> Cell {
@@ -388,7 +394,12 @@ impl Designs {
         };
         match self.facts.as_ref() {
             Ok(facts) => Picked::Asked(Box::new(variant_icons::query(facts, variant, &equipment))),
-            Err(why) => Picked::Unasked { why: format!("The hour's country facts for equipment icons are unknown: {why}"), entry: entry() },
+            Err(why) => Picked::Unpictured {
+                why: format!("The hour's country facts for equipment icons are unknown: {why}"),
+                entry: entry(),
+                equipment,
+                capital: variant.flags & variant_icons::CAPITAL_FLAG != 0,
+            },
         }
     }
 
@@ -480,6 +491,7 @@ pub enum Base {
 pub enum Picked {
     Asked(Box<VariantIconQuery>),
     Unasked { why: String, entry: RecordedIcon },
+    Unpictured { why: String, entry: RecordedIcon, equipment: String, capital: bool },
 }
 
 fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
@@ -518,7 +530,12 @@ pub fn design_of(names: &Names, definitions: &Definitions, query: &DesignQuery) 
     let short = shown_text(&name).unwrap_or("Equipment").to_owned();
     let (picture, entry) = match picked {
         Picked::Asked(query) => (definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
-        Picked::Unasked { why, entry } => (Err(why.clone()), entry),
+        Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+    };
+    let category = match picked {
+        Picked::Asked(query) => category_of(definitions, &query.equipment, query.capital),
+        Picked::Unpictured { equipment, capital, .. } => category_of(definitions, equipment, *capital),
+        Picked::Unasked { why, .. } => Err(why.clone()),
     };
     let art = match picture {
         Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
@@ -530,7 +547,14 @@ pub fn design_of(names: &Names, definitions: &Definitions, query: &DesignQuery) 
             _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
         },
     };
-    Design { name, art }
+    Design { name, art, category }
+}
+
+fn category_of(definitions: &Definitions, equipment: &str, capital: bool) -> Result<Option<Category>, String> {
+    if capital {
+        return Ok(Some(Category::CapitalShips));
+    }
+    definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false))
 }
 
 pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Design> {
@@ -739,6 +763,7 @@ impl DesignQuery {
                 let picture = match picture {
                     Picked::Asked(query) => NameKey::List(vec![NameKey::Code(0), icon_key(query)]),
                     Picked::Unasked { why, entry } => NameKey::List(vec![NameKey::Code(1), words(why), entry_key(entry)]),
+                    Picked::Unpictured { why, entry, equipment, capital } => NameKey::List(vec![NameKey::Code(2), words(why), entry_key(entry), words(equipment), flag(*capital)]),
                 };
                 NameKey::List(vec![NameKey::Code(READ), name, picture])
             }
@@ -764,6 +789,7 @@ impl DesignQuery {
                 let picture = match picture.list() {
                     [NameKey::Code(0), query] => Picked::Asked(Box::new(icon_of(query)?)),
                     [NameKey::Code(1), why, entry] => Picked::Unasked { why: word(why)?, entry: entry_of(entry)? },
+                    [NameKey::Code(2), why, entry, equipment, capital] => Picked::Unpictured { why: word(why)?, entry: entry_of(entry)?, equipment: word(equipment)?, capital: flag_of(capital)? },
                     _ => return None,
                 };
                 DesignQuery::Read { name, picture }
@@ -775,9 +801,7 @@ impl DesignQuery {
 
 #[cfg(test)]
 mod tests {
-    use replay_columnar::manifest::Status;
     use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, LexicalTokenRow, PoliticalPartyRow, PoliticsRow, Recorded, StateRow, TagNameRow, VariantDefinitionRow};
-    use replay_recording::cells::TableReader;
     use widget_core::model::Paint;
 
     use super::*;
@@ -820,7 +844,7 @@ mod tests {
             VariantDefinitionRow { id: ORIGIN, equipment_token: 8, creator_link: KRR, origin_link: PQQ, icon_active: 0, ..Default::default() },
             VariantDefinitionRow { id: NO_TOKEN, equipment_token: 9, creator_link: KRR, icon_active: 0, ..Default::default() },
             VariantDefinitionRow { id: ORIGINAL_TAG, equipment_token: 7, creator_link: MNN, icon_active: 0, ..Default::default() },
-            VariantDefinitionRow { id: NO_APPEARANCE, equipment_token: 7, creator_link: PQQ, icon_active: 0, ..Default::default() },
+            VariantDefinitionRow { id: NO_APPEARANCE, equipment_token: 7, creator_link: PQQ, icon_active: 0, classifier_flags: variant_icons::CAPITAL_FLAG, ..Default::default() },
         ]
     }
 
@@ -859,20 +883,7 @@ mod tests {
             snapshot(synthetic, TableId::VariantDefinitions, &variants(hour));
         });
         let inputs: Vec<Input> = HOLDER_TABLES.into_iter().chain(INPUTS).collect();
-        let mut readers: Vec<TableReader> = inputs
-            .iter()
-            .map(|input| {
-                let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-                let mut reader = TableReader::new(&held, 0, input.table, Some(&columns)).unwrap();
-                if input.keyed {
-                    reader.index_keys();
-                }
-                reader.seek(&held, 0).unwrap();
-                reader
-            })
-            .collect();
-        let map: Vec<usize> = (0..readers.len()).collect();
-        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        let mut cursor = held.cursor(0, &inputs);
         let mut identities = Identities::default();
         identities.known(0, 1_000);
         for (index, tag) in (0..).zip(["KRR", "MNN", "PQQ"]) {
@@ -882,12 +893,7 @@ mod tests {
         let mut designs = Designs::new(Arc::new(names()), Arc::clone(&definitions), HOLDER_TABLES.len());
         let mut out = Vec::new();
         for hour in 0..HOURS {
-            if hour > 0 {
-                for reader in &mut readers {
-                    assert!(reader.step(&held).unwrap());
-                }
-            }
-            let at = Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before);
+            let at = cursor.at(hour as i32, hour == 0);
             holders.update(&at.input(0), &at.input(1), at.hour, &identities);
             let changed = designs.changes(&at, hour == 0);
             let read = [SUFFIXED, OWN_NAME, ORIGIN, NO_TOKEN, UNDEFINED, ORIGINAL_TAG, NO_APPEARANCE].map(|variant| {
@@ -896,9 +902,6 @@ mod tests {
                 (variant, design)
             });
             out.push((changed, read.to_vec()));
-            for (b, r) in before.iter_mut().zip(&readers) {
-                *b = Some(r.status());
-            }
         }
         out
     }
@@ -974,8 +977,27 @@ mod tests {
                 _ => None,
             })
         }
+        fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+            Ok(match token {
+                "zq_rifle_kit" => Some("interface_category_land".to_owned()),
+                "zq_field_gun" => Some("interface_category_upgrading".to_owned()),
+                _ => None,
+            })
+        }
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"pictures");
+        }
+    }
+
+    #[test]
+    fn a_design_s_category_is_its_type_s_unless_classified_a_capital_ship_with_or_without_icon_facts() {
+        for icon_facts in [true, false] {
+            let definitions = Arc::new(Definitions::with_source(Arc::new(Pictures(std::sync::Mutex::new(Vec::new()))) as Arc<dyn DefinitionSource>));
+            let h0 = &designs_with(false, icon_facts, definitions)[0];
+            assert_eq!(design(h0, SUFFIXED).category, Ok(Some(Category::Land)), "icon facts {icon_facts}");
+            assert_eq!(design(h0, NO_APPEARANCE).category, Ok(Some(Category::CapitalShips)), "a capital-classified design is a capital ship whatever its type");
+            assert!(design(h0, ORIGIN).category.as_ref().is_err_and(|why| why.contains("interface_category_upgrading")), "a category outside the six is refused by name");
+            assert!(design(h0, NO_TOKEN).category.is_err(), "a design whose type is not recorded has no category");
         }
     }
 

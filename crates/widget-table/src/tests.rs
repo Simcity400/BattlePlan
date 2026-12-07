@@ -342,6 +342,50 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
+fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column() {
+    let kit = Kit::new();
+    let build = |value: i64| {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("item", "Equipment").pinned().id();
+        let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
+        t.sort(cols[0], Direction::Descending);
+        let mut r = t.row("A").who(name, Who::named("Light Tank"));
+        for c in &cols {
+            r = r.value(*c, known(value));
+        }
+        t.build().unwrap().into_model()
+    };
+    let large = build(9_999_999);
+    let cx = kit.cx();
+    let at_rest: f32 = (1..large.columns().len()).map(|c| crate::fit::natural(&large, c, Some(2), &cx)).sum();
+    let crowded = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.9, 200.0));
+    assert!(crowded.layout.fit.hidden.is_empty(), "compact figures make room before any column gives way: {:?}", crowded.layout.fit.hidden);
+    let said = texts(crowded.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
+    assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
+    let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let tight = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.45, 200.0));
+    assert!(!tight.layout.fit.hidden.is_empty(), "when compact figures are not enough, a column gives way");
+    let said = texts(tight.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(!said.contains(&"9,999,999".to_owned()), "and a table narrow enough to hide a column keeps its figures compact: {said:?}");
+
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").pinned().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    let notes: Vec<_> = (0..3).map(|i| t.text(&format!("n{i}"), &format!("Note {i}")).id()).collect();
+    t.sort(delivered, Direction::Descending);
+    let mut r = t.row("A").who(giver, Who::named("United States")).value(delivered, known(8_343_333));
+    for n in &notes {
+        r = r.label(*n, "A long note that takes its room");
+    }
+    let agreements = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &agreements, None, &TableState::default(), body(340.0, 200.0));
+    let said = texts(narrow.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8.34M".to_owned()), "once columns give way, the figure column keeps its compact figure even when room is left over: {said:?}");
+}
+
+#[test]
 fn column_widths_do_not_move_while_values_change() {
     let kit = Kit::new();
     let a = five();
@@ -498,7 +542,7 @@ fn flags_and_art_ask_for_themselves_and_draw_the_named_placeholder() {
     let kit = Kit::new();
     let m = five();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
-    assert!(d.picture.wants.art.iter().any(|a| &**a == "flag:GER"));
+    assert!(d.picture.wants.art.iter().any(|(a, _)| &**a == "flag:GER"));
 }
 
 #[test]
@@ -547,6 +591,29 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure(printed.clone())), "{printed} in {:?}", tip.rows);
     assert_eq!(tip.hour, Some(base + 3), "a log row's tooltip names its own hour");
+}
+
+#[test]
+fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+    let kit = Kit::new();
+    let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
+    let m = scoreboard(1, &[("SOV", names[0], known(30), known(1)), ("GER", names[1], known(20), known(2)), ("YUG", names[2], known(10), known(3))]);
+    let mut cut = 0;
+    for w in [420.0, 300.0, 240.0, 200.0, 170.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        for p in &d.layout.placed {
+            for t in texts(p).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
+                match t.strip_suffix('\u{2026}') {
+                    Some(kept) => {
+                        cut += 1;
+                        assert!(names.iter().any(|n| n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is cut inside a word");
+                    }
+                    None => assert!(names.contains(&t.as_str()) || !names.iter().any(|n| n.starts_with(&t) && n.len() > t.len()), "at {w} px {t:?} is a name cut without saying so"),
+                }
+            }
+        }
+    }
+    assert!(cut > 0, "some width is narrow enough to shorten a name");
 }
 
 #[test]
@@ -701,7 +768,7 @@ fn a_one_cell_change_patches_a_few_hundred_bytes() {
     let kit = Kit::new();
     let cx = kit.cx();
     let a = big(28, 1, None);
-    let b = big(28, 1, Some((10, 175)));
+    let b = big(28, 1, Some((10, 130)));
     let state = TableState::default();
     let mut scene = Scene::new();
     let mut step = |m: &TableModel| {
@@ -714,7 +781,7 @@ fn a_one_cell_change_patches_a_few_hundred_bytes() {
     step(&a);
     assert_eq!(step(&a), 0);
     let bytes = step(&b);
-    assert!(bytes <= 2048, "one changed value patched {bytes} bytes");
+    assert!(bytes <= 512, "one changed value that moves no row patched {bytes} bytes");
 }
 
 #[test]
@@ -790,15 +857,11 @@ fn every_cell_kind_draws_and_speaks() {
     let flags = t.flags("flags", "Flags").id();
     let icons = t.icons("icons", "Traits").id();
     let win = t.win_rate("win", "Won–lost").id();
-    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
-    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
-    let bal = t.stock("bal", "Balance", Format::Integer, StockForm::Balance).id();
     let status = t.status("status", "Status").id();
     let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
     let mark = t.mark("mark", "").id();
     let act = t.action("act", "").id();
     t.scroll_when_narrow().sort(track, Direction::Descending);
-    let stock = Stock { produced: known(10), need: known(14), balance: known(-4), share: Fixed::new(-3, 1).ok(), ai: false };
     t.row("r")
         .who(who, Who::named("Arvenia"))
         .figure(out_of, Figure::of(known(3)).out_of(known(20)))
@@ -810,9 +873,6 @@ fn every_cell_kind_draws_and_speaks() {
         .flags(flags, vec![Who::named("A").art(Art::new("flag:A", "A")), Who::named("B")])
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .win_rate(win, known(5), known(2))
-        .stock(net, stock.clone())
-        .stock(sum, stock.clone())
-        .stock(bal, stock)
         .status(status, Status { word: TextValue::Known(Text::new("Running").unwrap()), mark: StatusMark::Dot, tone: Tone::Positive })
         .pair(pair, known(3), known(1), vec![Segment { share: Fixed::new(75, 2).unwrap(), paint: Paint::Series(1), hatched: false }, Segment { share: Fixed::new(25, 2).unwrap(), paint: Paint::Series(2), hatched: false }])
         .mark(mark, MarkCell::Glyph(Glyph::Helmet))
@@ -823,12 +883,11 @@ fn every_cell_kind_draws_and_speaks() {
     let spoken: Vec<(usize, String)> = p.cells().map(|c| (c.column, c.spoken.clone())).collect();
     assert_eq!(p.cells().count(), m.columns().len() - 1, "{spoken:?}");
     let s = |c: usize| p.cells().find(|x| x.column == c).unwrap().printed.clone();
-    assert_eq!(s(out_of.index()), "3 / 20");
+    assert_eq!(s(out_of.index()), "3/20");
     assert_eq!(s(two.index()), "\u{2212}7");
     assert_eq!(s(shade.index()), "+3");
     assert_eq!(s(win.index()), "5\u{2013}2");
     assert_eq!(s(pair.index()), "Won 3, Lost 1");
-    assert_eq!(s(sum.index()), "10 \u{2212} 14 = \u{2212}4");
     let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
     assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
     assert!(narrow.layout.fit.hidden.is_empty());
@@ -1049,12 +1108,12 @@ proptest! {
         let rescaled = if order::scales(&c, &[2], None)[0].max == max_before { 0 } else { n };
         let digits = |m: &TableModel| m.rows.cell(at, 2).value().and_then(Value::measured).map(|f| f.to_string().len());
         let shifted = if digits(&a) == digits(&b) { 0 } else { records * 4 };
-        let cost = |m: &TableModel, l: &TableLayout, others: &TableLayout| {
+        let cost = |m: &TableModel, l: &TableLayout, keep: &dyn Fn(&RowKey) -> bool| {
             let mut out = Out::new();
             TableFamily::marks(m, l, &state, &cx, &mut out);
             let all = out.finish().0;
             let mut rest = l.clone();
-            rest.placed.retain(|p| others.placed.iter().any(|q| q.key == p.key));
+            rest.placed.retain(|p| keep(&p.key));
             let mut out = Out::new();
             TableFamily::marks(m, &rest, &state, &cx, &mut out);
             let kept = out.finish().0;
@@ -1062,11 +1121,14 @@ proptest! {
             let rows = l.placed.len() - rest.placed.len();
             (records, records + records / 4 + 2 * marks + 2 * rows)
         };
-        let (entered_records, entered_order) = cost(&c, &laid_after, &laid_before);
-        let (_, left_order) = cost(&was, &laid_before, &laid_after);
+        let (entered_records, entered_order) = cost(&c, &laid_after, &|k| laid_before.placed.iter().any(|q| &q.key == k));
+        let (_, left_order) = cost(&was, &laid_before, &|k| laid_after.placed.iter().any(|q| &q.key == k));
         let entering = entered_records * 64 + (entered_order + left_order) * 4;
-        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering;
-        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window", bytes, moved, rescaled, entering);
+        let passed: Vec<&RowKey> = before.iter().zip(&after).filter(|(x, y)| x != y).map(|(_, y)| y).collect();
+        let (_, passed_order) = cost(&c, &laid_after, &|k| !passed.contains(&k));
+        let repainted = passed_order * 4;
+        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering + repainted;
+        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window, {} bytes for the paint order of rows that changed place", bytes, moved, rescaled, entering, repainted);
         prop_assert_eq!(after, sorted_keys(&b, &state));
     }
 
@@ -1145,19 +1207,22 @@ fn row_height_bars_and_rank_follow_the_widgets_choices() {
     let with = |choices: Choices| draw(&kit, &m, None, &TableState { choices: std::sync::Arc::new(choices), ..TableState::default() }, body(900.0, 600.0)).layout;
     let plain = with(Choices::default());
     assert_eq!(plain.panes[0].geo.base, st.row_height.get(scene_style::Density::Normal));
-    assert!(plain.fit.rank_w > 0.0 && plain.fit.cols.iter().any(|c| c.bars), "the view's own defaults: ranked, bars on every column");
+    let bars: Vec<usize> = plain.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
+    assert!(plain.fit.rank_w > 0.0 && !plain.fit.markers, "the view's own defaults: ranked, rank changes off");
+    assert_eq!(bars, [2], "by default only the sorted column draws its bars");
     let comfortable = with(Choices { density: Some(scene_style::Density::Comfortable), ..Choices::default() });
     assert_eq!(comfortable.panes[0].geo.base, st.row_height.get(scene_style::Density::Comfortable));
     assert_eq!(comfortable.density, scene_style::Density::Comfortable);
     let quiet = with(Choices { bars: Some(BarsMode::Off), rank: Some(false), ..Choices::default() });
-    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar behind any figure");
-    assert_eq!(quiet.fit.rank_w, 0.0, "the rank column is hidden");
-    let sorted = with(Choices { bars: Some(BarsMode::Sorted), ..Choices::default() });
-    let bars: Vec<usize> = sorted.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
-    assert_eq!(bars, [2], "only the sorted column keeps its bars");
+    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar under any figure");
+    assert!(quiet.fit.rank_w > 0.0 && !quiet.fit.markers, "a ranked table keeps its rank without its changes");
+    let every = with(Choices { bars: Some(BarsMode::All), ..Choices::default() });
+    assert!(every.fit.cols.iter().filter(|c| c.bars).count() > 1, "every column with bars draws them");
+    let changes = with(Choices { rank: Some(true), ..Choices::default() });
+    assert!(changes.fit.markers, "rank changes on shows the rank triangles");
     let unranked = tree();
     let ranked = draw(&kit, &unranked, None, &TableState { choices: std::sync::Arc::new(Choices { rank: Some(true), ..Choices::default() }), ..TableState::default() }, body(600.0, 400.0)).layout;
-    assert!(ranked.fit.rank_w > 0.0, "a table the view leaves unranked shows its rank when chosen");
+    assert_eq!(ranked.fit.rank_w, 0.0, "a table the view leaves unranked is never ranked by the rank changes switch");
 }
 
 #[test]
@@ -1223,6 +1288,27 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     let back = Menu::of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
     assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
     assert!(!Menu::of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
+    assert_eq!(first.placed("n", 0).order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"], "a column dragged to the top stays below the columns that are always shown");
+}
+
+#[test]
+fn an_optional_column_starts_hidden_and_shows_when_switched_on() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let total = t.figure("total", "Total Score", Format::Integer).short("Score").id();
+    let air = t.figure("air", "Air", Format::Integer).optional().id();
+    t.row("ITA").who(who, Who::named("Italy")).value(total, known(30)).value(air, known(4));
+    let m = t.build().unwrap().into_model();
+    let plain = TableState::default();
+    let menu = Menu::of(&m, &plain);
+    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.shown, c.locked)).collect::<Vec<_>>(), [("country".to_owned(), true, true), ("total".to_owned(), true, false), ("air".to_owned(), false, false)], "the recording's optional column is listed, off");
+    let shown = |state: &TableState| draw(&kit, &m, None, state, body(900.0, 300.0)).layout.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>();
+    assert_eq!(shown(&plain), [who.index(), total.index()]);
+    let on = TableState { choices: std::sync::Arc::new(menu.shown(&m.columns()[air.index()].key, true)), ..TableState::default() };
+    assert_eq!(shown(&on), [who.index(), total.index(), air.index()], "switched on, it is drawn");
+    let off = Menu::of(&m, &on).shown(&m.columns()[air.index()].key, false);
+    assert!(off.columns.is_empty(), "switched back off, nothing is stored");
 }
 
 fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {
@@ -1289,7 +1375,7 @@ fn copy_carries_every_component_of_each_figure_without_a_qualification() {
     let m = t.build().unwrap().into_model();
     assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Data missing");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded");
 }
 
 #[test]
@@ -1308,8 +1394,8 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
-    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Data missing"));
-    assert_eq!(exact_text(&m, 0, army.index()), "Data missing");
+    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
+    assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
@@ -1324,25 +1410,17 @@ fn compound_cells_keep_the_state_of_every_figure() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
-    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
-    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
     let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
     t.scroll_when_narrow();
-    let unread = Stock { produced: known(10), need: known(14), balance: Value::NotRecorded(reason("Balance unread")), share: None, ai: false };
-    let partial = Stock { produced: known(10), need: known(14), balance: Value::partial(Fixed::integer(-4), reason("Trade unread"), Bound::Partial), share: None, ai: false };
     t.row("r")
         .who(who, Who::named("Arvenia"))
-        .stock(net, unread)
-        .stock(sum, partial)
         .pair(pair, Value::partial(Fixed::integer(3), reason("2 days unread"), Bound::AtLeast), known(1), Vec::new());
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
-    assert_eq!(shown("net balance"), Some(widget_core::Shown::Missing), "an unrecorded balance is shown as missing");
-    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Exact), "a partial balance in a sum is a plain number");
     assert_eq!(shown("pair a"), Some(widget_core::Shown::Exact), "a lower-bound operand in a pair is a plain number");
-    let _ = (net, sum, pair);
+    let _ = pair;
 }
 
 #[test]
@@ -1355,9 +1433,9 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
-    assert_eq!(cell_of(p, allies.index()).spoken, "Data missing");
+    assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), "Data missing");
+    assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);
@@ -1459,17 +1537,18 @@ fn the_next_reading_is_matched_by_column_key_and_kind() {
         let _ = r;
         t.build().unwrap().into_model()
     };
+    let every = TableState { choices: std::sync::Arc::new(Choices { bars: Some(BarsMode::All), ..Choices::default() }), ..TableState::default() };
     let now = mk(1, &[("a", 50), ("b", 100)]);
     let lacking = mk(2, &[("b", 100)]);
-    let d = draw(&kit, &now, Some(&lacking), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&lacking), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
     assert_eq!(bar.from, bar.to, "a column the next reading lacks holds its mark");
     let lacking_b = mk(2, &[("a", 50)]);
-    let d = draw(&kit, &now, Some(&lacking_b), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&lacking_b), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 3);
     assert_eq!(bar.from, bar.to, "a column past the end of the next reading holds its mark");
     let reordered = mk(2, &[("b", 10), ("a", 100)]);
-    let d = draw(&kit, &now, Some(&reordered), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&reordered), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
     let full = behind_bar(d.layout.placed(&RowKey::from("z")).unwrap(), 2);
     assert_eq!(bar.to.width(), full.from.width(), "the bar glides to the next reading of the same column");
@@ -2465,50 +2544,105 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     Ok(())
 }
 
+fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), TestCaseError> {
+    let kit = Kit::new();
+    let refused = refused::refused();
+    let view = |l: &TableLayout| laid_out(l);
+    let check = widget_core::testing::KeptKit::<TableFamily> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: &view,
+        targets: &|_| Vec::new(),
+        acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
+        refused: &refused,
+        seed,
+    };
+    let mut track_b = spec.track_b;
+    let steps = kept_steps(spec, changes, with_next, size);
+    let stats = widget_core::testing::kept_matches_full(&check, &steps);
+    prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
+    let stats = stats.unwrap();
+    let truth = oracles(&kit, &steps);
+    prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
+    let mut clicked = false;
+    for (k, report) in stats.iter().enumerate().skip(1) {
+        let (change, _) = &changes[k - 1];
+        let r = &report.stats;
+        clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
+        track_b ^= matches!(change, KStep::Rekind);
+        if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
+            match change {
+                KStep::Nothing => {
+                    prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
+                    prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
+                }
+                KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused::refused();
-        let view = |l: &TableLayout| laid_out(l);
-        let check = widget_core::testing::KeptKit::<TableFamily> {
-            cx: kit.cx(),
-            frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
-            subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
-            fractions: &[0.0, 0.5, 1.0],
-            layout: &view,
-            targets: &|_| Vec::new(),
-            acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
-            refused: &refused,
-            seed,
-        };
-        let mut track_b = spec.track_b;
-        let steps = kept_steps(spec, &changes, with_next, (w, h));
-        let stats = widget_core::testing::kept_matches_full(&check, &steps);
-        prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
-        let stats = stats.unwrap();
-        let truth = oracles(&kit, &steps);
-        prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
-        let mut clicked = false;
-        for (k, report) in stats.iter().enumerate().skip(1) {
-            let (change, _) = &changes[k - 1];
-            let r = &report.stats;
-            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
-            track_b ^= matches!(change, KStep::Rekind);
-            if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
-                match change {
-                    KStep::Nothing => {
-                        prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
-                        prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
-                    }
-                    KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
-                    _ => {}
-                }
-            }
-        }
+        kept_case(spec, &changes, with_next, (w, h), seed)?;
     }
+}
+
+#[test]
+fn a_kept_table_refits_its_columns_to_the_rows_it_draws_after_a_reorder() {
+    let spec = KSpec {
+        rows: vec![
+            KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 1, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 2, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 3, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 4, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 5, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 6, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 7, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 8, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 9, a: known(-1010), b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 10, a: Value::Zero, b: Value::Zero, t: known(12), name: " ".into(), parent: Some(23), group: None, total: false, reveal: None, open: false, hour: Some(1034), alias: 0, pane: 0, bar: None },
+            KRow { id: 11, a: Value::partial(Fixed::new(821, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), b: Value::partial(Fixed::new(45, 1).unwrap(), reason("partial"), Bound::Partial), t: Value::NotApplicable(reason("No navy")), name: "lT icw".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: Some(973), alias: 0, pane: 1, bar: Some(14) },
+            KRow { id: 12, a: Value::partial(Fixed::new(21, 1).unwrap(), reason("partial"), Bound::Partial), b: Value::partial(Fixed::new(828, 2).unwrap(), reason("partial"), Bound::Partial), t: Value::partial(Fixed::new(553, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), name: "n i".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 13, a: Value::partial(Fixed::new(566, 1).unwrap(), reason("partial"), Bound::Partial), b: Value::partial(Fixed::new(525, 1).unwrap(), reason("partial"), Bound::Partial), t: Value::partial(Fixed::new(914, 1).unwrap(), reason("partial"), Bound::Partial), name: " p ".into(), parent: None, group: Some(2), total: false, reveal: None, open: true, hour: None, alias: 2, pane: 1, bar: None },
+            KRow { id: 14, a: Value::Zero, b: known(4006232), t: Value::partial(Fixed::new(792, 1).unwrap(), reason("partial"), Bound::Partial), name: "".into(), parent: None, group: Some(0), total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(true), grouped: true, ranks: 0, top: None, shape: 4, paned: false, followed: Some(5), track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'],
+    };
+    let changes = vec![
+        (KStep::Flip, vec![KPoke::Click(0.44788724, 0.05642294)]),
+        (KStep::Rekind, vec![]),
+        (KStep::AddColumn, vec![]),
+        (KStep::Theme, vec![]),
+        (KStep::Name(9085282835428494241, "N Y Ic".into()), vec![]),
+        (KStep::DropColumn, vec![]),
+        (KStep::Add(3708004820672576468, Value::NotRecorded(reason("Not recorded here"))), vec![KPoke::Wheel(-24.358492, 110.69249)]),
+        (KStep::Reverse, vec![KPoke::Leave]),
+        (KStep::Flip, vec![]),
+    ];
+    kept_case(spec, &changes, false, (802.83936, 208.8229), 5566942444673794403).unwrap();
+}
+
+#[test]
+fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 4, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![
+        (KStep::Grow, vec![]),
+        (KStep::Cells(vec![(0, Value::Zero)]), vec![]),
+        (KStep::Add(0, Value::Zero), vec![]),
+        (KStep::Grow, vec![KPoke::Leave]),
+        (KStep::Grow, vec![KPoke::Key(0)]),
+        (KStep::Flip, vec![KPoke::Wheel(0.0, 1.0e6)]),
+    ];
+    kept_case(spec, &changes, false, (866.4529, 300.5839), 12653678487387617808).unwrap();
 }
 
 fn tv(s: &str) -> TextValue {
@@ -3188,7 +3322,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_keeps_full_accessible_name() {
+fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -3201,8 +3335,6 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
-    assert!(col.use_tags, "overflowing country should switch the country column to tags");
     let drawn_of = |key: &str| -> String {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
@@ -3214,23 +3346,14 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
             })
             .expect("country cell drawn")
     };
-    assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
-    assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert_eq!(drawn_of("ITA"), "Italy", "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("DRC");
+    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
     assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
-
-    let mut t = TableBuilder::new(1);
-    let who = t.who("country", "Country").pinned().id();
-    let score = t.figure("score", "Score", Format::Integer).keep().id();
-    t.sort(score, widget_core::Direction::Descending).top(1);
-    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(20)).country("ITA");
-    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(10)).country("DRC");
-    let topped = t.build().unwrap().into_model();
-    let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
-    assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
 }
 
 struct FamilyMeasure {
@@ -3258,4 +3381,46 @@ fn a_table_measures_and_draws_every_string_in_the_tables_family() {
     let seen: Vec<String> = text.seen.borrow().iter().cloned().collect();
     assert_eq!(seen, ["Tables"], "the table's names, figures, heads and notes all ask for the tables font");
     assert_eq!(cx.ty(scene_style::TypeRole::Body).family, scene_style::TypeFamily::Interface, "outside the table the context keeps its own family");
+}
+
+#[test]
+fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_pill() {
+    let kit = Kit::new();
+    let feed = |newest: i32| {
+        let mut t = TableBuilder::log(newest, None);
+        let name = t.text("n", "Event").id();
+        for hour in 0..=newest {
+            t.row(&format!("e{hour}")).label(name, &format!("Event {hour}")).hour(hour);
+        }
+        t.build().unwrap().into_model()
+    };
+    let before = feed(40);
+    let mut state = TableState::default();
+    state.list.scroll = 200.0;
+    let first = draw(&kit, &before, None, &state, body(600.0, 300.0)).layout;
+    assert!(first.fresh.is_none(), "nothing new yet");
+    let settled = TableFamily::settle(&before, &first, &state);
+    let top = |l: &TableLayout, key: &str| l.placed(&RowKey::from(key)).map(|p| p.top - l.scroll);
+    let anchor = settled.anchor.as_ref().expect("a scrolled feed remembers the row at its top").key.clone();
+    let after = feed(42);
+    let second = draw(&kit, &after, None, &settled, body(600.0, 300.0)).layout;
+    assert_eq!(top(&second, anchor.as_str()), top(&first, anchor.as_str()), "the rows on screen hold still");
+    assert!(second.scroll > first.scroll && top(&first, anchor.as_str()).is_some(), "the list grew above the view");
+    assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(before).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0));
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(widget_core::model::Valid::new(after.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (pill, ..) = p.layout().unwrap().fresh.clone().expect("the panel offers the pill too");
+    let spoken = p.semantics().into_iter().find(|n| n.name == crate::layout::FRESH).expect("the pill is named");
+    assert_eq!(spoken.bounds, pill, "the pill is drawn where its layout puts it, not moved with a row");
+    assert!(matches!(p.pick(pill.centre()).map(|h| h.target), Some(widget_core::Target::Body(TableTarget::Fresh))), "and a press there reaches it");
+    let mut back = TableFamily::settle(&after, &second, &settled);
+    back.list.scroll = 0.0;
+    let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;
+    assert!(at_top.fresh.is_none(), "at the top there is nothing to offer");
 }

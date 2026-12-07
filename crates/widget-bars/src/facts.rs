@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::model::Table;
+use widget_core::model::{Paint, Table};
 use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
@@ -10,6 +10,7 @@ use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, TextValue,
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
+use crate::ratio::{self, Ratio};
 
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
@@ -18,6 +19,9 @@ const SHARES: &str = "Shares";
 const PARTS: &str = "Parts";
 const CAPTION: &str = "Caption";
 const RANK: &str = "Rank";
+pub const OTHER: &str = "Other";
+pub const OTHER_PART: &str = "part:~other";
+const UNSUMMED: &str = "The parts counted in Other are too large to add together.";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -73,8 +77,8 @@ pub fn tweens(now: &Facts<'_>, next: &Facts<'_>) -> bool {
 }
 
 pub struct Part<'a> {
-    pub key: &'a Arc<str>,
-    pub column: usize,
+    pub key: Arc<str>,
+    pub paint: Option<Paint>,
     pub count: Fact<'a>,
     pub share: Option<Share>,
 }
@@ -89,7 +93,7 @@ pub enum About {
 pub enum Shape<'a> {
     Race { value: Fact<'a>, target: Option<Fact<'a>>, shortfall: Option<Fact<'a>>, parts: Vec<Part<'a>> },
     Shares { whole: Fact<'a>, parts: Vec<Part<'a>> },
-    Sides { left: Fact<'a>, right: Fact<'a> },
+    Sides { left: Fact<'a>, right: Fact<'a>, ratio: Option<(Ratio, u8)> },
     Split { ours: Option<Fact<'a>>, theirs: Option<(Option<&'a TextValue>, Fact<'a>)>, opponent: Option<&'a RowKey> },
     Net { value: Fact<'a>, inflow: Option<Fact<'a>>, outflow: Option<Fact<'a>>, caption: Option<&'a TextValue> },
 }
@@ -149,7 +153,13 @@ fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue
 }
 
 fn parts_of<'a>(t: &'a Table, cols: &Cols, i: usize) -> Vec<Part<'a>> {
-    cols.parts.iter().map(|&c| Part { key: &t.columns()[c].key, column: c, count: fact_at(t, i, c), share: None }).collect()
+    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: t.columns()[c].paint, count: fact_at(t, i, c), share: None }).collect();
+    if let Some(&first) = cols.other.first() {
+        let values: Vec<Value> = cols.other.iter().map(|&c| t.cell(i, c).value().cloned().unwrap_or_else(unrecorded)).collect();
+        let sum = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(fixed(UNSUMMED)));
+        parts.push(Part { key: Arc::from(OTHER_PART), paint: cols.other_paint, count: Fact::new(OTHER, Cow::Owned(sum), &t.columns()[first].format), share: None });
+    }
+    parts
 }
 
 fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
@@ -201,7 +211,11 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
             }
             Shape::Shares { whole, parts }
         }
-        Form::Paired | Form::StackedPair => Shape::Sides { left: required(cols.left, &INTEGER), right: required(cols.right, &INTEGER) },
+        Form::Paired | Form::StackedPair => {
+            let (left, right) = (required(cols.left, &INTEGER), required(cols.right, &INTEGER));
+            let ratio = spec.ratio.filter(|_| form == Form::Paired).map(|(_, decimals)| (Ratio::of(left.value(), right.value()), decimals));
+            Shape::Sides { left, right, ratio }
+        }
         Form::Split => {
             let ours = held(t, i, cols.value);
             let theirs = held(t, i, cols.opp_value).map(|f| (cell(t, i, cols.opp_name).text(), f));
@@ -266,6 +280,13 @@ impl Facts<'_> {
         }
     }
 
+    pub fn part_paint(&self, key: &str) -> Option<Paint> {
+        match &self.shape {
+            Shape::Shares { parts, .. } | Shape::Race { parts, .. } => parts.iter().find(|p| &*p.key == key).and_then(|p| p.paint),
+            _ => None,
+        }
+    }
+
     pub fn same_opponent(&self, next: &Facts<'_>) -> bool {
         match (&self.shape, &next.shape) {
             (Shape::Split { opponent: a, .. }, Shape::Split { opponent: b, .. }) => a == b,
@@ -285,7 +306,10 @@ impl Facts<'_> {
                 said.push(spoken_as(&whole));
                 said.extend(parts.iter().map(part_said));
             }
-            Shape::Sides { left, right } => said.extend([spoken_as(&left), spoken_as(&right)]),
+            Shape::Sides { left, right, ratio } => {
+                said.extend([spoken_as(left), spoken_as(right)]);
+                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::RATIO, r.text(*decimals))));
+            }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
                 if let Some((name, f)) = theirs {
@@ -314,12 +338,22 @@ impl Facts<'_> {
             }
             Shape::Shares { whole, parts } => {
                 rows.push(row_of(whole));
-                for p in parts {
+                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.text().reason.is_some())).collect();
+                held.sort_by(|a, b| b.count.amount().unwrap_or(f64::NEG_INFINITY).total_cmp(&a.count.amount().unwrap_or(f64::NEG_INFINITY)));
+                for p in held {
                     part_rows(p, &mut rows);
                 }
             }
-            Shape::Sides { left, right } => {
+            Shape::Sides { left, right, ratio } => {
                 rows.extend([(About::Side(Side::Left), tip_row(left)), (About::Side(Side::Right), tip_row(right))]);
+                if let Some((r, decimals)) = ratio {
+                    let value = match r {
+                        Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
+                        Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
+                    };
+                    rows.push((About::Row, TipRow::new(ratio::RATIO, value)));
+                }
             }
             Shape::Split { ours, theirs, .. } => match (opponent, theirs) {
                 (true, Some((_, f))) => rows.push(row_of(f)),

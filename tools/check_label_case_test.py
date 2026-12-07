@@ -1,0 +1,138 @@
+"""Tests for tools/check-label-case.py: python tools/check_label_case_test.py"""
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SPEC = importlib.util.spec_from_file_location("check_label_case", os.path.join(ROOT, "tools", "check-label-case.py"))
+lc = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(lc)
+
+FIXTURE = """const LOOK: &str = "Army size";
+const CHOICES: &[(&str, &str)] = &[("lines", "Lines over time"), ("race", "Race")];
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Rank by", kind: OptionKind::Choice { choices: &[("men", "Fielded manpower"), ("ic", "IC")], default: "men" } };
+pub const SHOWN: OptionSpec = OptionSpec { name: "shown", label: "Lines Shown", kind: OptionKind::Choice { choices: CHOICES, default: "lines" }.shown_when(When::on("x")) };
+pub static VIEW: View = View { kind: "army-size", view: "race", title: LOOK, group: "army", label: "Share of the World", program: Program::Bars(race) };
+pub const MEN: ColumnSpec = ColumnSpec::new("men", CellKind::Value, "the meaning is a sentence").label("Manpower").unit("people").decimals(2);
+pub const PP: ColumnSpec = ColumnSpec::new("pp", CellKind::Value, "points").label("Resistance Speed").unit("pp per Day");
+const PRESETS: &[StaticPreset] = &[StaticPreset { id: "a", kind: "k", view: "v", title: "Factories: By type", category: "Economy", choices: &[("values", "recorded")] }];
+static ROWS: Choices = Choices { dataset: &D, key: "", label: "name", choose: "Choose a region", find: "Find a region", unset: Unset::Every };
+pub const FLOW: OptionSpec = between(&[("in", "Imports in"), ("out", "Exports Out")]);
+// label: "Not read"
+#[cfg(test)]
+mod tests {
+    const T: OptionSpec = OptionSpec { name: "t", label: "test label", kind: OptionKind::Toggle { default: false } };
+}
+struct ColumnDef { key: &'static str, label: &'static str, hint: &'static str }
+const COLUMNS: [ColumnDef; 2] = [ColumnDef { key: "men", label: "Fielded manpower", hint: "a sentence" }, ColumnDef { key: "ic", label: "Factories", hint: "a sentence" }];
+const fn figure(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec { ColumnSpec::new(key, CellKind::Value, meaning).label(label) }
+pub const WON: ColumnSpec = figure("won", "Battles won", "a sentence");
+fn row(label: &str) -> Row { Row { label } }
+const SAID: Row = row("Look around");
+pub fn table() -> Table { Table::new(vec![Column::new("days", "Days until"), Column::new("next", "Election")]) }
+fn card(b: &mut CardBuilder) { b.section("sec", "Research pool"); b.figure("fill", "Equipment fill", Format::Progress).unit("per day"); }
+fn bars() -> BarsBuilder { BarsBuilder::butterfly(hour, "Taken from them", DEALT, Format::Integer) }
+const DEALT: &str = "Dealt To Them";
+fn log(t: &mut TableBuilder) { t.counted(total, "peace deal", "Peace Deals"); }
+const GO: Named = Named::button("Go to Date"); const PICK: Entry = unset_entry("Follow the Player", Icon::Globe, true); const C: Calendar = Calendar { commit_label: "Go to Date", other: 1 };
+"""
+
+
+class Refusals(unittest.TestCase):
+    def test_each_title_case_site_is_read_and_sentences_keys_comments_and_tests_are_not(self):
+        found = [(line, site, label) for line, site, label, _ in lc.refusals(FIXTURE)]
+        self.assertEqual(found, [
+            (1, "View title", "Army size"),
+            (2, "choice label", "Lines over time"),
+            (3, "OptionSpec label", "Rank by"),
+            (3, "choice label", "Fielded manpower"),
+            (5, "View label", "Share of the World"),
+            (6, "ColumnSpec unit", "people"),
+            (7, "ColumnSpec unit", "pp per Day"),
+            (8, "StaticPreset title", "Factories: By type"),
+            (9, "Choices find", "Find a region"),
+            (10, "choice label", "Imports in"),
+            (17, "ColumnDef label", "Fielded manpower"),
+            (19, "figure label", "Battles won"),
+            (22, "new label", "Days until"),
+            (23, "figure label", "Equipment fill"),
+            (23, "section label", "Research pool"),
+            (23, "unit label", "per day"),
+            (24, "butterfly label", "Taken from them"),
+            (26, "counted label", "peace deal"),
+            (27, "button label", "Go to Date"),
+            (27, "commit_label", "Go to Date"),
+            (27, "unset_entry label", "Follow the Player"),
+        ])
+
+    def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):
+        found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
+        self.assertEqual(found, [])
+        self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))
+        self.assertTrue(lc.product(Path("crates/app-shell/src/chrome.rs")))
+        self.assertFalse(lc.product(Path("crates/replay/src/campaign/writer.rs")))
+
+    def test_every_word_is_capitalised_small_words_too_and_known_units_pass(self):
+        self.assertIsNone(lc.lowercase_word("Share Of The World"))
+        self.assertIsNone(lc.lowercase_word("Find A Country"))
+        self.assertIsNone(lc.lowercase_word("pp Per Day"))
+        self.assertIsNone(lc.lowercase_word("eAPM"))
+        self.assertIsNone(lc.lowercase_word("Day/Night Cycle (HP)"))
+        self.assertEqual(lc.lowercase_word("Share of the World"), "of")
+        self.assertEqual(lc.lowercase_word("Of the World"), "the")
+        self.assertEqual(lc.lowercase_word("of the World"), "of")
+        self.assertEqual(lc.lowercase_word("pp per Day"), "per")
+        self.assertEqual(lc.lowercase_word("Taken by"), "by")
+        self.assertEqual(lc.lowercase_word("Losses (ours)"), "(ours)")
+        self.assertEqual(lc.lowercase_word("Kills/losses"), "losses")
+        self.assertEqual(lc.lowercase_word("Lend-lease Agreements"), "lease")
+        self.assertIsNone(lc.lowercase_word("Lend-Lease Agreements"))
+
+
+class Scan(unittest.TestCase):
+    def test_a_refusal_names_file_line_and_label_and_test_files_are_skipped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates" / "native-demo" / "src"
+            source.mkdir(parents=True)
+            (source / "view.rs").write_text('\npub const A: OptionSpec = OptionSpec { name: "a", label: "Area fill", kind: K };\n', encoding="utf-8")
+            (source / "view_tests.rs").write_text('const B: OptionSpec = OptionSpec { name: "b", label: "lower", kind: K };\n', encoding="utf-8")
+            lines = [line for line in lc.scan(root) if "PENDING" not in line]
+        self.assertEqual(lines, ["crates/native-demo/src/view.rs:2: OptionSpec label 'Area fill': 'fill' starts in lowercase; write it in Title Case"])
+
+    def test_a_constant_another_file_defines_is_read_by_its_crate_path_or_by_a_name_only_one_file_defines(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates" / "app-shell" / "src"
+            (source / "frame").mkdir(parents=True)
+            (source / "header.rs").write_text('pub const FOLLOW: &str = "Follow the Player";\npub const TWICE: &str = "Go to date";\n', encoding="utf-8")
+            (source / "other.rs").write_text('pub const TWICE: &str = "Go elsewhere";\n', encoding="utf-8")
+            (source / "frame" / "mod.rs").write_text('pub const TWICE: &str = "Find a campaign";\n', encoding="utf-8")
+            (source / "chrome.rs").write_text('fn entries() {\n    picker::unset_entry(crate::header::FOLLOW, Icon::Globe, true);\n    Named::button(TWICE);\n    Named::button(crate::frame::TWICE);\n    m.search(id, &mut text, crate::other::TWICE, "Search", "/");\n}\n', encoding="utf-8")
+            lines = lc.scan(root)
+        self.assertEqual(lines, [
+            "crates/app-shell/src/chrome.rs:2: unset_entry label 'Follow the Player': 'the' starts in lowercase; write it in Title Case",
+            "crates/app-shell/src/chrome.rs:4: button label 'Find a campaign': 'a' starts in lowercase; write it in Title Case",
+            "crates/app-shell/src/chrome.rs:5: search label 'Go elsewhere': 'elsewhere' starts in lowercase; write it in Title Case",
+        ])
+
+    def test_a_pending_file_is_skipped_while_it_refuses_and_fails_once_it_does_not(self):
+        name = "crates/native-demo/src/rebuilt.rs"
+        with mock.patch.dict(lc.PENDING, {name: "rebuilt elsewhere"}), tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            path.write_text('const A: OptionSpec = OptionSpec { name: "a", label: "Area fill", kind: K };\n', encoding="utf-8")
+            pending = [line for line in lc.scan(root) if line.startswith(name)]
+            self.assertEqual(pending, [])
+            path.write_text('const A: OptionSpec = OptionSpec { name: "a", label: "Area Fill", kind: K };\n', encoding="utf-8")
+            pending = [line for line in lc.scan(root) if line.startswith(name)]
+        self.assertEqual(pending, [f"{name}: listed in PENDING but every label is in Title Case; remove it from the list"])
+
+
+if __name__ == "__main__":
+    unittest.main()

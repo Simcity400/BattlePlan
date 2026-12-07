@@ -5,6 +5,8 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
+
+use crate::casualty_lives::BranchLives;
 use game_model::casualties::Identity;
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -17,48 +19,52 @@ const NO_TAG: &str = "The recording holds no tag for this country";
 pub const TAKEN: ColumnSpec = ColumnSpec::new(
     "taken",
     CellKind::Value,
-    "Personnel casualties the country took from attackers the game recorded, land, naval and air, summed over every war relation it has been in",
+    "Personnel casualties the country took from attackers the game recorded, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count",
 )
-.label("Casualties taken")
-.unit("casualties");
+.label("Casualties Taken")
+.unit("Casualties");
 
 pub const DEALT: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
-    "Personnel casualties the country inflicted on its enemies, land, naval and air, summed over every war relation it has been in",
+    "Personnel casualties the country inflicted on its enemies, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count",
 )
-.label("Casualties dealt")
-.unit("casualties");
+.label("Casualties Dealt")
+.unit("Casualties");
 
-pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties from unknown attackers").unit("casualties");
+pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties From Unknown Attackers").unit("Casualties");
 
-pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties dealt and taken").unit("casualties");
 
 pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
     "last-hour",
     CellKind::Value,
     "The last game hour this country identity held a slot; empty while it still holds a slot at the hour",
 )
-.label("Last active hour");
+.label("Last Active Hour");
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
-    version: 1,
+    version: 3,
     title: "Casualties by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total",
-    columns: &[NAME, PAINT, ART, TAG, TAKEN, DEALT, UNKNOWN, TOTAL, LAST_HOUR],
+    columns: &[NAME, PAINT, ART, TAG, TAKEN, DEALT, UNKNOWN, LAST_HOUR],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag or CasualtyTotals is not complete; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap shows its totals as at-least lower bounds; a country with no casualty total (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a country with no war relation (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
 };
 
 pub const FIELDS: [&str; 4] = ["dealt", "taken", "unknown", "partial"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &CASUALTY_TOTALS,
-    inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CasualtyTotals, columns: &FIELDS, keyed: false }],
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::CasualtyLifetimes, columns: &["taken_a", "taken_b"], keyed: false },
+        Input { table: TableId::CasualtyTotals, columns: &FIELDS, keyed: false },
+    ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
@@ -68,6 +74,7 @@ pub static DATASET: Dataset = Dataset {
 pub const PARTIAL: &str = "Part of this country's war history fell in a recording gap, so its casualties may be higher than shown";
 pub const NOT_SUMMED: &str = "The recording could not sum this country's casualties at this hour";
 pub const UNKNOWN_NOT_RECORDED: &str = "Casualties from unknown attackers could not be told apart from the war relations' counters at this hour";
+pub const UNKNOWN_UNREAD: &str = "Casualties from unknown attackers in hours the recording did not read are not counted";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Witnessed {
@@ -248,12 +255,14 @@ impl IdentityBook {
     }
 
     fn resolve_tag(&mut self, number: u32, own: Option<&[u8]>, names: &In<'_>) -> Arc<str> {
-        if let Some(held) = self.tags.get(&number) {
-            return Arc::clone(held);
+        let spelled = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|s| names.text(self.name_col, s))).filter(|t| !t.is_empty());
+        let Some(bytes) = spelled else {
+            return self.tags.get(&number).map_or_else(|| Arc::from(format!("tag {number}")), Arc::clone);
+        };
+        let text: Arc<str> = Arc::from(String::from_utf8_lossy(bytes).as_ref());
+        if self.tags.get(&number) != Some(&text) {
+            self.tags.insert(number, Arc::clone(&text));
         }
-        let bytes = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|s| names.text(self.name_col, s))).filter(|t| !t.is_empty());
-        let text: Arc<str> = bytes.map_or_else(|| Arc::from(format!("tag {number}")), |t| Arc::from(String::from_utf8_lossy(t).as_ref()));
-        self.tags.insert(number, Arc::clone(&text));
         text
     }
 
@@ -534,21 +543,47 @@ impl Totals {
     }
 }
 
-pub fn total(raw: &Raw) -> Option<i128> {
-    Some(i128::from(raw.dealt?) + i128::from(raw.taken?))
-}
-
 pub fn table_columns() -> Vec<Column> {
     let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
-    columns.extend([TAKEN, DEALT, UNKNOWN, TOTAL, LAST_HOUR].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
+    columns.extend([TAKEN, DEALT, UNKNOWN, LAST_HOUR].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     columns
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unknown {
+    before: Option<(Option<i64>, bool)>,
+    now: Option<i64>,
+    lower: bool,
+}
+
+fn put_unknown(unknown: &Unknown, w: &mut Writer) {
+    w.opt(&unknown.before, |w, &(value, lower)| {
+        w.opt(&value, |w, &value| w.i64(value));
+        w.bool(lower);
+    });
+    w.opt(&unknown.now, |w, &value| w.i64(value));
+    w.bool(unknown.lower);
+}
+
+fn unknown_of(r: &mut Reader<'_>) -> Result<Unknown, CodecError> {
+    Ok(Unknown { before: r.opt(|r| Ok((r.opt(|r| r.i64())?, r.bool()?)))?, now: r.opt(|r| r.i64())?, lower: r.bool()? })
+}
+
+fn unknown_cell(unknown: Option<&Unknown>) -> Cell {
+    Cell::Value(match unknown {
+        Some(Unknown { now: Some(value), lower: true, .. }) => Value::partial(Fixed::integer(i128::from(*value)), reason(UNKNOWN_UNREAD), Bound::AtLeast),
+        Some(Unknown { now: Some(value), .. }) => Value::known(Fixed::integer(i128::from(*value))),
+        _ => Value::NotRecorded(reason(UNKNOWN_NOT_RECORDED)),
+    })
 }
 
 pub struct CasualtyTotals {
     shown: Shown<u64>,
     identities: Arc<Identities>,
     book: IdentityBook,
+    lives: BranchLives,
     totals: Totals,
+    unknown: Kept<Identity, Unknown>,
     emitted: HashMap<Identity, u64>,
     refused: Option<String>,
     seen: u64,
@@ -557,6 +592,8 @@ pub struct CasualtyTotals {
 
 const FIELDS_PART: u8 = handover::OWN;
 const BOOK_PART: u8 = handover::OWN + 1;
+const LIVES_PART: u8 = handover::OWN + 6;
+const UNKNOWN_PART: u8 = handover::OWN + 9;
 
 impl CasualtyTotals {
     pub fn new(facts: &Facts) -> Self {
@@ -564,7 +601,9 @@ impl CasualtyTotals {
             shown: Shown::new(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
+            lives: BranchLives::new(),
             totals: Totals::default(),
+            unknown: Kept::new(),
             emitted: HashMap::new(),
             refused: None,
             seen: u64::MAX,
@@ -577,6 +616,7 @@ impl CasualtyTotals {
     }
 
     fn refuse(&mut self, why: String) {
+        self.lives.dark();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -587,8 +627,40 @@ impl CasualtyTotals {
         self.refused = Some(why);
     }
 
+    fn carry_unknown(&mut self) {
+        let held: Vec<(Identity, Unknown)> = self.unknown.iter().map(|(&id, &unknown)| (id, unknown)).collect();
+        for (id, unknown) in held {
+            let before = Some((unknown.now, unknown.lower));
+            if unknown.before != before {
+                self.unknown.insert(id, Unknown { before, ..unknown });
+            }
+        }
+    }
+
+    fn darken_unknown(&mut self) {
+        let held: Vec<(Identity, Unknown)> = self.unknown.iter().filter(|(_, unknown)| !unknown.lower).map(|(&id, &unknown)| (id, unknown)).collect();
+        for (id, unknown) in held {
+            self.unknown.insert(id, Unknown { lower: true, ..unknown });
+        }
+    }
+
+    fn update_unknown(&mut self, id: Identity) {
+        let before = self.unknown.get(&id).and_then(|unknown| unknown.before);
+        let raw = self.totals.get(id).copied();
+        let (now, lower) = match (before, raw) {
+            (None, raw) => (raw.and_then(|raw| raw.unknown), false),
+            (Some(held), None) => held,
+            (Some((Some(was), lower)), Some(Raw { unknown: Some(now), .. })) => (was.checked_add(now), lower),
+            (Some(_), Some(_)) => (None, false),
+        };
+        let next = Unknown { before, now, lower };
+        if self.unknown.get(&id) != Some(&next) && (self.lives.holds(id) || self.unknown.contains_key(&id)) {
+            self.unknown.insert(id, next);
+        }
+    }
+
     fn row(&mut self, id: Identity, held: &Holders, hour: i32) {
-        let (Some(rec), Some(raw)) = (self.book.get(id), self.totals.get(id)) else {
+        let (Some(rec), Some(sum)) = (self.book.get(id), self.lives.sum(id)) else {
             if let Some(row_id) = self.emitted.remove(&id) {
                 self.shown.remove(row_id);
             }
@@ -600,17 +672,23 @@ impl CasualtyTotals {
             }
             return;
         };
+        let partial = self.lives.partial(id);
         let last_hour = if rec.live { Cell::Empty } else { Cell::Value(Value::known(Fixed::integer(i128::from(rec.last_hour)))) };
         let mut cells = Vec::with_capacity(9);
         cells.extend(id_cells);
-        cells.push(casualties(raw.taken.map(i128::from), raw.partial, NOT_SUMMED));
-        cells.push(casualties(raw.dealt.map(i128::from), raw.partial, NOT_SUMMED));
-        cells.push(casualties(raw.unknown.map(i128::from), false, UNKNOWN_NOT_RECORDED));
-        cells.push(casualties(total(raw), raw.partial, NOT_SUMMED));
+        cells.push(casualties(sum.taken, partial, NOT_SUMMED));
+        cells.push(casualties(sum.dealt, partial, NOT_SUMMED));
+        cells.push(unknown_cell(self.unknown.get(&id)));
         cells.push(last_hour);
         let row_id = rec.row_id();
         self.emitted.insert(id, row_id);
         self.shown.set(row_id, key, cells);
+    }
+
+    fn settle_kept(&mut self) {
+        self.book.settle();
+        self.lives.settle();
+        self.unknown.settle();
     }
 }
 
@@ -618,22 +696,27 @@ impl Fold for CasualtyTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
             self.book.close_open();
+            self.carry_unknown();
         }
         let book_dirty = self.book.update(&at.input(0), &at.input(1), at.hour);
         let held = at.holders();
         let holding = held.holding();
-        let input = at.input(2);
+        let (lifetimes, input) = (at.input(2), at.input(3));
         let recovering = self.refused.is_some();
         let reload = input.whole || input.moved || recovering;
         let why = holding
             .refused()
             .map(str::to_owned)
+            .or_else(|| (!lifetimes.complete()).then(|| format!("Casualties are not known at this hour: {}", lifetimes.refusal(TableId::CasualtyLifetimes))))
             .or_else(|| (!input.complete()).then(|| format!("Casualties are not known at this hour: {}", input.refusal(TableId::CasualtyTotals))));
         if let Some(why) = why {
             self.refuse(why);
             return;
         }
         let mut dirty = self.totals.update(&input, reload);
+        let checked: Vec<Identity> = if reload { self.totals.identities().collect() } else { dirty.iter().copied().collect() };
+        dirty.extend(self.lives.flag(&self.totals, checked));
+        dirty.extend(self.lives.update(&lifetimes, lifetimes.whole || lifetimes.moved || recovering));
         dirty.extend(book_dirty);
         let all = reload || held.whole() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
@@ -643,12 +726,13 @@ impl Fold for CasualtyTotals {
         }
         if all {
             dirty.extend(self.emitted.keys().copied());
-            dirty.extend(self.totals.identities());
+            dirty.extend(self.lives.identities());
         } else if !held.changed().is_empty() {
             let slots = held.changed();
-            dirty.extend(self.totals.identities().filter(|id| slots.contains(&id.0)));
+            dirty.extend(self.lives.identities().filter(|id| slots.contains(&id.0)));
         }
         for id in dirty {
+            self.update_unknown(id);
             self.row(id, held, at.hour);
         }
         if all || recovering {
@@ -659,22 +743,20 @@ impl Fold for CasualtyTotals {
     fn gap(&mut self, why: &str) {
         self.book.close_open();
         self.totals.clear();
+        self.darken_unknown();
         self.seen = u64::MAX;
         self.refused = None;
         self.refuse(why.to_owned());
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.book.settle();
+        self.settle_kept();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
-        self.book.settle();
+        self.settle_kept();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -695,17 +777,20 @@ impl Fold for CasualtyTotals {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.book.export(BOOK_PART, out)
+        self.shown.export(handover::SHOWN, out) && self.book.export(BOOK_PART, out) && self.lives.export(LIVES_PART, out) && self.unknown.export(UNKNOWN_PART, out, put_unknown)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, FIELDS_PART];
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, UNKNOWN_PART];
         parts.extend(IdentityBook::parts(BOOK_PART));
+        parts.extend(BranchLives::parts(LIVES_PART));
         handover::claimed(records, &parts)?;
         self.refused = one_record(records, FIELDS_PART, "casualty totals' fields", why_of)?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.book.import(BOOK_PART, records)?;
+        self.lives.import(LIVES_PART, records)?;
+        self.unknown.import(UNKNOWN_PART, records, unknown_of)?;
         let (book, shown) = (&self.book, &self.shown);
         self.emitted = book.ids().filter_map(|id| book.get(id).map(|record| (id, record.row_id()))).filter(|&(_, row)| shown.has(row)).collect();
         Ok(())
@@ -715,6 +800,8 @@ impl Fold for CasualtyTotals {
         let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let book = self.book.changed(BOOK_PART, out);
-        scalars && shown && book
+        let lives = self.lives.changed(LIVES_PART, out);
+        let unknown = self.unknown.changed(UNKNOWN_PART, out, put_unknown);
+        scalars && shown && book && lives && unknown
     }
 }

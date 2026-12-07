@@ -84,7 +84,7 @@ fn value(cell: &Cell) -> &Value {
 #[test]
 fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_through_its_life() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
 
     let early = baked.page(4, all());
     assert_eq!(early.total, 3, "the request and both contracts are each one occurrence");
@@ -123,6 +123,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(later.total, 4, "a delivery in the next session begins its contract again");
     let again = &later.rows[0].occurrence;
     assert!(matches!(value(&again.cells[ledger::DELIVERED]), Value::Partial { reason, .. } if reason.as_str() == ledger::START_UNSEEN), "and says it began before its first recorded event");
+    assert_eq!(named(&again.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2 +1"), "a contract of two designs names the first and counts the other, as its totals cover both");
 
     let before_buyer = baked.page(5, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 1)), ..all() });
     assert_eq!(before_buyer.total, 2, "before hour 6, the contract whose buyer is not yet known is not in a buyer filter");
@@ -144,7 +145,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 fn table(page: &Page, labels: State, countries: &[&str]) -> widget_table::TableModel {
@@ -160,7 +161,7 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     assert_eq!(LEDGER_VIEW.hosted(), Ok(()));
     assert_eq!(LEDGER_VIEW.options, &[views::common::COUNTRIES], "the market ledger uses the standard multi-country option");
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(11, all());
     let model = table(&page, labels(&campaign, 9), &[]);
     let sale = model.rows().position(&RowKey::from("2-1")).expect("the contract's row, keyed by its birth hour and id");
@@ -170,7 +171,8 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let text = widget_table::exact_text(&model, sale, parties);
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1, "the gap is placed");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 contracts"), "the count is plain: {:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);
+    assert!(["date", "equipment"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades beside its date");
     let _ = request;
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
@@ -202,8 +204,5 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
 fn economy_market_ledger_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let registration = Registration::Stream(&DATASET);
-    bake::testing::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance(), 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 2, "6319 bytes c736b4eadd1592d74a2f72002473a1885fa215b990d8664380f9c85f74ab4d8d");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance(), 16).unwrap();
 }

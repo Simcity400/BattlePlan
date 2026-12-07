@@ -40,7 +40,6 @@ Casualties are keyed by two holder identities and the relation lifetime. A holde
 
 The casualty pairs and breakdown products read per recording block instead of walking hours. Cut pairs where either holder changes its tag. The breakdown also cuts at war membership changes and uses the asked country's recorded view of the war. If two wars hold the same lifetime, report it outside both with the ambiguity reason. An ended lifetime keeps the war it had at its last hour. Name the wars only through the requested window end. Read the manifest with each indexed window so the consumer can place the span even when it has no rows to show.
 
-[Army mix](../../crates/dashboard-land/src/products/army.rs) · [Combat Log losses](../../crates/dashboard-land/src/products/army_losses.rs) · [Casualty products](../../crates/dashboard-wars/src/products/casualties.rs)
 
 ## Keep equipment losses with their coverage evidence
 
@@ -50,4 +49,4 @@ Destruction and Combat Log land coverage describe different evidence. Read recor
 
 Search the declared sunk-ship log only in occupied six-hour buckets. Date each ship by its sinking hour and retain the greatest observed count for each signature. A later listing does not erase an earlier count. Add chart bin endpoints only when they change, with exact reads available separately. An unrecorded value does not establish that a prior amount ended. Unavailable totals tables supply no exact values.
 
-[Equipment losses](../../crates/dashboard-production/src/products/equipment_losses.rs) · [Cause naming](../../crates/dashboard-production/src/products/equipment_losses/content.rs) · [Coverage reader](../../crates/dashboard-production/src/products/equipment_losses/coverage.rs)
+[Losses](../../crates/native-production/src/losses.rs)

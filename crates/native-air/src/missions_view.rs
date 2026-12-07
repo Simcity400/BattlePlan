@@ -51,7 +51,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
 
     let mission_indices: Vec<usize> = (0..MISSION_COUNT)
         .filter_map(|bit| t.column(&format!("m{bit}")))
-        .filter(|&col| rows.iter().any(|&row| !matches!(t.cell(row, col), Cell::Empty)))
+        .filter(|&col| rows.iter().any(|&row| !matches!(t.cell(row, col), Cell::Empty | Cell::Value(Value::Zero))))
         .collect();
 
     let absent = reason(ABSENT);
@@ -88,7 +88,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
 pub static DEFAULT: View = View {
     kind: "air-missions",
     view: "default",
-    title: "Air missions",
+    title: "Air Missions",
     group: "Air",
     label: "Table",
     family: Family::Table,

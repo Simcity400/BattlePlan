@@ -17,7 +17,7 @@ pub const DETAIL: &str = "economy:fuel-branch";
 pub const NONE_REQUESTED: &str = "No fuel requested";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
-pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 
 fn fuel_format(options: &Options) -> Format {
     match options.count(FUEL_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
@@ -39,7 +39,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
     let mut b = BarsBuilder::race(hour, "Received", fuel_format(options));
-    b.unit("per day");
+    b.unit("Fuel Per Day");
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }
@@ -63,7 +63,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
 pub static BARS_VIEW: View = View {
     kind: "fuel-branches",
     view: "bars",
-    title: "Fuel by branch",
+    title: "Fuel By Branch",
     group: "Economy",
     label: "Bars",
     family: Family::Bars,
@@ -74,7 +74,7 @@ pub static BARS_VIEW: View = View {
 };
 
 fn look() -> Look {
-    Look { measure: "Received share", format: Format::Percent2, decimals: SHARE.decimals, step: true, absent: ABSENT }
+    Look { measure: "Received Share", format: Format::Percent2, decimals: SHARE.decimals, step: true, absent: ABSENT }
 }
 
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
@@ -90,9 +90,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static TIME_VIEW: View = View {
     kind: "fuel-branches",
     view: "time",
-    title: "Fuel by branch",
+    title: "Fuel By Branch",
     group: "Economy",
-    label: "Over time",
+    label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &FUEL_BRANCHES, params: &[] }, HOLDERS, Read { dataset: &FUEL_CONSUMERS, params: &[] }],
     options: PART_OPTIONS,

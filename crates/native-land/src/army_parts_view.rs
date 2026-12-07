@@ -1,47 +1,47 @@
+use views::army_size::{COUNT_FOR, MEASURES, READ, has_parts, measured};
+pub use views::army_size::no_breakdown;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::model::Valid;
 use widget_time_chart::{Form, TimeChartModel};
 
-use crate::army_parts::{ABSENT, ARMY_PARTS};
+pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..views::army_size::MEASURE };
 
-const COUNT_FOR: OptionSpec = OptionSpec {
-    name: "countFor",
-    label: "Expeditionary forces count for",
-    kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
-};
+const CHART: [OptionSpec; 6] = views::chart::area_counts(views::chart::COUNT);
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, COUNT_FOR, views::chart::FROM, views::chart::TO];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5]];
 
-const READS: &[Read] = &[
-    Read { dataset: &ARMY_PARTS, params: &[("count", Param::Option("countFor"))] },
-    HOLDERS,
-    Read { dataset: &ARMY_PARTS, params: &[("count", Param::Option("countFor"))] },
-];
+const READS: &[Read] = &[READ, HOLDERS, READ];
 
-const LOOK: Look = Look { measure: "Battalions", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+const PARTS: Parts = Parts { names: Names::Family(&dataset::catalogue::ARMY), form: Form::Stacked, area: true, drawn: &[] };
 
-const PARTS: Parts = Parts { names: Names::Labels(&ARMY_PARTS), form: Form::Stacked, area: true, drawn: &[] };
+fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
+    let measured = measured(options);
+    let look = Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT };
+    let lines = Lines::parts(options, beside, &PARTS).unit(measured.unit);
+    (look, if has_parts(options) { lines } else { lines.nothing(&no_breakdown(measured.label)) })
+}
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
+    let (look, lines) = breakdown(options, beside);
+    series::chart(&look, &lines, slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
+    let (look, lines) = breakdown(options, beside);
+    series::step(&look, &lines, slice, model, gains, hour)
 }
 
 pub static BREAKDOWN: View = View {
     kind: "army-size",
     view: "breakdown",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
-    label: "Army breakdown",
+    label: "Army Breakdown",
     family: Family::TimeChart,
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its army breakdown." }),
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };

@@ -22,15 +22,15 @@ pub const NONE_YET: &str = "No casualties between these countries yet.";
 pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
 pub const NO_OPPONENT: &str = "No casualties with any opponent yet.";
-pub const TAKEN_SIDE: &str = "Taken from them";
-pub const DEALT_SIDE: &str = "Dealt to them";
+pub const TAKEN_SIDE: &str = "Taken From Them";
+pub const DEALT_SIDE: &str = "Dealt To Them";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
     name: "between",
-    label: "With countries chosen, show",
+    label: "With Countries Chosen, Show",
     kind: OptionKind::Choice {
-        choices: &[("touching", "Their casualties with anyone"), ("between", "Only casualties between them")],
+        choices: &[("touching", "Their Casualties With Anyone"), ("between", "Only Casualties Between Them")],
         default: "touching",
     },
 };
@@ -61,23 +61,23 @@ fn i32_cell(cell: &Cell) -> Option<i32> {
 }
 
 #[derive(Clone)]
-struct Owner {
-    entity: u64,
-    key: RowKey,
-    tag: String,
-    name: TextValue,
-    paint: Option<Paint>,
-    art: Option<Art>,
-    last_hour: Option<i32>,
+pub(crate) struct Owner {
+    pub(crate) entity: u64,
+    pub(crate) key: RowKey,
+    pub(crate) tag: String,
+    pub(crate) name: TextValue,
+    pub(crate) paint: Option<Paint>,
+    pub(crate) art: Option<Art>,
+    pub(crate) last_hour: Option<i32>,
     absent: Value,
 }
 
-struct ReadPairs {
-    owners: BTreeMap<u64, Owner>,
-    pairs: BTreeMap<(u64, u64), Value>,
+pub(crate) struct ReadPairs {
+    pub(crate) owners: BTreeMap<u64, Owner>,
+    pub(crate) pairs: BTreeMap<(u64, u64), Value>,
 }
 
-fn read_pairs(state: &State) -> Result<ReadPairs, String> {
+pub(crate) fn read_pairs(state: &State) -> Result<ReadPairs, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -375,7 +375,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     b.build().map_err(|e| e.to_string())
 }
 
-fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
+pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
     if let Some(owner) = owners.values().find(|o| o.key.as_str() == tag) {
         return Ok(owner.entity);
     }
@@ -444,7 +444,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 
     let (dealt_totals, _) = totals_by_entity(&read.pairs);
     let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
-    b.unit("casualties");
+    b.unit("Casualties");
     if let Some(total_dealt) = dealt_totals.get(&subject).and_then(Value::measured)
         && let Ok(text) = Text::new(format!("Dealt in total: {}", format_integer(total_dealt.trunc())))
     {
@@ -468,7 +468,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 pub static MATRIX: View = View {
     kind: "casualties-between",
     view: "matrix",
-    title: "Casualties between countries",
+    title: "Casualties Between Countries",
     group: "Army",
     label: "Matrix",
     family: Family::HeatMatrix,
@@ -481,9 +481,9 @@ pub static MATRIX: View = View {
 pub static OPPONENTS: View = View {
     kind: "casualties-between",
     view: "opponents",
-    title: "Casualties between countries",
+    title: "Casualties Between Countries",
     group: "Army",
-    label: "By opponent",
+    label: "By Opponent",
     family: Family::Bars,
     reads: OPPONENT_READS,
     options: &[COUNTRY],

@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use replay_data::rows::TableId;
+use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Fixed, Format, Reason, TextValue, Value};
 
+use crate::Names;
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
 use crate::factories::columns;
 use crate::later::Later;
-use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
+use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
@@ -18,38 +19,54 @@ pub const PART_BATTALIONS: u32 = 0;
 pub const PART_DIVISIONS: u32 = 1;
 pub const PART_MANPOWER: u32 = 2;
 pub const PART_STRENGTH: u32 = 3;
+pub const PART_SUPPORT: u32 = 4;
+pub const PART_EQUIPMENT: u32 = 5;
+pub const EQUIPMENT_DECIMALS: u8 = 5;
 
 const fn part_key(slot: u32, part: u32) -> u64 {
     ((slot as u64) << 32) | part as u64
 }
 
+pub const COUNT: ParamSpec = ParamSpec {
+    name: "count",
+    choices: &["owner", "host"],
+    default: "owner",
+    meaning: "Whether expeditionary forces count for the country that owns them or the one hosting them",
+};
+
+pub const PARTS: ParamSpec = ParamSpec {
+    name: "parts",
+    choices: &["none", "line", "support", "equipment"],
+    default: "none",
+    meaning: "Which measure the part columns split: line battalions or support companies by unit group, the equipment value by equipment type, or none for the measures without recorded parts (fielded manpower, divisions and strength)",
+};
+
+pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "support"), ("equipment", "equipment")];
+
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 10,
+    version: 12,
     title: "Army size by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the companion series keys each measure by (slot << 32) | measure (0 battalions, 1 divisions, 2 manpower, 3 strength)",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",
     columns: &[
         NAME,
         PAINT,
         ART,
         TAG,
-        ColumnSpec::new("battalions", CellKind::Value, "Battalions counted for the country").label("Battalions").unit("battalions"),
-        ColumnSpec::new("divisions", CellKind::Value, "Divisions counted for the country").label("Divisions").unit("divisions"),
-        ColumnSpec::new("manpower", CellKind::Value, "Fielded manpower counted for the country").label("Fielded manpower").unit("people"),
-        ColumnSpec::new("strength", CellKind::Value, "Army strength (HP) counted for the country; the recording holds hundred-thousandths").label("Strength").unit("strength").decimals(5),
+        ColumnSpec::new("battalions", CellKind::Value, "Line battalions counted for the country: the recorded sub-units of its divisions that the recorded content does not class as support").label("Line Battalions").unit("Battalions"),
+        ColumnSpec::new("support", CellKind::Value, "Support companies counted for the country: the recorded sub-units of its divisions that the recorded content classes as support").label("Support Companies").unit("Companies"),
+        ColumnSpec::new("divisions", CellKind::Value, "Divisions counted for the country").label("Divisions").unit("Divisions"),
+        ColumnSpec::new("manpower", CellKind::Value, "Fielded manpower counted for the country").label("Fielded Manpower").unit("Manpower"),
+        ColumnSpec::new("strength", CellKind::Value, "Army strength (HP) counted for the country; the recording holds hundred-thousandths").label("Strength").unit("Strength").decimals(5),
+        ColumnSpec::new("equipment", CellKind::Value, "The equipment the country's divisions hold, valued at IC: the items of each design times that design's recorded IC cost at the hour, summed; foreign, captured and licensed designs at their own cost; no stockpile and no divisions still training").label("Equipment Value").unit("IC").decimals(5),
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "Battalions of one unit group, labelled with the recorded content's group name; the groups are stored in the order of their keys and painted at their recorded content ordinal").unit("battalions").family(),
+        ColumnSpec::new(PART, CellKind::Value, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal, or the equipment value of one equipment type, labelled through the recording's localisation").family().words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
-    params: &[ParamSpec {
-        name: "count",
-        choices: &["owner", "host"],
-        default: "owner",
-        meaning: "Whether expeditionary forces count for the country that owns them or the one hosting them",
-    }],
-    missing: "A measure the recording does not hold is not recorded, never zero; a unit group without a recorded split is not recorded for that row, and why is kept in its composition cell",
+    params: &[COUNT, PARTS],
+    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell",
 };
 
 const TOTAL_COLUMNS: [&str; 8] = [
@@ -63,6 +80,8 @@ const TOTAL_COLUMNS: [&str; 8] = [
     "host_strength_raw",
 ];
 
+const COST: &str = "values[9]";
+
 pub static DATASET: Dataset = Dataset {
     descriptor: &ARMY,
     inputs: &[
@@ -71,11 +90,14 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ArmyTotals, columns: &TOTAL_COLUMNS, keyed: false },
         Input { table: TableId::ArmyMix, columns: &["battalions"], keyed: false },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        Input { table: TableId::DivisionEquipmentCounts, columns: &["unpooled", "unresolved"], keyed: true },
+        Input { table: TableId::DivisionEquipmentByDesign, columns: &["held"], keyed: true },
+        Input { table: TableId::VariantStats, columns: &[COST], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: true,
-    open: |instance, facts| fold::lent(Army::new(facts, instance.params.get("count") == Some("host")), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(Army::new(facts, instance.params.get(COUNT.name) == Some("host"), Split::of(instance.params.get(PARTS.name).unwrap_or(PARTS.default))), facts, DATASET.inputs),
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -83,6 +105,7 @@ pub struct Part {
     pub key: String,
     pub label: String,
     pub missing: Option<String>,
+    pub support: Result<bool, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,6 +116,7 @@ pub struct Groups {
 }
 
 pub const GROUP_NAME_MISSING: &str = "This unit group's name is not in this recording.";
+pub const SUPPORT_UNKNOWN: &str = "this sub-unit is not in this recording's content";
 const UNIT_GROUP_NOT_RECORDED: &str = "Unit group not recorded";
 
 impl PartialEq for Groups {
@@ -129,6 +153,7 @@ impl Groups {
             key: format!("unknown:{name}"),
             label: String::new(),
             missing: Some(GROUP_NAME_MISSING.to_owned()),
+            support: Err(format!("sub-unit {name}: {SUPPORT_UNKNOWN}")),
         })
     }
 
@@ -139,7 +164,12 @@ impl Groups {
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         let this = self.held();
         for (name, part) in &this.parts {
-            for text in [name.as_str(), part.key.as_str(), part.label.as_str(), part.missing.as_deref().unwrap_or("")] {
+            let support = match &part.support {
+                Ok(true) => "support",
+                Ok(false) => "line",
+                Err(why) => why.as_str(),
+            };
+            for text in [name.as_str(), part.key.as_str(), part.label.as_str(), part.missing.as_deref().unwrap_or(""), support] {
                 hash.update(&(text.len() as u64).to_le_bytes());
                 hash.update(text.as_bytes());
             }
@@ -156,52 +186,118 @@ const NOT_SPLIT: &str = "Part breakdown was not recorded at this hour";
 const NOT_RECONCILED: &str = "Part breakdown does not reconcile with the recorded total at this hour";
 const NOT_COUNTED: &str = "The battalions of a unit group were not recorded at this hour";
 const NO_TOTAL: &str = "battalions was not recorded at this hour";
+const NO_SUB_UNITS: &str = "The sub-units of the divisions were not recorded at this hour, so line battalions and support companies are not known";
 const NO_DIVISIONS: &str = "divisions was not recorded at this hour";
 const NO_MANPOWER: &str = "fielded manpower was not recorded at this hour";
 const NO_STRENGTH: &str = "army strength was not recorded at this hour";
 const UNSCALED_STRENGTH: &str = "The recorded army strength does not fit a number the table can show";
 const UNPLACED_WHY: &str = "Some army totals could not be placed on a country because who holds a tag is not known at this hour";
+pub const NO_PARTS: &str = "Fielded manpower, divisions and strength are recorded per division, not per unit group or equipment type, so they have no parts";
+const UNREAD_EQUIPMENT: &str = "Divisions whose equipment was not read were not counted at this hour";
+const UNLINKED: &str = "A division's country has no recorded link, so its equipment cannot be counted for a country";
+const NO_DESIGN: &str = "A division holds equipment whose design is not recorded";
+const NOT_HELD: &str = "The items a division holds of a design were not recorded at this hour";
+const TOO_LARGE: &str = "The equipment value does not fit a number the table can show";
+const UNCLASSIFIED_KEY: &str = ":unclassified";
+const UNCLASSIFIED_LABEL: &str = "Unclassified Equipment";
 
-const MEASURE_PARTS: [(u32, &str); 4] = [
-    (PART_BATTALIONS, NO_TOTAL),
-    (PART_DIVISIONS, NO_DIVISIONS),
-    (PART_MANPOWER, NO_MANPOWER),
-    (PART_STRENGTH, NO_STRENGTH),
-];
+fn part_words(key: &str) -> Option<String> {
+    (key.strip_prefix(PART)? == UNCLASSIFIED_KEY).then(|| UNCLASSIFIED_LABEL.to_owned())
+}
+const TYPE_UNNAMED: &str = "Equipment type name unavailable";
 
-pub(crate) fn split(total: Option<i64>, held: &[(usize, Option<i64>)], groups: usize) -> (Vec<Option<i64>>, Option<&'static str>) {
-    if held.is_empty() && total != Some(0) {
-        return (vec![None; groups], Some(NOT_SPLIT));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Split {
+    Line,
+    Support,
+    Equipment,
+    Without(&'static str),
+}
+
+impl Split {
+    fn of(parts: &str) -> Split {
+        match parts {
+            "support" => Split::Support,
+            "equipment" => Split::Equipment,
+            "line" => Split::Line,
+            _ => Split::Without(NO_PARTS),
+        }
     }
-    let mut out = vec![Some(0i64); groups];
-    for &(group, value) in held {
-        out[group] = out[group].zip(value).and_then(|(sum, value)| sum.checked_add(value));
+}
+
+fn unread(divisions: i64) -> Arc<str> {
+    match divisions {
+        1 => Arc::from("1 division's equipment was not read at this hour"),
+        n => Arc::from(format!("{n} divisions' equipment was not read at this hour")),
     }
-    if held.iter().any(|(_, value)| value.is_none()) {
-        return (out, Some(NOT_COUNTED));
-    }
-    let known: Option<i128> = out.iter().map(|value| value.map(i128::from)).sum();
-    (out, total.is_some_and(|total| known != Some(i128::from(total))).then_some(NOT_RECONCILED))
+}
+
+fn unpriced(variant: u32) -> Arc<str> {
+    Arc::from(format!("The IC cost of design {variant} is not recorded at this hour"))
+}
+
+fn count_key(slot: u32, side: u8) -> u128 {
+    u128::from(slot) << 8 | u128::from(side)
+}
+
+fn absent_or(bits: u128) -> Option<u32> {
+    (bits >> 32 & 1 == 1).then_some(bits as u32)
+}
+
+fn design_slot(key: u128) -> (u32, u8) {
+    ((key >> 74) as u32, (key >> 66) as u8)
+}
+
+fn design_of(key: u128) -> (Option<u32>, Option<u32>) {
+    (absent_or((key >> 33) & ((1 << 33) - 1)), absent_or(key & ((1 << 33) - 1)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Piece {
+    key: String,
+    label: String,
+    paint: Paint,
+}
+
+struct Figures {
+    line: Result<i64, Arc<str>>,
+    support: Result<i64, Arc<str>>,
+    equipment: Result<i128, Arc<str>>,
+    pieces: Result<Vec<(String, Option<i128>)>, Arc<str>>,
+}
+
+struct Inputs<'a> {
+    tokens: In<'a>,
+    counts: In<'a>,
+    designs: In<'a>,
+    stats: In<'a>,
 }
 
 pub struct Army {
     groups: Arc<Groups>,
+    names: Arc<Names>,
     host: bool,
+    measure: Split,
     seen: u64,
     shown: Shown<u32>,
     totals: HashMap<u32, [Option<i64>; 4]>,
     mix: HashMap<u32, BTreeMap<u32, Option<i64>>>,
+    designs: HashMap<u32, BTreeSet<u128>>,
     literals: HashMap<u32, Arc<str>>,
     named: HashMap<Arc<str>, Arc<Part>>,
-    placed: HashMap<u32, Option<usize>>,
     unresolved: bool,
-    parts: Vec<Arc<Part>>,
+    pieces: Vec<Piece>,
     index: HashMap<String, usize>,
     total_fields: [usize; 4],
     battalions: usize,
     literal: usize,
+    unpooled: usize,
+    unlinked: usize,
+    held: usize,
+    cost: usize,
     refused: bool,
-    mix_refused: Option<String>,
+    mix_refused: Option<Arc<str>>,
+    equipment_refused: Option<Arc<str>>,
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
     series: crate::stream_out::SeriesOut,
@@ -211,11 +307,15 @@ const FIGURES: usize = 4;
 
 pub const ABSENT: &str = "ArmyTotals holds no row for this slot at this hour";
 
-fn series_reading(total: Option<i64>, missing: &'static str) -> crate::stream::Reading {
-    match total {
-        Some(value) => crate::stream::Reading::Value(value),
-        None => crate::stream::Reading::Missing(Arc::from(missing)),
+fn series_reading(value: Result<i64, Arc<str>>) -> crate::stream::Reading {
+    match value {
+        Ok(value) => crate::stream::Reading::Value(value),
+        Err(why) => crate::stream::Reading::Missing(why),
     }
+}
+
+fn total(value: Option<i64>, missing: &'static str) -> Result<i64, Arc<str>> {
+    value.ok_or_else(|| Arc::from(missing))
 }
 
 fn strength_cell(value: Option<i64>) -> Cell {
@@ -225,8 +325,34 @@ fn strength_cell(value: Option<i64>) -> Cell {
     })
 }
 
+fn counted(value: &Result<i64, Arc<str>>) -> Cell {
+    match value {
+        Ok(value) => count(Some(*value), None, None),
+        Err(why) => count(None, Some(&**why), None),
+    }
+}
+
+fn hundred_thousandths_of_ic(items_times_cost: i128) -> i128 {
+    (items_times_cost + 50_000) / 100_000
+}
+
+fn valued(value: &Result<i128, Arc<str>>) -> Cell {
+    Cell::Value(match value {
+        Ok(raw) => Fixed::new(*raw, EQUIPMENT_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
+        Err(why) => Value::NotRecorded(reason(why)),
+    })
+}
+
+fn base_columns() -> Vec<Column> {
+    let mut out = columns(&ARMY);
+    if let Some(equipment) = out.iter_mut().find(|column| &*column.key == "equipment") {
+        equipment.format = Format::Integer;
+    }
+    out
+}
+
 impl Army {
-    pub fn new(facts: &Facts, host: bool) -> Self {
+    fn new(facts: &Facts, host: bool, measure: Split) -> Self {
         let names = if host {
             ["host_battalions", "host_divisions", "host_manpower", "host_strength_raw"]
         } else {
@@ -234,66 +360,44 @@ impl Army {
         };
         Self {
             groups: Arc::clone(&facts.groups),
+            names: Arc::clone(&facts.names),
             host,
+            measure,
             seen: u64::MAX,
-            shown: Shown::new(columns(&ARMY)),
+            shown: Shown::new(base_columns()),
             totals: HashMap::new(),
             mix: HashMap::new(),
+            designs: HashMap::new(),
             literals: HashMap::new(),
             named: HashMap::new(),
-            placed: HashMap::new(),
             unresolved: false,
-            parts: Vec::new(),
+            pieces: Vec::new(),
             index: HashMap::new(),
             total_fields: names.map(|name| fold::column(TableId::ArmyTotals, name)),
             battalions: fold::column(TableId::ArmyMix, "battalions"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
+            unpooled: fold::column(TableId::DivisionEquipmentCounts, "unpooled"),
+            unlinked: fold::column(TableId::DivisionEquipmentCounts, "unresolved"),
+            held: fold::column(TableId::DivisionEquipmentByDesign, "held"),
+            cost: fold::column(TableId::VariantStats, COST),
             refused: false,
             mix_refused: None,
+            equipment_refused: None,
             unplaced: None,
             incomplete: BTreeMap::new(),
             series: crate::stream_out::SeriesOut::new(ABSENT),
         }
     }
 
-    fn read_totals(&self, table: &fold::In<'_>, slot: u32) -> [Option<i64>; 4] {
+    fn side(&self) -> u8 {
+        u8::from(self.host)
+    }
+
+    fn read_totals(&self, table: &In<'_>, slot: u32) -> [Option<i64>; 4] {
         self.total_fields.map(|field| table.number(field, slot))
     }
 
-    fn series_hour(&mut self, totals: &fold::In<'_>, changed: &[u32], gone: &[u32]) {
-        if !totals.complete() {
-            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal(TableId::ArmyTotals))));
-            return;
-        }
-        if self.series.lit() || totals.whole || totals.moved {
-            let held: Vec<u64> = self.series.keys().filter(|key| !self.totals.contains_key(&((*key >> 32) as u32))).collect();
-            for key in held {
-                self.series.gone(key);
-            }
-            let mut listed: Vec<(u32, [Option<i64>; 4])> = self.totals.iter().map(|(&slot, &total)| (slot, total)).collect();
-            listed.sort_unstable_by_key(|&(slot, _)| slot);
-            for (slot, values) in listed {
-                for (at, &(part, missing)) in MEASURE_PARTS.iter().enumerate() {
-                    self.series.set(part_key(slot, part), series_reading(values[at], missing));
-                }
-            }
-            return;
-        }
-        for &slot in gone {
-            for &(part, _) in &MEASURE_PARTS {
-                self.series.gone(part_key(slot, part));
-            }
-        }
-        for &slot in changed {
-            if let Some(&values) = self.totals.get(&slot) {
-                for (at, &(part, missing)) in MEASURE_PARTS.iter().enumerate() {
-                    self.series.set(part_key(slot, part), series_reading(values[at], missing));
-                }
-            }
-        }
-    }
-
-    fn literal(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<Arc<str>> {
+    fn literal(&mut self, token: u32, tokens: &In<'_>) -> Option<Arc<str>> {
         if let Some(literal) = self.literals.get(&token) {
             return Some(Arc::clone(literal));
         }
@@ -303,7 +407,7 @@ impl Army {
         Some(literal)
     }
 
-    fn part(&mut self, token: u32, tokens: &fold::In<'_>) -> Arc<Part> {
+    fn part(&mut self, token: u32, tokens: &In<'_>) -> Arc<Part> {
         let name = self.literal(token, tokens).unwrap_or_else(|| {
             self.unresolved = true;
             Arc::from(format!("Unresolved sub-unit token {token}"))
@@ -312,33 +416,189 @@ impl Army {
         Arc::clone(self.named.entry(Arc::clone(&name)).or_insert_with(|| Arc::new(groups.part(&name))))
     }
 
-    fn column_of(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<usize> {
-        if let Some(&at) = self.placed.get(&token) {
-            return at;
+    fn equipment_type(&mut self, archetype: Option<u32>, tokens: &In<'_>) -> (String, String) {
+        let Some(token) = archetype else { return (UNCLASSIFIED_KEY.to_owned(), UNCLASSIFIED_LABEL.to_owned()) };
+        match self.literal(token, tokens) {
+            Some(literal) => {
+                let label = match self.names.text(&literal) {
+                    TextValue::Known(name) => name.as_str().to_owned(),
+                    _ => TYPE_UNNAMED.to_owned(),
+                };
+                (literal.to_string(), label)
+            }
+            None => {
+                self.unresolved = true;
+                (format!(":type/{token}"), TYPE_UNNAMED.to_owned())
+            }
         }
-        let part = self.part(token, tokens);
-        let at = self.index.get(&part.key).copied();
-        self.placed.insert(token, at);
-        at
     }
 
-    fn part_set(&mut self, holders: &Holders, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
-        fold::visit(self.mix.len());
-        let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.totals.contains_key(slot) && holders.holding().held(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
-        let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
-        for token in held {
-            let part = self.part(token, tokens);
-            keys.entry(part.key.clone()).or_insert(part);
+    fn sub_units(&mut self, slot: u32, tokens: &In<'_>) -> (Result<i64, Arc<str>>, Result<i64, Arc<str>>, Vec<(Arc<Part>, Option<i64>)>) {
+        if let Some(why) = &self.mix_refused {
+            let why = Arc::from(format!("{NO_SUB_UNITS}: {why}"));
+            return (Err(Arc::clone(&why)), Err(why), Vec::new());
+        }
+        let Some(total) = self.totals.get(&slot).and_then(|totals| totals[0]) else {
+            return (Err(Arc::from(NO_TOTAL)), Err(Arc::from(NO_TOTAL)), Vec::new());
+        };
+        let mix: Vec<(u32, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
+        let held: Vec<(Arc<Part>, Option<i64>)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
+        if held.is_empty() && total != 0 {
+            return (Err(Arc::from(NOT_SPLIT)), Err(Arc::from(NOT_SPLIT)), held);
+        }
+        if let Some(why) = held.iter().find_map(|(part, _)| part.support.as_ref().err()) {
+            let why: Arc<str> = Arc::from(format!("Line battalions and support companies cannot be told apart: {why}"));
+            return (Err(Arc::clone(&why)), Err(why), held);
+        }
+        let sum = |support: bool| held.iter().filter(|(part, _)| part.support == Ok(support)).try_fold(0i64, |sum, (_, value)| sum.checked_add((*value)?)).ok_or_else(|| Arc::from(NOT_COUNTED));
+        let (line, support) = (sum(false), sum(true));
+        if let (Ok(line), Ok(support)) = (&line, &support)
+            && i128::from(*line) + i128::from(*support) != i128::from(total)
+        {
+            return (Err(Arc::from(NOT_RECONCILED)), Err(Arc::from(NOT_RECONCILED)), held);
+        }
+        (line, support, held)
+    }
+
+    fn equipment(&mut self, slot: u32, inputs: &Inputs<'_>, by_type: bool) -> (Result<i128, Arc<str>>, Vec<(String, Option<i128>)>) {
+        if let Some(why) = &self.equipment_refused {
+            return (Err(Arc::clone(why)), Vec::new());
+        }
+        let side = self.side();
+        if let Some(row) = inputs.counts.find(count_key(slot, side)) {
+            if inputs.counts.number(self.unlinked, row).unwrap_or(0) != 0 {
+                return (Err(Arc::from(UNLINKED)), Vec::new());
+            }
+            match inputs.counts.number(self.unpooled, row) {
+                None => return (Err(Arc::from(UNREAD_EQUIPMENT)), Vec::new()),
+                Some(0) => {}
+                Some(divisions) => return (Err(unread(divisions)), Vec::new()),
+            }
+        }
+        let keys: Vec<u128> = self.designs.get(&slot).into_iter().flatten().copied().collect();
+        let mut total: i128 = 0;
+        let mut types: BTreeMap<Option<u32>, i128> = BTreeMap::new();
+        for key in keys {
+            let Some(row) = inputs.designs.find(key) else { continue };
+            let (archetype, variant) = design_of(key);
+            let Some(variant) = variant else { return (Err(Arc::from(NO_DESIGN)), Vec::new()) };
+            let Some(items) = inputs.designs.number(self.held, row) else { return (Err(Arc::from(NOT_HELD)), Vec::new()) };
+            let handle = (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE);
+            let Some(price) = inputs.stats.find(u128::from(handle)).and_then(|at| inputs.stats.number(self.cost, at)) else { return (Err(unpriced(variant)), Vec::new()) };
+            let Some(value) = i128::from(items).checked_mul(i128::from(price)) else { return (Err(Arc::from(TOO_LARGE)), Vec::new()) };
+            let Some(sum) = total.checked_add(value) else { return (Err(Arc::from(TOO_LARGE)), Vec::new()) };
+            total = sum;
+            *types.entry(archetype).or_default() += value;
+        }
+        let pieces = if by_type { types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(hundred_thousandths_of_ic(value)))).collect() } else { Vec::new() };
+        (Ok(hundred_thousandths_of_ic(total)), pieces)
+    }
+
+    fn figures(&mut self, slot: u32, inputs: &Inputs<'_>) -> Figures {
+        let (line, support, held) = self.sub_units(slot, &inputs.tokens);
+        let (equipment, by_type) = self.equipment(slot, inputs, self.measure == Split::Equipment);
+        let pieces = match self.measure {
+            Split::Without(why) => Err(Arc::from(why)),
+            Split::Equipment => equipment.as_ref().map(|_| by_type).map_err(Arc::clone),
+            Split::Line | Split::Support => {
+                let wanted = self.measure == Split::Support;
+                match if wanted { &support } else { &line } {
+                    Err(why) if **why != *NOT_COUNTED => Err(Arc::clone(why)),
+                    _ => {
+                        let mut pieces: BTreeMap<String, Option<i128>> = BTreeMap::new();
+                        for (part, value) in held.iter().filter(|(part, _)| part.support == Ok(wanted)) {
+                            let entry = pieces.entry(part.key.clone()).or_insert(Some(0));
+                            *entry = entry.zip(*value).map(|(sum, value)| sum + i128::from(value));
+                        }
+                        Ok(pieces.into_iter().collect())
+                    }
+                }
+            }
+        };
+        Figures { line, support, equipment, pieces }
+    }
+
+    fn series_slot(&mut self, slot: u32, figures: &Figures) {
+        let Some(&totals) = self.totals.get(&slot) else {
+            for part in [PART_BATTALIONS, PART_DIVISIONS, PART_MANPOWER, PART_STRENGTH, PART_SUPPORT, PART_EQUIPMENT] {
+                self.series.gone(part_key(slot, part));
+            }
+            self.series.parts(slot, Ok(Vec::new()));
+            return;
+        };
+        let equipment = figures.equipment.clone().and_then(|raw| i64::try_from(raw).map_err(|_| Arc::from(TOO_LARGE)));
+        let readings = [
+            (PART_BATTALIONS, figures.line.clone()),
+            (PART_DIVISIONS, total(totals[1], NO_DIVISIONS)),
+            (PART_MANPOWER, total(totals[2], NO_MANPOWER)),
+            (PART_STRENGTH, total(totals[3], NO_STRENGTH)),
+            (PART_SUPPORT, figures.support.clone()),
+            (PART_EQUIPMENT, equipment),
+        ];
+        for (part, reading) in readings {
+            self.series.set(part_key(slot, part), series_reading(reading));
+        }
+        if matches!(self.measure, Split::Without(_)) {
+            return;
+        }
+        let parts = figures.pieces.as_ref().map_err(Arc::clone).map(|pieces| {
+            pieces
+                .iter()
+                .map(|(key, value)| {
+                    let reading = match value {
+                        Some(raw) => i64::try_from(*raw).map_or_else(|_| crate::stream::Reading::Missing(Arc::from(TOO_LARGE)), crate::stream::Reading::Value),
+                        None => crate::stream::Reading::Missing(Arc::from(NOT_COUNTED)),
+                    };
+                    (key.as_str(), reading)
+                })
+                .collect()
+        });
+        self.series.parts(slot, parts);
+    }
+
+    fn piece_set(&mut self, holders: &Holders, inputs: &Inputs<'_>) -> Vec<Piece> {
+        let slots: Vec<u32> = self.totals.keys().copied().filter(|&slot| holders.holding().held(slot)).collect();
+        fold::visit(slots.len());
+        let mut keys: BTreeMap<String, Piece> = BTreeMap::new();
+        match self.measure {
+            Split::Without(_) => {}
+            Split::Equipment => {
+                if self.equipment_refused.is_none() {
+                    let archetypes: BTreeSet<Option<u32>> = slots.iter().flat_map(|slot| self.designs.get(slot).into_iter().flatten()).map(|&key| design_of(key).0).collect();
+                    for archetype in archetypes {
+                        let (key, label) = self.equipment_type(archetype, &inputs.tokens);
+                        keys.entry(key.clone()).or_insert(Piece { key, label, paint: UNORDERED });
+                    }
+                    let mut listed: Vec<&mut Piece> = keys.values_mut().collect();
+                    listed.sort_by(|a, b| (a.key.starts_with(':'), &a.key).cmp(&(b.key.starts_with(':'), &b.key)));
+                    for (at, piece) in listed.into_iter().enumerate() {
+                        piece.paint = Paint::Series(u8::try_from(at % 256).unwrap_or(0));
+                    }
+                }
+            }
+            Split::Line | Split::Support => {
+                if self.mix_refused.is_none() {
+                    let wanted = self.measure == Split::Support;
+                    let tokens: Vec<u32> = slots.iter().flat_map(|slot| self.mix.get(slot).into_iter().flat_map(|held| held.keys().copied())).collect();
+                    for token in tokens {
+                        let part = self.part(token, &inputs.tokens);
+                        if part.support != Ok(wanted) {
+                            continue;
+                        }
+                        let paint = self.groups.ordinal(&part.key).map_or(UNORDERED, |slot| Paint::Series(u8::try_from(slot % 256).unwrap_or(0)));
+                        let label = if part.missing.is_some() || part.label.trim().is_empty() { UNIT_GROUP_NOT_RECORDED.to_owned() } else { part.label.clone() };
+                        keys.entry(part.key.clone()).or_insert(Piece { key: part.key.clone(), label, paint });
+                    }
+                }
+            }
         }
         keys.into_values().collect()
     }
 
     fn columns(&self) -> Vec<Column> {
-        let mut out = columns(&ARMY);
-        for part in &self.parts {
-            let paint = self.groups.ordinal(&part.key).map_or(UNORDERED, |slot| Paint::Series(u8::try_from(slot % 256).unwrap_or(0)));
-            let label = if part.missing.is_some() || part.label.trim().is_empty() { UNIT_GROUP_NOT_RECORDED } else { part.label.as_str() };
-            out.push(Column::new(format!("{PART}{}", part.key), label).format(Format::Integer).paint(paint));
+        let mut out = base_columns();
+        for piece in &self.pieces {
+            out.push(Column::new(format!("{PART}{}", piece.key), piece.label.as_str()).format(Format::Integer).paint(piece.paint));
         }
         out
     }
@@ -351,44 +611,65 @@ impl Army {
 
     fn population(&self) -> Population {
         let (unplaced, refused) = self.unplaced.clone().unwrap_or_default();
-        let breakdown = match (&self.mix_refused, self.parts.is_empty()) {
-            (Some(why), _) => Some(reason(why)),
+        let split_refused = match self.measure {
+            Split::Without(why) => Some(Arc::from(why)),
+            Split::Equipment => self.equipment_refused.clone(),
+            Split::Line | Split::Support => self.mix_refused.clone(),
+        };
+        let breakdown = match (split_refused, self.pieces.is_empty()) {
+            (Some(why), _) => Some(reason(&why)),
             (None, true) => self.incomplete.values().next().map(|why| reason(why)),
             (None, false) => None,
         };
         Population { refused, unplaced, breakdown }
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, tokens: &fold::In<'_>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &Figures) {
         let totals = self.totals.get(&slot).copied();
         let (Some(totals), Some(country)) = (totals, holders.country(slot)) else {
             self.shown.remove(slot);
             self.incomplete.remove(&slot);
             return;
         };
-        let total = totals[0];
-        let missing = total.is_none().then_some(NO_TOTAL);
-        let groups = self.parts.len();
-        let (values, parts_missing): (Vec<Option<i64>>, Option<&str>) = match &self.mix_refused {
-            Some(why) => (Vec::new(), total.map(|_| why.as_str())),
-            None => {
-                let mix: Vec<(u32, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
-                let held: Vec<(usize, Option<i64>)> = mix.into_iter().filter_map(|(token, value)| Some((self.column_of(token, tokens)?, value))).collect();
-                split(total, &held, groups)
-            }
-        };
-        let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + 5 + groups);
-        cells.push(count(total, missing, None));
+        let decimals = if self.measure == Split::Equipment { EQUIPMENT_DECIMALS } else { 0 };
+        let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + 7 + self.pieces.len());
+        cells.push(counted(&figures.line));
+        cells.push(counted(&figures.support));
         cells.push(count(totals[1], totals[1].is_none().then_some(NO_DIVISIONS), None));
         cells.push(count(totals[2], totals[2].is_none().then_some(NO_MANPOWER), None));
         cells.push(strength_cell(totals[3]));
-        cells.push(parts_missing.map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
-        for i in 0..groups {
-            cells.push(count(values.get(i).copied().flatten(), parts_missing.or(missing), None));
+        cells.push(valued(&figures.equipment));
+        let columns = self.pieces.len();
+        let (values, missing): (Vec<Option<i128>>, Option<Arc<str>>) = match &figures.pieces {
+            Err(why) => (vec![None; columns], Some(Arc::clone(why))),
+            Ok(pieces) => {
+                let mut values = vec![Some(0); columns];
+                let mut unplaced = false;
+                for (key, value) in pieces {
+                    match self.index.get(key) {
+                        Some(&at) => values[at] = *value,
+                        None => unplaced = true,
+                    }
+                }
+                if unplaced {
+                    (vec![None; columns], Some(Arc::from(NOT_RECONCILED)))
+                } else {
+                    let missing = pieces.iter().any(|(_, value)| value.is_none()).then(|| Arc::from(NOT_COUNTED));
+                    (values, missing)
+                }
+            }
+        };
+        cells.push(missing.as_ref().map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
+        for value in values {
+            let cell = match value {
+                Some(raw) => Fixed::new(raw, decimals).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
+                None => Value::NotRecorded(reason(missing.as_deref().unwrap_or(NOT_SPLIT))),
+            };
+            cells.push(Cell::Value(cell));
         }
-        match parts_missing {
+        match missing {
             Some(why) => {
-                self.incomplete.insert(slot, Arc::from(why));
+                self.incomplete.insert(slot, why);
             }
             None => {
                 self.incomplete.remove(&slot);
@@ -403,18 +684,55 @@ impl Army {
             }
         }
     }
+
+    fn index_designs(&mut self, designs: &In<'_>, touched: &mut BTreeSet<u32>) -> bool {
+        let side = self.side();
+        let mut shape = false;
+        if designs.whole {
+            self.designs.clear();
+            for (_, key) in designs.rows() {
+                let (slot, at) = design_slot(key);
+                if at == side {
+                    self.designs.entry(slot).or_default().insert(key);
+                }
+            }
+            return true;
+        }
+        for &(_, key) in designs.deleted() {
+            let (slot, at) = design_slot(key);
+            if at != side {
+                continue;
+            }
+            if let Some(held) = self.designs.get_mut(&slot) {
+                held.remove(&key);
+                if held.is_empty() {
+                    self.designs.remove(&slot);
+                }
+            }
+            touched.insert(slot);
+            shape = true;
+        }
+        for (_, key) in designs.touched() {
+            let (slot, at) = design_slot(key);
+            if at != side {
+                continue;
+            }
+            shape |= self.designs.entry(slot).or_default().insert(key);
+            touched.insert(slot);
+        }
+        shape
+    }
 }
 
 impl Fold for Army {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let held = at.holders();
-        let (holders, totals, mix, tokens) = (at.input(0), at.input(2), at.input(3), at.input(4));
-        let mut changed_slots: Vec<u32> = Vec::new();
-        let mut gone_slots: Vec<u32> = Vec::new();
+        let (holders, totals, mix) = (at.input(0), at.input(2), at.input(3));
+        let inputs = Inputs { tokens: at.input(4), counts: at.input(5), designs: at.input(6), stats: at.input(7) };
         if held.whole() {
             self.literals.clear();
-            self.placed.clear();
+            self.named.clear();
         }
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -427,7 +745,6 @@ impl Fold for Army {
         } else {
             for &(_, key) in totals.deleted() {
                 self.totals.remove(&(key as u32));
-                gone_slots.push(key as u32);
                 touched.insert(key as u32);
                 shape = true;
             }
@@ -438,11 +755,9 @@ impl Fold for Army {
                     None => shape = true,
                     Some(_) => {}
                 }
-                changed_slots.push(key as u32);
                 touched.insert(key as u32);
             }
         }
-        self.series_hour(&totals, &changed_slots, &gone_slots);
         let code = u128::from(self.host);
         let ours = |key: u128| (key >> 32) & 0xff == code;
         if mix.whole {
@@ -474,23 +789,72 @@ impl Fold for Army {
                 touched.insert(owner);
             }
         }
+        shape |= self.index_designs(&inputs.designs, &mut touched);
+        all |= inputs.designs.whole || inputs.designs.moved;
+        let side = self.side();
+        if inputs.counts.whole || inputs.counts.moved {
+            all = true;
+        } else {
+            let keys = inputs.counts.deleted().iter().copied().chain(inputs.counts.touched());
+            touched.extend(keys.map(|(_, key)| ((key >> 8) as u32, key as u8)).filter(|&(_, at)| at == side).map(|(slot, _)| slot));
+        }
+        if inputs.stats.whole || inputs.stats.moved || !inputs.stats.quiet() {
+            all = true;
+        }
+        let tokens = &inputs.tokens;
         let respelled = || tokens.deleted().iter().map(|&(_, key)| key as u32).chain(tokens.touched().into_iter().map(|(_, key)| key as u32)).any(|token| self.literals.contains_key(&token));
         if tokens.whole || tokens.moved || tokens.rewitnessed() || (!tokens.quiet() && (self.unresolved || respelled())) {
             self.literals.clear();
-            self.placed.clear();
+            self.named.clear();
             self.unresolved = false;
             shape = true;
             all = true;
         }
+        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal(TableId::ArmyMix)));
+        if mix_refused != self.mix_refused {
+            self.mix_refused = mix_refused;
+            all = true;
+            shape = true;
+        }
+        let equipment_refused = [(&inputs.counts, TableId::DivisionEquipmentCounts, "Division equipment was not recorded at this hour"), (&inputs.designs, TableId::DivisionEquipmentByDesign, "The designs divisions hold were not recorded at this hour"), (&inputs.stats, TableId::VariantStats, "Design costs were not recorded at this hour")]
+            .into_iter()
+            .find(|(table, _, _)| !table.complete())
+            .map(|(table, id, what)| Arc::from(format!("{what}: {}", table.refusal(id))));
+        if equipment_refused != self.equipment_refused {
+            self.equipment_refused = equipment_refused;
+            all = true;
+            shape = true;
+        }
         let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
+        let reopened = why.is_none() && self.refused;
+        all |= reopened;
+        shape |= reopened;
+        let mut figured: HashMap<u32, Figures> = HashMap::new();
+        if !totals.complete() {
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal(TableId::ArmyTotals))));
+        } else {
+            let relist = self.series.lit() || all;
+            if relist {
+                let present: BTreeSet<u32> = self.totals.keys().copied().collect();
+                let gone: Vec<u64> = self.series.keys().filter(|key| !present.contains(&((*key >> 32) as u32))).collect();
+                for key in gone {
+                    self.series.gone(key);
+                }
+            }
+            let slots: BTreeSet<u32> = if relist { self.totals.keys().copied().collect() } else { touched.clone() };
+            for slot in slots {
+                let figures = self.figures(slot, &inputs);
+                self.series_slot(slot, &figures);
+                figured.insert(slot, figures);
+            }
+        }
         if let Some(why) = why {
             if !self.refused || totals.moved || holders.moved {
                 self.shown.clear();
-                self.shown.reset(columns(&ARMY));
+                self.shown.reset(base_columns());
                 self.shown.populate(Population::default());
-                self.parts.clear();
+                self.pieces.clear();
                 self.index.clear();
-                self.placed.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
                 self.shown.refuse(Some(Arc::from(why)));
@@ -501,21 +865,12 @@ impl Fold for Army {
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
-            all = true;
-            shape = true;
-        }
-        let mix_refused = (!mix.complete()).then(|| mix.refusal(TableId::ArmyMix));
-        if mix_refused != self.mix_refused {
-            self.mix_refused = mix_refused;
-            all = true;
-            shape = true;
         }
         if shape {
-            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(held, &tokens) };
-            if parts != self.parts {
-                self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
-                self.placed.clear();
-                self.parts = parts;
+            let pieces = self.piece_set(held, &inputs);
+            if pieces != self.pieces {
+                self.index = pieces.iter().enumerate().map(|(i, piece)| (piece.key.clone(), i)).collect();
+                self.pieces = pieces;
                 self.shown.reset(self.columns());
                 all = true;
             }
@@ -530,7 +885,11 @@ impl Fold for Army {
         }
         touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, all || rekeyed.contains(&slot), held, &tokens);
+            let figures = match figured.remove(&slot) {
+                Some(figures) => figures,
+                None => self.figures(slot, &inputs),
+            };
+            self.row(slot, all || rekeyed.contains(&slot), held, &figures);
         }
         let population = self.population();
         self.shown.populate(population);
@@ -550,9 +909,9 @@ impl Fold for Army {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Army::new(&Facts { groups: Arc::clone(&self.groups), ..Facts::default() }, self.host);
+        *self = Army::new(&Facts { groups: Arc::clone(&self.groups), names: Arc::clone(&self.names), ..Facts::default() }, self.host, self.measure);
         shown.clear();
-        shown.reset(columns(&ARMY));
+        shown.reset(base_columns());
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
@@ -563,11 +922,8 @@ impl Fold for Army {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

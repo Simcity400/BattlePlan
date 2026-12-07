@@ -14,13 +14,13 @@ use crate::template::{self, count, partial, share};
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country whose divisions these are, as world.countries shows it; expeditionary divisions count for the country that sent them").label("Country");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first").label("Template");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The template's counter: its custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
-pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "Divisions of the template the recorder counted for the country (DivisionEquipmentByTemplate.divisions)").label("Divisions").unit("divisions");
+pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "Divisions of the template the recorder counted for the country (DivisionEquipmentByTemplate.divisions)").label("Divisions").unit("Divisions");
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "The divisions' manpower as a share of the manpower their template requires, in percentage points, five decimals").label("Manpower").unit("%").decimals(5);
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("strength", CellKind::Value, "The divisions' strength as a share of their maximum, in percentage points, five decimals").label("Strength").unit("%").decimals(5);
-pub const FILL: ColumnSpec = ColumnSpec::new("fill", CellKind::Value, "Equipment the divisions hold of the types their template needs, each division capped at its own need, as a share of that need in percentage points, five decimals; partial while some divisions' equipment was not recorded").label("Equipment fill").unit("%").decimals(5);
-pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Equipment types the divisions are short of; partial while some divisions' equipment was not recorded").label("Types short").unit("types");
+pub const FILL: ColumnSpec = ColumnSpec::new("fill", CellKind::Value, "Equipment the divisions hold of the types their template needs, each division capped at its own need, as a share of that need in percentage points, five decimals; partial while some divisions' equipment was not recorded").label("Equipment Fill").unit("%").decimals(5);
+pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Equipment types the divisions are short of; partial while some divisions' equipment was not recorded").label("Types Short").unit("Types");
 
-pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Divisions of the template whose equipment was not read at the hour (DivisionEquipmentByTemplate.unknown)").label("Divisions not recorded").unit("divisions");
+pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Divisions of the template whose equipment was not read at the hour (DivisionEquipmentByTemplate.unknown)").label("Divisions Not Recorded").unit("Divisions");
 
 pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWER, STRENGTH, FILL, SHORT, UNKNOWN];
 

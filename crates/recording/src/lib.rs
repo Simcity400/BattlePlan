@@ -8,6 +8,7 @@ mod clock;
 mod counts;
 mod facts;
 mod file;
+pub use file::run_directories;
 mod ids;
 mod interest;
 mod lanes;

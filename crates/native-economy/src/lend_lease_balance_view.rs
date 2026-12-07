@@ -1,26 +1,34 @@
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Program, Read, View};
-use widget_bars::Bind;
+use widget_bars::{Bind, RatioTone};
 
 use crate::lend_lease_balance::{FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("industry", "Industry"), ("fuel", "Fuel")], default: "industry" } };
 
+pub const COUNTRY_HEAD: &str = "Country";
+
 pub static BALANCE_VIEW: View = View {
     kind: "lend-lease-balance",
     view: "default",
-    title: "Lend-lease balance",
+    title: "Lend-Lease Balance",
     group: "Economy",
-    label: "Bars",
+    label: "Butterfly",
     family: Family::Bars,
     reads: &[Read { dataset: &LEND_LEASE_BALANCE, params: &[] }],
-    options: &[MEASURE, TOP, FOLLOW, COUNTRIES],
+    options: &[MEASURE, TOP, FOLLOW, COUNTRIES, views::chart::RATIO],
     choose: None,
     program: Program::Bars(|o| {
-        let (received, sent) = match o.choice(MEASURE.name) {
-            "fuel" => (FUEL_RECEIVED, FUEL_SENT),
-            _ => (INDUSTRY_RECEIVED, INDUSTRY_SENT),
+        let (received, sent, unit) = match o.choice(MEASURE.name) {
+            "fuel" => (FUEL_RECEIVED, FUEL_SENT, "Fuel"),
+            _ => (INDUSTRY_RECEIVED, INDUSTRY_SENT, "Industry"),
         };
-        views::common::countries(Bind::paired(received, sent), o)
+        let bind = Bind {
+            ratio: o.toggle(views::chart::RATIO.name).then_some((RatioTone::Neutral, views::chart::RATIO_DECIMALS)),
+            name_header: Some(COUNTRY_HEAD.into()),
+            unit: Some(unit.into()),
+            ..Bind::paired(received, sent)
+        };
+        views::common::countries(bind, o)
     }),
 };

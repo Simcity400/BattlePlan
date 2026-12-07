@@ -19,8 +19,6 @@ recording-facts.workspace = true
 recording-identities.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-replay-lanes.workspace = true
-replay-recording.workspace = true
 scene-marks.workspace = true
 timeline.workspace = true
 unheld.workspace = true
@@ -37,15 +35,13 @@ widget-time-chart.workspace = true
 widget-timeline.workspace = true
 
 [dev-dependencies]
-bake = { workspace = true, features = ["test-support"] }
+dataset-fixtures.workspace = true
 catalogue.workspace = true
 content-reader-layers.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
-recorder-derive-framework.workspace = true
 recording-format.workspace = true
 recording-writer.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
@@ -58,23 +54,21 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 dashboard-text = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -84,25 +78,23 @@ unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 dashboard-text = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
+unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-link = { workspace = true }

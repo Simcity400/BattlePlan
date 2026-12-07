@@ -6,12 +6,12 @@ use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 use widget_bars::{Bind, Parts};
 
 pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
 
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("aircraft");
+pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("Aircraft");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec { name: "measure", choices: &["planes", "wings"], default: "planes", meaning: "Whether the count is of aircraft in air wings or of air wings" };
 pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
@@ -24,16 +24,19 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("planes", "Number of planes"), ("wings", "Number of wings")], default: "planes" },
+    kind: OptionKind::Choice { choices: &[("planes", "Aircraft"), ("wings", "Air Wings"), ("manpower", "Manpower"), ("equipment", "Equipment Value")], default: "planes" },
 };
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
-    label: "Count for",
-    kind: OptionKind::Choice { choices: &[("roster", "Roster owner"), ("effective", "Country it fights for")], default: "roster" },
+    label: "Count For",
+    kind: OptionKind::Choice { choices: &[("roster", "Roster Owner"), ("effective", "Country It Fights For")], default: "roster" },
 };
-pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by aircraft type", kind: OptionKind::Toggle { default: false } };
+pub const WITH_PARTS: &[&str] = views::AIR_WITH_PARTS;
+pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
+pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
+pub const MIX_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
 pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES];
 
 pub struct Counted {
@@ -50,7 +53,12 @@ pub fn counted(measure: &str, ownership: &str) -> Counted {
         (false, true) => "effective_planes",
         (true, true) => "effective_wings",
     };
-    if wings { Counted { field, label: "Air wings", unit: "air wings" } } else { Counted { field, label: "Aircraft", unit: "aircraft" } }
+    match measure {
+        "wings" => Counted { field, label: "Air Wings", unit: "Air Wings" },
+        "manpower" => Counted { field, label: "Manpower", unit: "Manpower" },
+        "equipment" => Counted { field, label: "Equipment Value", unit: "IC" },
+        _ => Counted { field, label: "Aircraft", unit: "Aircraft" },
+    }
 }
 
 pub fn counted_by(options: &Options) -> Counted {
@@ -111,7 +119,7 @@ fn race(options: &Options) -> Bind {
 pub static RACE: View = View {
     kind: "air-force-size",
     view: "race",
-    title: "Air force size",
+    title: "Air Force Size",
     group: "Air",
     label: "Race",
     family: Family::Bars,

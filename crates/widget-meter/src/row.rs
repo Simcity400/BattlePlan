@@ -6,6 +6,7 @@ use scene_style::TypeRole;
 use widget_core::art::{art, unshown};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::Cell;
+use widget_core::out::Eased;
 use widget_core::paint::missing_stub;
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
@@ -185,7 +186,7 @@ impl Pen<'_, '_> {
     fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
         let f = text_of(t, label);
         let ink = if f.look.is_missing() { self.cx.ink(self.cx.styles.meter.missing_ink) } else { ink };
-        let shaped = self.cx.shape(&f.drawn, font, Some(width.max(0.0)));
+        let shaped = self.cx.fit_whole(&f.drawn, font, width.max(0.0));
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
         self.shows(field, Shown::of(f.look));
@@ -297,7 +298,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     pen.shows(Field::Value, printed.shown);
     if columns.note > 0.0 && let Some((label, n)) = facts.note {
         let f = text_of(n, label);
-        let shaped = cx.shape(&f.drawn, st.note_font, Some(columns.note.max(0.0)));
+        let shaped = cx.fit_whole(&f.drawn, st.note_font, columns.note.max(0.0));
         let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
         let left = x1 - shaped.width;
         pen.text(left, 0.0, shaped, ink);
@@ -393,7 +394,7 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
     let mut right = x1;
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
-        let t = cx.shape(&f.drawn, st.caption_font, Some((x1 - x0).max(0.0)));
+        let t = cx.fit_whole(&f.drawn, st.caption_font, (x1 - x0).max(0.0));
         right -= t.width;
         pen.text(right, dy, t, cx.ink(if f.look.is_missing() { st.missing_ink } else { st.caption_ink }));
         pen.shows(Field::Caption, Shown::of(f.look));
@@ -410,12 +411,20 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
     Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }
 }
 
-pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, cx: &Ctx<'_>) {
+pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Option<Key>, cx: &Ctx<'_>) {
     for (n, m) in row.marks.iter().enumerate() {
         let k = key.child(n);
         match m {
             Mark::Track { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
-            Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
+            Mark::Fill { rect, radius, ink } => {
+                if let Some(slot) = within {
+                    out.eased(Eased::rect(k.child("eased"), slot, *rect));
+                }
+                out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT));
+                if let Some(slot) = within {
+                    out.b.select_slot(slot);
+                }
+            }
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),

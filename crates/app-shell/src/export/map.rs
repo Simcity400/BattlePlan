@@ -4,7 +4,7 @@ use std::time::Duration;
 use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept};
 use scene_marks::{Fades, Rect, Scene};
-use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};
+use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Missing, Readiness, Waiting};
@@ -14,7 +14,7 @@ use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
 use super::stamp::Stamp;
-use super::{Control, Device, Run, Stage, Stopped, Watch, NOT_NATIVE, OTHER_FRAME, POLL, UNSETTLED};
+use super::{Control, Device, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
 use crate::map::{Folders, Host, MapView};
 
@@ -81,7 +81,7 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
 
 impl Map {
     pub(super) fn new(run: &Run<'_>) -> Result<Self, String> {
-        let native = run.reader.native().ok_or(NOT_NATIVE)?;
+        let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
         let woken = Arc::new(Woken::default());
@@ -92,10 +92,10 @@ impl Map {
             }
         }));
         let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
-        let styles = FamilyStyles::at(Scale::ONE);
+        let styles = tokens.styles();
         map.restyle(&tokens, &styles);
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
-        let source = (embed::on_reader::Held::Reader(native.map_reader(job.branch)?), run.reader.revision());
+        let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();
         let kept = Kept { place: job.framed.place, options: None };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
@@ -106,8 +106,8 @@ impl Map {
         let [width, height] = run.recipe.size;
         let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false };
         let device = run.device;
-        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| error.to_string())?;
-        card.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
+        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect: Rect::new(0.0, 0.0, width as f32, height as f32), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;

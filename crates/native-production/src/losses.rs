@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
+use dataset::categories::Category;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -13,10 +15,13 @@ use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::organisations::{known_text, spell_token};
+use crate::design_costs::{self, DesignCosts, priced};
+use crate::organisations::{known_text, spell_token, stirred};
 use crate::tree::{self, Id, Part, Tree};
+
+pub use crate::design_costs::NO_COST;
 
 pub const SOURCE: ParamSpec = ParamSpec {
     name: "source",
@@ -25,16 +30,28 @@ pub const SOURCE: ParamSpec = ParamSpec {
     meaning: "Which source supplies land equipment losses: every recorded equipment destruction event (destruction) or the game's Combat Log (combat-log)",
 };
 
-const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the stretch began counting (EquipmentLossTotals.total and ShipLosses.count, five decimals)")
+const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the branch began, across loads (EquipmentLossTotals.total of this run added to what earlier runs handed over at each carried join, and every ShipLosses.count the branch read), five decimals")
     .label("Lost")
     .decimals(5)
-    .unit("units");
+    .unit("Units");
 
-const COLUMNS: [ColumnSpec; 8] = parts::columns(LOST);
+pub const IC: ColumnSpec = ColumnSpec::new(
+    "ic",
+    CellKind::Value,
+    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. A design with neither, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
+)
+.label("IC")
+.decimals(5)
+.unit("IC");
+
+const COLUMNS: [ColumnSpec; 13] = {
+    let [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key] = tree::categorised(LOST);
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, IC]
+};
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 1,
+    version: 4,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -42,7 +59,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated from the stretch start (Seed::RunStart), resetting at every gap and fresh stretch. Cause labels from GUI window texts fall back to plain labels marked partial until GUI texts are exposed to folds; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -51,13 +68,16 @@ const EXTRA_DEFS: usize = FIRST + designs::INPUTS.len();
 const TOTALS: usize = EXTRA_DEFS + 1;
 const COVERAGE: usize = EXTRA_DEFS + 2;
 const SHIPS: usize = EXTRA_DEFS + 3;
+const PRODUCTION: usize = EXTRA_DEFS + 4;
+const PRODUCTION_COVERAGE: usize = EXTRA_DEFS + 5;
+const BUILD_COSTS: usize = EXTRA_DEFS + 6;
 
 const EXTRA_DEF_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
 const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
 const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
 const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
 
-const INPUTS: [Input; 18] = [
+const INPUTS: [Input; 21] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -76,13 +96,16 @@ const INPUTS: [Input; 18] = [
     Input { table: TableId::EquipmentLossTotals, columns: &TOTAL_FIELDS, keyed: false },
     Input { table: TableId::EquipmentLossCoverage, columns: &COVERAGE_FIELDS, keyed: false },
     Input { table: TableId::ShipLosses, columns: &SHIP_FIELDS, keyed: false },
+    design_costs::TOTALS,
+    design_costs::COVERAGE,
+    design_costs::STATS,
 ];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let mode = Mode::of(instance.params.get(SOURCE.name).unwrap_or(SOURCE.default));
@@ -90,18 +113,25 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
+pub const MISSED_HOURS: &str = "Losses in hours the recording did not read, at a gap or a load, are not counted";
 const SCALE: u8 = 5;
 const AMOUNT_SCALE: i128 = 100_000;
 const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
 const NOTHING: &str = "No equipment losses recorded";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
 const TOO_LARGE: &str = "The sum is too large to show";
-const GUI_FALLBACK: &str = "GUI window text definitions are not yet available to folds";
+const IN_COMBAT: &str = "COMBAT_LOG_LOSS_REASON_COMBAT";
+const BY_ATTRITION: &str = "COMBAT_LOG_LOSS_REASON_ATTRITION";
 const DESTRUCTION_NOT_COUNTING: &str = "Equipment destruction was not yet counting at this hour";
 const NO_DESTRUCTION_READ: &str = "Equipment destruction was not recorded at this hour";
 const DOMAIN_UNKNOWN: &str = "Equipment domain is not resolved for this destruction loss in Combat Log mode";
 const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so whether the game deleted Combat Log entries is unknown";
 const UNPLACED: &str = "Some equipment losses could not be placed on a country because no tag holds their country at this hour";
+const NO_DESIGN: &str = "These losses name no design, so they have no production cost";
+const NO_CONVOY_DESIGN: &str = "No convoy design is recorded, so sunk convoys have no production cost";
+pub const CONVOYS_MIXED: &str = "The convoy designs fall in more than one production category";
+const UNPRICED_PARTS: &str = "Lost equipment with no recorded production cost is not counted";
+const CONVOYS: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -131,10 +161,12 @@ const CAUSE_KEY: u8 = 16;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
-    if let Some(cause) = Cause::of_key(key) {
-        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty]));
+    if let Some((cause, types)) = Cause::of_key(key) {
+        let mut cells = vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty];
+        cells.extend(tree::category_cells(&facts.names, convoy_category(&facts.definitions, types).as_ref()));
+        return Some(Named::Cells(cells));
     }
-    tree::part_cells(facts, key).map(Named::Cells)
+    tree::categorised_cells(facts, key).map(Named::Cells)
 }
 
 impl Cause {
@@ -149,16 +181,22 @@ impl Cause {
         NameKey::List(vec![NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)])
     }
 
-    fn of_key(key: &NameKey) -> Option<Self> {
-        let [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] = key.list() else { return None };
-        Some(match kind {
-            0 => Self::CombatLog(*n),
+    fn of_key(key: &NameKey) -> Option<(Self, &[NameKey])> {
+        let (types, at) = match key.list() {
+            [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] => (&[][..], (*kind, *n)),
+            [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n), NameKey::List(types)] => (types.as_slice(), (*kind, *n)),
+            _ => return None,
+        };
+        let (kind, n) = at;
+        let cause = match kind {
+            0 => Self::CombatLog(n),
             1 => Self::SunkShips,
             2 => Self::SunkConvoys,
             3 => Self::LendLeaseSunk,
-            4 => Self::Destruction(*n),
+            4 => Self::Destruction(n),
             _ => return None,
-        })
+        };
+        Some((cause, types))
     }
 
     fn from_source(code: u8) -> Option<Self> {
@@ -297,18 +335,17 @@ fn default_drain_reason(state: u8) -> &'static str {
 }
 
 fn cause_text(names: &Names, cause: Cause) -> TextValue {
-    let partial_gui = |fallback: &str| TextValue::Partial { text: Text::new(fallback).expect("fixed label"), reason: reason(GUI_FALLBACK), bound: Bound::Partial };
     match cause {
-        Cause::CombatLog(0) => partial_gui("Lost in combat"),
-        Cause::CombatLog(1) => names.text("COMBAT_LOG_EQ_LOST_ATTR_OTHER"),
-        Cause::CombatLog(2) => names.text("COMBAT_LOG_EQ_LOST_ATTR_COMBAT"),
-        Cause::CombatLog(_) => names.text("COMBAT_LOG_EQ_LOST_ATTR_TRAINING"),
+        Cause::CombatLog(0) => names.text(IN_COMBAT),
+        Cause::CombatLog(1) => known_text("Lost for other reasons"),
+        Cause::CombatLog(2) => known_text("Lost in combat"),
+        Cause::CombatLog(_) => known_text("Lost in training"),
         Cause::SunkShips => known_text("Sunk ships"),
-        Cause::SunkConvoys => names.text("LEDGER_CHART_DAMAGED_CONVOYS"),
-        Cause::LendLeaseSunk => names.text("LEND_LEASE_DETAILS_EQUIPMENT_SUNK"),
+        Cause::SunkConvoys => known_text("Sunk convoys"),
+        Cause::LendLeaseSunk => known_text("Lend-lease equipment sunk"),
         Cause::Destruction(_) => match cause.destruction_cause() {
-            Some(EquipmentDestructionCause::LandCombat) => partial_gui("Land combat losses"),
-            Some(EquipmentDestructionCause::Attrition) => partial_gui("Attrition"),
+            Some(EquipmentDestructionCause::LandCombat) => names.text(IN_COMBAT),
+            Some(EquipmentDestructionCause::Attrition) => names.text(BY_ATTRITION),
             Some(other) => known_text(destruction_label(other)),
             None => known_text("Equipment destruction"),
         },
@@ -319,7 +356,7 @@ fn table_columns() -> Vec<Column> {
     COLUMNS
         .iter()
         .map(|spec| {
-            if spec.key == parts::VALUE {
+            if spec.key == parts::VALUE || spec.key == IC.key {
                 Column::new(spec.key, spec.label).format(Format::Number(NumberFormat::new(0)))
             } else {
                 Column::new(spec.key, spec.label)
@@ -334,6 +371,17 @@ const EVERY: u32 = u32::MAX;
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const COVERAGE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
+const LOSS_BANK: u8 = handover::OWN + 3;
+const SHIP_BANK: u8 = handover::OWN + 6;
+const COST_BANK: u8 = handover::OWN + 9;
+
+fn variant_code(variant: Option<u32>) -> u64 {
+    variant.map_or(0, |variant| u64::from(variant) + 1)
+}
+
+fn variant_of(code: u64) -> Option<u32> {
+    code.checked_sub(1).and_then(|variant| u32::try_from(variant).ok())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShipEntry {
@@ -361,6 +409,7 @@ struct CountryCoverage {
 
 #[derive(Clone, Copy, Debug)]
 struct Loss {
+    source: u8,
     cause: Cause,
     variant: Option<u32>,
     total: Option<i64>,
@@ -511,6 +560,7 @@ fn unreadable(why: CodecError) -> String {
 pub struct Losses {
     mode: Mode,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     retention: Option<String>,
     designs: Designs,
     fields: Fields,
@@ -530,14 +580,32 @@ pub struct Losses {
     unplaced: BTreeSet<Pair>,
     uses: HashMap<u32, BTreeSet<u32>>,
     used: HashMap<u32, Vec<u32>>,
-    token_uses: HashMap<u32, BTreeSet<u32>>,
-    token_used: HashMap<u32, Vec<u32>>,
     wakes: BTreeSet<(i32, u32)>,
     records: Records,
     keyed: Keyed,
-    prune_keys: bool,
-    design_parts: HashMap<u32, Part>,
-    type_parts: HashMap<u32, Part>,
+    loss_bank: Banked<(u32, u32, u8, u64), 2>,
+    ship_bank: Banked<(u32, u32, u64), 1>,
+    costs: DesignCosts,
+    convoys: BTreeSet<u32>,
+    convoy_types: Option<BTreeSet<u32>>,
+}
+
+fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Result<Option<Category>, String>> {
+    let mut found: Option<Option<Category>> = None;
+    for key in types {
+        let category = match key {
+            NameKey::Spelling(spelling) => tree::type_category(definitions, spelling),
+            NameKey::Recorded(why) => Err(why.to_string()),
+            _ => Err(TYPE_NOT_RECORDED.to_owned()),
+        };
+        match (category, found) {
+            (Err(why), _) => return Some(Err(why)),
+            (Ok(c), None) => found = Some(c),
+            (Ok(c), Some(seen)) if c == seen => {}
+            (Ok(_), Some(_)) => return Some(Err(CONVOYS_MIXED.to_owned())),
+        }
+    }
+    found.map(Ok)
 }
 
 impl Losses {
@@ -547,6 +615,7 @@ impl Losses {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             retention: retention_refusal(mode, &definitions),
+            definitions,
             fields: Fields::new(),
             shown: Shown::new(table_columns()),
             refused: true,
@@ -564,15 +633,59 @@ impl Losses {
             unplaced: BTreeSet::new(),
             uses: HashMap::new(),
             used: HashMap::new(),
-            token_uses: HashMap::new(),
-            token_used: HashMap::new(),
             wakes: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
             keyed: Keyed::default(),
-            prune_keys: false,
-            design_parts: HashMap::new(),
-            type_parts: HashMap::new(),
+            loss_bank: Banked::default(),
+            ship_bank: Banked::default(),
+            costs: DesignCosts::new(),
+            convoys: BTreeSet::new(),
+            convoy_types: None,
         }
+    }
+
+    fn convoy_cost(&self) -> Result<design_costs::Cost, String> {
+        if self.convoys.is_empty() {
+            return Err(NO_CONVOY_DESIGN.to_owned());
+        }
+        self.costs.cost(self.convoys.iter().copied())
+    }
+
+    fn convoy(&self, defs: &In<'_>, slot: u32) -> bool {
+        defs.number(self.fields.flags, slot).is_some_and(|flags| flags as u64 & dataset::variant_icons::CONVOY_FLAG != 0)
+    }
+
+    fn mirror_ships(&mut self) {
+        self.ship_bank.hold_all(self.sunk.iter().flat_map(|(&(slot, id), by_variant)| by_variant.iter().map(move |(&variant, &(sum, _))| ((slot, id, variant_code(variant)), [i64::try_from(sum).unwrap_or(i64::MAX)]))));
+    }
+
+    fn banked_pairs(&self) -> BTreeSet<Pair> {
+        self.loss_bank.banked_keys().map(|&(slot, id, _, _)| (slot, id)).chain(self.ship_bank.banked_keys().map(|&(slot, id, _)| (slot, id))).collect()
+    }
+
+    fn ship_counts(&self, pair: Pair) -> Vec<(Option<u32>, i128)> {
+        let mut counts: BTreeMap<u64, i128> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant_code(variant), sum)).collect()).unwrap_or_default();
+        for &(slot, id, variant) in self.ship_bank.banked_keys().filter(|&&(slot, id, _)| (slot, id) == pair) {
+            let [before] = self.ship_bank.banked(&(slot, id, variant)).copied().unwrap_or([0]);
+            *counts.entry(variant).or_default() += i128::from(before);
+        }
+        counts.into_iter().map(|(variant, sum)| (variant_of(variant), sum)).collect()
+    }
+
+    fn loss_entries(&self, pair: Pair) -> Vec<Loss> {
+        let mut entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+        for &(slot, id, source, variant) in self.loss_bank.banked_keys().filter(|&&(slot, id, _, _)| (slot, id) == pair) {
+            let [before, lost] = self.loss_bank.banked(&(slot, id, source, variant)).copied().unwrap_or([0; 2]);
+            let before = (lost == 0).then_some(before);
+            match entries.iter_mut().find(|loss| loss.source == source && variant_code(loss.variant) == variant) {
+                Some(loss) => loss.total = loss.total.zip(before).and_then(|(now, before)| now.checked_add(before)),
+                None => {
+                    let Some(cause) = Cause::from_source(source).filter(|cause| cause.shown_in(self.mode)) else { continue };
+                    entries.push(Loss { source, cause, variant: variant_of(variant), total: before, incomplete_from: None });
+                }
+            }
+        }
+        entries
     }
 
     fn reset(&mut self) {
@@ -584,15 +697,14 @@ impl Losses {
         self.run_cov = RunCoverage::default();
         self.country_cov.clear();
         self.variant_handles.clear();
+        self.convoys.clear();
+        self.convoy_types = None;
+        self.costs.forget();
         self.totals.clear();
         self.uses.clear();
         self.used.clear();
-        self.token_uses.clear();
-        self.token_used.clear();
         self.wakes.clear();
         self.designs.forget();
-        self.design_parts.clear();
-        self.type_parts.clear();
         self.whole = true;
         self.records = Records { reset: true, dirty: BTreeSet::new() };
     }
@@ -602,13 +714,10 @@ impl Losses {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
-        self.design_parts.clear();
-        self.type_parts.clear();
         self.emitted.clear();
         self.unplaced.clear();
         self.refused = true;
         self.keyed.clear();
-        self.prune_keys = false;
     }
 
     fn ingest_ships(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
@@ -767,10 +876,15 @@ impl Losses {
             return;
         }
         self.variant_handles.clear();
-        for (_, key) in defs.rows() {
+        self.convoys.clear();
+        self.convoy_types = None;
+        for (slot, key) in defs.rows() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
                 self.variant_handles.insert(id, handle);
+                if self.convoy(defs, slot) {
+                    self.convoys.insert(id);
+                }
             }
         }
     }
@@ -780,18 +894,27 @@ impl Losses {
         if !defs.complete() {
             return changed;
         }
+        let convoys = self.convoys.len();
+        let mut convoys_changed = false;
         for &(_, key) in defs.deleted() {
             if let Some(id) = EquipmentLossTotalRow::variant_id(key as u64) {
                 self.variant_handles.remove(&id);
+                convoys_changed |= self.convoys.remove(&id);
                 changed.insert(id);
             }
         }
-        for (_, key) in defs.touched() {
+        for (slot, key) in defs.touched() {
             let handle = key as u64;
             if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
                 self.variant_handles.insert(id, handle);
+                convoys_changed |= if self.convoy(defs, slot) { self.convoys.insert(id) } else { self.convoys.remove(&id) };
+                convoys_changed |= self.convoys.contains(&id);
                 changed.insert(id);
             }
+        }
+        if convoys_changed || self.convoys.len() != convoys {
+            self.convoy_types = None;
+            changed.insert(CONVOYS);
         }
         changed
     }
@@ -803,13 +926,16 @@ impl Losses {
         let pair = pair_of_total(key);
         let total = totals.number(self.fields.total, row);
         let incomplete_from = totals.number(self.fields.incomplete_from, row).and_then(|v| i32::try_from(v).ok());
-        self.totals.entry(pair).or_default().insert(row, Loss { cause, variant, total, incomplete_from });
+        self.totals.entry(pair).or_default().insert(row, Loss { source: source_code, cause, variant, total, incomplete_from });
+        self.loss_bank.hold((pair.0, pair.1, source_code, variant_code(variant)), [total.unwrap_or(0), i64::from(total.is_none())]);
         Some(pair)
     }
 
     fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty) {
         for &(row, key) in totals.deleted() {
             let pair = pair_of_total(key);
+            let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
+            self.loss_bank.release(&(pair.0, pair.1, (key >> 33) as u8, variant_code(variant)));
             if let Some(rows) = self.totals.get_mut(&pair) {
                 if rows.remove(&row).is_some() {
                     dirty.slots.insert(pair.0);
@@ -850,50 +976,72 @@ impl Losses {
         }
     }
 
-    fn type_part(&mut self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>, tokens: &mut Vec<u32>) -> Part {
-        let token = handle
+    fn type_token(&self, defs: &In<'_>, handle: Option<u64>) -> u32 {
+        handle
             .filter(|_| defs.complete())
             .and_then(|h| defs.find(u128::from(h)))
             .and_then(|s| defs.number(self.fields.archetype, s))
             .and_then(|t| u32::try_from(t).ok())
-            .unwrap_or(0);
+            .unwrap_or(0)
+    }
+
+    fn convoy_part(&mut self, defs: &In<'_>, lexical: &In<'_>) -> Part {
+        let tokens = match self.convoy_types.take() {
+            Some(tokens) => tokens,
+            None => self.convoys.iter().map(|v| self.type_token(defs, self.variant_handles.get(v).copied())).collect(),
+        };
+        let types: Vec<NameKey> = tokens
+            .iter()
+            .map(|&token| {
+                if token == 0 {
+                    return NameKey::Recorded(Arc::from(TYPE_NOT_RECORDED));
+                }
+                match spell_token(lexical, self.fields.literal, token) {
+                    Ok(Some(spelled)) => NameKey::Spelling(Arc::from(spelled.as_str())),
+                    Ok(None) => NameKey::Recorded(Arc::from(format!("Lexical tokens lack equipment type token {token}").as_str())),
+                    Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+                }
+            })
+            .collect();
+        self.convoy_types = Some(tokens);
+        let mut part = self.cause_part(Cause::SunkConvoys);
+        part.category = convoy_category(&self.definitions, &types);
+        let Some(NameKey::List(mut key)) = part.named.take() else { unreachable!("a cause is named by a list") };
+        key.push(NameKey::List(types));
+        part.named = Some(NameKey::List(key));
+        part
+    }
+
+    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
+        let token = self.type_token(defs, handle);
         if token == 0 {
             return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
         }
-        tokens.push(token);
-        if let Some(cached) = self.type_parts.get(&token) {
-            return cached.clone();
-        }
         let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
-        let part = match spell_token(lexical, self.fields.literal, token) {
-            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &spelled),
+        match spell_token(lexical, self.fields.literal, token) {
+            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &self.definitions, &spelled),
             Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
             Err(why) => Part::missing(code, key, &why),
-        };
-        self.type_parts.insert(token, part.clone());
-        part
+        }
     }
 
     fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Part {
-        if let Some(cached) = self.design_parts.get(&variant) {
-            return cached.clone();
-        }
-        let part = if let Some(&handle) = self.variant_handles.get(&variant) {
+        if let Some(&handle) = self.variant_handles.get(&variant) {
             Part::designed(u64::from(variant) + 1, format!("v{variant}"), self.designs.design_keyed(at, holders, handle))
         } else {
             Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED)
-        };
-        self.design_parts.insert(variant, part.clone());
-        part
+        }
     }
 
     fn cause_part(&self, cause: Cause) -> Part {
-        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()) }
+        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()), category: None }
     }
 
     fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
         self.handles_whole(defs);
         self.totals.clear();
+        self.loss_bank.fresh();
+        self.loss_bank.clear_held();
         for (row, key) in totals.rows() {
             self.index_row(totals, row, key);
         }
@@ -910,20 +1058,18 @@ impl Losses {
             }
         }
         self.shown.clear();
-        self.prune_keys = true;
         self.emitted.clear();
         self.unplaced.clear();
         self.uses.clear();
         self.used.clear();
-        self.token_uses.clear();
-        self.token_used.clear();
         self.wakes.clear();
         for from in [self.run_cov.counted_from, self.run_cov.withheld_from].into_iter().flatten() {
             if from > at.hour {
                 self.wakes.insert((from, EVERY));
             }
         }
-        let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).map(|&(slot, _)| slot).collect();
+        let banked = self.banked_pairs();
+        let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).chain(&banked).map(|&(slot, _)| slot).collect();
         for slot in slots {
             self.build(at, ctx, slot);
         }
@@ -944,7 +1090,8 @@ impl Losses {
                 ids.insert(id);
             }
         }
-        for &(_, id) in self.totals.range(within).map(|(pair, _)| pair) {
+        let banked: Vec<Pair> = self.banked_pairs().into_iter().filter(|&(held, _)| held == slot).collect();
+        for &(_, id) in self.totals.range(within).map(|(pair, _)| pair).chain(&banked) {
             if placed(id) {
                 ids.insert(id);
             } else {
@@ -954,23 +1101,20 @@ impl Losses {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let mut shown_ids = Vec::new();
         let mut variants = Vec::new();
-        let mut tokens = Vec::new();
         if let Some(country) = country.filter(|_| !ids.is_empty()) {
-            let tree = self.tree(at, ctx, slot, &ids, &mut variants, &mut tokens);
+            let tree = self.tree(at, ctx, slot, &ids, &mut variants);
             tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
         }
         for id in old {
             if shown_ids.binary_search(&id).is_err() {
                 self.shown.remove(id);
-                self.prune_keys = true;
             }
         }
         if !shown_ids.is_empty() {
             self.emitted.insert(slot, shown_ids);
         }
         self.track(slot, variants);
-        self.track_tokens(slot, tokens);
     }
 
     fn track(&mut self, slot: u32, mut variants: Vec<u32>) {
@@ -992,29 +1136,10 @@ impl Losses {
         }
     }
 
-    fn track_tokens(&mut self, slot: u32, mut tokens: Vec<u32>) {
-        tokens.sort_unstable();
-        tokens.dedup();
-        for token in self.token_used.remove(&slot).unwrap_or_default() {
-            if let Some(slots) = self.token_uses.get_mut(&token) {
-                slots.remove(&slot);
-                if slots.is_empty() {
-                    self.token_uses.remove(&token);
-                }
-            }
-        }
-        for &token in &tokens {
-            self.token_uses.entry(token).or_default().insert(slot);
-        }
-        if !tokens.is_empty() {
-            self.token_used.insert(slot, tokens);
-        }
-    }
-
-    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>, tokens: &mut Vec<u32>) -> Tree {
+    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let mut tree = Tree::default();
+        let mut tree = Tree::priced(Arc::clone(&self.names), UNPRICED_PARTS);
         let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
@@ -1031,12 +1156,13 @@ impl Losses {
 
             if let Some(why) = self.retention.clone() {
                 for n in 0..=3_u8 {
-                    tree.add(&[self.cause_part(Cause::CombatLog(n))], &Value::NotRecorded(reason(&why)));
+                    let unread = Value::NotRecorded(reason(&why));
+                    tree.add_priced(&[self.cause_part(Cause::CombatLog(n))], &unread, Some(&unread));
                     combat_log_qualified = true;
                 }
             }
 
-            let ship_counts: Vec<(Option<u32>, i128)> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant, sum)).collect()).unwrap_or_default();
+            let ship_counts = self.ship_counts(pair);
             let ship_part = self.cause_part(Cause::SunkShips);
             let mut had_ship = false;
             for (variant, count) in ship_counts {
@@ -1046,25 +1172,28 @@ impl Losses {
                     if let Some(v) = variant {
                         variants.push(v);
                         let handle = self.variant_handles.get(&v).copied();
-                        let tpart = self.type_part(&defs, &lexical, handle, tokens);
+                        let tpart = self.type_part(&defs, &lexical, handle);
                         let dpart = self.design_part(at, holders, v);
-                        tree.add(&[ship_part.clone(), tpart, dpart], &val);
+                        let ic = priced(&val, self.costs.cost([v]));
+                        tree.add_priced(&[ship_part.clone(), tpart, dpart], &val, Some(&ic));
                     } else {
-                        tree.add(std::slice::from_ref(&ship_part), &val);
+                        let ic = priced(&val, Err(NO_DESIGN.to_owned()));
+                        tree.add_priced(std::slice::from_ref(&ship_part), &val, Some(&ic));
                     }
                 }
             }
             if !had_ship
                 && let Some(why) = ctx.ships_unread
             {
-                tree.add(&[ship_part], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[ship_part], &unread, Some(&unread));
             }
 
-            let entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+            let entries = self.loss_entries(pair);
             let mut domain_unresolved_causes: BTreeSet<Cause> = BTreeSet::new();
             let mut emitted_convoys = false;
             let mut emitted_lend = false;
-            for Loss { cause, variant, total, incomplete_from } in entries {
+            for Loss { cause, variant, total, incomplete_from, .. } in entries {
                 if let Some(from) = incomplete_from.filter(|&from| from > ctx.hour) {
                     self.wakes.insert((from, slot));
                 }
@@ -1114,36 +1243,46 @@ impl Losses {
                 if cause == Cause::LendLeaseSunk {
                     emitted_lend = true;
                 }
-                let cpart = self.cause_part(cause);
+                let cpart = if cause == Cause::SunkConvoys { self.convoy_part(&defs, &lexical) } else { self.cause_part(cause) };
                 if let Some(v) = variant {
                     let handle = self.variant_handles.get(&v).copied();
-                    let tpart = self.type_part(&defs, &lexical, handle, tokens);
+                    let tpart = self.type_part(&defs, &lexical, handle);
                     let dpart = self.design_part(at, holders, v);
-                    tree.add(&[cpart, tpart, dpart], &val);
+                    let ic = priced(&val, self.costs.cost([v]));
+                    tree.add_priced(&[cpart, tpart, dpart], &val, Some(&ic));
+                } else if cause == Cause::SunkConvoys {
+                    variants.push(CONVOYS);
+                    let ic = priced(&val, self.convoy_cost());
+                    tree.add_priced(&[cpart], &val, Some(&ic));
                 } else {
-                    tree.add(&[cpart], &val);
+                    let ic = priced(&val, Err(NO_DESIGN.to_owned()));
+                    tree.add_priced(&[cpart], &val, Some(&ic));
                 }
             }
             for cause in domain_unresolved_causes {
-                tree.add(&[self.cause_part(cause)], &Value::NotRecorded(reason(DOMAIN_UNKNOWN)));
+                let unread = Value::NotRecorded(reason(DOMAIN_UNKNOWN));
+                tree.add_priced(&[self.cause_part(cause)], &unread, Some(&unread));
                 destruction_qualified = true;
             }
             if !emitted_convoys
                 && let Some(why) = ctx.convoys_unread
             {
-                tree.add(&[self.cause_part(Cause::SunkConvoys)], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[self.convoy_part(&defs, &lexical)], &unread, Some(&unread));
             }
             if !emitted_lend
                 && let Some(ref why) = lend_issue
             {
-                tree.add(&[self.cause_part(Cause::LendLeaseSunk)], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[self.cause_part(Cause::LendLeaseSunk)], &unread, Some(&unread));
             }
             if self.mode == Mode::CombatLog
                 && let Some(ref why) = land_issue
                 && !combat_log_qualified
             {
                 let part = Part::named(901, "~combat-log-unread", "Unread land losses", None);
-                tree.add(&[part], &Value::NotRecorded(reason(why)));
+                let unread = Value::NotRecorded(reason(why));
+                tree.add_priced(&[part], &unread, Some(&unread));
                 combat_log_qualified = true;
             }
         }
@@ -1152,7 +1291,11 @@ impl Losses {
             && !destruction_qualified
         {
             let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
-            tree.add(&[part], &Value::NotRecorded(reason(why)));
+            let unread = Value::NotRecorded(reason(why));
+            tree.add_priced(&[part], &unread, Some(&unread));
+        }
+        if self.loss_bank.missed() || self.ship_bank.missed() {
+            tree.at_least(MISSED_HOURS);
         }
         tree
     }
@@ -1247,7 +1390,12 @@ impl Fold for Losses {
         let mut dirty = Dirty::default();
         self.ingest_ships(at, &mut dirty);
         self.reveal(at.hour, &mut dirty);
+        if !dirty.slots.is_empty() {
+            self.mirror_ships();
+        }
         self.ingest_coverage(at, &mut dirty);
+        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE, BUILD_COSTS);
+        dirty.all |= cost_changes.all;
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
@@ -1255,57 +1403,43 @@ impl Fold for Losses {
         }
         let totals = at.input(TOTALS);
         if !totals.complete() {
+            self.loss_bank.stale();
             let why = totals.refusal(TableId::EquipmentLossTotals);
             return self.refuse(&why);
         }
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let holders_whole = holders.whole() || (holders.renamed() && holders.changed().is_empty());
         let whole = std::mem::take(&mut self.whole)
             || self.refused
             || at.fresh
-            || holders_whole
+            || held
             || design_changes.all
             || dirty.all
             || totals.whole
             || totals.moved
             || defs.whole
             || defs.moved
-            || lexical.whole
-            || lexical.moved;
+            || stirred(&lexical);
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
         let ctx = self.context(at.hour);
         if whole {
-            self.design_parts.clear();
-            self.type_parts.clear();
             self.build_whole(at, &ctx, &defs, &totals);
         } else {
-            if !holders.changed().is_empty() {
-                self.prune_keys = true;
-                self.design_parts.clear();
-            }
-            dirty.slots.extend(holders.changed().iter().copied());
             let mut variants = self.handles_delta(&defs);
             variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
+            if cost_changes.designs.iter().any(|design| self.convoys.contains(design)) {
+                variants.insert(CONVOYS);
+            }
+            variants.extend(cost_changes.designs);
             for variant in variants {
-                self.design_parts.remove(&variant);
                 if let Some(slots) = self.uses.get(&variant) {
                     dirty.slots.extend(slots.iter().copied());
                 }
             }
-            if !lexical.quiet() {
-                for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
-                    let token = key as u32;
-                    self.type_parts.remove(&token);
-                    if let Some(slots) = self.token_uses.get(&token) {
-                        dirty.slots.extend(slots.iter().copied());
-                    }
-                }
-            }
             self.index_delta(&totals, &mut dirty);
-            if dirty.slots.is_empty() && !held {
+            if dirty.slots.is_empty() {
                 return;
             }
             for slot in std::mem::take(&mut dirty.slots) {
@@ -1316,25 +1450,35 @@ impl Fold for Losses {
     }
 
     fn gap(&mut self, why: &str) {
+        self.ship_bank.joined(true);
         self.reset();
         self.refuse(why);
     }
 
+    fn joined(&mut self, missed: bool) {
+        self.loss_bank.joined(missed);
+        self.ship_bank.joined(missed);
+        self.costs.joined(missed);
+        self.whole = true;
+    }
+
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
-        if std::mem::take(&mut self.prune_keys) {
-            tree::kept_to_shown(&mut self.keyed, &self.shown);
-        }
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
+        self.loss_bank.settle();
+        self.ship_bank.settle();
+        self.costs.settle();
         taken
     }
 
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
-        if std::mem::take(&mut self.prune_keys) {
-            tree::kept_to_shown(&mut self.keyed, &self.shown);
-        }
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
+        self.loss_bank.settle();
+        self.ship_bank.settle();
+        self.costs.settle();
         settled
     }
 
@@ -1367,15 +1511,20 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.keyed.export(out)
+        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.costs.export(COST_BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS])?;
+        let costs: Vec<u8> = (COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        let banks = [&[LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2][..], &costs[..]].concat();
+        handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
         self.keyed.import(records)?;
-        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
+        self.loss_bank.import(LOSS_BANK, records)?;
+        self.ship_bank.import(SHIP_BANK, records)?;
+        self.costs.import(COST_BANK, records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
@@ -1385,6 +1534,7 @@ impl Fold for Losses {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let keyed = self.keyed.changed(out);
+        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out) & self.costs.changed(COST_BANK, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1392,7 +1542,7 @@ impl Fold for Losses {
         for key in std::mem::take(&mut self.records.dirty) {
             out(key, self.record(key).as_deref());
         }
-        shown && keyed
+        shown && keyed && banks
     }
 
     fn keys(&self) -> Option<&Keyed> {

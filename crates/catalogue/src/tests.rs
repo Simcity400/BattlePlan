@@ -67,7 +67,7 @@ fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
 fn drawn(program: &Program) -> Family {
     match program {
         Program::Bars(_) | Program::BarsAt(_) => Family::Bars,
-        Program::Table(_) | Program::Log(_) => Family::Table,
+        Program::Table(_) | Program::Log(_) | Program::HistoryTable(_) => Family::Table,
         Program::Meter(_) => Family::Meter,
         Program::Breakdown(_) => Family::Breakdown,
         Program::Card(_) => Family::Card,

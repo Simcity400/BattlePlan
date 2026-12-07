@@ -21,8 +21,6 @@ use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
 use widget_core::date::format_date_time;
 use widget_table::{FlagList, TableCell, TipFigure};
 
-const CUTS_DIV: [i32; 2] = [8, 17];
-const CUTS_BATTLES: [i32; 2] = [7, 16];
 
 fn known(text: &str) -> TextValue {
     TextValue::from_option(Some(text), Reason::new("not recorded").unwrap())
@@ -215,7 +213,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     let campaign = division_log_campaign();
     let reg = Registration::Stream(&division_log::DATASET);
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
     let all = baked.page(30, Ask { offset: 0, limit: 20, filter: None });
     assert_eq!(all.total, 4);
@@ -280,17 +278,13 @@ fn land_division_log_stored_bytes_and_version_pin() {
     let ordinary = division_log_campaign();
     let reg = Registration::Stream(&division_log::DATASET);
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
-    bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
-    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 2, "1345 bytes b723c7e06bceca9b2f595b3f9f4fb71752cbce3561e3a118b0679ffbd4f55203");
+    dataset_fixtures::shapes::property(&ordinary, reg, &instance, 16).unwrap();
 }
 
 #[test]
 fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let view: &View = &division_log_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-log", "default", "Division log", "Army", "Log"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-log", "default", "Division Log", "Army", "Log"));
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division log is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
@@ -304,7 +298,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let campaign = division_log_campaign();
     let reg = Registration::Stream(&division_log::DATASET);
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
     let page = baked.page(30, Ask { offset: 0, limit: 20, filter: None });
 
     let sides = [Side::Read(historical_holders())];
@@ -313,7 +307,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let model = (program.project)(&none, &page, &beside, 30).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.spec().gaps.len(), 2);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 division events"));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Division Events"));
 
     let country_col = model.column("country").unwrap();
     assert_eq!(model.rows().key(0).as_str(), "2-0");
@@ -494,7 +488,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     let campaign = battles_log_campaign();
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
     let at2 = baked.page(2, Ask { offset: 0, limit: 20, filter: None });
     assert_eq!(at2.total, 1);
@@ -570,17 +564,13 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     let ordinary = battles_log_campaign();
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
-    bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
-    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 2, "3716 bytes 2176e1a327daf7b5e8dbde6e7d0b0fa548003bab585ec73b4f121dd9fdde26df");
+    dataset_fixtures::shapes::property(&ordinary, reg, &instance, 16).unwrap();
 }
 
 #[test]
 fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let view: &View = &battles_log_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("land-battles", "default", "Land battles", "Army", "Log"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("land-battles", "default", "Land Battles", "Army", "Log"));
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("land battles is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("QRR#2"))))]).unwrap();
@@ -589,7 +579,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let campaign = battles_log_campaign();
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
     let page = baked.page(26, Ask { offset: 0, limit: 20, filter: None });
 
     let sides = [Side::Read(historical_holders())];
@@ -598,7 +588,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let model = (program.project)(&none, &page, &beside, 26).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.spec().gaps.len(), 2);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 land battles"));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Land Battles"));
     assert!(model.column("casualties").is_some());
     assert!(model.column("ic").is_some());
     assert!(model.column("divisions").is_some());
@@ -716,7 +706,7 @@ fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_pla
         snapshot::<LandBattleEndRow>(synthetic, TableId::LandBattleEnds, &[]);
     });
     let campaign = Campaign { facts: p20_facts(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
-    let mut div_log = bake::testing::log(&campaign, Registration::Stream(&division_log::DATASET), &DIVISION_LOG.instance(DIVISION_LOG.defaults()));
+    let mut div_log = dataset_fixtures::log(&campaign, Registration::Stream(&division_log::DATASET), &DIVISION_LOG.instance(DIVISION_LOG.defaults()));
     let page = div_log.page(3, Ask { offset: 0, limit: 20, filter: None });
     let place_of = |idx: usize| &page.rows[idx].occurrence.cells[division_log::PLACE];
     assert!(matches!(place_of(0), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
@@ -726,7 +716,7 @@ fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_pla
     assert_eq!(place_of(4), &Cell::Text(TextValue::Known(Text::new("Korr Citadel").unwrap())));
     assert_eq!(place_of(5), &Cell::Text(TextValue::Known(Text::new("Renamed Bastion").unwrap())));
 
-    let mut bat_log = bake::testing::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
+    let mut bat_log = dataset_fixtures::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
     let bpage = bat_log.page(3, Ask { offset: 0, limit: 20, filter: None });
     assert_eq!(bpage.rows[0].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
     assert_eq!(bpage.rows[1].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Korr Citadel").unwrap())));

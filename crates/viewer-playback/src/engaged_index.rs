@@ -1,14 +1,13 @@
 
 use engagement_fold::fold::{Track, Viewer, Witness, advance_icons, continuity, read_inputs, sides_of, whole_core, witness};
-use playhead::Timeline;
-use replay::campaign::Replay;
 use replay_data::{BranchId, Hour, rows::TableId, rows::tables};
-use replay_frame::{branches::BranchReason, branches::BranchStart, frame::DecodedFrame, frame::Tables};
+#[cfg(test)]
+use replay_frame::branches::{BranchReason, BranchStart};
+use replay_frame::frame::{DecodedFrame, Tables};
 use std::{
     collections::BTreeMap,
-    io, mem,
+    io,
     sync::{Arc, atomic::Ordering},
-    time::Instant,
 };
 #[cfg(test)]
 use viewer_engagements::engagement_history::Covered;
@@ -32,7 +31,7 @@ use viewer_engagements::engagement_history::{
 use viewer_engagements::{
     engaged::{self, Continuity},
     icon_frames::{IconFold, Kept},
-    naval_check::{self, ByteCheck, Summary},
+    naval_check::{self, ByteCheck},
 };
 #[cfg(test)]
 use viewer_engagements::engaged::Engaged;
@@ -119,6 +118,7 @@ struct Fold {
     recording_icon_changed: Vec<Vec<(u64, Option<Kept>)>>,
 }
 
+#[cfg(test)]
 fn native_load(start: &BranchStart) -> Option<Hour> {
     (start.reason == BranchReason::LoadSignal && start.loaded_hour == Some(start.first_hour))
         .then_some(start.first_hour)
@@ -138,13 +138,6 @@ fn pass_tables() -> Vec<TableId> {
     engagement_fold::fold::tables()
 }
 
-pub fn check_recorded_bytes(replay: &Replay) -> Summary {
-    let mut pass = Pass::new(Arc::new(History::default()), Country::Recorded);
-    pass.fold(replay, &pass_tables());
-    pass.check.summary.complete = true;
-    mem::take(&mut pass.check.summary)
-}
-
 impl Pass {
     fn new(shared: Arc<History>, country: Country) -> Self {
         Self {
@@ -158,10 +151,6 @@ impl Pass {
         }
     }
 
-    fn cancelled(&self) -> bool {
-        self.shared.cancelled.load(Ordering::Acquire)
-    }
-
     fn publish(&self) {
         self.shared
             .check
@@ -170,76 +159,7 @@ impl Pass {
             .clone_from(&self.check.summary);
     }
 
-    fn fold(&mut self, replay: &Replay, tables: &[TableId]) -> usize {
-        let _cost = replay_frame::cpu::scope("viewer", Some("engagement/strikes/text"));
-        let mut blocks: Vec<_> = replay.index.iter().collect();
-        blocks.sort_by_key(|block| (block.branch, block.first_hour));
-        let mut starts: BTreeMap<(BranchId, Hour), bool> = BTreeMap::new();
-        for history in &replay.branches {
-            for (at, piece) in replay.pieces(history.id).iter().enumerate() {
-                let load = replay
-                    .segments_recorded()
-                    .iter()
-                    .find(|start| start.id == piece.segment)
-                    .and_then(native_load)
-                    .filter(|hour| (piece.first_hour..=piece.last_hour).contains(hour));
-                match load {
-                    Some(hour) => starts.insert((history.id, hour), true),
-                    None if at > 0 => starts.insert((history.id, piece.first_hour), false),
-                    None => None,
-                };
-            }
-        }
-        let mut hours = 0;
-        for block in blocks {
-            if self.cancelled() {
-                return hours;
-            }
-            let folded = self
-                .folds
-                .get(&block.branch)
-                .and_then(|fold| fold.last.map(|(hour, _)| hour));
-            if folded.is_some_and(|last| block.last_hour <= last) {
-                continue;
-            }
-            let mut stopped = false;
-            let read = replay.read_block_alone(
-                block,
-                tables,
-                |_, decoded| {
-                    if stopped || self.cancelled() {
-                        stopped = true;
-                        return Ok(());
-                    }
-                    if folded.is_some_and(|last| decoded.hour <= last) {
-                        return Ok(());
-                    }
-                    let campaign = core::<tables::Campaign>(decoded)
-                        .is_ok_and(|rows| rows.len() == 1 && rows[0].id == replay.campaign_id);
-                    let start = starts.get(&(block.branch, decoded.hour)).copied();
-                    let load = (start == Some(true)).then_some(decoded.hour);
-                    self.fold_hour(
-                        block.branch,
-                        decoded.hour,
-                        campaign.then_some(decoded),
-                        load,
-                        start == Some(false),
-                    );
-                    hours += 1;
-                    Ok(())
-                },
-                || Ok(()),
-            );
-            if stopped {
-                return hours;
-            }
-            if read.is_err() {
-                self.failed_block(block.branch, block.last_hour);
-            }
-        }
-        hours
-    }
-
+    #[cfg(test)]
     fn failed_block(&mut self, branch: BranchId, last_hour: Hour) {
         let fold = self.folds.entry(branch).or_default();
         fold.last = Some((last_hour, false));
@@ -436,52 +356,6 @@ impl Pass {
     }
 }
 
-fn piece_blocks(index: &[replay::campaign::BlockIndex], run: usize, from: Hour, to: Hour) -> Vec<&replay::campaign::BlockIndex> {
-    let mut blocks: Vec<&replay::campaign::BlockIndex> = index.iter().filter(|block| block.run as usize == run && block.last_hour >= from && block.first_hour <= to).collect();
-    blocks.sort_by_key(|block| (block.first_hour, block.page));
-    blocks.dedup_by_key(|block| block.page);
-    blocks
-}
-
-pub fn fold_range(replay: &Replay, country: Country, timeline: &Timeline, branch: BranchId, first: Hour, last: Hour) -> (Arc<History>, u64, u64, u64) {
-    let shared = Arc::new(History::default());
-    let mut pass = Pass::new(Arc::clone(&shared), country);
-    let tables = pass_tables();
-    let (mut total_ns, mut fold_ns, mut failed) = (0u64, 0u64, 0u64);
-    for piece in timeline.pieces() {
-        let (from, to) = (first.max(piece.first), last.min(piece.last));
-        if from > to {
-            continue;
-        }
-        for block in piece_blocks(&replay.index, piece.run, from, to) {
-            let began = Instant::now();
-            let read = replay.read_block_alone(
-                block,
-                &tables,
-                |_, decoded| {
-                    if !(from..=to).contains(&decoded.hour) {
-                        return Ok(());
-                    }
-                    let folding = Instant::now();
-                    let campaign = core::<tables::Campaign>(decoded).is_ok_and(|rows| rows.len() == 1 && rows[0].id == replay.campaign_id);
-                    pass.fold_hour(branch, decoded.hour, campaign.then_some(decoded), None, false);
-                    fold_ns += folding.elapsed().as_nanos() as u64;
-                    Ok(())
-                },
-                || Ok(()),
-            );
-            if read.is_err() {
-                failed += 1;
-                pass.failed_block(branch, block.last_hour);
-            }
-            total_ns += began.elapsed().as_nanos() as u64;
-        }
-    }
-    (shared, total_ns.saturating_sub(fold_ns), fold_ns, failed)
-}
-
-pub mod cursor;
-pub mod lanes;
 pub mod reading;
 
 #[cfg(test)]

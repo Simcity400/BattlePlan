@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use content_reader_events::events::LazyEvents;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackSource};
 use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback};
 use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue};
+use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
 use dataset::army::Groups;
 use dataset::Names;
@@ -30,13 +32,14 @@ pub(crate) struct Content {
     identity: Identity,
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
-    politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>), String>>,
+    politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>, NameLists), String>>,
     stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
+    events: OnceLock<LazyEvents>,
 }
 
 impl Content {
     pub(crate) fn new(pack: Arc<Vec<u8>>, identity: Identity) -> Self {
-        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new() }
+        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -122,22 +125,29 @@ impl Holder for Content {
     }
 
     fn politics(&self) -> Result<Politics<'_>, String> {
-        let (ideas, characters) = self
+        let (ideas, characters, names) = self
             .politics
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
                 executable_tables::scope(opened.tables, || {
+                    crate::definitions::registries().map_err(std::io::Error::other)?;
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
                     let ideas = content_reader_politics::ideas::catalogue(layers, &officers)?;
                     let characters = content_reader_politics::ideas::characters(layers, &officers)?;
-                    std::io::Result::Ok((ideas, characters))
+                    let names = content_reader_politics::names::read(layers)?;
+                    std::io::Result::Ok((ideas, characters, names))
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        Ok(Politics { ideas: &ideas.ideas, characters: &characters.characters })
+        Ok(Politics { ideas: &ideas.ideas, characters: &characters.characters, names })
+    }
+
+    fn events(&self) -> Result<&LazyEvents, String> {
+        let opened = self.opened()?;
+        Ok(self.events.get_or_init(|| LazyEvents::from_content(Arc::clone(&opened.content))))
     }
 }

@@ -195,29 +195,6 @@ fn framed(branch: u64, frames: Vec<DecodedFrame>, mut frame_of: impl FnMut(Frame
     out
 }
 
-pub fn continuation_records(
-    replay: &replay::campaign::Replay,
-    branch: u64,
-    frames: Vec<DecodedFrame>,
-) -> Vec<Record> {
-    let start = replay
-        .branches
-        .iter()
-        .find(|start| start.id == branch)
-        .unwrap();
-    let mut out = records(branch, frames);
-    out[0] = Record::SessionStart(
-        replay
-            .sessions
-            .iter()
-            .find(|session| session.id == start.session)
-            .unwrap()
-            .clone(),
-    );
-    out[1] = Record::BranchStart(start.clone());
-    out
-}
-
 pub fn fixture_research_inputs(frame: &mut DecodedFrame) {
     use replay_data::{rows::ResearchInputRow, rows::tables};
     let input = (|| {
@@ -533,10 +510,6 @@ pub fn named_frame(hour: i32, name: Option<&[u8]>) -> DecodedFrame {
         },
     };
     frame
-}
-
-pub fn replay(frames: Vec<DecodedFrame>) -> replay::campaign::Replay {
-    replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records(1, frames)]).unwrap()
 }
 
 pub fn equipment_types(texts: &[&[u8]]) -> std::io::Result<content_reader_key_names::equipment::Database> {

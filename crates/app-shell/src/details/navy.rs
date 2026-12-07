@@ -11,33 +11,33 @@ pub const TITLE: &str = "Navy";
 pub const REPAIR_RATE: &str = "navy: the exact naval repair rate is not recorded";
 pub const NO_ROW: &str = "the country holds no fleet, task force, repair port or repair budget at this hour";
 
-pub const ALLOCATION: &str = "Repair allocation";
-pub const USED_LABEL: &str = "Repair dockyards used";
-pub const LIMIT_LABEL: &str = "Repair dockyard limit";
-pub const FACTORIES_LABEL: &str = "Building repair factory limit";
+pub const ALLOCATION: &str = "Repair Allocation";
+pub const USED_LABEL: &str = "Repair Dockyards Used";
+pub const LIMIT_LABEL: &str = "Repair Dockyard Limit";
+pub const FACTORIES_LABEL: &str = "Building Repair Factory Limit";
 pub const FLEETS_LABEL: &str = "Fleets";
-pub const TASK_FORCES_LABEL: &str = "Task forces";
-pub const PORTS_LABEL: &str = "Repair ports";
-pub const HOME_LABEL: &str = "Home base";
-pub const AUTOMATIC_LABEL: &str = "Automatic home base";
-pub const SHIPS_LABEL: &str = "Current strength";
-pub const PRIORITY_LABEL: &str = "Repair priority";
-pub const SPLIT_LABEL: &str = "Split for repair";
-pub const REINFORCE_LABEL: &str = "Automatic reinforcement";
-pub const REFIT_LABEL: &str = "Refit design";
-pub const AFTER_LABEL: &str = "Refit design after repair";
-pub const TEMPLATE_LABEL: &str = "AI composition";
-pub const TARGET_LABEL: &str = "Repair target";
-pub const REJOIN_LABEL: &str = "Rejoin after repair";
-pub const DETACHMENT_LABEL: &str = "Repair detachment";
+pub const TASK_FORCES_LABEL: &str = "Task Forces";
+pub const PORTS_LABEL: &str = "Repair Ports";
+pub const HOME_LABEL: &str = "Home Base";
+pub const AUTOMATIC_LABEL: &str = "Automatic Home Base";
+pub const SHIPS_LABEL: &str = "Current Strength";
+pub const PRIORITY_LABEL: &str = "Repair Priority";
+pub const SPLIT_LABEL: &str = "Split For Repair";
+pub const REINFORCE_LABEL: &str = "Automatic Reinforcement";
+pub const REFIT_LABEL: &str = "Refit Design";
+pub const AFTER_LABEL: &str = "Refit Design After Repair";
+pub const TEMPLATE_LABEL: &str = "AI Composition";
+pub const TARGET_LABEL: &str = "Repair Target";
+pub const REJOIN_LABEL: &str = "Rejoin After Repair";
+pub const DETACHMENT_LABEL: &str = "Repair Detachment";
 pub const INTENDED_LABEL: &str = "Intended";
-pub const COUNTED_LABEL: &str = "Composition count";
+pub const COUNTED_LABEL: &str = "Composition Count";
 pub const PROGRESS_LABEL: &str = "refit progress";
-pub const LINE_TARGET_LABEL: &str = "Last recorded target";
-pub const COST_LABEL: &str = "Refit cost";
-pub const DOCKYARDS_LABEL: &str = "Dockyard allocation";
-pub const PORT_PREFIX: &str = "Repair port";
-pub const ASSIGNED_LABEL: &str = "Assigned dockyards";
+pub const LINE_TARGET_LABEL: &str = "Last Recorded Target";
+pub const COST_LABEL: &str = "Refit Cost";
+pub const DOCKYARDS_LABEL: &str = "Dockyard Allocation";
+pub const PORT_PREFIX: &str = "Repair Port";
+pub const ASSIGNED_LABEL: &str = "Assigned Dockyards";
 pub const ETA_LABEL: &str = "Repair ETA";
 pub const ON: &str = "On";
 pub const OFF: &str = "Off";
@@ -202,7 +202,7 @@ mod tests {
     use crate::details::reading::Handle;
     use app_state::Machine;
     use app_state::details::{Area, Details, DetailsEvent, Fit, Opening, Origin, Shown};
-    use dashboard_base::test_fixtures::{NAVY_HOURS, NAVY_SHIPS, NAVY_TASK_FORCES, bakeable_navy_recording, navy_inputs, navy_read_at};
+    use dashboard_base::test_fixtures::{NAVY_HOURS, NAVY_SHIPS, NAVY_TASK_FORCES, fixture_navy_recording, navy_inputs, navy_read_at};
     use replay_data::rows::TableId;
     use std::sync::Arc;
     use widget_core::Fixed;
@@ -219,7 +219,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder.0);
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("native.battleplan");
-        bakeable_navy_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
+        fixture_navy_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         (folder, opened)
     }
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn the_navy_window_shows_each_standing_order_from_the_recording_at_every_hour() {
         let (_folder, opened) = opened("figures");
-        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let mut changes = 0;
         let mut last = Vec::new();
         for hour in 0..NAVY_HOURS {
@@ -365,8 +365,8 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
-            assert_eq!(handle.counts().batches, 1, "{}: one batch of the reader for the first picture", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_eq!(handle.counts().batches, 1, "{}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.subject);
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }

@@ -2,31 +2,33 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
-use game_model::calendar::month_index;
+use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Text, TextValue, Value};
 
 use crate::losses_months::{AIR_COL, GROUND_COL, NAVY_COL};
 
-pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
-pub const MONTH: ColumnSpec = ColumnSpec::new("month", CellKind::Value, "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar").label("Month");
+pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
+pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar").label("Month");
 pub const PART: ColumnSpec = ColumnSpec::new(
-    "part",
+    views::months::PART,
     CellKind::Text,
     "The stack part: ground, air or navy by source; t:<equipment type> or unclassified by equipment type; g<handle>, independent or unresolved by army group; empty on a row that only says whether the whole month is recorded",
 )
 .label("Part");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry").label("Name");
+pub const NAME: ColumnSpec = ColumnSpec::new(views::months::NAME, CellKind::Text, "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry").label("Name");
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
-    "amount",
+    views::months::AMOUNT,
     CellKind::Value,
-    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log holds it at the hour (32-bit wrapping sum as the game computes it)",
+    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it)",
 )
-.label("Manpower lost")
-.unit("men");
+.label("Manpower Lost")
+.unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];
 
@@ -34,20 +36,20 @@ pub const STACK: ParamSpec = ParamSpec {
     name: "stack",
     choices: &["source", "army-group"],
     default: "source",
-    meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belongs to at the hour",
+    meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belonged to at the hour the month's figure was read",
 };
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 1,
-    title: "Army manpower losses of each month the combat log holds",
+    version: 2,
+    title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
-    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs hold at the hour, and stack part",
+    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; months the game no longer keeps are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; months before the branch began, and months the log held only in a gap, are not listed",
 };
 
 pub const ARMY_INPUTS: [Input; 3] = [
@@ -67,7 +69,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| fold::lent(MonthTotals::new(facts, instance.params.get(STACK.name) == Some("army-group")), facts, DATASET.inputs),
 };
@@ -85,7 +87,16 @@ pub const INDEPENDENT: u64 = 0;
 pub const UNRESOLVED: u64 = u64::MAX;
 pub const WHOLE_MONTH: u64 = u64::MAX - 1;
 
+const INDEPENDENT_NAME: u8 = 3;
+const GROUP_NOT_READ_NAME: u8 = 4;
+const GROUP_UNNAMED_NAME: u8 = 5;
+const WHOLE_MONTH_NAME: u8 = 6;
+const EQUIPMENT_TYPE_NAME: u8 = 7;
+const UNCLASSIFIED_NAME: u8 = 8;
+
 pub type Id = (u32, i32, u64);
+pub type Group = (u32, i32);
+pub type Rows = BTreeMap<Id, (String, NameKey, Value)>;
 
 pub fn whole_value(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
@@ -111,6 +122,49 @@ fn clean_text(bytes: &[u8]) -> Option<String> {
     }
     let trimmed = out.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub fn source_key(part: u64) -> NameKey {
+    NameKey::Code(u8::try_from(part.min(2)).unwrap_or(2))
+}
+
+pub fn whole_month_key() -> NameKey {
+    NameKey::Code(WHOLE_MONTH_NAME)
+}
+
+pub fn equipment_type_key(archetype: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(Arc::from(archetype))])
+}
+
+pub fn unclassified_key(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(UNCLASSIFIED_NAME), NameKey::Recorded(Arc::from(why))])
+}
+
+pub fn name_cell(names: &Names, key: &NameKey) -> Option<Cell> {
+    Some(match key {
+        NameKey::Code(part @ 0..=2) => text_cell([GROUND_COL.label, AIR_COL.label, NAVY_COL.label][usize::from(*part)]),
+        NameKey::Code(INDEPENDENT_NAME) => text_cell(INDEPENDENT_LABEL),
+        NameKey::Code(GROUP_NOT_READ_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_NOT_READ))),
+        NameKey::Code(GROUP_UNNAMED_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_UNNAMED))),
+        NameKey::Code(WHOLE_MONTH_NAME) => Cell::Empty,
+        NameKey::Spelling(raw) => match names.get(raw) {
+            Ok(Some(localised)) => text_cell(&clean_text(localised.as_bytes()).unwrap_or_else(|| raw.to_string())),
+            _ => text_cell(raw),
+        },
+        NameKey::List(keys) => match keys.as_slice() {
+            [NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(archetype)] => match names.get(archetype) {
+                Ok(Some(name)) => Text::new(name).map_or_else(|_| text_cell(archetype), |text| Cell::Text(TextValue::Known(text))),
+                _ => text_cell(archetype),
+            },
+            [NameKey::Code(UNCLASSIFIED_NAME), NameKey::Recorded(why)] => Cell::Text(TextValue::NotRecorded(reason(why))),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    name_cell(&facts.names, key?).map(|cell| Named::Cells(vec![cell]))
 }
 
 pub struct Mirror<K, V> {
@@ -153,7 +207,6 @@ pub struct Order {
 }
 
 pub struct Armies {
-    names: Arc<Names>,
     links: Mirror<u32, u32>,
     orders: Mirror<u64, Order>,
     groups: Mirror<(u32, u64), ()>,
@@ -161,10 +214,15 @@ pub struct Armies {
     order_cols: [usize; 3],
 }
 
+impl Default for Armies {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Armies {
-    pub fn new(names: Arc<Names>) -> Self {
+    pub fn new() -> Self {
         Self {
-            names,
             links: Mirror::default(),
             orders: Mirror::default(),
             groups: Mirror::default(),
@@ -182,16 +240,12 @@ impl Armies {
     pub fn update(&mut self, links: &In<'_>, orders: &In<'_>, groups: &In<'_>, stale: bool) -> bool {
         let link_col = self.link_col;
         let [group_col, parent_col, name_col] = self.order_cols;
-        let names = &self.names;
         let a = self.links.update(links, stale, |k| k as u32, |rows, row| u32::try_from(rows.number(link_col, row)?).ok());
         let b = self.orders.update(orders, stale, |k| k as u64, |rows, row| {
             Some(Order {
                 group: rows.number(group_col, row)? != 0,
                 parent: rows.number(parent_col, row).and_then(|v| u64::try_from(v).ok()).unwrap_or(0),
-                name: rows.opaque::<Option<Vec<u8>>>(name_col, row).and_then(Result::ok).flatten().as_deref().and_then(clean_text).map(|raw| match names.get(&raw) {
-                    Ok(Some(localised)) => Arc::from(clean_text(localised.as_bytes()).unwrap_or(raw)),
-                    _ => Arc::from(raw),
-                }),
+                name: rows.opaque::<Option<Vec<u8>>>(name_col, row).and_then(Result::ok).flatten().as_deref().and_then(clean_text).map(Arc::from),
             })
         });
         let c = self.groups.update(groups, stale, |k| ((k >> 64) as u32, k as u64), |_, _| Some(()));
@@ -227,33 +281,121 @@ impl Armies {
         }
     }
 
-    pub fn group_name(&self, part: u64) -> Cell {
+    pub fn group_key(&self, part: u64) -> NameKey {
         match part {
-            INDEPENDENT => text_cell(INDEPENDENT_LABEL),
-            UNRESOLVED => Cell::Text(TextValue::NotRecorded(reason(GROUP_NOT_READ))),
-            handle => match self.orders.rows.get(&handle).and_then(|order| order.name.as_deref()) {
-                Some(name) => text_cell(name),
-                None => Cell::Text(TextValue::NotRecorded(reason(GROUP_UNNAMED))),
+            INDEPENDENT => NameKey::Code(INDEPENDENT_NAME),
+            UNRESOLVED => NameKey::Code(GROUP_NOT_READ_NAME),
+            handle => match self.orders.rows.get(&handle).and_then(|order| order.name.as_ref()) {
+                Some(name) => NameKey::Spelling(Arc::clone(name)),
+                None => NameKey::Code(GROUP_UNNAMED_NAME),
             },
         }
     }
 }
 
-pub fn publish(shown: &mut Shown<Id>, rows: BTreeMap<Id, (String, Cell, Value)>) {
-    let gone: Vec<Id> = shown.ids().filter(|id| !rows.contains_key(id)).collect();
-    for id in gone {
-        shown.remove(id);
-    }
-    for ((slot, month, part), (part_text, name, amount)) in rows {
-        let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(&part_text), name, Cell::Value(amount)];
-        shown.set((slot, month, part), RowKey::new(format!("s{slot}/m{month}/{part_text}")), cells);
-    }
+pub struct Carried {
+    names: Arc<Names>,
+    shown: Shown<Id>,
+    keyed: Keyed,
+    set: BTreeMap<Id, RowKey>,
+    frozen: Kept<Group, ()>,
 }
 
-pub fn refuse(shown: &mut Shown<Id>, why: &str) {
-    shown.clear();
-    shown.populate(Population::default());
-    shown.refuse(Some(Arc::from(why)));
+impl Carried {
+    pub fn new(names: Arc<Names>, columns: &[ColumnSpec]) -> Self {
+        Self { names, shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()), keyed: Keyed::default(), set: BTreeMap::new(), frozen: Kept::new() }
+    }
+
+    pub fn refuse(&mut self, why: Option<&str>) {
+        self.shown.refuse(why.map(Arc::from));
+    }
+
+    pub fn publish(&mut self, hour: i32, rows: Rows) {
+        let current = month_index(hour);
+        let mut live: BTreeMap<Group, bool> = BTreeMap::new();
+        for (&(slot, month, _), (_, _, amount)) in &rows {
+            if !self.frozen.contains_key(&(slot, month)) {
+                *live.entry((slot, month)).or_insert(true) &= amount.exact().is_some();
+            }
+        }
+        for &(slot, month) in live.keys() {
+            let stale: Vec<Id> = self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).map(|(id, _)| *id).filter(|id| !rows.contains_key(id)).collect();
+            for id in stale {
+                if let Some(row) = self.set.remove(&id) {
+                    self.shown.remove(id);
+                    self.keyed.forget(&row);
+                }
+            }
+        }
+        for ((slot, month, part), (part_text, key, amount)) in rows {
+            if !live.contains_key(&(slot, month)) {
+                continue;
+            }
+            let row = RowKey::new(format!("s{slot}/m{month}/{part_text}"));
+            let name = name_cell(&self.names, &key).unwrap_or(Cell::Empty);
+            let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(&part_text), name, Cell::Value(amount)];
+            self.keyed.set(&row, key);
+            self.shown.set((slot, month, part), row.clone(), cells);
+            self.set.insert((slot, month, part), row);
+        }
+        if month_last_hour(current) == hour {
+            for (group, recorded) in live {
+                if group.1 == current && recorded {
+                    self.frozen.insert(group, ());
+                }
+            }
+        }
+    }
+
+    pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.keyed.settle();
+        self.frozen.settle();
+        self.shown.take(out)
+    }
+
+    pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    pub fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    pub fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    pub fn state(&self) -> Arc<State> {
+        self.shown.state()
+    }
+
+    pub fn keys(&self) -> &Keyed {
+        &self.keyed
+    }
+
+    pub fn keys_mut(&mut self) -> &mut Keyed {
+        &mut self.keyed
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.keyed.export(out)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.frozen.import(handover::OWN, records, |_| Ok(()))?;
+        self.keyed.import(records)?;
+        self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
+        Ok(())
+    }
+
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
+        let keyed = self.keyed.changed(out);
+        shown && frozen && keyed
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,7 +406,7 @@ struct ManpowerRow {
 
 pub struct MonthTotals {
     by_group: bool,
-    shown: Shown<Id>,
+    carried: Carried,
     armies: Armies,
     manpower: Mirror<(u32, u32, u32), ManpowerRow>,
     stale: bool,
@@ -276,8 +418,8 @@ impl MonthTotals {
     pub fn new(facts: &Facts, by_group: bool) -> Self {
         Self {
             by_group,
-            shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
-            armies: Armies::new(Arc::clone(&facts.names)),
+            carried: Carried::new(Arc::clone(&facts.names), &COLUMNS),
+            armies: Armies::new(),
             manpower: Mirror::default(),
             stale: true,
             refused: false,
@@ -290,7 +432,7 @@ impl MonthTotals {
         self.manpower.rows.clear();
         self.stale = true;
         self.refused = true;
-        refuse(&mut self.shown, why);
+        self.carried.refuse(Some(why));
     }
 
     fn part_text(&self, part: u64) -> String {
@@ -302,11 +444,8 @@ impl MonthTotals {
         }
     }
 
-    fn part_name(&self, part: u64) -> Cell {
-        match (self.by_group, part) {
-            (false, part) => text_cell([GROUND_COL.label, AIR_COL.label, NAVY_COL.label][usize::try_from(part).unwrap_or(2).min(2)]),
-            (true, part) => self.armies.group_name(part),
-        }
+    fn part_key(&self, part: u64) -> NameKey {
+        if self.by_group { self.armies.group_key(part) } else { source_key(part) }
     }
 
     fn rebuild(&mut self, held: &Holding, hour: i32) {
@@ -345,10 +484,10 @@ impl MonthTotals {
                     Ok(v) => whole_value(i64::from(v)),
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
-                (id, (self.part_text(id.2), self.part_name(id.2), amount))
+                (id, (self.part_text(id.2), self.part_key(id.2), amount))
             })
             .collect();
-        publish(&mut self.shown, rows);
+        self.carried.publish(hour, rows);
     }
 }
 
@@ -386,10 +525,11 @@ impl Fold for MonthTotals {
         }
         if self.refused {
             self.refused = false;
-            self.shown.refuse(None);
+            self.carried.refuse(None);
             dirty = true;
         }
-        if dirty || self.manpower.rows.values().any(|row| row.date.is_none()) {
+        let closing = month_last_hour(month_index(at.hour)) == at.hour;
+        if dirty || closing || self.manpower.rows.values().any(|row| row.date.is_none()) {
             self.rebuild(held.holding(), at.hour);
         }
     }
@@ -399,22 +539,45 @@ impl Fold for MonthTotals {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+        self.carried.take(out)
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take_day(out)
+        self.carried.take_day(out)
     }
 
     fn fault(&self) -> Option<&str> {
-        self.shown.fault()
+        self.carried.fault()
     }
 
     fn shown(&self) -> &State {
-        self.shown.shown()
+        self.carried.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.carried.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.carried.import(records)?;
+        self.refused = self.carried.shown().missing.is_some();
+        self.stale = true;
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.carried.changed(out)
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(self.carried.keys())
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(self.carried.keys_mut())
     }
 
     fn state(&self) -> std::sync::Arc<State> {
-        self.shown.state()
+        self.carried.state()
     }
 }

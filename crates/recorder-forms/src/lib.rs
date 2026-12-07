@@ -35,8 +35,15 @@ pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
 pub const COUNTS: &str = "#counts";
 
+const CORE: &[Registration] = &[Registration::Chain(&dataset::army::DATASET), Registration::Chain(&dataset::factories::DATASET)];
+
 pub fn registration(name: &str) -> Option<Registration> {
+    registrations().find(|registration| registration.name() == name)
+}
+
+pub fn registrations() -> impl Iterator<Item = Registration> {
     [
+        CORE,
         native_air::DATASETS,
         native_diplomacy::DATASETS,
         native_economy::DATASETS,
@@ -46,19 +53,20 @@ pub fn registration(name: &str) -> Option<Registration> {
         native_players::DATASETS,
         native_politics::DATASETS,
         native_production::DATASETS,
+        native_production::detail::QUERIES,
         native_research::DATASETS,
         native_wars::DATASETS,
         native_world::DATASETS,
     ]
     .into_iter()
     .flat_map(|datasets| datasets.iter().copied())
-    .find(|registration| registration.name() == name)
 }
 
 pub fn instances(descriptor: &'static Descriptor) -> Vec<Instance> {
     let mut chosen: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
     for param in descriptor.params {
-        chosen = chosen.into_iter().flat_map(|given| param.choices.iter().map(move |&choice| given.iter().copied().chain([(param.name, choice)]).collect())).collect();
+        let choices = if param.choices.is_empty() { std::slice::from_ref(&param.default) } else { param.choices };
+        chosen = chosen.into_iter().flat_map(|given| choices.iter().map(move |&choice| given.iter().copied().chain([(param.name, choice)]).collect())).collect();
     }
     chosen.into_iter().filter_map(|given| descriptor.params(given).ok()).map(|params| descriptor.instance(params)).collect()
 }
@@ -70,7 +78,7 @@ pub fn form_name(instance: &Instance) -> String {
 fn seed_of(registration: Registration) -> Seed {
     match registration.seed() {
         FoldSeed::BranchStart => Seed::Branch,
-        FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
+        FoldSeed::Hour | FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
     }
 }
 
@@ -86,6 +94,7 @@ pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
 
 pub(crate) enum Writer {
     Chain { chain: Box<ChainWriter>, series: Option<SeriesWriter> },
+    Charted(SeriesWriter),
     Series(SeriesWriter),
     History(HistoryWriter),
     Log(LogWriter),
@@ -104,6 +113,7 @@ pub(crate) struct Recorded {
     pub(crate) withheld: Option<String>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) carry: Option<CarryWriter>,
+    pub(crate) reseed: bool,
 }
 
 pub struct RecordedForms {
@@ -146,6 +156,7 @@ impl RecordedForms {
                     withheld: decl.not_live.map(str::to_owned),
                     bytes: Vec::new(),
                     carry: None,
+                    reseed: false,
                 });
             }
         }
@@ -179,6 +190,9 @@ impl RecordedForms {
         if decl.shape == Shape::Counts {
             return index(0).map_or(Writer::Withheld, |table| Writer::Counts(CountsWriter::new(table, decl)));
         }
+        if decl.shape == Shape::Series {
+            return index(0).map_or(Writer::Withheld, |table| Writer::Charted(SeriesWriter::new(table)));
+        }
         match (kind_of(decl, registration), index(0)) {
             (_, None) => Writer::Withheld,
             (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
@@ -200,6 +214,13 @@ impl RecordedForms {
         if decl.shape == Shape::Counts {
             let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
             dataset.tables = vec![(tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false)];
+            dataset.writer = Self::writer(dataset);
+            dataset.carry = None;
+            return;
+        }
+        if decl.shape == Shape::Series {
+            let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
+            dataset.tables = vec![(tables.declare(streams::series_spec(TableId::Form(series_form))), false)];
             dataset.writer = Self::writer(dataset);
             dataset.carry = None;
             return;
@@ -242,6 +263,10 @@ impl RecordedForms {
         };
         dataset.writer = Self::writer(dataset);
         dataset.carry = carried(decl, registration).then(|| CarryWriter::new(tables.declare(state_spec(TableId::Carry(form), &[(ColumnKind::Bytes, Class::Rare)]))));
+        if decl.not_live.is_none() && decl::carried_from(decl.name).is_some() {
+            let version = decl_form(tables, decl::version_form(&name, descriptor.version), FormKind::Points, Carry::Local, Seed::Run);
+            tables.declare(state_spec(TableId::Form(version), &[(ColumnKind::Number, Class::Rare)]));
+        }
     }
 
     fn withhold(dataset: &mut Recorded, tables: &mut FormTables<'_>, why: &str) {
@@ -281,7 +306,7 @@ impl RecordedForms {
                 return Ok(());
             }
             Writer::Series(_) => dataset.name.clone(),
-            Writer::Chain { series: Some(_), .. } => format!("{}{SERIES}", dataset.name),
+            Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => format!("{}{SERIES}", dataset.name),
             Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => return Ok(()),
         };
         let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
@@ -290,15 +315,38 @@ impl RecordedForms {
         dataset.tables.push((table, false));
         let inherited = streams::Inherited { lines, dark, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
         match &mut dataset.writer {
-            Writer::Series(series) | Writer::Chain { series: Some(series), .. } => series.inherit(inherited),
+            Writer::Series(series) | Writer::Chain { series: Some(series), .. } | Writer::Charted(series) => series.inherit(inherited),
             Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => {}
         }
         Ok(())
     }
 
     fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
-        let Recorded { fold, writer, bytes, name, decl, .. } = &mut *dataset;
+        let Recorded { fold, writer, bytes, name, decl, reseed, .. } = &mut *dataset;
         let fault = match (fold, writer) {
+            (Folding::Chain(fold), Writer::Charted(series)) => {
+                fold.settle();
+                if first || hour.rem_euclid(24) == 23 {
+                    bytes.clear();
+                    fold.take_day(bytes);
+                }
+                let fault = fold.fault().map(str::to_owned);
+                match (fault, fold.series()) {
+                    (Some(why), _) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
+                    (None, Some(out)) => {
+                        bytes.clear();
+                        out.take(bytes);
+                        if first || std::mem::take(reseed) {
+                            bytes.clear();
+                            out.seed(bytes);
+                            series.restart();
+                        }
+                        series.hour(tables, hour, bytes, name)?;
+                        None
+                    }
+                    (None, None) => Some(format!("{} stopped at hour {hour}: its fold charts no series", decl.name)),
+                }
+            }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
                 let (changed, direct) = chain.take_from(&mut **fold);
                 match fold.fault() {
@@ -339,7 +387,7 @@ impl RecordedForms {
                         counts.hour(tables, hour, bytes)?;
                         stream.closed(&mut |born: i32, id: u64| counts.close(born, id));
                     }
-                    Writer::Chain { .. } | Writer::Withheld => {}
+                    Writer::Chain { .. } | Writer::Charted(_) | Writer::Withheld => {}
                 }
                 None
             }
@@ -363,6 +411,7 @@ impl Forms for RecordedForms {
                 continue;
             }
             dataset.withheld = None;
+            dataset.reseed = false;
             dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
             if dataset.carry.is_none() {
                 continue;
@@ -371,6 +420,7 @@ impl Forms for RecordedForms {
                 (None, _) => Ok(()),
                 (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|(records, read)| {
                     dataset.fold.import(&records)?;
+                    dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
                     for hour in carry::gaps(read, begin.start.first) {
                         dataset.fold.gap(hour);
                     }
@@ -448,6 +498,10 @@ impl Forms for RecordedForms {
                     }
                 }
                 Writer::Series(series) => series.save(&mut w),
+                Writer::Charted(series) => {
+                    series.save(&mut w);
+                    continue;
+                }
                 Writer::History(history) => history.save(&mut w),
                 Writer::Log(log) => log.save(&mut w),
                 Writer::Counts(counts) => counts.save(&mut w),
@@ -502,6 +556,12 @@ impl Forms for RecordedForms {
                     }
                 }
                 Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
+                Writer::Charted(series) => {
+                    series.load(&mut r).map_err(save::codec)?;
+                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+                    dataset.reseed = true;
+                    continue;
+                }
                 Writer::History(history) => history.load(&mut r).map_err(save::codec)?,
                 Writer::Log(log) => {
                     log.load(&mut r).map_err(save::codec)?;

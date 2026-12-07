@@ -11,8 +11,8 @@ use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 use crate::aces::display_text;
 
-const THEATRE_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The air theatre's recorded name").label("Air theatre");
-const THEATRE: ColumnSpec = ColumnSpec::new("theatre", CellKind::Value, "The air theatre's recorded id").label("Air theatre");
+const THEATRE_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The air theatre's recorded name").label("Air Theatre");
+const THEATRE: ColumnSpec = ColumnSpec::new("theatre", CellKind::Value, "The air theatre's recorded id").label("Air Theatre");
 
 pub static THEATRES: Descriptor = Descriptor {
     name: "air.theatres",
@@ -62,9 +62,9 @@ pub static REGIONS_DATASET: Dataset = Dataset {
     open: |_, _| Box::new(TheatreRegions::new()),
 };
 
-pub static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose air theatres", find: "Find an air theatre", unset: Unset::Every };
+pub static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose Air Theatres", find: "Find An Air Theatre", every: None, unset: Unset::Every };
 
-pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "Air theatres", kind: OptionKind::Rows(&THEATRE_CHOICES) };
+pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "Air Theatres", kind: OptionKind::Rows(&THEATRE_CHOICES) };
 
 const UNNAMED: &str = "The air theatre's name is not recorded";
 const NO_THEATRE_REGIONS: &str = "This view reads no regions of the air theatres (air.theatre-regions).";

@@ -4,7 +4,7 @@ use replay_frame::branches::{BranchReason, BranchStart, Gap, Parentage};
 
 #[test]
 fn two_loads_during_disk_outage_preserve_fresh_and_resumed_branch_gaps() {
-    use crate::campaign::{Replay, SeekResult};
+    use crate::campaign::{recorded::Recorded, SeekResult};
 
     for resumed in [false, true] {
         let session = session();
@@ -70,7 +70,7 @@ fn two_loads_during_disk_outage_preserve_fresh_and_resumed_branch_gaps() {
         assert_eq!(recovered.records, context);
         let earlier = recover_prefix(&abandoned);
         let replay =
-            Replay::from_recovered(recorder_derive::writers(), b"campaign".to_vec(), &[(0, earlier), (2, recovered)]).unwrap();
+            Recorded::from_recovered(recorder_derive::writers(), b"campaign".to_vec(), &[(0, earlier), (2, recovered)]).unwrap();
         assert_eq!(
             replay
                 .branches

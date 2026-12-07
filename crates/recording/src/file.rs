@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -159,18 +159,37 @@ fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
     Ok(Facts { packs })
 }
 
+pub fn run_directories(file: &RecordingFile) -> impl Iterator<Item = Result<RunDir, Refused>> + '_ {
+    let forms = &file.root().forms;
+    let chains: HashSet<&str> = forms.iter().filter(|form| form.kind == FormKind::Points).filter_map(|form| form.name.strip_suffix("#table")).collect();
+    file.runs().iter().map(move |listed| {
+        let dir = file.run_dir(listed.run).map_err(refused)?;
+        for table in &dir.tables {
+            if let TableId::Form(id) = table.spec.table
+                && let Some(form) = forms.get(usize::from(id.0))
+                && form.kind == FormKind::Points
+                && chains.contains(form.name.as_str())
+                && table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count() == 1
+            {
+                return Err(Refused::new("one-column chain form", "This recording layout is no longer supported."));
+            }
+        }
+        Ok(dir)
+    })
+}
+
 impl File {
     pub fn open(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
         let held = file.revision();
         let revision = Revision { number: held.number, length: held.length, root: held.root };
-        let forms = file.root().forms.clone();
+        let forms = &file.root().forms;
         let mut runs = Vec::with_capacity(file.runs().len());
         let mut dirs = Vec::with_capacity(file.runs().len());
-        for listed in file.runs() {
-            let dir = file.run_dir(listed.run).map_err(refused)?;
+        for dir in run_directories(&file) {
+            let dir = dir?;
             let lexicon = file.lexicon(&dir).map_err(refused)?;
-            runs.push(run_info(&dir, &lexicon, &forms));
+            runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
         }
         let facts = facts(&file)?;

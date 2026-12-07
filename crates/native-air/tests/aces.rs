@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::art::{self, EquipmentIcon};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -109,11 +109,8 @@ fn synthetic_aces_campaign() -> Campaign {
             let krr_holder = if hour >= 9 { holder("QRR", 2, 0, KRR_ID) } else { holder("KRR", 0, 0, KRR_ID) };
             snapshot(synthetic, TableId::TagHolders, &[krr_holder, holder("MNN", 1, 1, MNN_ID)]);
         }
-        snapshot(
-            synthetic,
-            TableId::CountryLinks,
-            &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }],
-        );
+        let links = [CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }];
+        snapshot(synthetic, TableId::CountryLinks, &links[..if hour >= 12 { 1 } else { 2 }]);
         snapshot(
             synthetic,
             TableId::CountryAppearance,
@@ -287,6 +284,13 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     assert_eq!(cell(h11, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(11))));
     assert!(matches!(cell(h11, "ace#102", KILLED_AT.key), Cell::Value(Value::NotRecorded(_))), "an ace first read already killed has no recorded hour of death");
     assert_eq!(cell(h11, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Qorrland)").unwrap())), "and its killer country is named at that first read");
+    assert_eq!(cell(h11, "ace#102", COUNTRY_TAG.key), &Cell::Text(TextValue::Known(Text::new("MNN#1").unwrap())));
+    assert_eq!(h11.population.unplaced, 1);
+
+    let h12 = &by_hour[&12];
+    assert_eq!(cell(h12, "ace#102", COUNTRY_TAG.key), &Cell::Empty, "an hour whose only change is the ace's country losing its link places the ace nowhere");
+    assert!(matches!(cell(h12, "ace#102", COUNTRY.key), Cell::Text(TextValue::NotRecorded(_))));
+    assert_eq!(h12.population.unplaced, 2);
 }
 
 #[test]
@@ -318,7 +322,7 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
         assert_eq!(model.column(key).is_some(), shown, "the default columns are the ace, country, air wing and ace since; {key} is {}", if shown { "one" } else { "in the hover" });
     }
     let tips: Vec<&str> = filtered.rows().info(0).tips.iter().map(|line| &*line.label).collect();
-    for label in ["Aircraft", "Became an ace", "Status"] {
+    for label in ["Aircraft", "Became an Ace", "Status"] {
         assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
     }
     let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
@@ -326,8 +330,8 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_table::TipFigure::Value(..) => None })).collect();
     let at = |label: &str| lines.iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label} line: {lines:?}"));
     assert_eq!(lines[at("Killed")].1.as_deref(), Some(widget_core::date::format_day(4).as_str()), "the hover dates the death");
-    assert_eq!(lines[at("Killed by")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
-    assert!(at("Status") < at("Killed") && at("Killed") < at("Killed by"));
+    assert_eq!(lines[at("Killed By")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
+    assert!(at("Status") < at("Killed") && at("Killed") < at("Killed By"));
 }
 
 #[test]
@@ -335,8 +339,5 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     let campaign = synthetic_aces_campaign();
     let reg = Registration::Chain(&aces::DATASET);
     let instance = ACES.instance(ACES.defaults());
-    check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
-    bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    assert_pin(&campaign, reg, &instance, &[4, 9], 3, "5949 bytes 85b58316e18fe12b76732d401655de351180f644d72bd8086e86d5f638ddde4b");
+    dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
 }

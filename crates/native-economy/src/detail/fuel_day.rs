@@ -7,7 +7,7 @@ use dataset::Arg;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_core::{Fixed, TextValue, Value};
 
 use crate::fuel::FUEL_SCALE_BITS;
 use crate::fuel_consumers::DECIMALS as GAIN_DECIMALS;
@@ -67,7 +67,7 @@ const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
 const UNHELD: &str = "Some fuel rows belong to a country that holds no tag at this hour; they are left out";
 
 const fn value(key: &'static str, label: &'static str, about: &'static str) -> ColumnSpec {
-    ColumnSpec::new(key, CellKind::Value, about).label(label).unit("fuel")
+    ColumnSpec::new(key, CellKind::Value, about).label(label).unit("Fuel")
 }
 
 const fn label(at: usize) -> ColumnSpec {
@@ -83,8 +83,8 @@ pub static FUEL_DAY: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(NAME.key, CellKind::Text, "A recipient's recorded name, through the recording's localisation (its own text where no entry exists); empty on a country row").label("Name"),
         ColumnSpec::new(KIND, CellKind::Value, "0 on a country row; 1 on a recipient row").label("Row"),
-        ColumnSpec::new(READ_HOUR, CellKind::Value, "The hour the day was read: its 24 hourly updates end there").label("Day read"),
-        ColumnSpec::new(LEFT_OUT, CellKind::Value, "0 kept; 1 counted in another day; 2 not updated while no states were owned; 3 ownership not recorded; 4 the day's figures not recorded; 5 no day").label("Left out"),
+        ColumnSpec::new(READ_HOUR, CellKind::Value, "The hour the day was read: its 24 hourly updates end there").label("Day Read"),
+        ColumnSpec::new(LEFT_OUT, CellKind::Value, "0 kept; 1 counted in another day; 2 not updated while no states were owned; 3 ownership not recorded; 4 the day's figures not recorded; 5 no day").label("Left Out"),
         value(FUEL, "Fuel", "The tank at the hour: CountryFuel.current_raw over 32,768"),
         value(CAPACITY, "Capacity", "The tank's capacity: CountryFuel.maximum_raw over 32,768"),
         value(GAINED, "Gained", "Own fuel gain of the day: FuelDays.gained over 100,000"),
@@ -102,16 +102,16 @@ pub static FUEL_DAY: Descriptor = Descriptor {
         value(OUTGOING, "FUEL_DAILY_REQUIRED_FROM_LEND_LEASE", "Lend-lease fuel sent over 32,768"),
         value(FLAT, "FUEL_DAILY_REQUIRED_FROM_OTHER", "Flat cost over 32,768"),
         value(OTHER, "Other", "Other cost over 32,768: the whole other cost when the applied updates are not known, else what is left after lend-lease sent and flat cost"),
-        value(CONVERSION, "Hourly conversion difference", "Burned less the receipts and other cost: what the hourly conversion between the two scales leaves"),
-        value(DEMAND[0][0], "Army demand per day", "FuelDemandTotals.native_army over 100,000"),
-        value(DEMAND[0][1], "Air demand per day", "FuelDemandTotals.native_air over 100,000"),
-        value(DEMAND[0][2], "Navy demand per day", "FuelDemandTotals.native_navy over 100,000"),
-        value(DEMAND[1][0], "Army known demand", "FuelDemandTotals.known_army over 100,000"),
-        value(DEMAND[1][1], "Air known demand", "FuelDemandTotals.known_air over 100,000"),
-        value(DEMAND[1][2], "Navy known demand", "FuelDemandTotals.known_navy over 100,000"),
-        value(DEMAND[2][0], "Army positive demand", "FuelDemandTotals.positive_army over 100,000"),
-        value(DEMAND[2][1], "Air positive demand", "FuelDemandTotals.positive_air over 100,000"),
-        value(DEMAND[2][2], "Navy positive demand", "FuelDemandTotals.positive_navy over 100,000"),
+        value(CONVERSION, "Hourly Conversion Difference", "Burned less the receipts and other cost: what the hourly conversion between the two scales leaves"),
+        value(DEMAND[0][0], "Army Demand Per Day", "FuelDemandTotals.native_army over 100,000"),
+        value(DEMAND[0][1], "Air Demand Per Day", "FuelDemandTotals.native_air over 100,000"),
+        value(DEMAND[0][2], "Navy Demand Per Day", "FuelDemandTotals.native_navy over 100,000"),
+        value(DEMAND[1][0], "Army Known Demand", "FuelDemandTotals.known_army over 100,000"),
+        value(DEMAND[1][1], "Air Known Demand", "FuelDemandTotals.known_air over 100,000"),
+        value(DEMAND[1][2], "Navy Known Demand", "FuelDemandTotals.known_navy over 100,000"),
+        value(DEMAND[2][0], "Army Positive Demand", "FuelDemandTotals.positive_army over 100,000"),
+        value(DEMAND[2][1], "Air Positive Demand", "FuelDemandTotals.positive_air over 100,000"),
+        value(DEMAND[2][2], "Navy Positive Demand", "FuelDemandTotals.positive_navy over 100,000"),
         value(AMOUNT, "Received", "A recipient's fuel that day over 100,000"),
         label(0),
         label(1),
@@ -153,7 +153,7 @@ pub static QUERY: Dataset = Dataset {
     descriptor: &FUEL_DAY,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FuelDay::new(Arc::clone(&facts.names)), facts, QUERY.inputs),
 };
@@ -265,12 +265,7 @@ pub fn named(names: &Names, literal: &str) -> TextValue {
 }
 
 pub fn localised(names: &Names, literal: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
-    let shown = match names.format(literal, args) {
-        Ok(Some(name)) => name,
-        Ok(None) => literal.to_owned(),
-        Err(why) => return TextValue::NotRecorded(reason(&why)),
-    };
-    Text::new(shown).map_or_else(|_| TextValue::NotRecorded(reason(NAME_UNREAD)), TextValue::Known)
+    names.text_with(literal, args)
 }
 
 impl FuelDay {

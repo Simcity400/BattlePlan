@@ -9,7 +9,7 @@ use dataset::definitions::Definitions;
 use dataset::{Descriptor, Names, Shown, State};
 use replay_data::rows::{MarketPool, TableId};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const FIXED5: u8 = 5;
 
@@ -74,54 +74,47 @@ pub fn count(value: Option<i64>, why: &str) -> Value {
     value.map_or_else(|| Value::NotRecorded(reason(why)), |value| Value::known(Fixed::from(value)))
 }
 
-pub enum Listed {
-    None,
-    One { variant: u64, amount_raw: i64 },
-    Several(usize),
+pub struct Term {
+    pub id: u64,
+    pub key: RowKey,
+    pub name: Cell,
+    pub art: Cell,
+    pub variant: Option<(u64, i64)>,
 }
 
-impl Listed {
+impl Term {
     pub fn figure(&self, one: impl FnOnce(u64, i64) -> Value) -> Value {
-        match *self {
-            Listed::One { variant, amount_raw } => one(variant, amount_raw),
-            Listed::None => Value::NotApplicable(reason(NO_EQUIPMENT)),
-            Listed::Several(n) => Value::NotApplicable(reason(&several(n))),
+        match self.variant {
+            Some((variant, amount_raw)) => one(variant, amount_raw),
+            None => Value::NotApplicable(reason(NO_EQUIPMENT)),
         }
     }
 
     pub fn text(&self, one: impl FnOnce(u64) -> TextValue) -> TextValue {
-        match *self {
-            Listed::One { variant, .. } => one(variant),
-            Listed::None => TextValue::NotApplicable(reason(NO_EQUIPMENT)),
-            Listed::Several(n) => TextValue::NotApplicable(reason(&several(n))),
+        match self.variant {
+            Some((variant, _)) => one(variant),
+            None => TextValue::NotApplicable(reason(NO_EQUIPMENT)),
         }
     }
 }
 
 pub const NO_EQUIPMENT: &str = "The recorded terms list no equipment";
 
-fn several(n: usize) -> String {
-    format!("The terms list {n} designs, each with its own figures")
-}
-
-pub fn listed(cx: &mut Cx<'_, '_>, pool: &MarketPool, variants: &mut Vec<u64>) -> ([Cell; 2], Listed) {
+pub fn terms(cx: &mut Cx<'_, '_>, key: u128, pool: &MarketPool, variants: &mut Vec<u64>) -> Vec<Term> {
     variants.extend(pool.items.iter().map(|item| item.variant));
     match pool.items.as_slice() {
-        [] => ([Cell::Text(TextValue::NotApplicable(reason(NO_EQUIPMENT))), Cell::Empty], Listed::None),
+        [] => vec![Term { id: 0, key: RowKey::new(key.to_string()), name: Cell::Text(TextValue::NotApplicable(reason(NO_EQUIPMENT))), art: Cell::Empty, variant: None }],
         [one] => {
             let design = cx.design(one.variant);
-            ([design.name_cell(), design.art_cell()], Listed::One { variant: one.variant, amount_raw: one.amount_raw })
+            vec![Term { id: 0, key: RowKey::new(key.to_string()), name: design.name_cell(), art: design.art_cell(), variant: Some((one.variant, one.amount_raw)) }]
         }
-        [first, ..] => {
-            let n = pool.items.len();
-            let design = cx.design(first.variant);
-            let why = reason(&format!("The terms list {n} designs; the first is shown"));
-            let name = match design.name {
-                TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: why, bound: Bound::Partial },
-                _ => TextValue::NotRecorded(why),
-            };
-            ([Cell::Text(name), Cell::Art(design.art)], Listed::Several(n))
-        }
+        several => several
+            .iter()
+            .map(|item| {
+                let design = cx.design(item.variant);
+                Term { id: item.variant, key: RowKey::new(format!("{key}/{}", item.variant)), name: design.name_cell(), art: design.art_cell(), variant: Some((item.variant, item.amount_raw)) }
+            })
+            .collect(),
     }
 }
 
@@ -178,13 +171,15 @@ pub struct Cx<'h, 'a> {
     pub main: In<'a>,
     pub extra: Option<In<'a>>,
     designs: &'h mut Designs,
+    parties: Vec<u32>,
 }
 
 impl Cx<'_, '_> {
-    pub fn party(&self, raw: u32) -> Party {
+    pub fn party(&mut self, raw: u32) -> Party {
         if raw == 0 {
             return Party::none();
         }
+        self.parties.push(raw);
         let slot = match self.designs.slot(self.hour, raw) {
             Ok(slot) => slot,
             Err(why) => return Party::unplaced(raw, &why),
@@ -223,6 +218,7 @@ pub trait Rows: Send + 'static {
 struct Owner<Id> {
     rows: Vec<Id>,
     variants: Vec<u64>,
+    parties: Vec<u32>,
 }
 
 pub struct Market<R: Rows> {
@@ -231,6 +227,9 @@ pub struct Market<R: Rows> {
     designs: Designs,
     owners: HashMap<u128, Owner<R::Id>>,
     uses: HashMap<u64, BTreeSet<u128>>,
+    named: HashMap<u32, BTreeSet<u128>>,
+    links: usize,
+    linked: Option<bool>,
     extras: HashMap<u128, BTreeSet<u128>>,
     broken: BTreeMap<u128, String>,
     refused: Option<String>,
@@ -245,6 +244,9 @@ impl<R: Rows> Market<R> {
             designs: Designs::new(names, definitions, DESIGNS),
             owners: HashMap::new(),
             uses: HashMap::new(),
+            named: HashMap::new(),
+            links: BASE.iter().position(|input| input.table == TableId::CountryLinks).expect("the market reads country links"),
+            linked: None,
             extras: HashMap::new(),
             broken: BTreeMap::new(),
             refused: None,
@@ -256,10 +258,12 @@ impl<R: Rows> Market<R> {
         self.shown.clear();
         self.owners.clear();
         self.uses.clear();
+        self.named.clear();
         self.extras.clear();
         self.broken.clear();
         self.designs.forget();
         self.seen = u64::MAX;
+        self.linked = None;
     }
 
     fn refuse(&mut self, why: String) {
@@ -278,6 +282,14 @@ impl<R: Rows> Market<R> {
                 owners.remove(&key);
                 if owners.is_empty() {
                     self.uses.remove(variant);
+                }
+            }
+        }
+        for raw in &owner.parties {
+            if let Some(owners) = self.named.get_mut(raw) {
+                owners.remove(&key);
+                if owners.is_empty() {
+                    self.named.remove(raw);
                 }
             }
         }
@@ -304,9 +316,9 @@ impl<R: Rows> Market<R> {
     fn build<'a>(&mut self, hour: &Hour<'a>, holders: &'a Holders, main: In<'a>, extra: Option<In<'a>>, slot: u32, key: u128) {
         let mut built = Vec::new();
         let mut variants = Vec::new();
-        let result = {
-            let mut cx = Cx { hour, holders, main, extra, designs: &mut self.designs };
-            self.rows.build(&mut cx, slot, key, &mut built, &mut variants)
+        let (result, mut parties) = {
+            let mut cx = Cx { hour, holders, main, extra, designs: &mut self.designs, parties: Vec::new() };
+            (self.rows.build(&mut cx, slot, key, &mut built, &mut variants), cx.parties)
         };
         let old = self.owners.remove(&key);
         if let Some(old) = &old {
@@ -335,10 +347,15 @@ impl<R: Rows> Market<R> {
         for &variant in &variants {
             self.uses.entry(variant).or_default().insert(key);
         }
+        parties.sort_unstable();
+        parties.dedup();
+        for &raw in &parties {
+            self.named.entry(raw).or_default().insert(key);
+        }
         if let Some(extra) = R::extra_key(key) {
             self.extras.entry(extra).or_default().insert(key);
         }
-        self.owners.insert(key, Owner { rows: ids, variants });
+        self.owners.insert(key, Owner { rows: ids, variants, parties });
     }
 
     fn population(&self) -> Population {
@@ -367,11 +384,16 @@ impl<R: Rows> Fold for Market<R> {
         self.seen = version;
         let names = self.designs.changes(at, holders_changed);
         let extra = R::EXTRA.map(|_| at.input(OWN + 1));
+        let links = at.input(self.links);
+        let linked = links.complete();
+        all |= self.linked != Some(linked) || links.whole || links.moved;
+        self.linked = Some(linked);
         all |= holders_changed || names.all || extra.as_ref().is_some_and(|extra| extra.whole || extra.moved);
         if all {
             self.shown.clear();
             self.owners.clear();
             self.uses.clear();
+            self.named.clear();
             self.extras.clear();
             self.broken.clear();
             for (slot, key) in main.rows() {
@@ -384,6 +406,11 @@ impl<R: Rows> Fold for Market<R> {
             let mut dirty: BTreeSet<u128> = main.touched().into_iter().map(|(_, key)| key).collect();
             for variant in &names.variants {
                 dirty.extend(self.uses.get(variant).into_iter().flatten());
+            }
+            for (_, raw) in links.deleted().iter().copied().chain(links.touched()) {
+                if let Ok(raw) = u32::try_from(raw) {
+                    dirty.extend(self.named.get(&raw).into_iter().flatten());
+                }
             }
             if let Some(extra) = &extra {
                 let keys = extra.deleted().iter().map(|&(_, key)| key).chain(extra.touched().into_iter().map(|(_, key)| key));

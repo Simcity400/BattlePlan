@@ -42,14 +42,14 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let folder = Folder(std::env::temp_dir().join(format!("bp-special-project-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+    dashboard_base::test_fixtures::fixture_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();
     let reader = opened.native.reader().clone();
     let hour = 30;
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader of the same recording");
+    let dashboard = shared.apart();
     let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).expect("research.projects at the hour").state;
     drop(dashboard);
     let row = state.table.rows().iter().position(|row| row.key.as_str().contains("/p/701/1")).expect("the campaign records the project");
@@ -70,7 +70,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let _ = details.step(DetailsEvent::Open(Opening {
         endpoint: projects::PROJECT.into(),
         subject: format!("running:{key}"),
-        title: "Special project".into(),
+        title: "Special Project".into(),
         from: Origin::Widget { placement: PlacementId(1), key: 1 },
         source: Some(Area::new(120.0, 140.0, 180.0, 32.0)),
         size: spec.size,
@@ -216,14 +216,14 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     let folder = Folder(std::env::temp_dir().join(format!("bp-factory-parts-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+    dashboard_base::test_fixtures::fixture_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();
     let reader = opened.native.reader().clone();
     let hour = 30;
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader");
+    let dashboard = shared.apart();
     let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).expect("world.factories at the hour").state;
     drop(dashboard);
     let row = state.table.rows().iter().position(|row| row.key.as_str().ends_with("#7")).expect("the campaign records the country's factories");
@@ -256,7 +256,7 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     assert_eq!(jobs.len(), 1);
     let (handle, facts, _) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let handle = handle.expect("its own handle");
-    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 1), "the counts and the recorded parts are one batch each");
+    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 1), "the counts are one batch at the hour, a stateless chain form needing no hour before, and the recorded parts one batch");
     assert!(reader.interest_held().len() > before.len());
     assert!(readers.loaded(id, jobs[0].ticket, Some(Arc::clone(&handle)), Vec::new()));
     assert!(readers.follow(&details).is_empty(), "the same hour asks nothing again");

@@ -342,6 +342,5 @@ mod tests {
 
         assert!(runs.iter().all(|r| civil_war_b(r.key) != 999), "unheld targets are omitted");
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
     }
 }

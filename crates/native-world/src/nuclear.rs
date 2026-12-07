@@ -17,7 +17,7 @@ use crate::nuclear_types::NUCLEAR_TYPES;
 
 pub const ABSENT: &str = "CountryNukeTotals holds no row for this country at this hour";
 
-pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nuclear weapons").unit("nukes");
+pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nuclear Weapons").unit("Nukes");
 
 pub static NUCLEAR: Descriptor = Descriptor {
     name: "world.nuclear-arsenal",
@@ -44,7 +44,7 @@ pub const SERIES: CountrySeries = CountrySeries {
 
 pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
 
-pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show weapon types", kind: OptionKind::Toggle { default: true } };
+pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show Weapon Types", kind: OptionKind::Toggle { default: true } };
 const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES];
 const NO_TYPES: &str = "The weapon types of this stockpile were not recorded at this hour";
 
@@ -76,13 +76,13 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();
     }
     let Population { refused, unplaced, breakdown } = population.clone();
-    widget_bars::project_population(&bind, &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
     kind: "nuclear-arsenal",
     view: "race",
-    title: "Nuclear arsenal",
+    title: "Nuclear Arsenal",
     group: "Research",
     label: "Race",
     family: Family::Bars,

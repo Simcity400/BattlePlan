@@ -78,12 +78,14 @@ pub(crate) fn refusal(refusal: recording::Refusal) -> Refusal {
 pub(crate) enum Way {
     Rows,
     Form(&'static recorder_forms::decl::Decl),
+    Series,
     Walked(&'static dataset::Dataset),
 }
 
 pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
+        Route::Form(_) if matches!(registration, Registration::Stream(stream) if stream.kind == Kind::Series) => Ok(Way::Series),
         Route::Form(decl) => Ok(Way::Form(decl)),
         Route::Walked => match registration {
             Registration::Chain(dataset) => Ok(Way::Walked(dataset)),
@@ -91,7 +93,7 @@ pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
         },
         Route::Rows => {
             let served = match registration {
-                Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                Registration::Chain(dataset) => matches!(dataset.seed, Seed::Hour | Seed::HourBefore),
                 Registration::Stream(dataset) => dataset.seed == Seed::HourBefore && dataset.kind == Kind::Series,
             };
             if !served {
@@ -322,6 +324,7 @@ impl OnReader {
         let mut positions: Vec<Option<usize>> = Vec::new();
         let mut forms: Vec<(usize, &'static recorder_forms::decl::Decl, Registration)> = Vec::new();
         let mut walked: Vec<(usize, &'static dataset::Dataset)> = Vec::new();
+        let mut series: Vec<(usize, Registration)> = Vec::new();
         for (position, &index) in at.iter().enumerate() {
             match &ways[index] {
                 Some((registration, Way::Rows)) => {
@@ -329,6 +332,7 @@ impl OnReader {
                     rows.push((*registration, &asks[index].instance));
                 }
                 Some((registration, Way::Form(decl))) => forms.push((position, *decl, *registration)),
+                Some((registration, Way::Series)) => series.push((position, *registration)),
                 Some((_, Way::Walked(dataset))) => walked.push((position, *dataset)),
                 None => {}
             }
@@ -374,7 +378,7 @@ impl OnReader {
                     self.put_kept(plan.kept());
                     Err(refusal)
                 }
-                Err(said) => Err(back::refused(UNREADABLE, format!("the hour before {hour} could not be read: its reader stopped: {said}"))),
+                Err(said) => Err(before_stopped(hour, &said)),
             }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
@@ -510,7 +514,19 @@ impl OnReader {
             let instance = &asks[at[position]].instance;
             out[position] = guarded(|| self.walked(dataset, instance, hour)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
+        for (position, registration) in series {
+            let instance = &asks[at[position]].instance;
+            out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+        }
         out
+    }
+
+    fn series(&self, registration: Registration, instance: &Instance, hour: i32, asked: &Generation) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        let (form, name) = recorder_forms::windows::series_form(&self.reader, registration, instance).map_err(refusal)?;
+        let timeline = recorder_forms::windows::series_timeline(&self.reader, &self.line, asked, &name, form, hour, hour).map_err(refusal)?;
+        self.counted(2, 1, 0);
+        let (_, _, state) = dataset::chart_read::walked_of(&timeline, hour, hour);
+        Ok((views::series::state(instance.descriptor, &state), crate::live::Standing::Complete))
     }
 
     fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
@@ -519,14 +535,19 @@ impl OnReader {
         let asked_row = vec![Asked { registration: row.0, instance: row.1.clone(), kept: None }];
         let mut plan = Rows::plan(&mut pre, &mut batch, asked_row, &self.facts, run, before, reading);
         let mut work = Work::default();
-        let made = guarded(|| {
-            if plan.has_seeds() {
-                let mut seeds = pre.run(deadline);
-                plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
-            }
-            let mut answers = batch.run(deadline);
-            plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
-        });
+        let seeded = if plan.has_seeds() {
+            let mut seeds = pre.run(deadline);
+            guarded(|| plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)).unwrap_or_else(|said| Err(refusal(before_stopped(hour, &said))))
+        } else {
+            Ok(())
+        };
+        let made = match seeded {
+            Ok(()) => guarded(|| {
+                let mut answers = batch.run(deadline);
+                plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
+            }),
+            Err(refused_here) => Ok(Err(refused_here)),
+        };
         self.counted(2, 1 + u64::from(before.is_some()), work.hours_fed);
         match made {
             Ok(Ok(followed)) => {
@@ -550,6 +571,10 @@ fn shown(made: Assembled, instance: &Instance, hour: i32) -> Result<(Arc<State>,
 
 fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|payload| payload.downcast_ref::<&str>().map(|said| (*said).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default())
+}
+
+fn before_stopped(hour: i32, said: &str) -> recording::Refusal {
+    back::refused(UNREADABLE, format!("the hour before {hour} could not be read: its reader stopped: {said}"))
 }
 
 fn stopped(instance: &Instance, hour: i32, said: &str) -> Refusal {

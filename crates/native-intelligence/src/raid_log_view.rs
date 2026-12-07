@@ -133,9 +133,7 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             .status(state, status_of(&cells[STATUS]))
             .tips(no_longer_seen(cells, when));
     }
-    let noun = if page.total == 1 { "raid" } else { "raids" };
-    let shown = format!("{} {noun}", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Raid", "Raids");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -146,7 +144,7 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
 pub static DEFAULT: View = View {
     kind: "raid-log",
     view: "default",
-    title: "Raid log",
+    title: "Raid Log",
     group: "Intelligence",
     label: "Table",
     family: Family::Table,

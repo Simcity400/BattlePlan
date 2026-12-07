@@ -109,6 +109,10 @@ fn names() -> Names {
 }
 
 fn campaign() -> Campaign {
+    campaign_of(false)
+}
+
+fn campaign_of(loaded: bool) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -134,7 +138,7 @@ fn campaign() -> Campaign {
             links.to_vec()
         }
     };
-    let recording = recording(1, |synthetic, h| {
+    let write = |synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, run: u32| {
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::TagHolders, &holders_at(h));
         snapshot(synthetic, TableId::CountryLinks, &links_at(h));
@@ -266,7 +270,7 @@ fn campaign() -> Campaign {
                 ..Default::default()
             },
         ];
-        if h != 4 {
+        if h != 4 || loaded {
             snapshot(synthetic, TableId::ProductionLines, &line_rows);
         }
         let out_rows = [
@@ -288,17 +292,29 @@ fn campaign() -> Campaign {
             },
             ProductionLineOutputRow { line: LINE_ZERO_COST, ordinal: 0, country: KQB, variant: NO_TOKEN_VAR, mio: 0, units: 10, since_hour: BASE_HOUR, observed_since_creation: true, ended: false, exact: false, ..Default::default() },
         ];
-        if h != 5 {
+        let reloaded = [
+            ProductionLineOutputRow { line: LINE_A, ordinal: 0, country: KQA, variant: CARBINE, mio: FOUNDRY, units: 20, since_hour: game_model::calendar::HOUR_EPOCH + 24 * 20, observed_since_creation: false, ended: false, exact: true, ..Default::default() },
+            ProductionLineOutputRow { line: LINE_B, ordinal: 0, country: KQA, variant: CANNON, mio: 0, units: 5, since_hour: game_model::calendar::HOUR_EPOCH + 24 * 20, observed_since_creation: false, ended: false, exact: true, ..Default::default() },
+        ];
+        if run == 1 {
+            snapshot(synthetic, TableId::ProductionLineOutput, &reloaded);
+        } else if h != 5 || loaded {
             snapshot(synthetic, TableId::ProductionLineOutput, &out_rows);
         }
-    });
+    };
+    if loaded {
+        let recording = dataset::testing::recording_runs(&[(0, 3), (3, 3)], |synthetic, run, ordinal| write(synthetic, 3 * run + ordinal, run));
+        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
+        return Campaign { recording, stretches: vec![(0, 0, 2), (1, 3, 5)], span: Span::new(0, 5).unwrap(), facts, witnessed: BTreeMap::new() };
+    }
+    let recording = recording(1, |synthetic, h| write(synthetic, h, 0));
     let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 24, 27)], span: Span::new(0, 27).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
 fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTreeMap<i32, State> {
     let instance = dataset.descriptor.instance(dataset.descriptor.params([]).unwrap());
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
@@ -324,6 +340,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let row_a = format!("KQA#0/{LINE_A}");
     assert_eq!(cell(h0, &row_a, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa pattern carbine Mk 2").unwrap())));
     assert_eq!(cell(h0, &row_a, ART.key), &Cell::Art(dataset::art::equipment(dataset::art::EquipmentIcon::Sprite("GFX_zq_carbine"), "Keqqa pattern carbine Mk 2")));
+    assert_eq!(cell(h0, &row_a, designs::EQUIPMENT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq carbine").unwrap())), "a line names its design's equipment type as production.designs does");
     assert_eq!(cell(h0, &row_a, lines::ACTIVE.key), &Cell::Value(Value::known(Fixed::from(12))));
     assert_eq!(cell(h0, &row_a, lines::MAX.key), &Cell::Value(Value::known(Fixed::from(20))));
     assert_eq!(cell(h0, &row_a, lines::REQUESTED.key), &Cell::Value(Value::known(Fixed::from(15))));
@@ -333,7 +350,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_a, lines::PRIORITY.key), &Cell::Value(Value::known(Fixed::from(1))));
     assert_eq!(cell(h0, &row_a, lines::COST.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
     assert_eq!(cell(h0, &row_a, lines::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
-    assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+    assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
 
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
@@ -355,7 +372,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert!(h26.table.position(&RowKey::new(format!("KQA#1/{LINE_A}"))).is_some(), "re-keys line row when KQA moves to slot 1");
 
     let view = &lines_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production lines", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production Lines", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
@@ -364,12 +381,32 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
     assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
     let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
-    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of the assignable maximum");
+    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of requested");
     assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
     let at = model.rows().position(&RowKey::new(row_a)).unwrap();
+    let widget_table::TableCell::Who(design) = model.rows().cell(at, 1) else { panic!("the first column names the design") };
+    assert_eq!(design.sub, Some(TextValue::Known(Text::new("Zeqq carbine").unwrap())), "the design's name is drawn over its equipment type");
     let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
-    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(20)))));
-    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Requested", &widget_table::TipFigure::Value(Value::known(Fixed::from(15)), widget_core::Format::Integer))], "requested factories are a hover fact");
+    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(15)))));
+    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Max Factories", &widget_table::TipFigure::Value(Value::known(Fixed::from(20)), widget_core::Format::Integer))], "the assignable maximum is a hover fact");
+}
+
+#[test]
+fn a_production_lines_output_carries_across_a_load() {
+    let by_hour = states(&campaign_of(true), &lines::DATASET);
+    let row_a = format!("KQA#0/{LINE_A}");
+    let row_b = format!("KQA#0/{LINE_B}");
+    assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
+    assert_eq!(
+        cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
+        &Cell::Value(Value::known(Fixed::from(470))),
+        "the recorder counts a line's output again from zero after a load, and the line's units so far are carried on"
+    );
+    assert!(
+        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(85) && reason.as_str().starts_with("Counted since") && reason.as_str().contains("-11;")),
+        "a line first seen before the recording keeps its first count date across the load: {:?}",
+        cell(&by_hour[&5], &row_b, lines::PRODUCED.key)
+    );
 }
 
 #[test]
@@ -396,7 +433,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert!(h3.missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
 
     let view = &designs_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment designs", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
     assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
@@ -429,7 +466,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     let orphan_key = format!("KQB#1/{MISSING_DETAILS_ORG}");
 
     assert_eq!(cell(h0, &foundry_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
-    assert_eq!(cell(h0, &foundry_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+    assert_eq!(cell(h0, &foundry_key, ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
     assert_eq!(cell(h0, &foundry_key, organisations::SIZE.key), &Cell::Value(Value::known(Fixed::from(7))));
     assert_eq!(cell(h0, &foundry_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::from(1_234))));
     assert_eq!(cell(h0, &foundry_key, organisations::TRAITS.key), &Cell::Value(Value::known(Fixed::from(3))));
@@ -438,7 +475,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert_eq!(cell(h0, &foundry_key, organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(3))));
 
     assert_eq!(cell(h0, &guild_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa Marine Guild").unwrap())), "owner tag localisation takes precedence");
-    assert_eq!(cell(h0, &guild_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_KQA_zq_dockyard_guild", "Keqqa Marine Guild")));
+    assert_eq!(cell(h0, &guild_key, ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_KQA_zq_dockyard_guild", "Keqqa Marine Guild"))));
     assert_eq!(cell(h0, &guild_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::ZERO)));
     assert_eq!(cell(h0, &guild_key, organisations::POLICY.key), &Cell::Text(TextValue::Known(Text::new("None").unwrap())));
     assert!(matches!(cell(h0, &guild_key, organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))));
@@ -455,7 +492,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert!(matches!(cell(h5, &foundry_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Industrial organisation details")));
 
     let view = &organisations_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial organisations", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial Organisations", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
@@ -463,28 +500,4 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
     }
-}
-
-fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest: &str) {
-    let campaign = campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 25];
-    let descriptor = dataset.descriptor;
-    let instance = descriptor.instance(descriptor.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &cuts, version, digest);
-}
-
-#[test]
-fn production_lines_stored_bytes_and_version_pin() {
-    check_and_pin(&lines::DATASET, 1, "10587 bytes 9eb1ec0eea3cb610cd5d8cc1f147502d55e92399fbfbdb0411746e85959017fd");
-}
-
-#[test]
-fn production_designs_stored_bytes_and_version_pin() {
-    check_and_pin(&designs::DATASET, 1, "6155 bytes 29bd2b73083be07ad53a04a8184fed36025a381038d7b604760a02513d435f18");
-}
-
-#[test]
-fn production_organisations_stored_bytes_and_version_pin() {
-    check_and_pin(&organisations::DATASET, 1, "7849 bytes f9c66b563b2b4a6f74bb9d64158c0889be76deab0567f4f716be72ab2ae2a49e");
 }

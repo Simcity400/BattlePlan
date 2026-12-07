@@ -7,14 +7,10 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryRegionTotalRow, TerritoryTotalRow};
-use views::breakdown::{self, Look, NAMES_IN_RING, Part};
-use views::common::COUNTRIES;
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Form};
-use widget_core::model::{Cell, Column, Valid};
+use widget_core::model::{Cell, Column};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-use crate::territory::{BREAKDOWN_RULE, BREAKDOWN_RULE_PARAM, MEASURE, MEASURE_PARAM, info};
+use crate::territory::{BREAKDOWN_RULE_PARAM, MEASURE_PARAM, info};
 
 pub const WORLD: &str = "world";
 pub const UNHELD: &str = "~unheld";
@@ -26,9 +22,9 @@ const NO_REGION: u32 = TerritoryRegionTotalRow::NO_REGION;
 const WORLD_SLOT: u32 = TerritoryTotalRow::WORLD;
 
 const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "States controlled, split across strategic regions by exact share of each state")
-    .label("States controlled")
+    .label("States Controlled")
     .decimals(2)
-    .unit("states");
+    .unit("States");
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
@@ -613,95 +609,3 @@ impl Fold for TerritoryRegions {
         self.shown.state()
     }
 }
-
-pub const FORM: OptionSpec = OptionSpec {
-    name: "form",
-    label: "Layout",
-    kind: OptionKind::Choice { choices: &[("parts", "Parts"), ("ring", "Ring"), ("mosaic", "Mosaic")], default: "parts" },
-};
-
-const BREAKDOWN_OPTIONS: &[OptionSpec] = &[FORM, NAMES_IN_RING, MEASURE, BREAKDOWN_RULE, COUNTRIES];
-const NO_CHOSEN_TERRITORY: &str = "None of the chosen countries hold territory at this hour.";
-
-fn matches_chosen(part_key: &str, chosen: &[Arc<str>]) -> bool {
-    chosen.iter().any(|want| part_key == &**want || part_key.split_once('#').is_some_and(|(tag, _)| tag == &**want))
-}
-
-fn sum_parts(kept: &[Part]) -> Value {
-    let mut total = Fixed::ZERO;
-    let mut any_measured = false;
-    let mut bound: Option<(widget_core::Reason, Bound)> = None;
-    let mut missing: Option<widget_core::Reason> = None;
-    for part in kept {
-        match &part.value {
-            Value::Known(n) => {
-                any_measured = true;
-                match total.checked_add(n.get()) {
-                    Ok(next) => total = next,
-                    Err(_) => return Value::NotRecorded(reason("The chosen countries' territory does not fit a number the breakdown can show")),
-                }
-            }
-            Value::Zero => {
-                any_measured = true;
-            }
-            Value::Partial { value, reason: why, bound: b } => {
-                any_measured = true;
-                match total.checked_add(*value) {
-                    Ok(next) => total = next,
-                    Err(_) => return Value::NotRecorded(reason("The chosen countries' territory does not fit a number the breakdown can show")),
-                }
-                if bound.as_ref().is_none_or(|(_, held)| *held == Bound::Partial && *b == Bound::AtLeast) {
-                    bound = Some((why.clone(), *b));
-                }
-            }
-            Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => {
-                if missing.is_none() {
-                    missing = Some(why.clone());
-                }
-            }
-        }
-    }
-    match (missing, bound, any_measured) {
-        (Some(why), _, true) if !total.is_zero() => Value::partial(total, why, Bound::AtLeast),
-        (Some(why), _, _) => Value::NotRecorded(why),
-        (None, Some((why, b)), _) => Value::partial(total, why, b),
-        (None, None, true) => Value::known(total),
-        (None, None, false) => Value::Zero,
-    }
-}
-
-fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let meta = info(options.choice(MEASURE.name), options.choice(BREAKDOWN_RULE.name));
-    let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit);
-    let form = match options.choice(FORM.name) {
-        "ring" => Form::Ring,
-        "mosaic" => Form::Mosaic,
-        _ => Form::Parts,
-    };
-    let mut parts = breakdown::read(&look, options, state)?;
-    let chosen = options.countries(COUNTRIES.name);
-    if !chosen.is_empty() {
-        parts.parts.retain(|part| matches_chosen(&part.key, chosen));
-        if parts.parts.is_empty() {
-            parts.whole = Value::Zero;
-            parts.unsplit = Some(NO_CHOSEN_TERRITORY.to_owned());
-        } else {
-            parts.whole = sum_parts(&parts.parts);
-            parts.unsplit = None;
-        }
-    }
-    breakdown::build_named(&look, form, form != Form::Ring || options.toggle(NAMES_IN_RING.name), parts, hour)
-}
-
-pub static DEFAULT: View = View {
-    kind: "territory-breakdown",
-    view: "default",
-    title: "Territory breakdown",
-    group: "Diplomacy",
-    label: "Parts",
-    family: Family::Breakdown,
-    reads: &[Read { dataset: &TERRITORY_REGIONS, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
-    options: BREAKDOWN_OPTIONS,
-    choose: None,
-    program: Program::Stamped(views::Stamped::Breakdown(project)),
-};

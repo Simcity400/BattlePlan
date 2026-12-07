@@ -1,35 +1,37 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{ProducedValueRow, TableId, TerritoryTotalRow};
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, Value};
+use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
+use widget_core::{Bound, Fixed, Format, Value};
 
-pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in the field, attributed to each division's owner").label("Fielded manpower").unit("people");
-pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "States the country owns").label("States").unit("states");
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's roster").label("Aircraft").unit("planes");
-pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships on the country's roster").label("Ships").unit("ships");
+pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in the field, attributed to each division's owner").label("Fielded Manpower").unit("Manpower");
+pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "States the country owns").label("States").unit("States");
+pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's roster").label("Aircraft").unit("Planes");
+pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships on the country's roster").label("Ships").unit("Ships");
 pub const PRODUCED: ColumnSpec = ColumnSpec::new(
     "produced",
     CellKind::Value,
-    "Equipment units produced since the recording began, refits excluded (ProducedValues.units_without_refits on the country's WHOLE row, summed over the ids its slot holds)",
+    "Equipment units produced since the branch began, across loads, refits excluded (ProducedValues.units_without_refits on the country's WHOLE row, summed over the ids its slot holds and over the runs of the branch)",
 )
-.label("Equipment produced")
-.unit("units");
-pub const POLITICAL_POWER: ColumnSpec = ColumnSpec::new("political-power", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political power").unit("points").decimals(5);
-pub const COMMAND_POWER: ColumnSpec = ColumnSpec::new("command-power", CellKind::Value, "The country's command power in points; the recording holds hundred-thousandths of a point").label("Command power").unit("points").decimals(5);
+.label("Equipment Produced")
+.unit("Units");
+pub const POLITICAL_POWER: ColumnSpec = ColumnSpec::new("political-power", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political Power").unit("Points").decimals(5);
+pub const COMMAND_POWER: ColumnSpec = ColumnSpec::new("command-power", CellKind::Value, "The country's command power in points; the recording holds hundred-thousandths of a point").label("Command Power").unit("Points").decimals(5);
 pub const STABILITY: ColumnSpec = ColumnSpec::new("stability", CellKind::Value, "The country's stability in percent; the recording holds thousandths of a percent").label("Stability").unit("%").decimals(3);
-pub const WAR_SUPPORT: ColumnSpec = ColumnSpec::new("war-support", CellKind::Value, "The country's war support in percent; the recording holds thousandths of a percent").label("War support").unit("%").decimals(3);
-pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nukes").unit("nukes");
+pub const WAR_SUPPORT: ColumnSpec = ColumnSpec::new("war-support", CellKind::Value, "The country's war support in percent; the recording holds thousandths of a percent").label("War Support").unit("%").decimals(3);
+pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nukes").unit("Nukes");
 
 pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCED, POLITICAL_POWER, COMMAND_POWER, STABILITY, WAR_SUPPORT, NUKES];
 
 pub static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
-    version: 2,
+    version: 3,
     title: "Scoreboard measures by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot",
@@ -37,7 +39,7 @@ pub static SCOREBOARD: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag is not known, or while none of ArmyTotals, TerritoryTotals, AirForceTotals and NavyTotals is complete; a table not complete at the hour makes its columns not recorded with that table's reason in every row; a count the recording does not hold is not recorded; a country with no row in a table has that cell empty (absent), never zero; ProducedValues, Countries, CountryStability and CountryNukeTotals are keyed by country id and read through the ids the row's slot holds; the recording's whole-world territory row is not a country and is never shown",
+    missing: "The hour is refused while who holds each tag is not known, or while none of ArmyTotals, TerritoryTotals, AirForceTotals and NavyTotals is complete; a table not complete at the hour makes its columns not recorded with that table's reason in every row; a count the recording does not hold is not recorded; a country with no row in a table has that cell empty (absent), never zero; ProducedValues, Countries, CountryStability and CountryNukeTotals are keyed by country id and read through the ids the row's slot holds; the recording's whole-world territory row is not a country and is never shown. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's produced totals so far and they are added to the new run's, at least when the join missed hours, and not recorded when the total before the load was not",
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +78,9 @@ static SOURCES: [Source; 10] = [
 ];
 
 const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a load is not counted";
+const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
+const PRODUCED_AT: usize = 4;
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &SCOREBOARD,
@@ -92,7 +97,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryNukeTotals, columns: &["total"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Scoreboard::default(), facts, DATASET.inputs),
 };
@@ -114,13 +119,13 @@ pub fn table_columns() -> Vec<Column> {
 struct Measure {
     source: &'static Source,
     column: usize,
-    values: HashMap<u32, Option<i64>>,
+    values: Kept<u32, Option<i64>>,
     refusal: Option<String>,
 }
 
 impl Measure {
     fn new(source: &'static Source) -> Self {
-        Self { source, column: fold::column(source.table, source.field), values: HashMap::new(), refusal: None }
+        Self { source, column: fold::column(source.table, source.field), values: Kept::new(), refusal: None }
     }
 
     fn owner(&self, key: u128) -> Option<u32> {
@@ -213,6 +218,32 @@ impl Measure {
         }
     }
 
+    fn produced(&self, slot: u32, holding: &Holding, bank: &Banked<u32, 2>) -> Cell {
+        if let Some(why) = &self.refusal {
+            return Cell::Value(Value::NotRecorded(reason(why)));
+        }
+        let mut sum: Option<i128> = None;
+        for id in holding.ids_of_slot(slot) {
+            if let Some(&[before, unknown]) = bank.banked(&id) {
+                if unknown > 0 {
+                    return Cell::Value(Value::NotRecorded(reason(BANKED_UNKNOWN)));
+                }
+                sum = Some(sum.unwrap_or(0) + i128::from(before));
+            }
+            match self.values.get(&id) {
+                Some(Some(v)) => sum = Some(sum.unwrap_or(0) + i128::from(*v)),
+                Some(None) => return Cell::Value(Value::NotRecorded(reason(self.source.missing))),
+                None => {}
+            }
+        }
+        let Some(total) = sum else { return Cell::Empty };
+        Cell::Value(match Fixed::new(total, self.source.decimals) {
+            Err(_) => Value::NotRecorded(reason(UNSCALED)),
+            Ok(fixed) if bank.missed() => Value::partial(fixed, reason(MISSED_AT_LOAD), Bound::AtLeast),
+            Ok(fixed) => Value::known(fixed),
+        })
+    }
+
     fn lists(&self, slot: u32) -> bool {
         self.source.by == By::Slot && self.values.contains_key(&slot)
     }
@@ -239,12 +270,26 @@ pub struct Scoreboard {
     measures: [Measure; 10],
     refused: Option<String>,
     seen: u64,
+    bank: Banked<u32, 2>,
+    told: handover::Scalars,
 }
 
 impl Default for Scoreboard {
     fn default() -> Self {
-        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX }
+        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, bank: Banked::default(), told: handover::Scalars::default() }
     }
+}
+
+const SCALARS: u8 = handover::OWN;
+const VALUES: u8 = handover::OWN + 1;
+const BANK: u8 = VALUES + MEASURES.len() as u8;
+
+fn put_value(value: &Option<i64>, w: &mut Writer) {
+    w.opt(value, |w, v| w.i64(*v));
+}
+
+fn value_of(r: &mut Reader<'_>) -> Result<Option<i64>, CodecError> {
+    r.opt(|r| r.i64())
 }
 
 impl Scoreboard {
@@ -258,6 +303,35 @@ impl Scoreboard {
         self.refused = Some(why);
     }
 
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.opt(&self.refused, |w, why| w.str(why));
+            w.u64(self.seen);
+            for measure in &self.measures {
+                w.opt(&measure.refusal, |w, why| w.str(why));
+            }
+        })
+    }
+
+    fn bank_produced(&mut self, input: &In<'_>, rebuilt: bool) {
+        if !input.complete() {
+            self.bank.stale();
+            return;
+        }
+        self.bank.fresh();
+        if rebuilt || !input.quiet() {
+            let held = self.measures[PRODUCED_AT].values.iter().map(|(&id, &value)| (id, [value.unwrap_or(0), i64::from(value.is_none())]));
+            self.bank.hold_all(held);
+        }
+    }
+
+    fn settle_all(&mut self) {
+        for measure in &mut self.measures {
+            measure.values.settle();
+        }
+        self.bank.settle();
+    }
+
     fn row(&mut self, slot: u32, holders: &Holders) {
         let listed = self.measures.iter().any(|m| m.lists(slot));
         let (true, Some(country)) = (listed, holders.country(slot)) else {
@@ -267,7 +341,7 @@ impl Scoreboard {
         let holding = holders.holding();
         let mut cells = Vec::with_capacity(4 + MEASURES.len());
         cells.extend(country.cells.iter().cloned());
-        cells.extend(self.measures.iter().map(|m| m.cell(slot, holding)));
+        cells.extend(self.measures.iter().enumerate().map(|(at, m)| if at == PRODUCED_AT { m.produced(slot, holding, &self.bank) } else { m.cell(slot, holding) }));
         let key = country.key.clone();
         self.shown.set(slot, key, cells);
     }
@@ -283,6 +357,8 @@ impl Fold for Scoreboard {
         for measure in &mut self.measures {
             all |= measure.update(&at.input(measure.source.input), recovering, holding, &mut dirty);
         }
+        let produced = at.input(self.measures[PRODUCED_AT].source.input);
+        self.bank_produced(&produced, recovering || produced.whole || produced.moved);
         let listing = &self.measures[..LISTING];
         let why = holding.refused().map(str::to_owned).or_else(|| {
             listing.iter().all(|m| m.refusal.is_some()).then(|| {
@@ -321,14 +397,61 @@ impl Fold for Scoreboard {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_all();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.settle_all();
         self.shown.settle()
+    }
 
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.measures[PRODUCED_AT].values.clear();
+        self.seen = u64::MAX;
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && (VALUES..).zip(&self.measures).all(|(part, measure)| measure.values.export(part, out, put_value)) && self.bank.export(BANK, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let parts: Vec<u8> = [SCALARS, handover::SHOWN].into_iter().chain(VALUES..BANK + Banked::<u32, 2>::PARTS).collect();
+        handover::claimed(records, &parts)?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the scoreboard's loose fields are not one record".to_owned());
+        };
+        let (refused, seen, refusals) = handover::read("scoreboard's fields", bytes, |r| {
+            let refused = r.opt(|r| Ok(r.str()?.to_string()))?;
+            let seen = r.u64()?;
+            let mut refusals: [Option<String>; MEASURES.len()] = Default::default();
+            for refusal in &mut refusals {
+                *refusal = r.opt(|r| Ok(r.str()?.to_string()))?;
+            }
+            Ok((refused, seen, refusals))
+        })?;
+        (self.refused, self.seen) = (refused, seen);
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        for ((part, measure), refusal) in (VALUES..).zip(&mut self.measures).zip(refusals) {
+            measure.values.import(part, records, value_of)?;
+            measure.refusal = refusal;
+        }
+        self.bank.import(BANK, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let mut values = true;
+        for (part, measure) in (VALUES..).zip(&mut self.measures) {
+            values &= measure.values.changed(part, out, put_value);
+        }
+        let bank = self.bank.changed(BANK, out);
+        scalars && shown && values && bank
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

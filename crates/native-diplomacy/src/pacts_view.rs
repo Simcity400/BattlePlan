@@ -15,7 +15,7 @@ use crate::pacts::{PACT_KINDS, PACTS, pact_expires, pact_first, pact_kind, pact_
 
 pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
 pub const EXPIRES: &str = "Expires";
-pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended agreements", kind: OptionKind::Toggle { default: true } };
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Agreements", kind: OptionKind::Toggle { default: true } };
 
 pub static KIND_CHOICES: Choices = Choices {
     dataset: &PACT_KINDS,
@@ -23,8 +23,9 @@ pub static KIND_CHOICES: Choices = Choices {
     label: dataset::NAME.key,
     art: None,
     group: None,
-    choose: "Choose kinds",
-    find: "Find an agreement kind",
+    choose: "Choose Kinds",
+    find: "Find An Agreement Kind",
+    every: None,
     unset: Unset::Every,
 };
 pub const KINDS: OptionSpec = OptionSpec { name: "kinds", label: "Kinds", kind: OptionKind::Rows(&KIND_CHOICES) };
@@ -305,7 +306,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "diplomatic-pacts",
     view: "default",
-    title: "Diplomatic agreements",
+    title: "Diplomatic Agreements",
     group: "Diplomacy",
     label: "Timeline",
     family: Family::Timeline,

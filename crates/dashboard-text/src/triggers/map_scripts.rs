@@ -666,7 +666,7 @@ impl Evaluator<'_, '_> {
                     )
                 })?;
         let limits = world.surrender_limits.map_err(Failure::from)?;
-        dashboard_query::surrender::progress(&inputs, &territory, limits)
+        crate::surrender::progress(&inputs, &territory, limits)
             .map(|progress| progress.0)
             .map_err(|error| {
                 Failure::input(error.table, error.field, Some(Store::Country(slot)), error.message)

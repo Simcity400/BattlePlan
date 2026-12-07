@@ -10,26 +10,24 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["dep:proptest", "dep:recorder-derive-framework", "dep:replay-journal"]
+test-support = ["dep:proptest", "dep:replay-journal"]
 
 [dependencies]
 blake3.workspace = true
+game-base.workspace = true
 game-model.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-replay-lanes.workspace = true
 replay-recording.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 timeline.workspace = true
 widget-core.workspace = true
 proptest = { workspace = true, optional = true }
-recorder-derive-framework = { workspace = true, optional = true }
 replay-journal = { workspace = true, features = ["test-support"], optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
-recorder-derive-framework.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 
 [lints]
@@ -41,29 +39,27 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

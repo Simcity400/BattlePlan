@@ -50,22 +50,8 @@ impl Run {
 
     fn recording(&self, name: &str) -> String {
         let path = self.data("Recordings").join(format!("{name}.battleplan"));
-        dashboard_base::test_fixtures::bakeable_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         path.to_string_lossy().into_owned()
-    }
-
-    fn baked(&self, data_sub: &str, recording: &str) {
-        let cache = self.config(data_sub);
-        let status = Command::new(battleplan())
-            .arg(app_shell::bake::WORKER)
-            .arg(recording)
-            .arg("--cache")
-            .arg(&cache)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "the bake of {recording} failed: {status}");
     }
 
     fn play(&self, data_sub: &str, size: [u32; 2], mut steps: Vec<Value>) {
@@ -198,7 +184,6 @@ fn first_run_dashboard_and_settings_match_their_goldens_in_both_themes_and_width
         let open_config = run.config(&open_sub);
         write_settings(&open_config, scheme);
         write_pages(&open_config);
-        run.baked(&open_sub, &recording);
         let dash_wide = run.path(&format!("dashboard_wide_{mode}.png"));
         let dash_narrow = run.path(&format!("dashboard_narrow_{mode}.png"));
         let settings_narrow = run.path(&format!("settings_narrow_{mode}.png"));

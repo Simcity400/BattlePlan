@@ -40,7 +40,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
-            draw(out, p.ids.marks, &p.row, cx);
+            draw(out, p.ids.marks, &p.row, Some(p.ids.slot), cx);
             if !p.heading && divide && x1 > x0 && p.chip.is_none_or(|c| c.last) {
                 let y = p.height - f32::midpoint(inset, 0.0);
                 out.b.line(p.ids.marks.child("divider"), (Point::new(x0, y), Point::new(x1, y)), inset, cx.ink(st.row_divider));

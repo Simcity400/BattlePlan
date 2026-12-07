@@ -34,36 +34,47 @@ macro_rules! lines {
 const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
-const AIR_WINGS: Look = Look { measure: "Air wings", ..AIR_FORCE };
-const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+pub const AIR_TOTAL: u32 = 0;
+pub const AIR_SPLIT: OptionSpec = chart::split_when("Split By Aircraft Type", crate::air_force::HAS_PARTS);
+const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, AIR_SPLIT, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::SPLIT_END_LABELS, chart::SPLIT_LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
-fn air_force_look(options: &Options) -> &'static Look {
-    if options.choice(crate::air_force::MEASURE.name) == "wings" { &AIR_WINGS } else { &AIR_FORCE }
+fn air_force_lines(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
+    let counted = crate::air_force::counted_by(options);
+    let measure = options.choice(crate::air_force::MEASURE.name);
+    let decimals = if measure == "equipment" { crate::air_force_parts::VALUE_DECIMALS } else { AIR_FORCE.decimals };
+    let lines = if crate::air_force::WITH_PARTS.contains(&measure) { Lines::split(options, beside, AIR_TOTAL, &crate::air_force_parts::AIR_FORCE_PARTS) } else { Lines::part(options, beside, AIR_TOTAL) };
+    (Look { measure: counted.label, decimals, ..AIR_FORCE }, lines.unit(counted.unit))
 }
 
 fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(air_force_look(options), &Lines::of(options, beside), slice, hour)
+    let (look, lines) = air_force_lines(options, beside);
+    series::chart(&look, &lines, slice, hour)
 }
 
 fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(air_force_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    let (look, lines) = air_force_lines(options, beside);
+    series::step(&look, &lines, slice, model, gains, hour)
 }
 
 pub static AIR_FORCE_LINES: View = View {
     kind: "air-force-size",
     view: "lines",
-    title: "Air force size",
+    title: "Air Force Size",
     group: "Air",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &crate::air_force::AIR_FORCE, params: crate::air_force::PARAMS }, HOLDERS],
+    reads: &[
+        Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS },
+        HOLDERS,
+        Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS },
+    ],
     options: AIR_FORCE_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),
 };
 
-pub const NAVY: Look = Look { measure: "Number of ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
-pub const NAVY_STRENGTH: Look = Look { measure: "Current hull strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY: Look = Look { measure: "Number Of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY_STRENGTH: Look = Look { measure: "Current Hull Strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 fn navy_look(options: &Options) -> &'static Look {
@@ -81,7 +92,7 @@ fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut 
 pub static NAVY_LINES: View = View {
     kind: "navy-size",
     view: "lines",
-    title: "Navy size",
+    title: "Navy Size",
     group: "Naval",
     label: "Lines",
     family: Family::TimeChart,
@@ -91,25 +102,27 @@ pub static NAVY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: navy, step: navy_step, trailing: chart::trailing }),
 };
 
-pub const NUCLEAR: Look = Look { measure: "Nuclear weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
+pub const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
-lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
+lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear Arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
 
-pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
+pub const TERRITORY: Look = Look { measure: "States Controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
-const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
-fn territory_look(options: &Options) -> Look {
+fn territory_look(options: &Options) -> (Look, &'static str) {
     let meta = crate::territory::info(options.choice(crate::territory::MEASURE.name), options.choice(crate::territory::RULE.name));
-    Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }
+    (Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }, meta.unit)
 }
 
 fn territory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&territory_look(options), &Lines::of(options, beside), slice, hour)
+    let (look, unit) = territory_look(options);
+    series::chart(&look, &Lines::of(options, beside).unit(unit), slice, hour)
 }
 
 fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&territory_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    let (look, unit) = territory_look(options);
+    series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
 }
 
 pub static TERRITORY_LINES: View = View {
@@ -131,9 +144,9 @@ pub static TERRITORY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: territory, step: territory_step, trailing: chart::trailing }),
 };
 
-pub const POLITICAL_POWER: Look = Look { measure: "Political power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
+pub const POLITICAL_POWER: Look = Look { measure: "Political Power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 
-pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
+pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG];
 
@@ -165,7 +178,7 @@ fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, m
 pub static POLITICAL_POWER_LINES: View = View {
     kind: "political-power",
     view: "default",
-    title: "Political power",
+    title: "Political Power",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

@@ -12,12 +12,12 @@ const fn multiplier(key: &'static str, label: &'static str, meaning: &'static st
 }
 
 pub const MULTIPLIERS: [ColumnSpec; 6] = [
-    multiplier("total", "Total multiplier", "The game's multiplier on the total score, as the recorded game ran it"),
-    multiplier("army", "Army multiplier", "The game's multiplier on the army score, as the recorded game ran it"),
-    multiplier("navy", "Navy multiplier", "The game's multiplier on the navy score, as the recorded game ran it"),
-    multiplier("air", "Air multiplier", "The game's multiplier on the air score, as the recorded game ran it"),
-    multiplier("industry", "Industry multiplier", "The game's multiplier on the industry score, as the recorded game ran it"),
-    multiplier("land", "Land multiplier", "The game's multiplier on the land score, as the recorded game ran it"),
+    multiplier("total", "Total Multiplier", "The game's multiplier on the total score, as the recorded game ran it"),
+    multiplier("army", "Army Multiplier", "The game's multiplier on the army score, as the recorded game ran it"),
+    multiplier("navy", "Navy Multiplier", "The game's multiplier on the navy score, as the recorded game ran it"),
+    multiplier("air", "Air Multiplier", "The game's multiplier on the air score, as the recorded game ran it"),
+    multiplier("industry", "Industry Multiplier", "The game's multiplier on the industry score, as the recorded game ran it"),
+    multiplier("land", "Land Multiplier", "The game's multiplier on the land score, as the recorded game ran it"),
 ];
 
 pub static SCORE_MULTIPLIERS: Descriptor = Descriptor {
@@ -47,11 +47,9 @@ pub static DATASET: Dataset = Dataset {
     open: |_, _| Box::new(Multipliers::new()),
 };
 
-pub fn all_zero(state: &State) -> bool {
+pub fn zero(state: &State, key: &str) -> bool {
     state.missing.is_none()
-        && state.table.rows().first().is_some_and(|row| {
-            row.cells.len() == MULTIPLIERS.len() && row.cells.iter().all(|cell| cell.value().and_then(Value::exact).is_some_and(Fixed::is_zero))
-        })
+        && state.table.column(key).zip(state.table.rows().first()).is_some_and(|(at, row)| row.cells.get(at).and_then(|cell| cell.value()).and_then(Value::exact).is_some_and(Fixed::is_zero))
 }
 
 pub struct Multipliers {

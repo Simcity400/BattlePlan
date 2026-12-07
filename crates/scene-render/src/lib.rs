@@ -2,20 +2,24 @@ mod apply;
 mod art;
 mod backdrop;
 mod gpu;
+mod lens;
 mod plates;
 
 pub use apply::{Buffer, PatchError};
 pub use art::ArtError;
-pub use backdrop::{BackdropSpec, Light, PassStats};
+pub use backdrop::{BackdropImage, BackdropSpec, Light, PassStats};
+pub use lens::{Bend, Lens, LensFill, Sheen, Specular};
 pub use plates::{Plate, ShellGlass};
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
 use backdrop::{Backdrop, BlurShape, Live};
 use art::ArtAtlas;
-use gpu::{ArtGpu, BandGpu, GlyphGpu, Grow, REGIONS, UniformGpu, WidgetGpu};
+use gpu::{ArtGpu, BandGpu, GlyphGpu, Grow, LENSES, LensGpu, REGIONS, UniformGpu, WidgetGpu};
 use scene_marks::record::{kind, Record, SlotRecord};
-use scene_marks::{ArtId, GlyphId, Patch, Presented, RampId, Rect};
+
+const SLOT_BYTES: u64 = size_of::<SlotRecord>() as u64;
+use scene_marks::{ArtId, GlyphId, LensId, Patch, Presented, RampId, Rect};
 use scene_text::{AtlasEntry, GlyphAtlas, Ink, InkedGlyph, TextSystem};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -61,7 +65,7 @@ pub struct WidgetId {
 }
 
 static NEXT_RENDERER: AtomicU32 = AtomicU32::new(0);
-const SIZES: [u64; 4] = [64, 4, 32, 16];
+const SIZES: [u64; 4] = [64, 4, SLOT_BYTES, 16];
 
 pub const MAX_WIDGETS: usize = 1 << 16;
 
@@ -82,7 +86,13 @@ impl From<PatchError> for RenderError {
 
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self, f)
+        match *self {
+            RenderError::BeyondDevice { buffer, required, limit } => apply::beyond_device(f, buffer, required, limit),
+            RenderError::StaleWidget(_) => f.write_str("it had already been removed"),
+            RenderError::ForeignWidget(_) => f.write_str("it belongs to another window"),
+            RenderError::TooManyWidgets { limit } => write!(f, "more than {limit} widgets are shown at once"),
+            RenderError::Patch(e) => std::fmt::Display::fmt(&e, f),
+        }
     }
 }
 
@@ -97,7 +107,11 @@ pub enum OptionsError {
 
 impl std::fmt::Display for OptionsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self, f)
+        match *self {
+            OptionsError::BindingBeyondDevice { binding, required, limit } => write!(f, "its {binding} would take {required} bytes, more than the graphics device allows ({limit})"),
+            OptionsError::GlyphPage { page, max } => write!(f, "a {page}-pixel page for text is outside what the graphics device allows (1 to {max})"),
+            OptionsError::ArtPage { page, min, max } => write!(f, "a {page}-pixel page for pictures is outside what the graphics device allows ({min} to {max})"),
+        }
     }
 }
 
@@ -134,7 +148,7 @@ pub struct RendererOptions {
 
 impl Default for RendererOptions {
     fn default() -> Self {
-        Self { glyph_page: 1024, glyph_budget: 8 << 20, art_page: 1024, art_budget: 8 << 20 }
+        Self { glyph_page: 1024, glyph_budget: 8 << 20, art_page: 1024, art_budget: 32 << 20 }
     }
 }
 
@@ -192,6 +206,7 @@ pub struct GpuMemory {
     pub glyph_table: u64,
     pub art_table: u64,
     pub ramps: u64,
+    pub lenses: u64,
     pub uniforms: u64,
     pub glyph_atlas: u64,
     pub art_atlas: u64,
@@ -209,6 +224,7 @@ impl GpuMemory {
             + self.glyph_table
             + self.art_table
             + self.ramps
+            + self.lenses
             + self.uniforms
             + self.glyph_atlas
             + self.art_atlas
@@ -297,6 +313,10 @@ pub struct Renderer {
     ramps: wgpu::Buffer,
     ramp_data: Vec<[f32; 4]>,
     ramps_dirty: bool,
+    lenses: wgpu::Buffer,
+    lens_data: Vec<LensGpu>,
+    lenses_dirty: bool,
+    lenses_known: [bool; LENSES],
     glyph_cpu: Vec<GlyphGpu>,
     glyph_dirty: Vec<u32>,
     atlas: GlyphAtlas,
@@ -334,7 +354,7 @@ struct Band {
     uniform: wgpu::Buffer,
     sent: Option<BandGpu>,
     bind: Option<wgpu::BindGroup>,
-    seen: Option<(u64, Vec<[u32; 4]>, BlurShape)>,
+    seen: Option<(u64, Vec<([u32; 4], BlurShape)>)>,
 }
 
 #[derive(Default)]
@@ -437,8 +457,9 @@ impl Renderer {
             return Err(OptionsError::ArtPage { page: options.art_page, min: 3, max: max_side });
         }
         let limits = Limits { storage: u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size), uniform: u64::from(dl.max_uniform_buffer_binding_size).min(dl.max_buffer_size) };
-        let fixed: [(&'static str, u64, u64); 5] = [
+        let fixed: [(&'static str, u64, u64); 6] = [
             ("ramps", (256 * RAMP_STRIDE * 16) as u64, limits.storage(16)),
+            ("lenses", (LENSES * size_of::<LensGpu>()) as u64, limits.storage(size_of::<LensGpu>() as u64)),
             ("uniforms", size_of::<UniformGpu>() as u64, fits_under(limits.uniform, 16)),
             ("backdrop lights", size_of::<gpu::LightsGpu>() as u64, fits_under(limits.uniform, 16)),
             ("blur pass", size_of::<gpu::PassGpu>() as u64, fits_under(limits.uniform, 16)),
@@ -479,6 +500,7 @@ impl Renderer {
                 storage_entry(8, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(9, wgpu::TextureViewDimension::D2Array, false),
                 texture_entry(10, wgpu::TextureViewDimension::D2Array, true),
+                storage_entry(11, wgpu::ShaderStages::FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
                     binding: 13,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -555,9 +577,16 @@ impl Renderer {
             usage: storage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let lens_data = vec![LensGpu::default(); LENSES];
+        let lenses = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene lenses"),
+            size: (lens_data.len() * size_of::<LensGpu>()) as u64,
+            usage: storage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let atlas = GlyphAtlas::new(options.glyph_page, (u64::from(glyph_layers) * glyph_page_bytes) as usize, text.clone());
         let glyph_texture = array_texture(device, "scene glyph atlas", options.glyph_page, glyph_layers, wgpu::TextureFormat::R8Unorm);
-        let art_texture = array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm);
+        let art_texture = array_texture(device, "scene art atlas", options.art_page, 1, wgpu::TextureFormat::Rgba8Unorm);
         let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
         let backdrop = Backdrop::new(device, format);
         let band_uniform = || {
@@ -578,7 +607,7 @@ impl Renderer {
             format,
             records: Grow::new(device, "scene records", storage, (64 << 10).min(limits.storage(64))),
             order: Grow::new(device, "scene order", storage, (16 << 10).min(limits.storage(4))),
-            slots: Grow::new(device, "scene slots", storage, (8 << 10).min(limits.storage(32))),
+            slots: Grow::new(device, "scene slots", storage, (16 << 10).min(limits.storage(SLOT_BYTES))),
             clips: Grow::new(device, "scene clips", storage, (4 << 10).min(limits.storage(16))),
             widget_table: Grow::new(device, "scene widgets", storage, (4 << 10).min(limits.storage(size_of::<WidgetGpu>() as u64))),
             glyph_table: Grow::new(device, "scene glyph table", storage, (16 << 10).min(limits.storage(16))),
@@ -600,6 +629,10 @@ impl Renderer {
             ramps,
             ramp_data,
             ramps_dirty: true,
+            lenses,
+            lens_data,
+            lenses_dirty: true,
+            lenses_known: [false; LENSES],
             glyph_cpu: Vec::new(),
             glyph_dirty: Vec::new(),
             atlas,
@@ -784,6 +817,24 @@ impl Renderer {
         self.gens[0] += 1;
     }
 
+    pub fn set_lens(&mut self, id: LensId, lens: &Lens) {
+        let gpu = lens.gpu();
+        let slot = &mut self.lens_data[usize::from(id.0)];
+        if self.lenses_known[usize::from(id.0)] && bytemuck::bytes_of(slot) == bytemuck::bytes_of(&gpu) {
+            return;
+        }
+        *slot = gpu;
+        self.lenses_dirty = true;
+        self.lenses_known[usize::from(id.0)] = true;
+        self.gens[0] += 1;
+    }
+
+    pub fn set_faces(&mut self, glass: &scene_style::LiquidGlass) {
+        for role in scene_style::LensFaceRole::ALL {
+            self.set_lens(LensId::face(role), &Lens::face(glass, role));
+        }
+    }
+
     pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
         let limit = self.limits.storage(size_of::<ArtGpu>() as u64);
         if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {
@@ -791,6 +842,24 @@ impl Renderer {
         }
         self.gens[0] += 1;
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
+    }
+
+    pub fn release_art(&mut self, ids: &[ArtId]) -> Vec<ArtId> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let held: std::collections::HashSet<u32> = self
+            .live_widgets()
+            .flat_map(|w| w.mirror.pool.iter().zip(&w.drawn).filter(|(r, drawn)| **drawn > 0 && r.kind == kind::ART).map(|(r, _)| r.color2))
+            .collect();
+        let released: Vec<ArtId> = ids.iter().copied().filter(|id| !held.contains(&id.0)).collect();
+        for id in &released {
+            self.art.release(id.0);
+        }
+        if !released.is_empty() {
+            self.gens[0] += 1;
+        }
+        released
     }
 
     pub fn art_name(&self, id: ArtId) -> Option<&str> {
@@ -823,7 +892,7 @@ impl Renderer {
         {
             let glyphs = self.text.glyphs();
             let art = &self.art;
-            let known = Known { glyphs: &glyphs, glyph_limit: self.limits.storage(size_of::<GlyphGpu>() as u64) / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known };
+            let known = Known { glyphs: &glyphs, glyph_limit: self.limits.storage(size_of::<GlyphGpu>() as u64) / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known, lenses: &self.lenses_known };
             apply::validate(&w.mirror, patch, &known)?;
         }
         for k in 0..4 {
@@ -928,6 +997,7 @@ impl Renderer {
                 glyph_table: self.glyph_table.capacity,
                 art_table: self.art_table.capacity,
                 ramps: self.ramps.size(),
+                lenses: self.lenses.size(),
                 uniforms: self.uniforms.size(),
                 glyph_atlas: u64::from(self.glyph_layers) * s.page_bytes as u64,
                 art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers),
@@ -952,7 +1022,8 @@ impl Renderer {
                     + bytes(sh.clips.capacity(), 16)
                     + bytes(self.glyph_cpu.capacity(), size_of::<GlyphGpu>())
                     + self.art.cpu_bytes()
-                    + bytes(self.ramp_data.capacity(), 16),
+                    + bytes(self.ramp_data.capacity(), 16)
+                    + bytes(self.lens_data.capacity(), size_of::<LensGpu>()),
             },
         }
     }
@@ -998,7 +1069,7 @@ impl Renderer {
         }
         self.shadow.records.resize((self.records.capacity / 64) as usize, Record::default());
         self.shadow.order.resize((self.order.capacity / 4) as usize, 0);
-        self.shadow.slots.resize((self.slots.capacity / 32) as usize, SlotRecord::IDENTITY);
+        self.shadow.slots.resize((self.slots.capacity / SLOT_BYTES) as usize, SlotRecord::IDENTITY);
         self.shadow.clips.resize((self.clips.capacity / 16) as usize, [0.0; 4]);
         self.compact = false;
         self.table_dirty = true;
@@ -1134,6 +1205,11 @@ impl Renderer {
             }
             self.glyph_dirty.clear();
         }
+        if let Some(layers) = self.art.wanted_layers() {
+            let texture = array_texture(device, "scene art atlas", self.art.page, layers, wgpu::TextureFormat::Rgba8Unorm);
+            self.art.grown(queue, &mut self.writes, texture);
+            self.bind = None;
+        }
         if self.art.dirty {
             if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64, self.limits.storage(32)) {
                 self.bind = None;
@@ -1148,6 +1224,12 @@ impl Renderer {
             let buf = self.ramps.clone();
             self.write(queue, &buf, 0, bytemuck::cast_slice(&data));
             self.ramps_dirty = false;
+        }
+        if self.lenses_dirty {
+            let data = self.lens_data.clone();
+            let buf = self.lenses.clone();
+            self.write(queue, &buf, 0, bytemuck::cast_slice(&data));
+            self.lenses_dirty = false;
         }
     }
 
@@ -1178,6 +1260,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 8, resource: self.ramps.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&glyph_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&art_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: self.lenses.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
@@ -1219,43 +1302,56 @@ impl Renderer {
         (!page.is_empty()).then_some(if sigma > 0.0 { sigma } else { LEGACY_SIGMA })
     }
 
-    fn plan_band(&self, layers: &[Layer], size: (u32, u32)) -> Option<(Vec<[u32; 4]>, f32)> {
+    fn plan_band(&self, layers: &[Layer], size: (u32, u32)) -> Option<Vec<Region>> {
         let target = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         let margin = self.backdrop.live_margin();
         let legacy = if margin > 0.0 { margin * 0.5 } else { LEGACY_SIGMA };
-        let mut rects: Vec<Rect> = Vec::new();
-        let mut sigma = 0.0f32;
+        let mut rects: Vec<(Rect, f32)> = Vec::new();
         for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
             if !layers.contains(&w.placement.layer) || !w.glass.live {
                 continue;
             }
             for (quad, s) in live_glass(w, target) {
                 let (s, m) = if s > 0.0 { (s, (2.0 * s).ceil()) } else { (legacy, margin) };
-                sigma = sigma.max(s);
-                rects.push(Rect::new(quad.x0 - m, quad.y0 - m, quad.x1 + m, quad.y1 + m));
+                rects.push((Rect::new(quad.x0 - m, quad.y0 - m, quad.x1 + m, quad.y1 + m), s));
             }
         }
-        if rects.is_empty() {
-            return None;
-        }
         let regions = regions(rects, size);
-        (!regions.is_empty()).then_some((regions, sigma))
+        (!regions.is_empty()).then_some(regions)
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        if self.last_size != target.size {
-            self.last_size = target.size;
+        self.render_layers(device, queue, encoder, target, true);
+    }
+
+    pub fn render_above_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        self.render_layers(device, queue, encoder, target, false);
+    }
+
+    pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        self.bake_backdrop(device, queue, encoder, target.size);
+        let mut pass = begin(encoder, target.view, None);
+        self.backdrop.draw_sharp(&mut pass);
+    }
+
+    fn bake_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
+        if self.last_size != size {
+            self.last_size = size;
             self.gens[0] += 1;
         }
-        let blurs = self.tier.blurs();
-        let lite = self.tier == GlassTier::Lite;
-        let page = self.page_glass().filter(|_| blurs).map(|sigma| (sigma, lite));
-        if self.backdrop.bake(device, queue, encoder, target.size, page) {
+        let page = self.page_glass().filter(|_| self.tier.blurs()).map(|sigma| (sigma, self.tier == GlassTier::Lite));
+        if self.backdrop.bake(device, queue, encoder, size, page) {
             self.page_band = None;
             for b in &mut self.bands {
                 b.bind = None;
             }
         }
+    }
+
+    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool) {
+        self.bake_backdrop(device, queue, encoder, target.size);
+        let blurs = self.tier.blurs();
+        let lite = self.tier == GlassTier::Lite;
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
@@ -1273,17 +1369,18 @@ impl Renderer {
             let beneath: u64 = self.gens[..layer.band()].iter().sum();
             let band = &mut self.bands[k];
             let gpu = match &plan {
-                Some((regions, sigma)) => {
-                    let shape = BlurShape::of(*sigma, 1.0, lite);
-                    if band.live.ensure(device, queue, format, regions, shape) {
+                Some(regions) => {
+                    let shaped: Vec<([u32; 4], BlurShape)> = regions.iter().map(|r| (r.rect, BlurShape::of(r.sigma[1], 1.0, lite))).collect();
+                    if band.live.ensure(device, queue, format, &shaped) {
                         band.bind = None;
                     }
-                    let key = (beneath, regions.clone(), shape);
+                    let key = (beneath, shaped);
                     fresh[k] = !(still && band.seen.as_ref() == Some(&key));
                     band.seen = Some(key);
                     let mut g = BandGpu { count: regions.len() as u32, ..BandGpu::default() };
-                    for (slot, r) in g.rects.iter_mut().zip(regions) {
-                        *slot = r.map(|v| v as f32);
+                    for (i, r) in regions.iter().enumerate() {
+                        g.rects[i] = r.rect.map(|v| v as f32);
+                        [g.low[i], g.high[i]] = r.sigma;
                     }
                     g
                 }
@@ -1321,7 +1418,9 @@ impl Renderer {
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);
         pass.set_bind_group(1, &page_band, &[]);
-        self.draw_layer(&mut pass, Layer::Page);
+        if pages {
+            self.draw_layer(&mut pass, Layer::Page);
+        }
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
             if fresh[k]
                 && let Some(texture) = target.texture
@@ -1355,6 +1454,28 @@ impl Renderer {
             self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
             self.sent_uniforms = Some(uniforms);
         }
+    }
+
+    pub fn render_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, scissor: [u32; 4]) {
+        let [x0, y0, x1, y1] = scissor;
+        let (x1, y1) = (x1.min(target.size.0), y1.min(target.size.1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        if self.sent_uniforms.is_none_or(|s| s.page != [target.size.0 as f32, target.size.1 as f32]) {
+            self.send_uniforms(queue, target.size);
+        }
+        let bind = self.bind_group(device);
+        if self.page_band.is_none() {
+            self.page_band = Some(self.band_bind(device, &self.page_uniform, &[]));
+        }
+        let page_band = self.page_band.clone().expect("the page band is bound");
+        let mut pass = begin(encoder, target.view, Some(()));
+        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        pass.set_pipeline(&self.marks);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(1, &page_band, &[]);
+        self.draw_layer(&mut pass, Layer::Page);
     }
 
     pub fn render_widgets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, widgets: &[WidgetId], scissor: Option<[u32; 4]>) {
@@ -1398,38 +1519,43 @@ fn glass_use(m: &Presented) -> GlassUse {
     m.pool.iter().filter(|r| r.kind == kind::GLASS).fold(GlassUse::default(), |g, r| GlassUse { sigma: g.sigma.max(r.f[3]), live: g.live || r.f[2] > 0.5, any: true })
 }
 
-fn regions(rects: Vec<Rect>, size: (u32, u32)) -> Vec<[u32; 4]> {
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Region {
+    rect: [u32; 4],
+    sigma: [f32; 2],
+}
+
+fn regions(rects: Vec<(Rect, f32)>, size: (u32, u32)) -> Vec<Region> {
     let area = |r: &Rect| (r.x1 - r.x0).max(0.0) * (r.y1 - r.y0).max(0.0);
     let union = |a: &Rect, b: &Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
     let meets = |a: &Rect, b: &Rect| a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
-    let mut out: Vec<Rect> = Vec::new();
-    for r in rects {
-        let mut r = Rect::new(r.x0.max(0.0), r.y0.max(0.0), r.x1.min(size.0 as f32), r.y1.min(size.1 as f32));
-        if area(&r) <= 0.0 {
-            continue;
+    let absorb = |out: &mut Vec<(Rect, [f32; 2])>, mut r: Rect, sigma: [f32; 2]| {
+        while let Some(i) = out.iter().position(|(o, s)| *s == sigma && meets(o, &r)) {
+            r = union(&out.swap_remove(i).0, &r);
         }
-        while let Some(i) = out.iter().position(|o| meets(o, &r)) {
-            r = union(&out.swap_remove(i), &r);
+        out.push((r, sigma));
+    };
+    let mut out: Vec<(Rect, [f32; 2])> = Vec::new();
+    for (r, sigma) in rects {
+        let r = Rect::new(r.x0.max(0.0), r.y0.max(0.0), r.x1.min(size.0 as f32), r.y1.min(size.1 as f32));
+        if area(&r) > 0.0 {
+            absorb(&mut out, r, [sigma; 2]);
         }
-        out.push(r);
     }
     while out.len() > REGIONS {
-        let mut best = (f32::INFINITY, 0, 1);
+        let mut best = ((true, f32::INFINITY), 0, 1);
         for i in 0..out.len() {
             for j in i + 1..out.len() {
-                let grown = area(&union(&out[i], &out[j])) - area(&out[i]) - area(&out[j]);
-                if grown < best.0 {
-                    best = (grown, i, j);
+                let grown = area(&union(&out[i].0, &out[j].0)) - area(&out[i].0) - area(&out[j].0);
+                let cost = (out[i].1 != out[j].1, grown);
+                if cost < best.0 {
+                    best = (cost, i, j);
                 }
             }
         }
         let b = out.swap_remove(best.2);
         let a = out.swap_remove(best.1);
-        let mut r = union(&a, &b);
-        while let Some(i) = out.iter().position(|o| meets(o, &r)) {
-            r = union(&out.swap_remove(i), &r);
-        }
-        out.push(r);
+        absorb(&mut out, union(&a.0, &b.0), [a.1[0].min(b.1[0]), a.1[1].max(b.1[1])]);
     }
     let fit = |from: f32, to: f32, max: u32| -> (u32, u32) {
         let a = from.floor().max(0.0) as u32;
@@ -1444,14 +1570,14 @@ fn regions(rects: Vec<Rect>, size: (u32, u32)) -> Vec<[u32; 4]> {
         Rect::new(x0 as f32, y0 as f32, x1 as f32, y1 as f32)
     };
     let overlaps = |a: &Rect, b: &Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-    let mut fit_all: Vec<Rect> = out.iter().map(fitted).collect();
-    while let Some((i, j)) = (0..fit_all.len()).flat_map(|i| (i + 1..fit_all.len()).map(move |j| (i, j))).find(|&(i, j)| overlaps(&fit_all[i], &fit_all[j])) {
+    let mut fit_all: Vec<(Rect, [f32; 2])> = out.iter().map(|(r, s)| (fitted(r), *s)).collect();
+    while let Some((i, j)) = (0..fit_all.len()).flat_map(|i| (i + 1..fit_all.len()).map(move |j| (i, j))).find(|&(i, j)| fit_all[i].1 == fit_all[j].1 && overlaps(&fit_all[i].0, &fit_all[j].0)) {
         let b = fit_all.swap_remove(j);
         let a = fit_all.swap_remove(i);
-        fit_all.push(fitted(&union(&a, &b)));
+        fit_all.push((fitted(&union(&a.0, &b.0)), a.1));
     }
-    let mut regions: Vec<[u32; 4]> = fit_all.iter().map(|r| [r.x0 as u32, r.y0 as u32, r.x1 as u32, r.y1 as u32]).filter(|r| r[2] > r[0] && r[3] > r[1]).collect();
-    regions.sort_unstable();
+    let mut regions: Vec<Region> = fit_all.iter().map(|(r, s)| Region { rect: [r.x0 as u32, r.y0 as u32, r.x1 as u32, r.y1 as u32], sigma: *s }).filter(|r| r.rect[2] > r.rect[0] && r.rect[3] > r.rect[1]).collect();
+    regions.sort_unstable_by(|a, b| a.rect.cmp(&b.rect).then(a.sigma[1].total_cmp(&b.sigma[1])));
     regions
 }
 

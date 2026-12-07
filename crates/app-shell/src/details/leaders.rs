@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit, Origin, Owner, Read, ReadKey, Reads, Shown, Ticket, Window};
 use app_state::layout::{Countries, OptionValue, Placement, PlacementId, Reads as LayoutReads, TimeMode, ViewRef};
 use app_state::pages::Pages;
 use app_state::session::{Branch, Recording};
 use dashboard_engine::live::{Ask, Generation, Live, Refusal, WindowAsk};
-use dashboard_engine::store::{Read as _, Store};
 use native_land::detail::leaders::{
     AssignmentEntry, CommanderDossier, ExperienceRead, ServiceStartRead, TrainingRead, TraitsRead, build_dossier,
 };
@@ -21,7 +20,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::ctx::baseline;
 use widget_core::date::{format_date_time, format_day};
 use widget_core::format::format_shown;
-use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
@@ -29,23 +28,22 @@ use super::{Census, Spec};
 use crate::headless::draw::PixelClip;
 
 pub const DETAIL: &str = native_land::detail::leaders::DETAIL;
-pub const TITLE: &str = "General career";
+pub const TITLE: &str = "General Career";
 pub const SIZE: (f32, f32) = (440.0, 560.0);
 pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
 pub const FOLLOW_LABEL: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const PIN_LABEL: &str = "Pin";
-pub const PIN_NAME: &str = "Pin as widget";
+pub const PIN_NAME: &str = "Pin as Widget";
 pub const CLOSE_NAME: &str = "Close";
-pub const PREV_NAME: &str = "Previous commander";
-pub const NEXT_NAME: &str = "Next commander";
-pub const TRY_AGAIN: &str = "Try again";
+pub const PREV_NAME: &str = "Previous Commander";
+pub const NEXT_NAME: &str = "Next Commander";
+pub const TRY_AGAIN: &str = "Try Again";
 
 pub const READING_DOSSIER: &str = BUSY;
-pub const NOT_BAKED: &str = "The commander’s dossier can’t be read until this campaign’s tables are built.";
 pub const OUTSIDE_BRANCH: &str = "This date is outside the shown history.";
 pub const NOT_ANSWERED: &str = "The recording’s reader gave no answer for this commander; try again.";
 pub const PIN_NO_CAMPAIGN: &str = "Open a campaign first: there is no recorded history to pin.";
@@ -182,55 +180,18 @@ pub struct Wanted {
 
 enum TableRead {
     Ready(Arc<dataset::State>),
-    NotBaked,
     Outside,
     Failed(String),
 }
 
 enum HistoryRead {
     Ready(views::Slice),
-    NotBaked,
     Outside,
     Failed(String),
 }
 
-pub enum Source<'a> {
-    Prepared(&'a Mutex<Store>),
-    Reader(&'a Live),
-}
-
 const TABLES: [&dataset::Descriptor; 3] = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES];
 const HISTORY: views::Scope = views::Scope { trailing: None, px: 0, zoom: None, log: None };
-
-fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> TableRead {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: None };
-    let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { shows, quality, content: dashboard_engine::Content::Table(state) }
-            if shows == hour && quality == timeline::Quality::Exact =>
-        {
-            TableRead::Ready(state)
-        }
-        dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => TableRead::NotBaked,
-        dashboard_engine::Found::Outside => TableRead::Outside,
-        dashboard_engine::Found::Gap(gap) => TableRead::Failed(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => TableRead::Failed(why),
-    }
-}
-
-fn read_history(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> HistoryRead {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(HISTORY) };
-    let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => HistoryRead::Ready(slice),
-        dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => HistoryRead::NotBaked,
-        dashboard_engine::Found::Outside => HistoryRead::Outside,
-        dashboard_engine::Found::Gap(gap) => HistoryRead::Failed(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => HistoryRead::Failed(why),
-    }
-}
 
 fn refused(refusal: Refusal) -> Result<Arc<str>, TableRead> {
     match refusal {
@@ -258,40 +219,33 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
             Ok(why) => HistoryRead::Failed(why.to_string()),
             Err(TableRead::Outside) => HistoryRead::Outside,
             Err(TableRead::Failed(why)) => HistoryRead::Failed(why),
-            Err(TableRead::Ready(_) | TableRead::NotBaked) => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
+            Err(TableRead::Ready(_)) => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
         },
         None => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
     };
     (tables, history)
 }
 
-pub fn read_dossier(source: Source<'_>, subject: &str, hour: i32) -> Read<CommanderDossier> {
-    let ([career_read, choices_read, names_read], commands_read) = match source {
-        Source::Prepared(store) => (TABLES.map(|descriptor| read_table(store, descriptor, hour)), read_history(store, &LEADER_COMMANDS, hour)),
-        Source::Reader(live) => on_reader(live, hour),
-    };
+pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDossier> {
+    let ([career_read, choices_read, names_read], commands_read) = on_reader(live, hour);
     let career_state = match career_read {
         TableRead::Ready(state) => state,
-        TableRead::NotBaked => return Read::Failed(NOT_BAKED.to_owned()),
         TableRead::Outside => return Read::Missing(OUTSIDE_BRANCH.to_owned()),
         TableRead::Failed(why) => return Read::Failed(why),
     };
 
     let choices_ref = match &choices_read {
         TableRead::Ready(state) => Some(Ok(state.as_ref())),
-        TableRead::NotBaked => Some(Err(NOT_BAKED)),
         TableRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         TableRead::Failed(why) => Some(Err(why.as_str())),
     };
     let commands_ref = match &commands_read {
         HistoryRead::Ready(slice) => Some(Ok(slice)),
-        HistoryRead::NotBaked => Some(Err(NOT_BAKED)),
         HistoryRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         HistoryRead::Failed(why) => Some(Err(why.as_str())),
     };
     let names_ref = match &names_read {
         TableRead::Ready(state) => Some(Ok(state.as_ref())),
-        TableRead::NotBaked => Some(Err(NOT_BAKED)),
         TableRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         TableRead::Failed(why) => Some(Err(why.as_str())),
     };
@@ -308,6 +262,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 pub struct Held {
@@ -563,15 +518,11 @@ impl Leaders {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        for &id in self.held.keys() {
-            if let Some(dossier) = self.dossier(id) {
-                for handle in dossier.wanted_art() {
-                    if !out.contains(&handle) {
-                        out.push(handle);
-                    }
-                }
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
+        for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
+            if !out.contains(want) {
+                out.push(want.clone());
             }
         }
         out
@@ -865,11 +816,14 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) {
-    let sprite = art.filter(|a| a.why_missing().is_none()).and_then(|a| atlas.sprite(&a.handle));
-    match sprite {
+) -> Option<(Arc<str>, scene_marks::ArtSize)> {
+    let size = widget_core::art::pixels(rect);
+    let rect = widget_core::art::snapped(rect);
+    let wanted = art.filter(|a| a.why_missing().is_none());
+    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
         Some(id) => {
             b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+            None
         }
         None => {
             let stroke = tokens.space.get(SpaceRole::Hair);
@@ -890,6 +844,7 @@ fn draw_art(
                 &shaped,
                 tokens.colour(ColourRole::TextSecondary).into(),
             );
+            wanted.map(|a| (Arc::clone(&a.handle), size))
         }
     }
 }
@@ -1048,6 +1003,7 @@ fn lay(
 ) -> Laid {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let c = &styles.chrome;
+    let mut wants: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
     let (w, h) = size;
     let pad = tokens.space.get(SpaceRole::Sm);
     let gap = tokens.space.get(SpaceRole::Xs);
@@ -1252,15 +1208,15 @@ fn lay(
             y += row_h;
         }
         Some(Read::Missing(why) | Read::Unsupported(why)) => {
-            crate::missing::met("Commander dossier", why, None);
-            let shaped = text.shape(DATA_MISSING, &body_style, Some(inner_w));
+            crate::missing::met("Commander Dossier", why, None);
+            let shaped = text.shape(NOT_RECORDED, &body_style, Some(inner_w));
             b.text(Key::of("leader dossier missing"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier missing"),
                 parent: None,
                 role: egui::accesskit::Role::Label,
                 actionable: false,
-                name: DATA_MISSING.to_owned(),
+                name: NOT_RECORDED.to_owned(),
                 value: None,
                 bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
             });
@@ -1302,7 +1258,7 @@ fn lay(
             let portrait_w = c.dossier_portrait_width;
             let portrait_h = c.dossier_portrait_height;
             let portrait_rect = Rect::new(inner_x, y, inner_x + portrait_w, y + portrait_h);
-            draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text);
+            wants.extend(draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text));
             let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier portrait"),
@@ -1317,7 +1273,7 @@ fn lay(
             let meta_x = portrait_rect.x1 + pad;
             let meta_w = (inner_x + inner_w - meta_x).max(0.0);
             let mut my = y;
-            let (name_text, name_missing) = text_shown("Commander name", &dossier.name);
+            let (name_text, name_missing) = text_shown("Commander Name", &dossier.name);
             let shaped_name = text.shape(&name_text, &strong_style, Some(meta_w));
             b.text(
                 Key::of("leader dossier name"),
@@ -1336,7 +1292,7 @@ fn lay(
             });
             my += row_h;
 
-            let (rank_text, rank_missing) = text_shown("Commander rank", &dossier.rank);
+            let (rank_text, rank_missing) = text_shown("Commander Rank", &dossier.rank);
             let skill_text = match (whole_of(&dossier.skill), whole_of(&dossier.max_skill)) {
                 (Some(s), Some(m)) => format!("★ {s} / {m}"),
                 (Some(s), None) => format!("★ {s}"),
@@ -1355,7 +1311,7 @@ fn lay(
                 parent: None,
                 role: egui::accesskit::Role::ListItem,
                 actionable: false,
-                name: "Rank and skill".to_owned(),
+                name: "Rank and Skill".to_owned(),
                 value: Some(rank_line),
                 bounds: Rect::new(meta_x, my, meta_x + meta_w, my + row_h),
             });
@@ -1367,10 +1323,10 @@ fn lay(
             if let Some(flag) = &dossier.flag {
                 let flag_y = my + half((row_h - flag_h).max(0.0));
                 let flag_rect = Rect::new(meta_x, flag_y, meta_x + flag_w, flag_y + flag_h);
-                draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text);
+                wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
                 country_x = flag_rect.x1 + gap;
             }
-            let (country_text, country_missing) = text_shown("Commander country", &dossier.country);
+            let (country_text, country_missing) = text_shown("Commander Country", &dossier.country);
             let shaped_country = text.shape(&country_text, &body_style, Some((meta_x + meta_w - country_x).max(0.0)));
             b.text(
                 Key::of("leader dossier country"),
@@ -1489,7 +1445,7 @@ fn lay(
             y += section_gap;
 
             let combat_start = y;
-            let shaped_cb_lbl = text.shape("Combat record", &section_style, Some(inner_w));
+            let shaped_cb_lbl = text.shape("Combat Record", &section_style, Some(inner_w));
             let (cb_summary, cb_sub, cb_missing) = match (whole_of(&dossier.combat.fought), whole_of(&dossier.combat.won), whole_of(&dossier.combat.lost)) {
                 (Some(f), Some(w_cnt), Some(l_cnt)) => {
                     let decided = w_cnt.saturating_add(l_cnt);
@@ -1510,7 +1466,7 @@ fn lay(
                 }
                 _ => {
                     if let Some(why) = dossier.combat.fought.reason().or_else(|| dossier.combat.won.reason()).or_else(|| dossier.combat.lost.reason()) {
-                        crate::missing::met("Combat record", why.as_str(), None);
+                        crate::missing::met("Combat Record", why.as_str(), None);
                     }
                     (DASH.to_owned(), None, true)
                 }
@@ -1544,7 +1500,7 @@ fn lay(
                 parent: None,
                 role: egui::accesskit::Role::ListItem,
                 actionable: false,
-                name: "Combat record".to_owned(),
+                name: "Combat Record".to_owned(),
                 value: Some(match cb_sub.as_deref() {
                     Some(sub) => format!("{cb_summary}, {sub}"),
                     None => cb_summary,
@@ -1575,7 +1531,7 @@ fn lay(
             b.text(Key::of("leader dossier assignments head"), Point::new(inner_x, baseline(y, row_h, &shaped_asg)), &shaped_asg, ink(ColourRole::TextSecondary));
             y += row_h;
             if let Some(why) = &dossier.assignments.current_missing {
-                crate::missing::met("Current assignment", why.as_str(), None);
+                crate::missing::met("Current Assignment", why.as_str(), None);
                 let miss_start = y;
                 let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                 b.text(Key::of("leader dossier assignments miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1585,7 +1541,7 @@ fn lay(
                     parent: None,
                     role: egui::accesskit::Role::ListItem,
                     actionable: false,
-                    name: "Current assignment".to_owned(),
+                    name: "Current Assignment".to_owned(),
                     value: Some(DASH.to_owned()),
                     bounds: Rect::new(inner_x, miss_start, inner_x + inner_w, y),
                 });
@@ -1597,7 +1553,7 @@ fn lay(
                     parent: None,
                     role: egui::accesskit::Role::ListItem,
                     actionable: false,
-                    name: "Current assignment".to_owned(),
+                    name: "Current Assignment".to_owned(),
                     value: Some("Unassigned".to_owned()),
                     bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
                 });
@@ -1626,7 +1582,7 @@ fn lay(
                 }
             }
             if !dossier.assignments.past.is_empty() {
-                let shaped_past = text.shape("Earlier assignments", &label_style, Some(inner_w));
+                let shaped_past = text.shape("Earlier Assignments", &label_style, Some(inner_w));
                 b.text(Key::of("leader dossier past asg head"), Point::new(inner_x, baseline(y, row_h, &shaped_past)), &shaped_past, ink(ColourRole::TextTertiary));
                 y += row_h;
                 for (i, entry) in dossier.assignments.past.iter().enumerate() {
@@ -1698,7 +1654,7 @@ fn lay(
                         if let Some(tart) = &item.art {
                             let iy = y + half((row_h - icon_size).max(0.0));
                             let irect = Rect::new(inner_x, iy, inner_x + icon_size, iy + icon_size);
-                            draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text);
+                            wants.extend(draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
                             text_x = irect.x1 + gap;
                         }
                         let shaped_name = text.shape(&tname, &body_style, Some((date_x - text_x - gap).max(0.0)));
@@ -1725,12 +1681,12 @@ fn lay(
             }
             y += section_gap;
 
-            let shaped_tn = text.shape("Traits in training", &section_style, Some(inner_w));
+            let shaped_tn = text.shape("Traits in Training", &section_style, Some(inner_w));
             b.text(Key::of("leader dossier training head"), Point::new(inner_x, baseline(y, row_h, &shaped_tn)), &shaped_tn, ink(ColourRole::TextSecondary));
             y += row_h;
             match &dossier.training {
                 TrainingRead::Missing(why) => {
-                    crate::missing::met("Traits in training", why.as_str(), None);
+                    crate::missing::met("Traits in Training", why.as_str(), None);
                     let start = y;
                     let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                     b.text(Key::of("leader dossier training miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1740,7 +1696,7 @@ fn lay(
                         parent: None,
                         role: egui::accesskit::Role::ListItem,
                         actionable: false,
-                        name: "Traits in training".to_owned(),
+                        name: "Traits in Training".to_owned(),
                         value: Some(DASH.to_owned()),
                         bounds: Rect::new(inner_x, start, inner_x + inner_w, y),
                     });
@@ -1753,7 +1709,7 @@ fn lay(
                         parent: None,
                         role: egui::accesskit::Role::ListItem,
                         actionable: false,
-                        name: "Traits in training".to_owned(),
+                        name: "Traits in Training".to_owned(),
                         value: Some("No traits in training".to_owned()),
                         bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
                     });
@@ -1761,7 +1717,7 @@ fn lay(
                 }
                 TrainingRead::Available(items) => {
                     for (i, item) in items.iter().enumerate() {
-                        let (tname, _) = text_shown("Traits in training", &item.name);
+                        let (tname, _) = text_shown("Traits in Training", &item.name);
                         draw_xp_meter(
                             &mut b,
                             &mut nodes,
@@ -1786,5 +1742,5 @@ fn lay(
 
     let content_height = (y - content_start + pad + pad).max(0.0);
     b.set_clip(ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content_height }
+    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
 }

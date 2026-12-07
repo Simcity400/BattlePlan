@@ -15,7 +15,7 @@ use widget_meter::Who as MeterWho;
 use widget_timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::leader_career::{
-    ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
+    ATTACK, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
     PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SERVICE_BEFORE, SERVICE_SINCE, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE,
     TRAITS_STATUS, WON,
 };
@@ -141,7 +141,6 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         name_c,
         art_c,
         rank_c,
-        country_c,
         flag_c,
         lkind_c,
         skill_c,
@@ -165,7 +164,6 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         at(NAME.key)?,
         at(ART.key)?,
         at(RANK.key)?,
-        at(CAREER_COUNTRY.key)?,
         at(FLAG.key)?,
         at(LEADER_KIND.key)?,
         at(SKILL.key)?,
@@ -196,11 +194,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (Some(s), None) => format!("\u{2605} {s}"),
         (None, _) => "skill not recorded".to_owned(),
     };
-    let country_tag = t.cell(row, country_c).text().and_then(TextValue::text).map(|text| text.as_str());
-    let subtitle = match country_tag {
-        Some(tag) => format!("{tag} \u{00b7} {rank_word} \u{00b7} {skill_str}"),
-        None => format!("{rank_word} \u{00b7} {skill_str}"),
-    };
+    let subtitle = format!("{rank_word} \u{00b7} {skill_str}");
     let is_navy = whole_i64(t.cell(row, lkind_c)) == Some(i64::from(KIND_NAVY));
     let comp_labels = if is_navy {
         ["Attack", "Defense", "Maneuvering", "Coordination"]
@@ -642,7 +636,7 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
 pub static TIMELINE: View = View {
     kind: "general-career",
     view: "timeline",
-    title: "General career",
+    title: "General Career",
     group: "Army",
     label: "Timeline",
     family: Family::Timeline,
@@ -655,7 +649,7 @@ pub static TIMELINE: View = View {
 pub static DOSSIER: View = View {
     kind: "general-career",
     view: "dossier",
-    title: "General career",
+    title: "General Career",
     group: "Army",
     label: "Dossier",
     family: Family::Card,

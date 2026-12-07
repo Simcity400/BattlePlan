@@ -72,8 +72,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
                 .text(terms, text(&cells[peace_log::TERMS]));
         }
     }
-    let shown = format!("{} peace deals", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Peace Deal", "Peace Deals");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -84,7 +83,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
 pub static DEFAULT: View = View {
     kind: "peace-deals",
     view: "default",
-    title: "Peace deals",
+    title: "Peace Deals",
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,

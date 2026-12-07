@@ -251,7 +251,7 @@ mod tests {
     fn compatibility_refusal_sets_are_exact_for_every_published_format() {
         assert_eq!(
             FORMAT_VERSION,
-            crate::rows::compatibility::POWER_SPEND_SUMMARY_FORMAT
+            crate::rows::compatibility::CONVERSION_SOURCES_FORMAT
         );
         for version in PROVEN_FROM..=FORMAT_VERSION {
             if version == RETIRED_FORMAT {
@@ -265,6 +265,9 @@ mod tests {
             }
             if version < crate::rows::compatibility::POWER_SPEND_SUMMARY_FORMAT {
                 expected.extend([TableId::PowerSpendPayments, TableId::PowerSpendGains]);
+            }
+            if version < crate::rows::compatibility::CONVERSION_SOURCES_FORMAT {
+                expected.push(TableId::ProductionLineConversions);
             }
             if version < crate::rows::compatibility::DIVISION_DAMAGE_FORMAT {
                 expected.extend([TableId::LandDivisionDamage, TableId::DivisionKills]);

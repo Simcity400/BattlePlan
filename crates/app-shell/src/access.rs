@@ -39,6 +39,7 @@ impl Frame {
 pub struct Spoken {
     pub description: Option<String>,
     pub position: Option<(usize, usize)>,
+    pub toggled: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +63,13 @@ pub fn body(family: views::Family) -> Option<Body> {
 pub fn widget(semantics: &[scene_marks::Node], family: Option<views::Family>, label: &str) -> (Vec<Node>, Vec<Spoken>) {
     let mut nodes = nodes(semantics);
     let marks: Vec<Mark> = semantics.iter().map(|node| node.role).collect();
-    let spoken = match family.and_then(body) {
+    let mut spoken = match family.and_then(body) {
         Some(shape) => shaped(&mut nodes, &marks, shape, label),
         None => vec![Spoken::default(); nodes.len()],
     };
+    for (said, node) in spoken.iter_mut().zip(semantics) {
+        said.toggled = node.pressed;
+    }
     (nodes, spoken)
 }
 
@@ -293,6 +297,9 @@ fn built(frame: &Frame, area: egui::Rect, ppp: f32) -> (Vec<(NodeId, egui::acces
         if node.actionable {
             built.add_action(Action::Click);
             built.add_action(Action::Focus);
+        }
+        if let Some(pressed) = frame.spoken.get(*at).and_then(|spoken| spoken.toggled) {
+            built.set_toggled(if pressed { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
         }
         if let Some(spoken) = frame.spoken.get(*at).filter(|spoken| spoken.description.is_some() || spoken.position.is_some()) {
             if let Some(description) = &spoken.description {
@@ -589,7 +596,7 @@ mod tests {
     }
 
     fn tree(body_mark: Mark, body_role: Role, body_name: &str, children: &[(Mark, Role, Option<usize>)]) -> (Vec<Node>, Vec<Mark>) {
-        let mut nodes = vec![node("frame", None, Role::Region, "My army"), node("gear", Some(0), Role::Button, "Widget settings"), node("body", Some(0), body_role, body_name)];
+        let mut nodes = vec![node("frame", None, Role::Region, "My army"), node("gear", Some(0), Role::Button, "Widget Settings"), node("body", Some(0), body_role, body_name)];
         let mut marks = vec![Mark::Region, Mark::Button, body_mark];
         for (at, (mark, role, parent)) in children.iter().enumerate() {
             nodes.push(node(&format!("child {at}"), *parent, *role, &format!("child {at}")));
@@ -618,29 +625,29 @@ mod tests {
 
         let items = [(Mark::ListItem, Role::ListItem, Some(2)), (Mark::ListItem, Role::ListItem, Some(2)), (Mark::ListItem, Role::ListItem, Some(2))];
         let (mut nodes, marks) = tree(Mark::List, Role::List, "", &items);
-        let spoken = shaped(&mut nodes, &marks, Body::ListBox, "Army size");
-        assert_eq!((nodes[2].role, nodes[2].name.as_str()), (Role::ListBox, "Army size"), "the bars body is a listbox named by the widget, as the old host named it");
+        let spoken = shaped(&mut nodes, &marks, Body::ListBox, "Army Size");
+        assert_eq!((nodes[2].role, nodes[2].name.as_str()), (Role::ListBox, "Army Size"), "the bars body is a listbox named by the widget, as the old host named it");
         assert_eq!(spoken[2], Spoken::default(), "a body with no reading of its own has no summary");
         assert_eq!(nodes[3..].iter().map(|node| node.role).collect::<Vec<_>>(), [Role::ListBoxOption; 3]);
         assert_eq!(spoken[3..].iter().map(|spoken| spoken.position).collect::<Vec<_>>(), [Some((1, 3)), Some((2, 3)), Some((3, 3))], "each option gives its place in the list");
         assert_eq!(nodes[0].role, Role::Region, "the frame is untouched");
 
         let (mut nodes, marks) = tree(Mark::Chart, Role::Figure, "Battalions, 4 series, 1 Jan 1936 – 1 Jan 1940", &[(Mark::Series, Role::Group, Some(2)), (Mark::Point, Role::GenericContainer, Some(3))]);
-        let spoken = shaped(&mut nodes, &marks, Body::Region, "Army size");
-        assert_eq!((nodes[2].role, nodes[2].name.as_str()), (Role::Region, "Army size"), "the chart is a named region with its points inside");
+        let spoken = shaped(&mut nodes, &marks, Body::Region, "Army Size");
+        assert_eq!((nodes[2].role, nodes[2].name.as_str()), (Role::Region, "Army Size"), "the chart is a named region with its points inside");
         assert_eq!(spoken[2].description.as_deref(), Some("Battalions, 4 series, 1 Jan 1936 – 1 Jan 1940"), "the chart's own reading becomes its summary");
         assert_eq!((nodes[3].role, nodes[4].role), (Role::Group, Role::GenericContainer));
 
         let cells = [(Mark::Row, Role::Row, Some(2)), (Mark::Cell, Role::Cell, Some(3)), (Mark::Cell, Role::Cell, Some(3))];
-        let (mut nodes, marks) = tree(Mark::Table, Role::Table, "Casualties between countries", &cells);
-        let spoken = shaped(&mut nodes, &marks, Body::Grid, "Casualties between countries");
+        let (mut nodes, marks) = tree(Mark::Table, Role::Table, "Casualties Between Countries", &cells);
+        let spoken = shaped(&mut nodes, &marks, Body::Grid, "Casualties Between Countries");
         assert_eq!(nodes[2].role, Role::Grid, "the matrix is a named grid");
         assert_eq!(spoken[2].description, None, "a reading equal to the name is not repeated");
         assert_eq!(nodes[3..].iter().map(|node| node.role).collect::<Vec<_>>(), [Role::Row, Role::GridCell, Role::GridCell]);
 
         let (mut nodes, marks) = tree(Mark::List, Role::List, "", &[(Mark::ListItem, Role::ListItem, Some(2))]);
-        let spoken = shaped(&mut nodes, &marks, Body::Lanes, "Weather by region");
-        assert_eq!((nodes[2].role, nodes[2].name.as_str(), nodes[3].role), (Role::Table, "Weather by region", Role::Row), "lanes read as the old app's table of lanes");
+        let spoken = shaped(&mut nodes, &marks, Body::Lanes, "Weather By Region");
+        assert_eq!((nodes[2].role, nodes[2].name.as_str(), nodes[3].role), (Role::Table, "Weather By Region", Role::Row), "lanes read as the old app's table of lanes");
         assert_eq!(spoken[3].position, None);
     }
 }

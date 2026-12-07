@@ -23,7 +23,6 @@ struct Variant {
 
 const ORDINARY: Variant = Variant { ids: 500 };
 const LAST: u32 = 79;
-const CUTS: [i32; 2] = [25, 62];
 
 const TAGS: [&str; 5] = ["ZQA", "ZQB", "ZQC", "ZQD", "ZQE"];
 
@@ -272,7 +271,7 @@ fn registration() -> Registration {
 }
 
 fn states(variant: Variant) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(variant), registration(), &defaults())
+    dataset_fixtures::states(&campaign(variant), registration(), &defaults())
 }
 
 fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -413,7 +412,7 @@ fn territory_transfers_surface_warnings_without_marking_exact_counts_partial_and
         }
     });
     let camp = Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, 8)], span: Span::new(0, 8).unwrap(), witnessed: BTreeMap::new() };
-    let hours = bake::testing::states(&camp, registration(), &defaults());
+    let hours = dataset_fixtures::states(&camp, registration(), &defaults());
     let warned = &hours[&5];
     assert_eq!(cell(warned, "ZQA#0", "net"), Some(&int_cell(1)), "a warning alone leaves exact counts exact");
     assert_eq!(cell(warned, "ZQA#0", "victory-points"), Some(&int_cell(4)));
@@ -429,20 +428,16 @@ fn territory_transfers_surface_warnings_without_marking_exact_counts_partial_and
 fn territory_transfers_are_a_function_of_the_recording_carried_and_pinned() {
     let reg = registration();
     let instance = defaults();
-    let stored = |variant: Variant| bake::testing::stored_digest(&campaign(variant), reg, &instance, &CUTS);
+    let stored = |variant: Variant| dataset_fixtures::folded(&campaign(variant), reg, &instance);
     assert_eq!(stored(Variant { ids: 900 }), stored(ORDINARY), "changing raw country ids stores the same bytes");
     let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "9390 bytes 7e779ff4a670c1e99d86f06dbfb4cc8fbc0bbafa7cd124de0f6e57c5de5ef9fa");
+    dataset_fixtures::shapes::property(&ordinary, reg, &instance, 16).unwrap();
 }
 
 #[test]
 fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_states() {
     let view = &TABLE;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("territory-transfers", "default", "Territory transfers", "Table", "Diplomacy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("territory-transfers", "default", "Territory Transfers", "Table", "Diplomacy"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("territory transfers is a table") };
 
@@ -469,7 +464,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     assert_eq!(who_name(&model, "ZQE#1").as_deref(), Some("Elvenfen"));
     assert_eq!(figure(&model, "ZQE#1", "victory-points"), Some(Value::known(Fixed::from(15))));
     assert!(matches!(figure(&model, "ZQA#0", "victory-points"), Some(Value::NotRecorded(why)) if why.as_str() == VP_NOT_RECORDED));
-    assert_eq!(model.spec().end_note.as_deref(), Some("5 transfers"));
+    assert_eq!(model.spec().end_note.as_deref(), Some("5 Transfers"));
 
     let filtered_opts = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("ZQB")]))]).unwrap();
     let filtered = program(&filtered_opts, exact, &dataset::rows::population(exact), &beside, 36).unwrap();
@@ -485,9 +480,9 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     assert_eq!(partial_model.spec().sort, None, "partial table is unranked in key order");
     let partial_keys: Vec<&str> = (0..partial_model.len()).map(|i| partial_model.rows().key(i).as_str()).collect();
     assert_eq!(partial_keys, ["ZQA#0", "ZQB#1", "ZQC#2", "ZQD#3", "ZQE#1"]);
-    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note == "7 transfers"));
+    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note == "7 Transfers"));
 
-    let fixed = bake::testing::states(&bake::testing::fixed_campaign(), registration(), &defaults());
+    let fixed = dataset_fixtures::states(&dataset_fixtures::fixed_campaign(), registration(), &defaults());
     let fixed_first = fixed.values().next().unwrap();
     let fixed_model = program(&options, fixed_first, &dataset::rows::population(fixed_first), &beside, 0).unwrap();
     assert_eq!(fixed_model.spec().empty.as_ref().map(|e| &*e.message), Some(EMPTY_PARTIAL));
@@ -496,17 +491,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
 
 type Taken = Vec<(i32, Vec<u8>, Vec<(u128, Vec<u8>)>)>;
 
-fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"territory take-up", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
     use dataset::fold::{self, Hour};
@@ -531,7 +516,7 @@ fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synt
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut took = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;

@@ -20,27 +20,22 @@ mod corpus;
 #[cfg(test)]
 mod counter_integration_tests;
 use viewer_playback::document;
-mod dump_head;
 use viewer_runtime::errors::invalid;
 pub mod battle;
 pub mod embed;
+#[cfg(test)]
 use viewer_playback::engaged_index;
 pub mod game_windows;
 pub mod host;
 mod map;
 use viewer_playback::map_views;
 use viewer_playback::perf_log;
-#[cfg(test)]
-use viewer_playback::playback;
 mod playback_cost;
 mod playhead_host {
     pub use viewer_layer_core::playhead_host::*;
     pub use viewer_playback::map_open::{MapSide, Opening, open_document};
     pub mod views {
         pub use viewer_layer_core::playhead_host::views::*;
-        pub mod combat;
-        pub mod proof;
-        pub mod window;
         #[cfg(test)]
         pub mod tests {
             pub use viewer_layer_core::playhead_host::views::tests::*;
@@ -59,22 +54,6 @@ use viewer_playback::visual_fallback;
 use viewer_playback::worker_pool;
 
 use dashboard_core::config::Config;
-
-fn battle_title_source(document: &viewer_playback::document::Document) -> Option<combat::BattleTitleSource> {
-    use viewer_engagements::combat_selection::Selection;
-    let source = document.playback.source()?;
-    let load = dashboard_core::config::LoadContext { content: source.admit(dashboard_base::source::Work::Recorded) };
-    let source = Arc::downgrade(source);
-    Some(Arc::new(move |branch, hour, selection| {
-        let source = source.upgrade().ok_or("Recording was closed")?;
-        let Some(names) = dashboard_battles::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
-        match selection {
-            Selection::Naval(id) => names.naval(id, hour),
-            Selection::NavalResult(id) => names.get(&format!("result:{id}")),
-            _ => None,
-        }.ok_or("Battle identity not recorded")?.as_ref().map(|title| Some(title.to_string())).map_err(|reason| reason.to_string())
-    }))
-}
 
 #[cfg(test)]
 #[global_allocator]
@@ -1193,7 +1172,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &config.resolve_options()?,
             options.allow_unverified,
             &document::InitialHour {
-                map_seed: false,
+
                 branch: options.branch,
                 hour: options.hour,
                 hour_fraction: options.hour_fraction,
@@ -1204,23 +1183,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         engine_executable::executable_tables::enter(document.content.tables);
         document.icons.lazy.set_background(false);
         let _art = viewer_native_gui::native_resources::SynchronousWindowArt::enter();
-        let dump_head = Some(dump_head::open(&document)?);
-        if let Some(head) = &dump_head {
-            let (branch, hour) = (document.playback.branch(), document.playback.hour());
-            drop(document.playback.present(branch, hour, viewer_playback::map_source::Current::Frame(head.frame())));
-            for line in head.lines() {
-                eprintln!("{line}");
-            }
-        }
-        if let Some(session) = document
-            .playback
-            .session()
-            .and_then(|session| document.playback.replay()?.sessions.iter().find(|candidate| candidate.id == session))
+        let on = document.playback.recording();
+        let hour = document.playback.hour();
+        if let Some(stretch) = on.line(document.playback.branch()).and_then(|line| line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last))
+            && let Some(span) = on.recorded().index.iter().find(|span| span.run == stretch.run)
+            && let Some(branch) = on.recorded().branches.iter().find(|branch| branch.id == span.branch)
+            && let Some(session) = on.recorded().sessions.iter().find(|session| session.id == branch.session)
         {
-            println!(
-                "Sample boundary: {} (session {})",
-                session.sample_boundary, session.id
-            );
+            println!("Sample boundary: {} (session {})", session.sample_boundary, session.id);
         }
         if let Resolution::Absent(tag) = document.vision(&options.perspective)?.resolution() {
             return Err(Box::new(io::Error::new(
@@ -1253,10 +1223,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let layers = hour
             .political_product(&options.map_mode, &options.perspective, None, None)?
             .layers;
-        let layers = match &dump_head {
-            Some(head) => head.political(&options.map_mode, &options.perspective, layers)?,
-            None => layers,
-        };
         let mut omitted = options.layers;
         omitted.borders |= options.debug_borders;
         omitted.gradient |= options.debug_borders;
@@ -1387,7 +1353,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }));
             let content = Arc::clone(&document.content);
             window.set_navy_sources_of(Arc::new(move |frame, ours, region| content.naval_dominance_sources(frame, ours, region)));
-            window.set_battle_title_source(battle_title_source(&document));
             let rosters = document.playback.roster_sampler();
             let mut gui_elapsed = 0.0_f64;
             let drawn = loop {
@@ -1460,10 +1425,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .join(", ")
             );
         }
-        let nuclear_impacts = match &dump_head {
-            Some(head) => head.impacts()?,
-            None => document.nuclear_impacts()?,
-        };
+        let nuclear_impacts = document.nuclear_impacts()?;
         let map_text = document
             .hour()?
             .map_text(&*document.vision(&options.perspective)?);
@@ -2195,19 +2157,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for warning in counter_report.warnings() {
             println!("{warning}");
         }
-        let started = Instant::now();
-        let check = engaged_index::check_recorded_bytes(document.playback.older_format()?);
-        let lines = check.lines();
-        if lines.is_empty() {
-            println!("Naval engaged check: the recording holds no hour to fold.");
-        }
-        for line in lines {
-            println!("{line}");
-        }
-        println!(
-            "Naval engaged check folded the recording in {:.2} s.",
-            started.elapsed().as_secs_f64()
-        );
         let pings = &counter_report.faction_ping_limits;
         println!(
             "Faction-theatre pins: {} drawn; {} theatres refused for a shared first region, {} without a region position, {} unresolved hidden-for links{}",

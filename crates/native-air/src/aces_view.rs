@@ -70,8 +70,8 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     let mut b = TableBuilder::new(hour);
     let ace_col = b.who("ace", "Ace").pinned().id();
     let country_col = b.flags("country", "Country").id();
-    let wing_col = b.who("wing", "Air wing").id();
-    let since_col = b.date("since", "Ace since").id();
+    let wing_col = b.who("wing", "Air Wing").id();
+    let since_col = b.date("since", "Ace Since").id();
     b.sort(since_col, Direction::Descending);
     b.density(widget_table::Density::Comfortable);
 
@@ -118,13 +118,13 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
             Some(hour) => known(&format_day(hour)),
             None => TextValue::NotRecorded(value.and_then(Value::reason).cloned().unwrap_or_else(|| reason(ABSENT))),
         };
-        tips.push(TipLine::text("Became an ace", day(Some(&since_val))).divider());
+        tips.push(TipLine::text("Became an Ace", day(Some(&since_val))).divider());
         tips.push(TipLine::text("Status", text_cell(t, row, status)));
         if let Cell::Value(died) = t.cell(row, killed) {
             tips.push(TipLine::text("Killed", day(Some(died))));
         }
         if let Cell::Text(killer) = t.cell(row, killer) {
-            tips.push(TipLine::text("Killed by", killer.clone()));
+            tips.push(TipLine::text("Killed By", killer.clone()));
         }
 
         let r = b

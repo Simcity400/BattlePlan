@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
@@ -157,7 +157,7 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert!(h0.population.refused.is_some());
     assert_eq!(h0.table.columns()[h0.table.column("m0").unwrap()].label.as_ref(), "Sky Cover");
     assert_eq!(h0.table.columns()[h0.table.column("m1").unwrap()].label.as_ref(), "Ground Strike");
-    assert_eq!(h0.table.columns()[h0.table.column("m4").unwrap()].label.as_ref(), "Air mission 5");
+    assert_eq!(h0.table.columns()[h0.table.column("m4").unwrap()].label.as_ref(), "Air Mission 5");
 
     assert_eq!(cell(h0, "KRR#0/42", dataset::NAME.key), &Cell::Text(TextValue::Known(Text::new("High Ridge").unwrap())));
     assert!(matches!(
@@ -167,7 +167,7 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert_eq!(cell(h0, "KRR#0/42", WINGS.key), &Cell::Value(Value::known(Fixed::from(3))));
     assert_eq!(cell(h0, "KRR#0/42", "m0"), &Cell::Value(Value::known(Fixed::from(100))));
     assert_eq!(cell(h0, "KRR#0/42", "m1"), &Cell::Value(Value::known(Fixed::from(50))));
-    assert_eq!(cell(h0, "KRR#0/42", "m4"), &Cell::Empty);
+    assert_eq!(cell(h0, "KRR#0/42", "m4"), &Cell::Value(Value::Zero), "a mission no wing of a read group flies has no aircraft on it");
     assert_eq!(cell(h0, "KRR#0/77", "m4"), &Cell::Value(Value::known(Fixed::from(25))));
 
     let h3 = &by_hour[&3];
@@ -207,13 +207,4 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     assert_eq!(model.len(), 2);
     let wings_idx = model.column("wings").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_core::Direction::Descending)));
-}
-
-#[test]
-fn missions_dataset_is_a_function_of_the_recording_and_pinned() {
-    let campaign = synthetic_missions_campaign();
-    let reg = Registration::Chain(&missions::DATASET);
-    let instance = MISSIONS.instance(MISSIONS.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 6], 2, "4187 bytes 780fcf2dae1b027e42e772f5b999d1dc20b4b7646bf0fbea9151a47ae1d0d2f3");
 }

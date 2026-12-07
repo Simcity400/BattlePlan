@@ -12,4 +12,4 @@ Total and race charts use the game's retained Combat Log. A ranked row remains n
 
 Bombing damage uses the same building-by-dated-state projection for the widget and drill, naming states once at the view end per holder. A followed view paints fractions between structural changes. Final values wait for every required window. Campaign clock totals likewise paint from the followed command-index snapshot while following, and query the displayed hours in pinned or range views. The last answered snapshot supplies its own coverage and warnings until a replacement lands.
 
-Pair data · Casualty breakdown · Casualty totals · Bombing breakdown · [Campaign clock](../../ui/src/widgets/campaign-clock/clockData.ts)
+Pair data · Casualty breakdown · Casualty totals · Bombing breakdown

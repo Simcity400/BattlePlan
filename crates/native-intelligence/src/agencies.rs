@@ -36,12 +36,12 @@ pub static AGENCIES: Descriptor = Descriptor {
             CellKind::Text,
             "Counter-intelligence level formatted through the recording's AGENCY_DEFENSE_LEVEL template from defense_raw; not recorded naming why",
         )
-        .label("Counter-intelligence"),
-        ColumnSpec::new("active", CellKind::Value, "Active operatives in the agency").label("Active operatives"),
-        ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum operatives"),
+        .label("Counter-Intelligence"),
+        ColumnSpec::new("active", CellKind::Value, "Active operatives in the agency").label("Active Operatives"),
+        ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum Operatives"),
         ColumnSpec::new("defense-level", CellKind::Value, "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded")
-            .label("Counter-intelligence level"),
-        ColumnSpec::new(COUNTRY_ID, CellKind::Value, "The recorded country id of the agency's holder at the hour, the id the agency belongs to").label("Country id"),
+            .label("Counter-Intelligence Level"),
+        ColumnSpec::new(COUNTRY_ID, CellKind::Value, "The recorded country id of the agency's holder at the hour, the id the agency belongs to").label("Country ID"),
         ColumnSpec::new("status", CellKind::Text, "Not created for a country that has not created its agency at the hour; empty for a created agency").label("Agency"),
     ],
     cadence: Cadence::Hourly,
@@ -233,7 +233,7 @@ impl Default for Agencies {
 impl Agencies {
     pub fn new(names: Arc<Names>) -> Self {
         let defense = DefenseTemplate::load(&names);
-        let defense_label = defense.as_ref().map_or("Counter-intelligence", |t| t.label.as_str()).to_owned();
+        let defense_label = defense.as_ref().map_or("Counter-Intelligence", |t| t.label.as_str()).to_owned();
         Self {
             names,
             defense,

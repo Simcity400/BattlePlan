@@ -3980,6 +3980,14 @@ pub static HISTORY: [LastChange; TableId::ALL.len() + RecordKind::ALL.len()] = {
             "power spend summary logs",
         )
     };
+    history[TableId::ProductionLineConversions.index()] = LastChange {
+        introduced: CONVERSION_SOURCES_FORMAT,
+        ..table(
+            TableId::ProductionLineConversions,
+            CONVERSION_SOURCES_FORMAT,
+            "conversion sources",
+        )
+    };
     history
 };
 
@@ -4933,7 +4941,12 @@ mod tests {
         assert_eq!(LEADER_VISIBILITY_FORMAT, 153);
         assert_eq!(SURRENDER_INPUTS_FORMAT, 154);
         assert_eq!(POWER_SPEND_SUMMARY_FORMAT, 155);
-        assert_eq!(FORMAT_VERSION, POWER_SPEND_SUMMARY_FORMAT);
+        assert_eq!(CONVERSION_SOURCES_FORMAT, 156);
+        assert_eq!(FORMAT_VERSION, CONVERSION_SOURCES_FORMAT);
+        let conversions = TableId::ProductionLineConversions.last_change();
+        assert_eq!(conversions.introduced, CONVERSION_SOURCES_FORMAT);
+        assert!(conversions.table_gap(TableId::ProductionLineConversions, POWER_SPEND_SUMMARY_FORMAT).is_some());
+        assert!(conversions.table_gap(TableId::ProductionLineConversions, CONVERSION_SOURCES_FORMAT).is_none());
         let spend_totals = TableId::PowerSpendTotals.last_change();
         assert_eq!(spend_totals.retired, Some(POWER_SPEND_SUMMARY_FORMAT));
         assert!(spend_totals.present(SURRENDER_INPUTS_FORMAT));

@@ -1,6 +1,5 @@
 pub mod breakdown_page;
 pub mod card_page;
-pub mod dashboard;
 pub mod family_charts;
 pub mod family_page;
 pub mod flow_page;
@@ -122,9 +121,7 @@ impl Offscreen {
 
 pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: &Look, ramps: &[(scene_marks::RampId, &scene_style::Ramp)], scenes: Vec<(Placement, Build)>) -> Shot {
     let mut off = Offscreen::new(gpu, size, RendererOptions::default(), text.clone());
-    off.renderer.set_backdrop(look.backdrop.clone());
-    off.renderer.set_tier(look.tier);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for (id, ramp) in ramps {
         off.renderer.set_ramp(*id, ramp);
     }
@@ -161,6 +158,7 @@ pub trait Page {
     fn flags(&self) -> Vec<(scene_marks::ArtId, u32, u32, Vec<u8>)>;
     fn placements(&self) -> Vec<Placement>;
     fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats;
+    fn seek(&mut self, _hours: f64) {}
 }
 
 impl Page for page::DemoPage {
@@ -198,6 +196,9 @@ impl Page for family_page::FamilyPage {
     }
     fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats {
         family_page::FamilyPage::step(self, dt, text, out)
+    }
+    fn seek(&mut self, hours: f64) {
+        self.hour += hours;
     }
 }
 

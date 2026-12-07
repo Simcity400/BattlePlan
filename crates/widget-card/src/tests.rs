@@ -327,7 +327,7 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
         let h = hero_of(&d.layout, "div");
         if value == Shown::Missing {
             assert!(!digits(&h.drawn.spoken.printed), "{what}: printed {}", h.drawn.spoken.printed);
-            assert!(h.drawn.spoken.spoken.contains("Data missing") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
+            assert!(h.drawn.spoken.spoken.contains("Not recorded") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
         }
         if change != Some(Shown::Exact) {
             let wedges = h.drawn.marks.iter().filter(|mk| matches!(mk, crate::Mark::Wedge { .. })).count();
@@ -336,6 +336,58 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
             assert!(!signed, "{what}: no signed figure is drawn");
         }
     }
+}
+
+#[test]
+fn a_narrow_card_cuts_text_only_after_a_whole_word() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("fac", "Military factories of the homeland", Format::Integer, known(96)).change(known(90));
+    b.section("ready", text("Readiness of the armed forces"));
+    b.meter("ws", None, Who::named("War support among the population"), fraction(640), known(1));
+    let m = b.build().unwrap().into_model();
+    let words_of = |d: &Drawn| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |t: &scene_marks::ShapedText| out.push(t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>());
+        for mk in d.layout.head.heroes.iter().flat_map(|h| h.drawn.marks.iter()).chain(d.layout.visible.iter().flat_map(|p| p.marks.iter())) {
+            match mk {
+                crate::Mark::Text { text, .. } => push(text),
+                crate::Mark::Meter(row) => row.marks.iter().for_each(|m| if let widget_meter::row::Mark::Text { text, .. } = m { push(text) }),
+                _ => {}
+            }
+        }
+        out
+    };
+    let whole: std::collections::HashSet<String> = words_of(&draw(&kit, &m, 900.0, 400.0)).iter().flat_map(|t| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect();
+    let mut cut = 0;
+    for w in [320.0, 240.0, 200.0, 160.0] {
+        for t in words_of(&draw(&kit, &m, w, 400.0)) {
+            if let Some(kept) = t.strip_suffix('\u{2026}') {
+                cut += 1;
+                assert!(kept.split_whitespace().last().is_some_and(|last| whole.contains(last)), "at {w} px {t:?} is cut inside a word");
+            }
+        }
+    }
+    assert!(cut > 0, "some width is narrow enough to shorten a text");
+}
+
+#[test]
+fn a_change_wedge_is_drawn_upright_and_turned_by_its_eased_slot_so_a_reversal_turns_over_instead_of_snapping() {
+    let kit = Kit::new();
+    let wedge = |m: &CardModel| {
+        let d = draw(&kit, m, 640.0, 400.0);
+        let areas: Vec<scene_marks::Area> = hero_of(&d.layout, "div").drawn.marks.iter().filter_map(|mk| if let crate::Mark::Wedge { area, .. } = mk { Some(*area) } else { None }).collect();
+        let flips: Vec<_> = d.picture.eased.iter().filter(|e| e.shift).copied().collect();
+        assert_eq!(flips.len(), 1, "one wedge, one turning slot");
+        let turned = d.scene.transform(flips[0].key).unwrap().scale.y;
+        (areas, flips[0].to.from[3], turned)
+    };
+    let (up, up_turn, up_drawn) = wedge(&glance([known(412), known(1), known(2)], [known(400), known(1), known(2)]));
+    let (down, down_turn, down_drawn) = wedge(&glance([known(388), known(1), known(2)], [known(400), known(1), known(2)]));
+    assert_eq!(up.len(), 2);
+    assert_eq!(up, down, "both directions draw the same upright triangle");
+    assert_eq!((up_turn, down_turn), (1.0, -1.0), "the slot holds the direction, so the follower turns it over");
+    assert_eq!((up_drawn, down_drawn), (1.0, -1.0), "at rest a loss points down");
 }
 
 #[test]
@@ -438,7 +490,7 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
     let said = &placed(&d.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
@@ -461,7 +513,7 @@ fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
     assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
     let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {
@@ -479,13 +531,13 @@ struct NoSprites;
 struct AllSprites;
 
 impl ArtAtlas for AllSprites {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(1))
     }
 }
 
 impl ArtAtlas for NoSprites {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         None
     }
 }

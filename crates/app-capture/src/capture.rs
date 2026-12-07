@@ -914,6 +914,7 @@ impl GpuAllocationLedger {
             .saturating_add(mem.glyph_table)
             .saturating_add(mem.art_table)
             .saturating_add(mem.ramps)
+            .saturating_add(mem.lenses)
             .saturating_add(mem.uniforms);
         self.set_named(GpuResourceKind::Blur, format!("{label}:blur"), blur);
         self.set_named(GpuResourceKind::Atlas, format!("{label}:atlas"), atlas);

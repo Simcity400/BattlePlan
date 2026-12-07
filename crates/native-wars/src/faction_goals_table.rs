@@ -10,12 +10,13 @@ use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
+pub const NO_FACTION: &str = "Not in a faction at this date.";
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
 const MISSING: &str = "The dataset holds no faction goals";
 const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String> {
-    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(format!("{country} is in no faction at this hour.")), |member| Followed::Row(member.faction)))
+    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
 }
 
 fn no_goals(hour: i32, why: &str) -> Result<Valid<TableModel>, String> {
@@ -31,8 +32,9 @@ pub static FACTION_CHOICES: Choices = Choices {
     label: FACTION_NAME.key,
     art: None,
     group: None,
-    choose: "Choose a faction",
-    find: "Find a faction",
+    choose: "Choose A Faction",
+    find: "Find A Faction",
+    every: None,
     unset: Unset::Follow(faction_of),
 };
 
@@ -42,7 +44,7 @@ pub const GOALS_FILTER: OptionSpec = OptionSpec {
     name: "status",
     label: "Status",
     kind: OptionKind::Choice {
-        choices: &[("all", "All"), ("in-progress", "In progress"), ("completed", "Completed")],
+        choices: &[("all", "All"), ("in-progress", "In Progress"), ("completed", "Completed")],
         default: "all",
     },
 };
@@ -183,7 +185,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
 pub static TABLE: View = View {
     kind: "faction-goals",
     view: "default",
-    title: "Faction goals",
+    title: "Faction Goals",
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,

@@ -57,7 +57,7 @@ impl Walks {
     fn step(&self, walk: &mut Walk) {
         let (first, _) = walk.stretch;
         walk.at += 1;
-        walk.fold.hour(&Hour::new(walk.at, walk.at == first, &[], &[], &[]));
+        walk.fold.hour(&Hour::without_tables(walk.at, walk.at == first));
         walk.fold.settle();
         self.hours.fetch_add(1, Ordering::Relaxed);
     }
@@ -97,10 +97,12 @@ impl Walks {
     fn opened(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32) -> Result<Walk, String> {
         let name = instance.to_string();
         let mut fold = (dataset.open)(instance, facts);
-        let nearest = {
-            let checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
-            checkpoints.range((name.clone(), stretch.0, stretch.0)..=(name.clone(), stretch.0, hour)).next_back().map(|((_, _, at), records)| (*at, records.clone()))
-        };
+        let nearest = (hour >= stretch.0)
+            .then(|| {
+                let checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
+                checkpoints.range((name.clone(), stretch.0, stretch.0)..=(name.clone(), stretch.0, hour)).next_back().map(|((_, _, at), records)| (*at, records.clone()))
+            })
+            .flatten();
         match nearest {
             Some((at, records)) => {
                 fold.import(&records).map_err(|why| format!("{instance} could not take up its kept state at hour {at}: {why}"))?;

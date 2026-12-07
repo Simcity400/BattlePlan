@@ -11,7 +11,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Format, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, on_grid};
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
 
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
@@ -20,10 +20,6 @@ fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
 
 fn army() -> Instance {
     catalogue::ARMY.instance(catalogue::ARMY.defaults())
-}
-
-fn cover(baked: u64, total: u64) -> Progress {
-    Progress { hours_baked: baked, hours: total, days_baked: 1, days: 1, revision: 0 }
 }
 
 fn hours(requests: &[Request]) -> Vec<i32> {
@@ -73,12 +69,12 @@ fn page_of(view: &'static View, options: views::Options) -> Page {
 }
 
 fn race_page() -> Page {
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     page_of(race, race.options(Vec::new()).unwrap())
 }
 
 #[test]
-fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes() {
+fn r3_1_a_seek_into_a_late_refusal_fades_the_old_rows_out_like_playback() {
     for playing in [true, false] {
         let kit = Kit::new();
         let speed = if playing { 30.0 } else { 0.0 };
@@ -110,7 +106,14 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
-        assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "playing {playing}: the old rows fade over the first reading of the new generation");
+        let clean = fresh.panel(0).scene().draw_list().len();
+        assert!(page.panel(0).scene().draw_list().len() > clean, "playing {playing}: a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+        let mut waited = 0.0;
+        while waited <= kit.fades().exit + dt {
+            page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+            waited += dt;
+        }
+        assert_eq!(page.panel(0).scene().draw_list().len(), clean, "playing {playing}: once the fade has run the refusal stands alone");
     }
 }
 
@@ -131,24 +134,12 @@ fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets
 #[test]
 fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     let mut engine = Engine::new();
-    let source = engine.source(army(), None);
+    engine.source(army(), None);
     engine.frame(&clock(500.0, 0.0, false, 0));
-    engine.set_progress(&engine.instance(source).clone(), cover(1, 2));
     let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
     assert_eq!(hours(&sought), [600]);
     engine.deliver(Delivery { request: sought[0].clone(), found: Found::Nothing });
     assert!(engine.frame(&clock(600.0, 0.0, false, 1)).requests.is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
-}
-
-#[test]
-fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    engine.set_progress(&engine.instance(source).clone(), cover(33_554_431, 33_554_432));
-    let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
-    engine.deliver(Delivery { request: first[0].clone(), found: Found::Nothing });
-    engine.set_progress(&engine.instance(source).clone(), cover(33_554_432, 33_554_432));
-    assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0)).requests), [500], "the last hour baked is a coverage change");
 }
 
 #[test]
@@ -214,7 +205,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_says_so() {
     for drawn in [false, true] {
         let kit = Kit::new();
-        let view = ::catalogue::view("factories", "country").unwrap();
+        let view = crate::tests::view("factories", "country");
         let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
         let mut page = page_of(view, options);
         let before = clock(23.0, 0.0, false, 0);
@@ -240,7 +231,7 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
 #[test]
 fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded() {
     let kit = Kit::new();
-    let view = ::catalogue::view("factories", "country").unwrap();
+    let view = crate::tests::view("factories", "country");
     let mut page = page_of(view, view.options(Vec::new()).unwrap());
     let c = clock(48.0, 0.0, false, 0);
     for r in page.requests(&c) {

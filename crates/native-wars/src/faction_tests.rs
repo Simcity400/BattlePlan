@@ -18,7 +18,6 @@ pub struct Variant {
 pub const ORDINARY: Variant = Variant { ids: 5000 };
 pub const COUNT: u32 = 10;
 pub const HOURS: u32 = 120;
-pub const CUTS: [i32; 2] = [33, 70];
 pub const EMBER: u64 = 7_000_000_001;
 pub const GREY: u64 = 42;
 pub const UNLINKED: u32 = 4444;
@@ -248,21 +247,13 @@ pub fn defaults(registration: Registration) -> Instance {
     descriptor.instance(descriptor.defaults())
 }
 
-pub fn stored(registration: Registration, variant: Variant) -> String {
-    bake::testing::stored_digest(&campaign(variant), registration, &defaults(registration), &CUTS)
-}
-
-pub fn pinned(registration: Registration, version: u32, digest: &str) {
-    let instance = defaults(registration);
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
+pub fn stored(registration: Registration, variant: Variant) -> dataset_fixtures::shapes::Hours {
+    dataset_fixtures::folded(&campaign(variant), registration, &defaults(registration))
 }
 
 pub fn states(dataset: &'static Dataset) -> BTreeMap<i32, State> {
     let registration = Registration::Chain(dataset);
-    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
+    dataset_fixtures::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
 
 pub fn factions_hours() -> BTreeMap<i32, State> {
@@ -322,7 +313,7 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
     let mut unread = campaign(ORDINARY);
     unread.facts.definitions = Arc::default();
     let registration = Registration::Chain(&crate::factions::DATASET);
-    let unread = bake::testing::states(&unread, registration, &defaults(registration));
+    let unread = dataset_fixtures::states(&unread, registration, &defaults(registration));
     assert_eq!(text(cell(&unread[&10], &member(5), "faction-name")), Some((format!("Faction {GREY}"), false)), "without the recording's definitions a template-named faction is shown by its id");
     assert!(why(cell(&unread[&10], &member(5), "faction-name")).is_some_and(|why| why.contains("not opened")), "and says why");
     assert!(at(10).population.refused.is_none());
@@ -339,7 +330,6 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
 fn faction_members_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::factions::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are keyed by their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "6241 bytes 3ade4239c3129d70a782942178f29157f6c251c9624e267d806792c7c1ec21e6");
 }
 
 pub fn pool_row(faction: u64, rest: &str) -> String {
@@ -383,7 +373,6 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "15097 bytes 3ef86672b6679575ee6fce58c1c1905505d80046e0f6ce9c696416c18a78ddbf");
 }
 
 pub fn members_side(hour: i32) -> Side {
@@ -417,7 +406,7 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     assert!(manpower.unbound(&direct).is_none(), "direct faction picker needs no country");
     assert_eq!(manpower_at(&direct, state, &population, &beside, 10).unwrap().rows.len(), 3);
     assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), crate::faction_pools::LOCKED, "a pool not unlocked says so");
-    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap().spec.0.empty.as_deref(), Some(format!("{} is in no faction at this hour.", tag(8)).as_str()), "no faction is a known absence");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap().spec.0.empty.as_deref(), Some(crate::faction_goals_table::NO_FACTION), "no faction is a known absence");
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");
     assert_eq!(pooled.rows.rows().first().map(|row| row.key.as_str()), Some(pool_row(EMBER, "resource#1").as_str()), "the largest amount first");

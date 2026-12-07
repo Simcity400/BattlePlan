@@ -1,6 +1,8 @@
 pub mod army;
 pub mod art;
+pub mod banked;
 pub mod catalogue;
+pub mod categories;
 pub mod chart_read;
 pub mod commands;
 pub mod countries;
@@ -22,6 +24,7 @@ pub mod level;
 pub mod live;
 pub mod log;
 pub mod log_read;
+pub mod modifier_values;
 mod names;
 pub mod parts;
 pub mod resources;
@@ -39,16 +42,14 @@ pub mod testing;
 
 pub use widget_core::Scale;
 pub use commands::Commands;
-pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG};
+pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG, Words};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use handover::StateKey;
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, NameSource, Names};
 pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed, take_changed_with};
-pub use store::{BAKE_EPOCH, CHUNK_HOURS, Discovered, Failure, Level, Manifest, Recording, Reported, UnitKeys, cache_key, chain_manifests, chain_variants, chunk_of, chunks, committed_identity, committed_revision, discard_unit, discovery_path, frontier, hours, manifest_path, published, read_manifests, read_report, report_path, recording_identity, revision_identity, stream_frontier, stream_key, stream_keys, take_back_manifest, unit_keys, write_discovery, write_manifest, write_report};
-#[cfg(any(test, feature = "test-support"))]
-pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
+pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 
 #[cfg(test)]
 mod fold_tests;
@@ -56,6 +57,11 @@ mod fold_tests;
 mod chart_read_tests;
 #[cfg(test)]
 mod handover_tests;
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: test_allocator::Counting = test_allocator::Counting;
+#[cfg(test)]
+mod test_allocator;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]

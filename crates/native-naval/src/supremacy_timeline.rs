@@ -10,13 +10,23 @@ use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
-use widget_core::{Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
 
-use crate::sea_regions::{SEA_REGIONS, picked, sea_region_label};
+use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
-use crate::supremacy_shares::{CHOOSE_PROMPT, CONTESTED, ENEMY_CONTROL, FRIENDLY_CONTROL, OPTIONS, TOP_REGIONS};
+use crate::supremacy_shares::CHOOSE_PROMPT;
+
+pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
+pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::lanes::hidden(&SEA_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
+const FRIENDLY_CONTROL: &str = "Friendly Control";
+const CONTESTED_CONTROL: &str = "Contested Control";
+const ENEMY_CONTROL: &str = "Enemy Control";
+const FRIENDLY: &str = "Friendly";
+const CONTESTED: &str = "Contested";
+const ENEMY: &str = "Enemy";
+const UNNAMED_REGION: u32 = 0;
 
 const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }, ViewRead { dataset: &SEA_REGIONS, params: &[] }];
 const CAT_FRIENDLY: &str = "friendly";
@@ -28,7 +38,6 @@ const UNREASONED: &str = "The recording gives no reason.";
 const UNKNOWN_CONTROL: &str = "The stored naval control state is not one of contested, friendly or enemy.";
 const REGION_NAME_ABSENT: &str = "This sea region is not in naval.supremacy at the playhead hour, so its localised name is not shown here";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
-const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const FALLBACK_CHANGED: &str = "A shared fallback or cleared region changed at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
@@ -323,33 +332,20 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
 
-    let picked = picked(options);
-    let mut ordered: Vec<u32> = lanes.keys().copied().filter(|region| !picked.contains(region)).collect();
-    if let Some(top) = options.count(TOP_REGIONS.name)
-        && ordered.len() > top as usize
-    {
-        ordered.sort_by(|a, b| {
-            let la = &lanes[a];
-            let lb = &lanes[b];
-            lb.active_at_end()
-                .cmp(&la.active_at_end())
-                .then_with(|| lb.latest_hour(hour).cmp(&la.latest_hour(hour)))
-                .then_with(|| a.cmp(b))
-        });
-        ordered.truncate(top as usize);
-    }
-    ordered.splice(0..0, picked.iter().copied());
+    let picks: Vec<String> = picked(options).iter().map(u32::to_string).collect();
+    let defaults = lanes
+        .iter()
+        .filter(|(region, _)| **region != UNNAMED_REGION)
+        .map(|(region, lane)| views::lanes::Seen { key: region.to_string(), active: lane.active_at_end(), latest: lane.latest_hour(hour) })
+        .collect();
+    let ordered: Vec<u32> = views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect();
 
     let (names, missing_name_why) = region_names(beside);
-    let friendly_paint = match labels.country_who(country).1 {
-        Some(Paint::Role(_)) | None => Paint::Series(0),
-        Some(paint) => paint,
-    };
-    let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.category(Category::new(CAT_FRIENDLY, FRIENDLY_CONTROL, Some(friendly_paint)))
-        .category(Category::new(CAT_CONTESTED, CONTESTED, None))
-        .category(Category::new(CAT_ENEMY, ENEMY_CONTROL, Some(enemy_paint)));
+    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
+    b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, Fixed::integer(1)).shortened(FRIENDLY))
+        .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, Fixed::from_i64(5, 1).unwrap_or(Fixed::ZERO)).shortened(CONTESTED))
+        .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, Fixed::ZERO).shortened(ENEMY));
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
@@ -389,6 +385,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         return Err(REHELD.to_owned());
     };
     let every = NavalRegionControlRow::EVERY_VIEWER;
+    let picks = picked(options);
+    let manual = !views::lanes::manual(options).is_empty();
     let through = slice.through.max(hour);
     let held = &model.spec.0;
     let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base))).then(|| {
@@ -427,19 +425,19 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 continue;
             }
             let lane = RowKey::new(region.to_string());
+            let now = held_tile(held);
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
+                    continue;
+                }
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
             }
-            let now = match held_tile(held) {
-                Some(tile) => tile,
-                None => return Err(FALLBACK_CHANGED.to_owned()),
-            };
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
                 Some(Open::Added(i)) => runs.appended[*i].cells.first().map(|run| &run.tile),
                 None => None,
             };
-            if was == Some(&now) {
+            if was == now.as_ref() {
                 continue;
             }
             match open.remove(&lane) {
@@ -451,8 +449,10 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 }
                 None => {}
             }
-            open.insert(lane.clone(), Open::Added(runs.appended.len()));
-            runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile: now }]));
+            if let Some(tile) = now {
+                open.insert(lane.clone(), Open::Added(runs.appended.len()));
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
+            }
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
@@ -462,14 +462,14 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static TIMELINE: View = View {
     kind: "naval-supremacy",
     view: "timeline",
-    title: "Naval supremacy",
+    title: "Naval Supremacy",
     group: "Navy",
     label: "Timeline",
     family: Family::HeatLanes,
     reads: TIMELINE_READS,
     options: OPTIONS,
     choose: Some(Choose { option: views::common::COUNTRY.name, prompt: CHOOSE_PROMPT }),
-    program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -669,7 +669,7 @@ mod tests {
         assert!(matches!(model_68.lanes.cell(1, name_col), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 9" && reason.as_str() == REGION_NAME_ABSENT));
         assert_eq!(model_68.spec.0.categories.len(), 3);
         let named: Vec<&str> = model_68.spec.0.categories.iter().map(|c| &*c.label).collect();
-        assert_eq!(named, [FRIENDLY_CONTROL, CONTESTED, ENEMY_CONTROL], "a dated cell names whose control it shows, as the shares hover does");
+        assert_eq!(named, [FRIENDLY_CONTROL, CONTESTED_CONTROL, ENEMY_CONTROL], "a dated cell names whose control it shows, as the shares hover does");
         assert_eq!(model_68.spec.0.gaps.len(), 1);
         assert_eq!((model_68.spec.0.gaps[0].first, model_68.spec.0.gaps[0].last), (48, 63));
 
@@ -687,13 +687,16 @@ mod tests {
         assert_eq!(*stepped, *fresh_71, "fast-path step equals fresh projection");
 
         let enter_gains = played.extend(&mut source, 73);
-        assert!(step(&options, &played.slice(73), &beside, &mut stepped, &enter_gains, 73).is_err(), "entering lane triggers clean re-projection");
+        step(&options, &played.slice(73), &beside, &mut stepped, &enter_gains, 73).unwrap();
         let fresh_73 = project(&options, &played.slice(73), &beside, 73).unwrap();
         let lane_keys_73: Vec<&str> = fresh_73.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(lane_keys_73, ["7", "9", "12"]);
+        let kept: Vec<&str> = stepped.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(kept, ["12", "7", "9"], "while playing, a sea region active for the first time enters at the top and the others keep their places");
+        assert_eq!(stepped.runs, fresh_73.runs, "with a fresh projection's readings");
 
         let mut played = Played::open(&mut source, 0, 68, 4);
-        let mut seas = Table::new(vec![Column::new("name", "Sea region")]);
+        let mut seas = Table::new(vec![Column::new("name", "Sea Region")]);
         seas.push(RowKey::from("20"), vec![known("Abyss Gate")]).unwrap();
         let sides = [Side::Read(countries_state(&[(4, "KQA", "Zedland"), (5, "KQB", "Bexmark")])), Side::Read(supremacy_names(&[(7, "Outer Reef")])), Side::Read(Arc::new(State::new(seas)))];
         let beside = Beside::new(TIMELINE.beside(), &sides);
@@ -701,12 +704,11 @@ mod tests {
             .options([
                 ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
                 ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("20"), Arc::from("9")])),
-                ("top".to_owned(), OptionValue::Count(Some(1))),
             ])
             .unwrap();
         let pinned_68 = project(&pinned, &played.slice(68), &beside, 68).unwrap();
         let lane_keys: Vec<&str> = pinned_68.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(lane_keys, ["20", "9", "7"], "picked lanes first in their order, a quiet one kept, then the most active of the rest up to the count");
+        assert_eq!(lane_keys, ["20", "9"], "once picked, exactly the picked lanes in their order, a quiet one kept");
         let name_col = pinned_68.lanes.column("name").unwrap();
         assert_eq!(pinned_68.lanes.cell(0, name_col), &known("Abyss Gate"));
         assert!(pinned_68.runs.rows().filter_map(|r| r.cells.first()).all(|r| r.lane != RowKey::from("20")), "a picked region with no readings has no runs");

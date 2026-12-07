@@ -16,7 +16,7 @@ const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const TOP: OptionSpec = OptionSpec {
     name: "top",
-    label: "Countries shown",
+    label: "Countries Shown",
     kind: OptionKind::Count { min: 1, max: 1_500, default: None },
 };
 
@@ -88,7 +88,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).priority(2).bars().absent(absent.clone()).id();
     let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).priority(3).bars().absent(absent.clone()).id();
     let net_id = b.figure_as(NET.key, NET.label, signed.clone(), Kind::TwoWay).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
-    let vp_id = b.figure(VICTORY_POINTS.key, VICTORY_POINTS.label, signed).priority(4).unit("net").widest(&["+9,999"]).absent(absent.clone()).id();
+    let vp_id = b.figure(VICTORY_POINTS.key, VICTORY_POINTS.label, signed).priority(4).unit("VP").widest(&["+9,999"]).absent(absent.clone()).id();
     b.bars(BarsMode::All);
 
     if partial {
@@ -152,8 +152,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     }
 
     if transfers > 0 {
-        let word = if transfers == 1 { "transfer" } else { "transfers" };
-        b.end_note(&format!("{transfers} {word}"));
+        b.counted(u64::try_from(transfers).unwrap_or(u64::MAX), "Transfer", "Transfers");
     }
 
     if rows.is_empty() {
@@ -170,7 +169,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
 pub static TABLE: View = View {
     kind: "territory-transfers",
     view: "default",
-    title: "Territory transfers",
+    title: "Territory Transfers",
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,

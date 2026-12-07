@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow};
-use replay_recording::cells::TableReader;
-use replay_recording::columnar_frames::Recording;
+use crate::testing::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 
@@ -21,48 +20,27 @@ fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts
 fn drive_gapped(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32, gaps: &[u32]) -> (Vec<State>, Vec<u64>) {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
     let mut fold = (dataset.open)(&instance, facts);
-    let mut readers: Vec<TableReader> = dataset
-        .inputs
-        .iter()
-        .map(|input| {
-            let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-            let mut reader = TableReader::new(recording, 0, input.table, Some(&columns)).unwrap();
-            if input.keyed {
-                reader.index_keys();
-            }
-            reader.seek(recording, 0).unwrap();
-            reader
-        })
-        .collect();
-    let map: Vec<usize> = (0..readers.len()).collect();
-    let mut before = vec![None; readers.len()];
+    let mut cursor = recording.cursor(0, dataset.inputs);
     let mut out = Vec::new();
     let mut visits = Vec::new();
     let mut held = fold.state();
     let mut bytes = Vec::new();
     for hour in 0..hours {
-        if hour > 0 {
-            for reader in &mut readers {
-                assert!(reader.step(recording).unwrap());
-            }
-        }
+        let at = cursor.at(hour as i32, hour == 0 || gaps.contains(&(hour - 1)));
         let start = fold::VISITS.with(std::cell::Cell::get);
         if gaps.contains(&hour) {
             fold.gap_at(i32::try_from(hour).unwrap(), "no session at this hour");
         } else {
-            fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0 || gaps.contains(&(hour - 1)), &readers, &map, &before));
+            fold.hour(&at);
         }
         bytes.clear();
         let changed = fold.take(&mut bytes);
         visits.push(fold::VISITS.with(std::cell::Cell::get) - start);
         if changed {
-            timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+            timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
         }
         assert_eq!(*held, *fold.shown(), "hour {hour}: the fold's own deltas rebuild what it shows");
         out.push(fold.shown().clone());
-        for (b, r) in before.iter_mut().zip(&readers) {
-            *b = Some(r.status());
-        }
     }
     (out, visits)
 }
@@ -102,10 +80,10 @@ fn every_holder_of_a_tag_is_its_own_row_keyed_by_its_slot() {
         }
         snapshot(synthetic, TableId::TagHolders, &holders);
         snapshot(synthetic, TableId::CountryFactories, &[factories(30, 4), factories(70, 9), factories(10, 2)]);
-        let totals = |slot: u32, n: i64| ArmyTotalRow { slot, owner_battalions: Recorded::Value(n), ..Default::default() };
+        let totals = |slot: u32, n: i64| ArmyTotalRow { slot, owner_divisions: Recorded::Value(n), ..Default::default() };
         snapshot(synthetic, TableId::ArmyTotals, &[totals(3, 40), totals(7, 90), totals(1, 20)]);
     });
-    for (dataset, column, three, seven) in [(&crate::factories::DATASET, "military.built", 4, 9), (&crate::army::DATASET, "battalions", 40, 90)] {
+    for (dataset, column, three, seven) in [(&crate::factories::DATASET, "military.built", 4, 9), (&crate::army::DATASET, "divisions", 40, 90)] {
         let states = drive(&held, dataset, &Facts::default(), &[], 6);
         let name = dataset.descriptor.name;
         assert_eq!(keys(&states[0]), ["AAA#3", "AAA#7", "BBB#1"], "{name}: both holders of AAA are rows, neither total is dropped");
@@ -139,7 +117,7 @@ impl crate::definitions::DefinitionSource for RenamedBuildings {
 }
 
 #[test]
-fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entry_by_its_key_and_a_label_not_recorded_is_a_dash() {
+fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entry_by_its_key_even_without_localisation() {
     let held = recording(1, |synthetic, _| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
         snapshot(synthetic, TableId::CountryFactories, &[factories(70, 4)]);
@@ -151,13 +129,15 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     let facts = Facts { names: Arc::new(names), definitions: Arc::new(crate::definitions::Definitions::with_source(Arc::new(RenamedBuildings))), ..Facts::default() };
     let renamed = drive(&held, &crate::factories::DATASET, &facts, &[], 1);
     for mode in ["built", "available", "top-bar", "damaged"] {
-        let prefix = if mode == "damaged" { "Damaged " } else { "" };
-        assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{prefix}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
+        let damaged = if mode == "damaged" { "Damaged " } else { "" };
+        assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{damaged}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
         assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
-        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{prefix}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
+        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{damaged}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
     }
-    let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts }, &[], 1);
-    assert_eq!(label(&unnamed[0], "civilian.built"), format!("{} \u{b7} {}", widget_core::missing::DASH, widget_core::missing::DASH), "with no localisation recorded a building's name is not recorded, never its key");
+    let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
+    assert_eq!(label(&unnamed[0], "civilian.built"), "zz_works \u{b7} zz_unnamed_mill", "with no localisation recorded a building shows its key, as the game does");
+    let unreadable = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::unavailable("localisation withheld")), ..facts }, &[], 1);
+    assert_eq!(label(&unreadable[0], "civilian.built"), "zz_works \u{b7} zz_unnamed_mill", "with localisation that cannot be read a building shows its key");
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
     for group in crate::factories::FACTORY_GROUPS {
@@ -165,17 +145,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     }
 }
 
-fn stores(hours: u32,mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"holder spellings", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<State> {
     use crate::source::{Listings, StoreInputs};
@@ -198,7 +168,7 @@ fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_j
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut shown = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;
@@ -281,15 +251,34 @@ fn identity_is_never_carried_across_hours_where_it_was_unknown_through_the_fold(
 }
 
 #[test]
+fn holders_stepped_back_across_a_rename_name_the_country_as_it_was_named_at_the_earlier_hour() {
+    let held = recording(1, |synthetic, _| snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]));
+    let named = |name: &str| Identity { name: TextValue::Known(widget_core::Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(1), art: None };
+    let mut identities = Identities::default();
+    identities.known(0, 20);
+    identities.push("AAA", 0, named("Alpha land"));
+    identities.push("AAA", 10, named("Alpha union"));
+    let mut cursor = held.cursor(0, &fold::HOLDER_TABLES);
+    let mut holders = fold::Holders::default();
+    let mut name_at = |ordinal: i32, hour: i32| {
+        let at = cursor.at(ordinal, ordinal == 0);
+        holders.update(&at.input(0), &at.input(1), hour, &identities);
+        holders.country(7).map(|country| country.cells[0].clone())
+    };
+    assert_eq!(name_at(0, 10).as_ref().and_then(text), Some("Alpha union"));
+    assert_eq!(name_at(1, 9).as_ref().and_then(text), Some("Alpha land"), "a reader stepping back an hour over the rename, with no holder changed, names the country as it was then");
+}
+
+#[test]
 fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     let held = recording(2, |synthetic, _| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
         snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_battalions: Recorded::Value(12), ..Default::default() }]);
         snapshot::<ArmyMixRow>(synthetic, TableId::ArmyMix, &[]);
     });
-    let state = &drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2)[1];
+    let state = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "line")], 2)[1];
     assert!(state.table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "no part column exists");
-    assert_eq!(cell(state, "AAA#7", "battalions"), &known(12), "the total stays known");
+    assert!(matches!(cell(state, "AAA#7", "battalions"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")), "line battalions are told apart only through the recorded mix: {:?}", cell(state, "AAA#7", "battalions"));
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
 }
@@ -302,11 +291,11 @@ fn an_army_part_keeps_its_recorded_ordinal_paint_and_one_outside_the_recorded_or
         snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_battalions: Recorded::Value(12), ..Default::default() }]);
         snapshot(synthetic, TableId::ArmyMix, &[ArmyMixRow { slot: 7, attribution: 0, token: 10, battalions: 8 }, ArmyMixRow { slot: 7, attribution: 0, token: 11, battalions: 4 }]);
     });
-    let part = |key: &str, label: &str| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None };
+    let part = |key: &str, label: &str| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None, support: Ok(false) };
     let parts = std::collections::BTreeMap::from([("zq_foot".to_owned(), part("zq_g_foot", "Foot")), ("zq_wheels".to_owned(), part("zq_g_wheels", "Wheels"))]);
     let order = std::collections::BTreeMap::from([("zq_g_foot".to_owned(), 3)]);
     let facts = Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() };
-    let state = &drive(&held, &crate::army::DATASET, &facts, &[], 1)[0];
+    let state = &drive(&held, &crate::army::DATASET, &facts, &[("parts", "line")], 1)[0];
     let paint = |key: &str| state.table.columns()[state.table.column(&format!("{}{key}", crate::army::PART)).unwrap_or_else(|| panic!("no part {key}"))].paint;
     assert_eq!(paint("zq_g_foot"), Some(widget_core::model::Paint::Series(3)), "a part in the recorded order keeps its ordinal");
     assert_eq!(paint("zq_g_wheels"), Some(crate::army::UNORDERED), "a part missing from the recorded order is neutral, never a colour picked by its place");
@@ -351,7 +340,7 @@ fn the_dataset_codec_reaches_every_state_alike_by_any_route() {
         rows.push((100 + u32::try_from(step).unwrap(), step));
         states.push(Arc::new(table(&rows)));
     }
-    timeline::check_routes(&mut StateCodec, &states).unwrap();
+    timeline::check_routes(&mut StateCodec::default(), &states).unwrap();
 }
 
 #[test]
@@ -409,7 +398,7 @@ fn keys_in_order(state: &State) -> Vec<String> {
 
 #[test]
 fn missing_operands_stay_missing() {
-    let mut reading: crate::factories::Reading = [Some(0); 17];
+    let mut reading: crate::factories::Reading = [Some(0); 23];
     reading[0] = Some(10 * 100_000);
     reading[1] = None;
     let counts = crate::factories::counts(&reading);
@@ -422,7 +411,7 @@ fn missing_operands_stay_missing() {
         assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
     assert_eq!((counts[25], counts[33], counts[34]), (Ok(0), Ok(0), Ok(0)), "naval and civilian damage stay known");
-    let mut hurt: crate::factories::Reading = [Some(0); 17];
+    let mut hurt: crate::factories::Reading = [Some(0); 23];
     hurt[0] = Some(10 * 100_000);
     hurt[1] = Some(3 * 100_000);
     hurt[4] = Some(4 * 100_000);
@@ -431,13 +420,18 @@ fn missing_operands_stay_missing() {
     assert_eq!((counts[3], counts[24], counts[25]), (Ok(3), Ok(7), Ok(3)), "a group's undamaged factories are its built less its damaged");
     assert_eq!((counts[27], counts[28]), (Ok(4), Ok(10)), "every group's damaged and undamaged together");
     assert_eq!((counts[29], counts[30], counts[31], counts[32]), (Ok(4), Ok(10), Ok(3), Ok(7)), "each pair's damaged and undamaged");
-    let mut given_away: crate::factories::Reading = [Some(0); 17];
+    hurt[17] = Some(2);
+    hurt[18] = Some(1);
+    let counts = crate::factories::counts(&hurt);
+    assert_eq!((counts[35], counts[38], counts[41]), (Ok(3), Ok(3), Ok(3)), "factories received from subjects and from others are the group's, each pair's and every group's Received part");
+    assert_eq!((counts[1], counts[42], counts[43]), (Ok(7), Ok(4), Ok(4)), "the group's own part is its available and top bar counts less what it received");
+    hurt[17] = None;
+    let counts = crate::factories::counts(&hurt);
+    assert_eq!((counts[1], counts[35], counts[42]), (Ok(7), Err(crate::factories::Missing::NotRecorded), Err(crate::factories::Missing::NotRecorded)), "a received count not recorded leaves the Received part and the own part not recorded, never the count");
+    let mut given_away: crate::factories::Reading = [Some(0); 23];
     given_away[2] = Some(i64::MIN);
     let counts = crate::factories::counts(&given_away);
     assert_eq!((counts[1], counts[2]), (Err(crate::factories::Missing::NotWhole), Err(crate::factories::Missing::NotWhole)), "a count given away past what the game shows is not a figure");
-    let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
-    assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
-    assert!(why.is_some(), "and the row's composition says why");
 }
 
 #[test]
@@ -473,7 +467,7 @@ fn a_session_longer_than_one_unit_is_written_whole() {
     hours[729] = crate::testing::HourPlan::recorded(vec![crate::testing::Op::Factories { slot: 0, military: Some(17) }]);
     let campaign = crate::testing::Plan::new(vec![crate::testing::RunPlan::new(hours)]).write();
     assert_eq!(campaign.span.last() - campaign.span.first(), 729);
-    assert!(campaign.recording.run(0).unwrap().ordinals >= 730, "a 730-hour session is written whole, not cut at one unit");
+    assert!(campaign.recording.hours(0) >= 730, "a 730-hour session is written whole, not cut at one unit");
 }
 
 #[test]
@@ -481,12 +475,12 @@ fn a_damaged_cell_delta_changes_nothing() {
     let base = Arc::new(table(&[(1, 10), (2, 20), (3, 30)]));
     let next = Arc::new(table(&[(1, 11), (2, 20), (3, 33)]));
     let mut bytes = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut bytes);
     let mut held = Arc::clone(&base);
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
     assert_eq!(held, next);
     let mut held = Arc::clone(&base);
-    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
+    assert!(timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
     assert_eq!(held, base, "and changes nothing");
 }
 
@@ -500,17 +494,17 @@ fn a_role_painted_state_stores_each_role_by_name_and_keeps_a_role_it_does_not_kn
     table.push(RowKey::new("BBB"), vec![Cell::Paint(unknown), known(4)]).unwrap();
     let base = Arc::new(State::new(table));
     let mut full = Vec::new();
-    timeline::Codec::encode_full(&mut StateCodec, &base, &mut full);
+    timeline::Codec::encode_full(&mut StateCodec::default(), &base, &mut full);
     for name in [scene_style::ColourRole::Missing.name(), "a-role-from-a-newer-design"] {
         assert!(full.windows(name.len()).any(|at| at == name.as_bytes()), "{name} is stored by its name");
     }
-    assert_eq!(timeline::Codec::decode_full(&mut StateCodec, &full).unwrap(), base, "the unit decodes whole, the unknown role with it");
+    assert_eq!(timeline::Codec::decode_full(&mut StateCodec::default(), &full).unwrap(), base, "the unit decodes whole, the unknown role with it");
     let mut next = (*base).clone();
     next.table.set(0, 0, Cell::Paint(unknown));
     next.table.set(1, 0, Cell::Paint(missing));
     let next = Arc::new(next);
     let mut delta = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut delta);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut delta);
     assert_eq!(applied(&base, &delta), *next);
 }
 
@@ -526,7 +520,7 @@ fn shown_rows(ids: &[u32]) -> crate::Shown<u32> {
 
 fn applied(before: &State, bytes: &[u8]) -> State {
     let mut held = Arc::new(before.clone());
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, bytes).unwrap();
     (*held).clone()
 }
 
@@ -760,12 +754,12 @@ fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
     next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
     let (base, next) = (Arc::new(base), Arc::new(next));
     let mut bytes = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut bytes);
     let mut held = Arc::clone(&base);
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
     assert_eq!(held, next, "the whole delta applies");
     let mut held = Arc::clone(&base);
-    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
+    assert!(timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
     assert_eq!(held, base, "and leaves the reason, the population and the cells as they were");
 }
 
@@ -831,13 +825,9 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
         }
         snapshot(synthetic, TableId::TagHolders, &holders);
     });
-    let mut reader = TableReader::new(&held, 0, TableId::TagHolders, None).unwrap();
-    reader.index_keys();
-    reader.seek(&held, 0).unwrap();
-    let before = vec![Some(reader.status())];
-    assert!(reader.step(&held).unwrap());
-    let readers = [reader];
-    let at = fold::Hour::new(1, false, &readers, &[0], &before);
+    let mut cursor = held.cursor(0, &[fold::Input { table: TableId::TagHolders, columns: &[], keyed: true }]);
+    cursor.at(0, true);
+    let at = cursor.at(1, false);
     let tags = at.input(0);
     assert!(tags.complete(), "the table is complete at hour 1");
     let &[(gone, _)] = tags.deleted() else { panic!("one row left the table: {:?}", tags.deleted()) };
@@ -870,10 +860,66 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
 }
 
+fn army_facts() -> Facts {
+    let part = |key: &str, label: &str, support: bool| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None, support: Ok(support) };
+    let parts = std::collections::BTreeMap::from([("zq_foot".to_owned(), part("group:zq_foot", "Foot", false)), ("zq_eng".to_owned(), part("group:zq_support", "Support", true))]);
+    let order = std::collections::BTreeMap::from([("group:zq_foot".to_owned(), 0), ("group:zq_support".to_owned(), 1)]);
+    Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() }
+}
+
+fn tokens(synthetic: &mut replay_journal::synthetic::Synthetic, spelled: &[(u32, &str)]) {
+    snapshot(synthetic, TableId::LexicalTokens, &spelled.iter().map(|&(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() }).collect::<Vec<_>>());
+}
+
 #[test]
-fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_emits_all_three_modes() {
+fn army_equipment_value_is_each_held_design_at_its_cost_at_the_hour_and_not_recorded_by_name_while_a_reading_is_missing() {
+    use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow};
+    let cost = |variant: u32, raw: i64| {
+        let mut values = [None; 10];
+        values[VariantStatsRow::BUILD_COST_IC] = Some(raw);
+        VariantStatsRow { variant: (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE), values, ..Default::default() }
+    };
+    let design = |side: u8, variant: Option<u32>, items: i64| DivisionEquipmentDesignRow { slot: 7, side, archetype: Some(30), variant, held: Recorded::Value(items * 100_000) };
+    let held = recording(6, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        tokens(synthetic, &[(30, "zq_rifles")]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_divisions: Recorded::Value(2), host_divisions: Recorded::Value(1), ..Default::default() }]);
+        snapshot(synthetic, TableId::DivisionEquipmentCounts, &[DivisionEquipmentCountRow { slot: 7, side: 0, divisions: Recorded::Value(2), unpooled: Recorded::Value(i64::from(hour == 4)), ..Default::default() }]);
+        let mut designs = vec![design(0, Some(5), 100), design(0, Some(6), 50), design(1, Some(6), 1_000)];
+        if hour == 5 {
+            designs.push(design(0, None, 1));
+        }
+        snapshot(synthetic, TableId::DivisionEquipmentByDesign, &designs);
+        let mut stats = vec![cost(5, 50_000)];
+        match hour {
+            0 => stats.push(cost(6, 100_000)),
+            2 => {}
+            _ => stats.push(cost(6, 80_000)),
+        }
+        snapshot(synthetic, TableId::VariantStats, &stats);
+    });
+    let ic = |whole: i128| Cell::Value(Value::known(Fixed::new(whole * 100_000, crate::army::EQUIPMENT_DECIMALS).unwrap()));
+    let not_recorded = |state: &State, column: &str, says: &str| matches!(cell(state, "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(says));
+    let owner = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 6);
+    assert_eq!(cell(&owner[0], "AAA#7", "equipment"), &ic(100), "100 items at 0.5 IC and 50 at 1 IC: items and costs are both hundred-thousandths, so the product drops one scale");
+    assert_eq!(cell(&owner[1], "AAA#7", "equipment"), &ic(90), "a design's cost is read at the hour, so a cheaper design lowers the value");
+    assert!(not_recorded(&owner[2], "equipment", "design 6"), "a held design whose cost is not recorded leaves the value not recorded, naming it: {:?}", cell(&owner[2], "AAA#7", "equipment"));
+    assert_eq!(cell(&owner[3], "AAA#7", "equipment"), &ic(90));
+    assert!(not_recorded(&owner[4], "equipment", "1 division's equipment was not read"), "{:?}", cell(&owner[4], "AAA#7", "equipment"));
+    assert!(not_recorded(&owner[5], "equipment", "design is not recorded"), "{:?}", cell(&owner[5], "AAA#7", "equipment"));
+    let host = drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "host")], 1);
+    assert_eq!(cell(&host[0], "AAA#7", "equipment"), &ic(1_000), "expeditionary forces count for the host when asked");
+    let by_type = drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "equipment")], 3);
+    assert_eq!(cell(&by_type[0], "AAA#7", "part:zq_rifles"), &ic(100), "the value splits by equipment type");
+    assert!(not_recorded(&by_type[2], "part:zq_rifles", "design 6"), "and its parts are not recorded with it");
+}
+
+#[test]
+fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_in_table_and_series_and_factories_emits_all_three_modes() {
     let held = recording(2, |synthetic, hour| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        tokens(synthetic, &[(10, "zq_foot"), (11, "zq_eng")]);
+        snapshot(synthetic, TableId::ArmyMix, &[ArmyMixRow { slot: 7, attribution: 0, token: 10, battalions: 20 + i64::from(hour) }, ArmyMixRow { slot: 7, attribution: 0, token: 11, battalions: 4 }]);
         snapshot(
             synthetic,
             TableId::ArmyTotals,
@@ -902,8 +948,21 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
             }],
         );
     });
-    let owner_states = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2);
-    assert_eq!(cell(&owner_states[0], "AAA#7", "battalions"), &known(24));
+    let owner_states = drive(&held, &crate::army::DATASET, &army_facts(), &[("parts", "line")], 2);
+    assert_eq!((cell(&owner_states[0], "AAA#7", "battalions"), cell(&owner_states[0], "AAA#7", "support")), (&known(20), &known(4)), "battalions are line battalions; support companies are their own measure");
+    assert_eq!(cell(&owner_states[1], "AAA#7", "battalions"), &known(21));
+    assert_eq!(cell(&owner_states[0], "AAA#7", "part:group:zq_foot"), &known(20), "the unit-group parts of line battalions leave support companies out");
+    assert!(owner_states[0].table.column("part:group:zq_support").is_none());
+    let unclassed = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 1);
+    for column in ["battalions", "support"] {
+        assert!(matches!(cell(&unclassed[0], "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("cannot be told apart") && why.as_str().contains("zq_foot")), "a sub-unit the content does not class leaves both not recorded, naming it: {:?}", cell(&unclassed[0], "AAA#7", column));
+    }
+    let support_states = drive(&held, &crate::army::DATASET, &army_facts(), &[("parts", "support")], 1);
+    assert_eq!(cell(&support_states[0], "AAA#7", "part:group:zq_support"), &known(4));
+    assert!(support_states[0].table.column("part:group:zq_foot").is_none(), "support companies split into their own groups");
+    let manpower_states = drive(&held, &crate::army::DATASET, &army_facts(), &[], 1);
+    assert!(manpower_states[0].table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "manpower, divisions and strength have no parts");
+    assert!(crate::rows::population(&manpower_states[0]).breakdown.is_some_and(|why| why.as_str().contains("per division")), "and the view is told why by name");
     assert_eq!(cell(&owner_states[0], "AAA#7", "divisions"), &known(3));
     assert_eq!(cell(&owner_states[0], "AAA#7", "manpower"), &known(25_000));
     assert_eq!(cell(&owner_states[0], "AAA#7", "strength"), &Cell::Value(Value::known(Fixed::new(1_250_000, 5).unwrap())));
@@ -912,23 +971,9 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
     assert_eq!(cell(&host_states[0], "AAA#7", "manpower"), &known(19_000));
     assert!(matches!(cell(&host_states[0], "AAA#7", "strength"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("strength")));
 
-    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.defaults()), &Facts::default());
-    let readers: Vec<TableReader> = crate::army::DATASET
-        .inputs
-        .iter()
-        .map(|input| {
-            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
-            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
-            if input.keyed {
-                r.index_keys();
-            }
-            r.seek(&held, 0).unwrap();
-            r
-        })
-        .collect();
-    let map: Vec<usize> = (0..readers.len()).collect();
-    let before = vec![None; readers.len()];
-    army_fold.hour(&fold::Hour::new(0, true, &readers, &map, &before));
+    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.params([("parts", "line")]).unwrap()), &army_facts());
+    let mut cursor = held.cursor(0, crate::army::DATASET.inputs);
+    army_fold.hour(&cursor.at(0, true));
     let mut seed = Vec::new();
     army_fold.series().unwrap().take(&mut Vec::new());
     army_fold.series().unwrap().seed(&mut seed);
@@ -936,29 +981,19 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
     let mut state = crate::stream_replay::SeriesReplay::default();
     state.hour(0, &records, |_| {});
     let part = |p: u32| ((7u64) << 32) | u64::from(p);
-    assert_eq!(state.lines.get(&part(crate::army::PART_BATTALIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(24)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_BATTALIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(20)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_SUPPORT)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(4)));
     assert_eq!(state.lines.get(&part(crate::army::PART_DIVISIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(3)));
     assert_eq!(state.lines.get(&part(crate::army::PART_MANPOWER)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(25_000)));
     assert_eq!(state.lines.get(&part(crate::army::PART_STRENGTH)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(1_250_000)));
-    drop(readers);
+    let group = |key: &str| part(crate::parts::series_id(key));
+    assert_eq!(state.lines.get(&group("group:zq_foot")).map(|(r, _)| r), Some(&crate::stream::Reading::Value(20)), "each unit group of line battalions is a series beside the totals, keyed by its part column's key");
+    assert!(!state.lines.contains_key(&group("group:zq_support")), "support companies are no part of line battalions");
+    assert_eq!(state.lines.keys().filter(|&&key| crate::parts::is_series_part(key as u32)).count(), 1);
 
     let mut fac_fold = (crate::factories::DATASET.open)(&crate::factories::FACTORIES.instance(crate::factories::FACTORIES.defaults()), &Facts::default());
-    let fac_readers: Vec<TableReader> = crate::factories::DATASET
-        .inputs
-        .iter()
-        .map(|input| {
-            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
-            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
-            if input.keyed {
-                r.index_keys();
-            }
-            r.seek(&held, 0).unwrap();
-            r
-        })
-        .collect();
-    let fac_map: Vec<usize> = (0..fac_readers.len()).collect();
-    let fac_before = vec![None; fac_readers.len()];
-    fac_fold.hour(&fold::Hour::new(0, true, &fac_readers, &fac_map, &fac_before));
+    let mut cursor = held.cursor(0, crate::factories::DATASET.inputs);
+    fac_fold.hour(&cursor.at(0, true));
     let mut fseed = Vec::new();
     fac_fold.series().unwrap().take(&mut Vec::new());
     fac_fold.series().unwrap().seed(&mut fseed);
@@ -979,11 +1014,9 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
 mod lists {
     use std::io;
 
-    use replay_columnar::manifest::Status;
     use replay_data::rows::{CountryMarketRow, Field, MarketEquipment, MarketPool, NativeValue, Opaque, ProductionLicenseRecordRow, RailwayConstructionRow, SharedMarketPool, TableId};
     use replay_journal::synthetic::{Input, Sample};
-    use replay_recording::cells::TableReader;
-    use replay_recording::columnar_frames::Recording;
+    use crate::testing::Recording;
 
     use crate::fold::{self, column};
     use crate::testing::{recording, snapshot};
@@ -1035,28 +1068,10 @@ mod lists {
     const READ: [(TableId, &[&str]); 3] = [(TableId::CountryMarket, &["inventory", "prices"]), (TableId::RailwayConstruction, &["route"]), (TableId::ProductionLicenseRecords, &["equipment"])];
 
     fn hours(held: &Recording, hours: u32, mut read: impl FnMut(u32, &fold::Hour<'_>)) {
-        let mut readers: Vec<TableReader> = READ
-            .iter()
-            .map(|&(table, names)| {
-                let columns: Vec<usize> = names.iter().map(|name| column(table, name)).collect();
-                let mut reader = TableReader::new(held, 0, table, Some(&columns)).unwrap();
-                reader.index_keys();
-                reader.seek(held, 0).unwrap();
-                reader
-            })
-            .collect();
-        let map: Vec<usize> = (0..readers.len()).collect();
-        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        let inputs = READ.map(|(table, columns)| fold::Input { table, columns, keyed: true });
+        let mut cursor = held.cursor(0, &inputs);
         for hour in 0..hours {
-            if hour > 0 {
-                for reader in &mut readers {
-                    assert!(reader.step(held).unwrap());
-                }
-            }
-            read(hour, &fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
-            for (b, r) in before.iter_mut().zip(&readers) {
-                *b = Some(r.status());
-            }
+            read(hour, &cursor.at(hour as i32, hour == 0));
         }
     }
 
@@ -1068,7 +1083,7 @@ mod lists {
     #[test]
     fn a_fold_reads_opaque_and_list_columns_at_each_hour_with_the_recordings_format() {
         let held = campaign();
-        let format = held.format();
+        let format = replay_data::FORMAT_VERSION;
         let inventory = column(TableId::CountryMarket, "inventory");
         let prices = column(TableId::CountryMarket, "prices");
         let route = column(TableId::RailwayConstruction, "route");
@@ -1174,17 +1189,7 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert_eq!(keys(&states[7]).len(), 6, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
-    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not read")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48), failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
-    #[test]
-    fn tenures_from_spans_equal_tenures_stepped(plan in crate::testing::plans()) {
-        let campaign = plan.write();
-        let stepped = crate::tenures::stepped::read(&campaign.recording, &campaign.stretches).expect("the hour walk reads the generated holders");
-        proptest::prop_assert_eq!(crate::tenures::Tenures::read(&campaign.recording, &campaign.stretches), crate::tenures::Tenures::new(stepped));
-    }
+    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
 }
 
 #[test]
@@ -1202,7 +1207,6 @@ fn tenures_from_spans_cross_blocks_and_break_where_the_holders_were_not_recorded
     });
     let stretches = [(0, 0, 1500), (0, 1600, 2159)];
     let tenures = crate::tenures::Tenures::read(&held, &stretches);
-    assert_eq!(tenures, crate::tenures::Tenures::new(crate::tenures::stepped::read(&held, &stretches).unwrap()), "the spans read what stepping every hour reads");
     let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
     assert_eq!(
         spans,

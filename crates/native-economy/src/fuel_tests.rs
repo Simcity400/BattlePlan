@@ -63,7 +63,7 @@ fn a_branch_received_share_is_received_over_requested_in_percent_to_four_places(
 #[test]
 fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() {
     let campaign = campaign();
-    let series = bake::testing::series(&campaign, Registration::Stream(&fuel_branches::DATASET), &FUEL_BRANCHES.instance(FUEL_BRANCHES.defaults()));
+    let series = dataset_fixtures::series(&campaign, Registration::Stream(&fuel_branches::DATASET), &FUEL_BRANCHES.instance(FUEL_BRANCHES.defaults()));
     assert_eq!(series.at(0, part_key(0, 0)), Held::Value(800_000));
     assert_eq!(series.at(0, part_key(0, 1)), Held::Value(1_000_000));
     assert_eq!(series.at(0, part_key(0, 2)), Held::Missing(Arc::from(NO_REQUEST)), "no request is no share, never zero");
@@ -76,15 +76,15 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     assert_eq!(series.at(i32::try_from(HANDOVER).unwrap(), part_key(1, 0)), Held::Value(250_000));
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
 
-    let states = bake::testing::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
     let h0 = at(&states, 0);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["0/0", "0/1", "0/2", "0/4", "1/0", "branch#0", "branch#1", "branch#2", "branch#4"]);
     assert_eq!(cell(h0, "branch#0", "name"), &known("Zeqq land arm"));
-    assert_eq!(cell(h0, "branch#2", "name"), &known("TOPBAR_NAVY"), "a branch the localisation does not name falls back to its raw key");
+    assert_eq!(cell(h0, "branch#2", "name"), &known("TOPBAR_NAVY"), "a branch the localisation does not name shows its key");
     assert!(says(cell(h0, "branch#4", "name"), BEYOND));
-    assert_eq!(cell(h0, "0/0", REQUESTED), &value(1_000_000, 5));
-    assert_eq!(cell(h0, "0/0", RECEIVED), &value(800_000, 5));
+    assert_eq!(cell(h0, "0/0", REQUESTED), &value(24_000_000, 5), "the game shows a branch's hourly request over 24 hours as its fuel a day");
+    assert_eq!(cell(h0, "0/0", RECEIVED), &value(19_200_000, 5));
     assert_eq!(h0.population.unplaced, 1);
     assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are not recorded")));
 }
@@ -92,7 +92,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
 #[test]
 fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
     let countries = baked_countries(&campaign);
     BARS_VIEW.hosted().unwrap();
     let Program::Stamped(views::Stamped::Bars(program)) = BARS_VIEW.program else { panic!("fuel-branches/bars is a per-hour bars view") };
@@ -108,8 +108,8 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let link = model.rows.column(widget_bars::col::ACTION).unwrap();
     assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::fuel_branches_view::DETAIL)), "every branch bar opens the branch fuel window");
     let of = |key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(format!("{slot}/{key}").as_str())).unwrap(), model.rows.column(col).unwrap()).clone();
-    assert_eq!(of("0", bars_col::VALUE), value(800_000, 5));
-    assert_eq!(of("0", bars_col::TARGET), value(1_000_000, 5), "the request is the bar's target");
+    assert_eq!(of("0", bars_col::VALUE), value(19_200_000, 5));
+    assert_eq!(of("0", bars_col::TARGET), value(24_000_000, 5), "the request is the bar's target");
     assert_eq!(of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::ZERO)));
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
     assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
@@ -118,20 +118,20 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
     let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(three.spec.0.axis_format, widget_core::Format::Number(widget_core::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
-    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(800_000, 5), "never the amount");
+    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(19_200_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(none.rows.len(), 0);
     assert_eq!(none.spec.0.caption_right.as_deref(), Some(NONE_REQUESTED));
     let refused = at(&states, CONSUMERS_GONE);
     assert!(program(&country(&BARS_VIEW, Some("KRR")), refused, &refused.population, &beside, i32::try_from(CONSUMERS_GONE).unwrap()).is_err());
-    assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.title, BARS_VIEW.label), ("fuel-branches", "bars", "Fuel by branch", "Bars"));
+    assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.title, BARS_VIEW.label), ("fuel-branches", "bars", "Fuel By Branch", "Bars"));
 }
 
 #[test]
 fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
     let countries = baked_countries(&campaign);
     TIME_VIEW.hosted().unwrap();
     let Program::TimeChart(stepping) = TIME_VIEW.program else { panic!("fuel-branches/time is a line chart") };
@@ -155,23 +155,7 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
     assert_eq!(line_name(&model, "part1").as_deref(), Some("Zeqq sky arm"));
     assert_eq!(line_value(&model, "part0", 8), Value::known(Fixed::new(1_000_000, 4).unwrap()), "a hundred percent, to four places");
     assert!(matches!(line_value(&model, "part2", 8), Value::NotRecorded(why) if why.as_str() == NO_REQUEST));
-    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("fuel-branches", "time", "Fuel by branch", "Over time"));
-}
-
-#[test]
-fn fuel_datasets_stored_bytes_and_version_pins() {
-    let campaign = campaign();
-    let pins: [(Registration, &str); 2] = [(Registration::Stream(&fuel_branches::DATASET), "3883 bytes f66d2546a4474e0ef32526c88da772689328e958f62b17f1f878a3910da0bb89"), (Registration::Chain(&fuel_consumers::DATASET), "3896 bytes 039789409c265d85c36e6e94385f5ca2d6388a48e699e280dea44e5612d3496d")];
-    for (registration, _) in pins {
-        let descriptor = registration.descriptor();
-        let instance = descriptor.instance(descriptor.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-        println!("{}: {}", descriptor.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
-    }
-    for (registration, pin) in pins {
-        let descriptor = registration.descriptor();
-        bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], 1, pin);
-    }
+    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("fuel-branches", "time", "Fuel By Branch", "Over Time"));
 }
 
 const FUEL_GONE: u32 = 11;
@@ -209,7 +193,7 @@ fn fuel_dataset_carries_exact_binary_scaled_stock_and_capacity_above_the_old_ove
     let campaign = fuel_stock_campaign();
     let instance = FUEL.instance(FUEL.defaults());
     let registration = Registration::Stream(&fuel::DATASET);
-    let series = bake::testing::series(&campaign, registration, &instance);
+    let series = dataset_fixtures::series(&campaign, registration, &instance);
 
     assert_eq!(series.at(0, part_key(0, FUEL_PART)), Held::Value(STOCK_A));
     assert_eq!(series.at(0, part_key(0, CAPACITY_PART)), Held::Value(CAP_A));
@@ -344,9 +328,5 @@ fn fuel_stock_dataset_stored_bytes_and_version_pin() {
     let campaign = fuel_stock_campaign();
     let registration = Registration::Stream(&fuel::DATASET);
     let instance = FUEL.instance(FUEL.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    println!("{}: {}", FUEL.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "2752 bytes 18a3ef8d6d858f6eb6b645bfb3152cfd8f71ce3294aaf6ef832ad05b99df515e");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }

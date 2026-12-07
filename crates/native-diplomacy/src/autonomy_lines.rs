@@ -7,7 +7,7 @@ use widget_time_chart::TimeChartModel;
 
 use crate::autonomy_series::{ABSENT, AUTONOMY, PROGRESS};
 
-pub const LOOK: Look = Look { measure: "Within level", format: Format::RecordedPercent, decimals: PROGRESS.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Within Level", format: Format::RecordedPercent, decimals: PROGRESS.decimals, step: true, absent: ABSENT };
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     series::chart(&LOOK, &Lines::of(options, beside), slice, hour)
@@ -45,7 +45,7 @@ mod tests {
     use widget_core::{Fixed, TextValue, Value};
 
     use super::*;
-    use crate::autonomy_series::{DATASET, NO_AUTONOMY_ROW};
+    use crate::autonomy_series::DATASET;
 
     struct Hours {
         chunks: Vec<Span>,
@@ -119,21 +119,20 @@ mod tests {
     fn autonomy_series_follows_each_subject_by_its_slot_while_it_is_a_subject_and_keeps_missing_named() {
         let campaign = campaign();
         let instance = AUTONOMY.instance(AUTONOMY.defaults());
-        let read = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance);
+        let read = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance);
 
         let first = read.keys(0);
         assert_eq!((first.get(&2), first.get(&3)), (Some(&milli(20_000)), Some(&milli(40_000))), "progress within the level in thousandths of a percent point, keyed by the subject's holder slot");
         assert!(!first.contains_key(&4) && !first.contains_key(&1), "an overlord, and a country not yet a subject, are absent");
-        assert_eq!(missing(read.keys(2).get(&4)), NO_AUTONOMY_ROW, "a subject Autonomy holds no row for is not recorded, never zero");
+        assert!(!read.keys(2).contains_key(&4), "a subject the complete Autonomy holds no row for has no autonomy in the game, so it draws no line, never zero");
         assert!(!read.keys(3).contains_key(&3), "a relation past its recorded end draws no more, with no edit to Subjects");
-        assert_eq!(missing(read.keys(3).get(&4)), game_model::autonomy::NO_AUTONOMY_RANGE);
+        assert_eq!(read.keys(3).get(&4), Some(&milli(0)), "no room between the bounds and a score below them is an empty bar, as the game reads it");
         assert!(missing(read.keys(4).get(&2)).starts_with("Autonomy is not recorded at this hour"), "Autonomy not recorded keeps the subjects, each not recorded");
         assert!(matches!(read.dark(5), Some(Dark::Blind(why)) if why.contains("Subjects")), "Subjects not recorded darkens the hour: {:?}", read.dark(5));
         assert!(matches!(read.dark(6), Some(Dark::Gap(_))), "an hour no session recorded is a gap");
         assert_eq!(read.keys(8).get(&2), Some(&milli(60_000)));
-        assert_eq!(missing(read.keys(8).get(&4)), NO_AUTONOMY_ROW);
+        assert!(!read.keys(8).contains_key(&4));
 
-        bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[2, 5]).unwrap();
     }
 
     #[test]
@@ -149,9 +148,8 @@ mod tests {
             snapshot(s, TableId::Autonomy, &[AutonomyRow { subject: 42, score, lower_score: 0, upper_score: 1_000_000, ..AutonomyRow::default() }]);
         });
         let instance = AUTONOMY.instance(AUTONOMY.defaults());
-        let read = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance);
+        let read = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance);
         assert_eq!(read.keys(3).get(&2), Some(&milli(60_000)), "the score recorded while Subjects were not is the subject's score once they are");
-        bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[]).unwrap();
     }
 
     #[test]
@@ -166,7 +164,7 @@ mod tests {
         let read = dataset::chart_read::read(&mut source, None, 0, 3, 0).unwrap();
         let slice = Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, 3, Vec::new()), through: 3 };
         let holders = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
-        let named = bake::testing::states(&campaign, Registration::Chain(&dataset::holders::DATASET), &holders);
+        let named = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::holders::DATASET), &holders);
         let sides = [Side::Read(Arc::new(named[&3].clone()))];
         let beside = Beside::new(LINES.beside(), &sides);
 

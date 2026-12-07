@@ -26,7 +26,7 @@ pub static RAID_LOG: Descriptor = Descriptor {
         ColumnSpec::new("raider", CellKind::Value, "The raiding country's canonical holder slot from Raids.parent_slot").label("Raider"),
         ColumnSpec::new("victim", CellKind::Value, "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent").label("Target"),
         ColumnSpec::new("place", CellKind::Text, "The target province, state or strategic region name from the recording's place tables and definitions; partial with its numeric id and reason when unavailable").label("Place"),
-        ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("h"),
+        ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("Hours"),
         ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready to launch, In progress, Succeeded, Critical success, Limited success, Failed, Cancelled, or not recorded naming why").label("Status"),
         ColumnSpec::new("country", CellKind::Value, "The raider and target country holder slots known when the raid was born: the indexed column a view filters on").indexed(),
     ],

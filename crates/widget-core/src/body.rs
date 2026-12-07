@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::date::{format_date_time, format_hour_span};
-use crate::missing::{DATA_MISSING, RECORDING_GAP};
+use crate::missing::{NOT_RECORDED, RECORDING_GAP};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
@@ -121,6 +121,12 @@ pub enum Body {
     },
     Unavailable {
         message: String,
+    },
+    NotOverTime {
+        detail: String,
+    },
+    NotShown {
+        detail: String,
     },
     Refused {
         refusal: Refusal,
@@ -390,7 +396,7 @@ impl Body {
             Body::OutsideRecording { .. } => BodyKind::OutsideRecording,
             Body::NotRecorded { .. } => BodyKind::NotRecorded,
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
-            Body::Unavailable { .. } => BodyKind::Unavailable,
+            Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. } => BodyKind::Unavailable,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
@@ -632,12 +638,12 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
-            Action::ChangeTime => "Change time",
+            Action::ChangeTime => "Change Time",
             Action::Details { .. } => "Details",
             Action::Retry(_) => "Retry",
-            Action::ChooseCountry => "Choose country",
-            Action::ChooseCountries => "Choose countries",
-            Action::ChooseHolder => "Choose country",
+            Action::ChooseCountry => "Choose Country",
+            Action::ChooseCountries => "Choose Countries",
+            Action::ChooseHolder => "Choose Country",
             Action::Choose(label) => label,
         }
     }
@@ -668,6 +674,27 @@ impl StateText {
     }
 }
 
+pub fn not_over_time(subject: &str) -> String {
+    format!("This recording doesn’t hold {} over time, so it has no line yet.", titled(subject))
+}
+
+fn titled(subject: &str) -> String {
+    const SMALL: [&str; 11] = ["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to"];
+    let named: Vec<String> = subject
+        .split_whitespace()
+        .enumerate()
+        .map(|(at, word)| {
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(_) if at > 0 && SMALL.contains(&word) => word.to_owned(),
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    named.join(" ")
+}
+
 fn time_actions(subject: &Subject) -> Vec<Action> {
     if subject.pinned { vec![Action::ChangeTime] } else { Vec::new() }
 }
@@ -677,7 +704,7 @@ fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) 
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
     StateText {
-        title: Some(DATA_MISSING.to_owned()),
+        title: Some(NOT_RECORDED.to_owned()),
         actions: time_actions(subject),
         ..StateText::default()
     }
@@ -744,6 +771,16 @@ impl Body {
             },
             Body::Unavailable { message } => StateText {
                 title: Some(message.clone()),
+                ..StateText::default()
+            },
+            Body::NotOverTime { detail } => StateText {
+                title: Some(not_over_time(&subject.subject)),
+                actions: vec![Action::Details { technical: detail.clone() }],
+                ..StateText::default()
+            },
+            Body::NotShown { detail } => StateText {
+                title: Some(format!("This recording can’t show {}.", titled(&subject.subject))),
+                actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),

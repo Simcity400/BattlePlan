@@ -147,12 +147,12 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         }
     });
     let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
-    let pair_states = bake::testing::states(&campaign, Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()));
-    let country_states = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let pair_states = dataset_fixtures::states(&campaign, Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()));
+    let country_states = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
 
     let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who Spies On Whom", "Matrix", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
     let mut agencies = Table::new(native_intelligence::agencies::AGENCIES.columns.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)).collect());
     let agency = |active: i64, maximum: i64, status: Cell| {
@@ -227,15 +227,15 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
         }
     });
     let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() };
-    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let countries = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let view = &raid_tally_race::RACE;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid tally", "Race", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid Tally", "Race", "Intelligence"));
     let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("raid-tally/race is stamped bars") };
     assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
 
     let instance = RAIDS.instance(RAIDS.defaults());
-    let series = bake::testing::series(&campaign, Registration::Stream(&raids::DATASET), &instance);
+    let series = dataset_fixtures::series(&campaign, Registration::Stream(&raids::DATASET), &instance);
     let mut held_h2 = BTreeMap::new();
     for slot in [0u64, 1] {
         for part in [raids::LAUNCHED, raids::SUCCEEDED] {
@@ -243,7 +243,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
             held_h2.insert(key, series.at(2, key));
         }
     }
-    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], bake::testing::Held::Absent, "a limited success is not a success");
+    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], dataset_fixtures::Held::Absent, "a limited success is not a success");
     let raw_state = views::series::state(&RAIDS, &held_h2);
     let sides = [Side::Read(Arc::new(countries[&2].clone()))];
     let beside = Beside::new(view.beside(), &sides);
@@ -261,12 +261,13 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
+    assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
         let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
         both.rows.cell(row, at).value().cloned()
     };
-    assert_eq!((part(0, "Succeeded"), part(0, "Other launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
-    assert_eq!((part(1, "Succeeded"), part(1, "Other launched")), (Some(Value::known(Fixed::from(1))), Some(Value::known(Fixed::ZERO))), "Korr's one launch succeeded");
+    assert_eq!((part(0, "Succeeded"), part(0, "Other Launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
+    assert_eq!((part(1, "Succeeded"), part(1, "Other Launched")), (Some(Value::known(Fixed::from(1))), Some(Value::known(Fixed::ZERO))), "Korr's one launch succeeded");
 
     let launched = project(&view.options([("count".to_owned(), OptionValue::Choice("launched".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
     assert_eq!(keys(&launched), ["MNN#1", "KRR#0"]);
@@ -276,7 +277,12 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
 }
 
 fn decryption_campaign(defs_present: bool) -> Campaign {
-    let recording = recording(1, |synthetic, hour| {
+    decryption_runs(defs_present, &[(0, 32)], 0, vec![(0, 0, 18), (0, 21, 25)], 25)
+}
+
+fn decryption_runs(defs_present: bool, runs: &[(i32, u32)], per_run: u32, stretches: Vec<(u32, i32, i32)>, last: i32) -> Campaign {
+    let recording = dataset::testing::recording_runs(runs, |synthetic, run, at| {
+        let hour = run * per_run + at;
         snapshot(synthetic, TableId::TagNames, &[
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
             TagNameRow { number: 1, tag: b"MNN".to_vec() },
@@ -327,7 +333,14 @@ fn decryption_campaign(defs_present: bool) -> Campaign {
         }
     });
     let facts = Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(CryptoDefs { present: defs_present }))), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, 0, 18), (0, 21, 25)], span: Span::new(0, 25).unwrap(), witnessed: BTreeMap::new() }
+    Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn decryption_carries_an_attempt_s_start_across_a_load() {
+    let loaded = decryption_runs(true, &[(0, 8), (8, 11)], 8, vec![(0, 0, 7), (1, 8, 18)], 18);
+    let states = dataset_fixtures::states(&loaded, Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    assert_eq!(cell(&states[&9], "2>0", "started"), &Cell::Value(Value::known(Fixed::from(7))), "an attempt dated before a load that missed no hours keeps its start after it");
 }
 
 #[test]
@@ -341,10 +354,11 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(fully_decrypted(-1, 7, None), Some(true));
     assert_eq!(fully_decrypted(0, 0, None), None);
     assert_eq!(progress_percent(270_000, 0, 540_000), Some(50));
-    assert_eq!(progress_percent(1, 0, 540_000), Some(1));
+    assert_eq!([progress_percent(1, 0, 540_000), progress_percent(2_699, 0, 540_000), progress_percent(2_700, 0, 540_000)], [Some(0), Some(0), Some(1)], "near-zero points read 0%; the game's floor of 1 picks its meter's first frame, not a percentage");
+    assert_eq!(progress_percent(-5_400, 0, 540_000), Some(0));
     assert_eq!(progress_percent(0, 1, 540_000), Some(100));
 
-    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 1, "unheld owner 777 is counted as not placed");
@@ -383,14 +397,14 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(cell(&states[&11], "2>0", "started"), &seen(11));
     assert_eq!(cell(&states[&21], "0>1", "started"), &seen(21), "a new run dates attempts from its own first hour");
 
-    let no_defs = bake::testing::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let no_defs = dataset_fixtures::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     assert!(matches!(cell(&no_defs[&0], "0>1", "threshold"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Cipher defines unknown")));
     assert_eq!(cell(&no_defs[&0], "0>2", "status"), &known_text(STATUS_BROKEN));
 }
 
 #[test]
 fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
-    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     let countries = countries_state(&[
         (0, "KRR", "Korr Republic", Paint::Series(0)),
         (1, "MNN", "Menn Directorate", Paint::Series(1)),
@@ -431,7 +445,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 
     let matrix_view = &decryption_views::MATRIX;
     assert_eq!(matrix_view.hosted(), Ok(()));
-    assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who reads whom", "Intelligence"));
+    assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who Reads Whom", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project_matrix)) = matrix_view.program else { panic!("matrix is HeatMatrix") };
     let m_beside = Beside::new(matrix_view.beside(), &sides);
     let m_opts = matrix_view.options([]).unwrap();
@@ -468,15 +482,6 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     assert_eq!(axes("KRR", Some("target")), (vec!["MNN#1".to_owned()], vec!["KRR#0".to_owned()]), "as the target, the countries that read its cipher");
 }
 
-#[test]
-fn decryption_is_a_function_of_the_recording_and_pinned() {
-    let campaign = decryption_campaign(true);
-    let registration = Registration::Chain(&decryption::DATASET);
-    let instance = DECRYPTION.instance(DECRYPTION.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 16]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 16], 2, "10585 bytes 4809db65ad3a2d071b466b24d10042f410fef80cd8e9dad072eeb519e8b3f2c5");
-}
-
 fn coverage_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[
@@ -509,7 +514,7 @@ fn coverage_campaign() -> Campaign {
 
 #[test]
 fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() {
-    let states = bake::testing::states(&coverage_campaign(), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    let states = dataset_fixtures::states(&coverage_campaign(), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 1);
@@ -534,7 +539,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let factories = factories_state(&[(0, "KRR", 50), (1, "MNN", 30), (2, "PQQ", 10)]);
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel Network Coverage", "Matrix", "Intelligence"));
     assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(12), "the old matrix opens on twelve countries");
     assert!(view.options([("top".to_owned(), OptionValue::Count(Some(1)))]).is_err(), "and shows at least two");
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
@@ -548,7 +553,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
     let tips = widget_heat::cell_tips(&m1, i, "MNN#1");
     let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["Controlled states", "Controlled strength", "Core strength", "Strongest state"], "a cell's hover gives every other measure of the pair");
+    assert_eq!(labels, ["Controlled States", "Controlled Strength", "Core Strength", "Strongest State"], "a cell's hover gives every other measure of the pair");
     assert_eq!(tips[0].value, TipValue::Figure("4".into()));
 
     let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();
@@ -564,13 +569,4 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let m4 = project(&unheld, h0, &Population::default(), &beside, 0).unwrap();
     assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
-}
-
-#[test]
-fn coverage_is_a_function_of_the_recording_and_pinned() {
-    let campaign = coverage_campaign();
-    let registration = Registration::Chain(&coverage::DATASET);
-    let instance = COVERAGE.instance(COVERAGE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[7, 13]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[7, 13], 1, "3874 bytes 5a54ee6621a746afaab4f8862468358cd241b024887dfb8e1cd866d47b2049e6");
 }

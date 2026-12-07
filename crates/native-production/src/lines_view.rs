@@ -1,50 +1,95 @@
 use dataset::State;
+use dataset::rows::reason;
 use views::common::COUNTRY;
-use views::table::{Link, Shown, Subject, TableLook, linked};
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::Direction;
-use widget_core::model::Valid;
-use widget_table::TableModel;
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
+use widget_core::model::{Cell, Valid};
+use widget_core::{Direction, Format, TextValue, Value};
+use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
+use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
 use crate::organisations::filter_country_rows;
 
 pub const DETAIL: &str = "production:line";
-pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| Some(key.to_owned())) };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub const EFFICIENCY_BAR: OptionSpec = OptionSpec { name: views::table::EFFICIENCY_BAR, label: "Efficiency As Bar", kind: OptionKind::Toggle { default: true } };
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, EFFICIENCY_BAR];
 const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its production lines.";
-
-const LOOK: TableLook = TableLook {
-    who: "Equipment",
-    countries: false,
-    shown: &[
-        Shown::OutOf { value: ACTIVE.key, of: MAX.key, label: None, tips: &[REQUESTED.key] },
-        Shown::Figure(EFFICIENCY.key),
-        Shown::Figure(OUTPUT.key),
-        Shown::Figure(PRODUCED.key),
-        Shown::Figure(PRIORITY.key),
-        Shown::Figure(COST.key),
-        Shown::Who { name: MIO.key, art: MIO_ART.key },
-    ],
-    sort: Some((ACTIVE.key, Direction::Descending)),
-    ranked: false,
-    absent: "The recording holds no reading for this production line at this hour.",
-    missing: "The dataset holds no production line readings",
-    empty: "No production lines at this date.",
-};
+const ABSENT: &str = "The recording holds no reading for this production line at this hour.";
+const MISSING: &str = "The dataset holds no production line readings";
+const EMPTY: &str = "No production lines at this date.";
 
 fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let filtered = filter_country_rows(state, tag)?;
-    linked(&LOOK, &LINK, options, &filtered, &Population::default(), hour)
+    let t = &filtered.table;
+    let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
+    let absent = reason(ABSENT);
+    let value = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
+    let text = |row: usize, at: usize| match t.cell(row, at) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(absent.clone()),
+    };
+    let format = |at: usize| t.columns()[at].format.clone();
+    let (name, art, equipment) = (column(DESIGN_NAME.key)?, column(DESIGN_ART.key)?, column(EQUIPMENT.key)?);
+    let (active, requested, max) = (column(ACTIVE.key)?, column(REQUESTED.key)?, column(MAX.key)?);
+    let (efficiency, output, produced) = (column(EFFICIENCY.key)?, column(OUTPUT.key)?, column(PRODUCED.key)?);
+    let (cost, mio, mio_art, priority) = (column(COST.key)?, column(MIO.key)?, column(MIO_ART.key)?, column(PRIORITY.key)?);
+    let bar = if options.toggle(EFFICIENCY_BAR.name) { Kind::Track } else { Kind::Figure };
+    let mut b = TableBuilder::new(hour);
+    let first = b.who("item", "Equipment").pinned().id();
+    let factories = b.figure_as(ACTIVE.key, ACTIVE.label, format(active), Kind::OutOf).absent(absent.clone()).id();
+    let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(2).absent(absent.clone()).id();
+    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).absent(absent.clone()).id();
+    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).absent(absent.clone()).id();
+    let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().absent(absent.clone()).id();
+    let org = b.who(MIO.key, "Industrial Organisation").optional().id();
+    let rank = b.figure(PRIORITY.key, PRIORITY.label, format(priority)).optional().absent(absent.clone()).id();
+    b.sort(factories, Direction::Descending).media_rows().noun("Line", "Lines");
+    for i in 0..t.len() {
+        let key = t.rows()[i].key.as_str();
+        let mut design = Who::new(text(i, name)).sub(text(i, equipment));
+        if let Cell::Art(a) = t.cell(i, art) {
+            design = design.art(a.clone());
+        }
+        let mut organisation = Who::new(text(i, mio));
+        if let Cell::Art(a) = t.cell(i, mio_art) {
+            organisation = organisation.art(a.clone());
+        }
+        let assigned = Figure { of: Some(value(i, requested)), tips: vec![TipLine::value(MAX.label, value(i, max), Format::Integer)].into(), ..Figure::of(value(i, active)) };
+        b.row(key)
+            .who(first, design)
+            .figure(factories, assigned)
+            .figure(eff, Figure::of(value(i, efficiency)).bar(fraction(&value(i, efficiency))))
+            .value(out, value(i, output))
+            .value(made, value(i, produced))
+            .value(ic, value(i, cost))
+            .who(org, organisation)
+            .value(rank, value(i, priority))
+            .detail(DETAIL, key);
+    }
+    if t.len() == 0 {
+        b.empty(EMPTY, None);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn fraction(percent: &Value) -> Value {
+    let (zero, one) = (widget_core::Fixed::integer(0), widget_core::Fixed::integer(1));
+    match percent.measured().and_then(|p| widget_core::Fixed::new(p.units(), p.scale().checked_add(2)?).ok()) {
+        Some(f) if f.is_negative() => Value::known(zero),
+        Some(f) if f > one => Value::known(one),
+        Some(f) => Value::known(f),
+        None => Value::NotApplicable(reason(ABSENT)),
+    }
 }
 
 pub static DEFAULT: View = View {
     kind: "production-lines",
     view: "default",
-    title: "Production lines",
+    title: "Production Lines",
     group: "Economy",
     label: "Table",
     family: Family::Table,

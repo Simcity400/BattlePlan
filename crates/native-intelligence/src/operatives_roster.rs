@@ -48,7 +48,7 @@ fn roster(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour
 pub static DEFAULT: View = View {
     kind: "operatives-roster",
     view: "default",
-    title: "Operatives roster",
+    title: "Operatives Roster",
     group: "Intelligence",
     label: "Table",
     family: Family::Table,

@@ -245,9 +245,10 @@ mod tests {
         label: "label",
         art: None,
         group: None,
-        choose: "Choose an item",
+        choose: "Choose An Item",
         find: "Find an item",
-        unset: Unset::Choose,
+        every: None,
+    unset: Unset::Choose,
     };
 
     const ITEM: OptionSpec = OptionSpec { name: "item", label: "Item", kind: OptionKind::Row(&MIXED_CHOICES) };
@@ -301,9 +302,10 @@ mod tests {
         label: "name",
         art: None,
         group: Some("country"),
-        choose: "Choose a leader",
+        choose: "Choose A Leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top general" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top General" }),
     };
 
     static ANY_LEADER: Choices = Choices {
@@ -312,9 +314,10 @@ mod tests {
         label: "name",
         art: None,
         group: Some("country"),
-        choose: "Choose a leader",
+        choose: "Choose A Leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "country", follow: None, automatic: "" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "country", follow: None, automatic: "" }),
     };
 
     static ELSEWHERE: Choices = Choices {
@@ -323,9 +326,10 @@ mod tests {
         label: "name",
         art: None,
         group: None,
-        choose: "Choose a leader",
+        choose: "Choose A Leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "owner", follow: None, automatic: "" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "owner", follow: None, automatic: "" }),
     };
 
     #[test]
@@ -369,7 +373,7 @@ mod tests {
         assert_eq!(offered(&chosen, &ANY_LEADER), Some(vec!["1".to_owned(), "2".to_owned(), "3".to_owned()]), "a scoped choice with no follow rule is filtered the same");
         assert_eq!(offered(&given(&PLAIN, &header), &MIXED_CHOICES), None, "a choice without a scope is never filtered");
         let leaders = OptionSpec { name: "leaders", label: "Leaders", kind: OptionKind::Rows(&ANY_LEADER) };
-        assert!(matches!(any(&given(&SCOPED, &header), &beside, &leaders), Err(why) if why == "Choose a leader"), "a scoped choice with no follow rule must be chosen");
+        assert!(matches!(any(&given(&SCOPED, &header), &beside, &leaders), Err(why) if why == "Choose A Leader"), "a scoped choice with no follow rule must be chosen");
 
         static FIXED: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }, Read { dataset: &LEADERS, params: &[] }];
         static VIEW: crate::View = crate::View { kind: "test", view: "scoped", title: "Scoped", group: "Test", label: "Scoped", family: crate::Family::Card, reads: FIXED, options: &SCOPED, program: crate::Program::Card(|_, _, _, _, _| Err(String::new())), choose: None };

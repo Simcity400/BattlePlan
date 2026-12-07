@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::catalogue::PART;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -25,13 +26,13 @@ pub const ATTRIBUTION_PARAM: ParamSpec = ParamSpec {
 pub const SHIP_PART_PREFIX: &str = "part:ship:";
 pub const CONVOY_PART: &str = "part:convoys";
 
-pub const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships and convoys").unit("ships and convoys");
-pub const SHIPS_COL: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships in the selected attribution and period").label("Ships").unit("ships");
-pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, "Convoys in the selected attribution and period").label("Convoys").unit("convoys");
+pub const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships And Convoys").unit("Ships And Convoys");
+pub const SHIPS_COL: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships in the selected attribution and period").label("Ships").unit("Ships");
+pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, "Convoys in the selected attribution and period").label("Convoys").unit("Convoys");
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 1,
+    version: 2,
     title: "Naval losses by ship class",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour",
@@ -45,13 +46,14 @@ pub static SUNK_CLASSES: Descriptor = Descriptor {
         CONVOYS_COL,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Naval losses of one ship class (part:ship:<class>, canonicalised and ordered by the recording's naval sub-unit content order) or convoys (part:convoys); class tokens without a recorded spelling remain separate")
-            .unit("ships and convoys")
-            .family(),
+            .unit("Ships And Convoys")
+            .family()
+            .words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[ATTRIBUTION_PARAM, PERIOD_PARAM],
-    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many)",
+    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least when the join missed hours",
 };
 
 const TOTALS_AT: usize = 2;
@@ -70,12 +72,20 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| fold::lent(SunkClasses::new(instance, facts), facts, DATASET.inputs),
 };
 
 pub const UNAVAILABLE: &str = "Ship class name unavailable";
+const CONVOYS_LABEL: &str = "Convoys";
+
+fn part_words(key: &str) -> Option<String> {
+    if key == CONVOY_PART {
+        return Some(CONVOYS_LABEL.to_owned());
+    }
+    key.strip_prefix(PART)?.starts_with("ship::token/").then(|| UNAVAILABLE.to_owned())
+}
 pub const NOT_RECONCILED: &str = "Ship class breakdown does not reconcile with the recorded ship loss total at this hour";
 pub const MONTH_CLASSES_MISSING: &str = "The month's opening ship class counts were not recorded";
 
@@ -99,13 +109,10 @@ pub fn column_label(facts: &Facts, key: &NameKey) -> Option<String> {
 
 fn localised_label(names: &Names, spelling: &str, canonical: &str) -> String {
     match names.get(spelling) {
-        Ok(Some(name)) if !name.is_empty() => return name,
-        Err(_) => return UNAVAILABLE.to_owned(),
-        _ => {}
-    }
-    match names.text(canonical) {
-        TextValue::Known(name) => name.as_str().to_owned(),
-        _ => UNAVAILABLE.to_owned(),
+        Ok(Some(name)) if !name.is_empty() => name,
+        Err(_) => spelling.to_owned(),
+        _ if canonical.is_empty() => UNAVAILABLE.to_owned(),
+        _ => names.label(canonical),
     }
 }
 
@@ -204,11 +211,12 @@ fn note_incomplete(incomplete: &mut Kept<u32, Arc<str>>, slot: u32, why: &str) {
 
 const SCALARS: u8 = handover::OWN;
 const TRACKER: u8 = handover::OWN + 1;
-const SEEN_SHIPS: u8 = handover::OWN + 4;
-const CLASS_COUNTS: u8 = handover::OWN + 5;
-const OPENING_CLASSES: u8 = handover::OWN + 6;
-const INCOMPLETE: u8 = handover::OWN + 7;
-const PARTS: u8 = handover::OWN + 8;
+const SEEN_SHIPS: u8 = handover::OWN + 7;
+const CLASS_COUNTS: u8 = handover::OWN + 8;
+const OPENING_CLASSES: u8 = handover::OWN + 9;
+const INCOMPLETE: u8 = handover::OWN + 10;
+const PARTS: u8 = handover::OWN + 11;
+const CLASS_BANK: u8 = handover::OWN + 12;
 
 fn put_i32(w: &mut Writer, value: &i32) {
     w.i64(i64::from(*value));
@@ -345,6 +353,7 @@ pub struct SunkClasses {
     ships_counted_from: Option<i32>,
     seen_ships: Kept<u64, Vec<(SunkShipEntry, u32)>>,
     class_counts: Kept<Holder, BTreeMap<u32, i64>>,
+    class_bank: Banked<(u32, u32, u32), 1>,
     opening_classes: Kept<Holder, BTreeMap<u32, i64>>,
     opening_classes_ok: bool,
     last_sunk_ok: bool,
@@ -386,6 +395,7 @@ impl SunkClasses {
             ships_counted_from: None,
             seen_ships: Kept::new(),
             class_counts: Kept::new(),
+            class_bank: Banked::default(),
             opening_classes: Kept::new(),
             opening_classes_ok: false,
             last_sunk_ok: false,
@@ -432,6 +442,7 @@ impl SunkClasses {
         self.tracker.settle();
         self.seen_ships.settle();
         self.class_counts.settle();
+        self.class_bank.settle();
         self.opening_classes.settle();
         self.incomplete.settle();
         self.kept_parts.settle();
@@ -481,7 +492,7 @@ impl SunkClasses {
             .map_or(self.parts.len() as u32, |m| m.saturating_add(1))
             .max(self.parts.len() as u32);
         out.push(
-            Column::new(CONVOY_PART, "Convoys")
+            Column::new(CONVOY_PART, CONVOYS_LABEL)
                 .format(Format::Integer)
                 .paint(Paint::Series(u8::try_from(convoy_slot % 256).unwrap_or(0))),
         );
@@ -597,14 +608,15 @@ impl SunkClasses {
 
     fn period_tokens(&self, holder: Holder, hour: i32) -> Result<Vec<(u32, i64)>, &'static str> {
         match self.tracker.period() {
-            Period::Running => Ok(self
-                .class_counts
-                .get(&holder)
-                .into_iter()
-                .flatten()
-                .filter(|&(_, &n)| n != 0)
-                .map(|(&token, &n)| (token, n))
-                .collect()),
+            Period::Running => {
+                let mut tokens: BTreeMap<u32, i64> = self.class_counts.get(&holder).cloned().unwrap_or_default();
+                for &(slot, id, token) in self.class_bank.banked_keys().filter(|&&(slot, id, _)| (slot, id) == holder) {
+                    let [before] = self.class_bank.banked(&(slot, id, token)).copied().unwrap_or([0]);
+                    let count = tokens.entry(token).or_insert(0);
+                    *count = count.saturating_add(before);
+                }
+                Ok(tokens.into_iter().filter(|&(_, n)| n != 0).collect())
+            }
             Period::Month => {
                 let Some(base) = self.tracker.month_base_for(SHIPS, hour) else {
                     return Ok(Vec::new());
@@ -645,7 +657,7 @@ impl SunkClasses {
         if self.mix_refused.is_some() || self.tracker.counting(SHIPS, hour).is_err() {
             return Vec::new();
         }
-        let slots: BTreeSet<u32> = self.tracker.entries.keys().map(|&(slot, _)| slot).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots();
         let mut active_tokens: BTreeSet<u32> = BTreeSet::new();
         for slot in slots {
             let Some((id, _)) = self.tracker.active(holders, slot) else { continue };
@@ -681,10 +693,10 @@ impl SunkClasses {
     }
 
     fn emit(&mut self, holders: &Holders, tokens: &In<'_>, hour: i32) {
-        let slots: BTreeSet<u32> = self.tracker.entries.keys().map(|&(slot, _)| slot).chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
         let groups = self.parts.len();
         for slot in slots {
-            let row = self.tracker.active(holders, slot).map(|(id, entries)| (id, *entries)).zip(holders.country(slot).cloned());
+            let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 self.incomplete.remove(&slot);
@@ -804,6 +816,7 @@ impl Fold for SunkClasses {
             changed = true;
         }
         if self.ingest_sunk(&sunk_in, &links_in, held, at.hour) {
+            self.class_bank.hold_all(self.class_counts.iter().flat_map(|(&(slot, id), counts)| counts.iter().map(move |(&token, &n)| ((slot, id, token), [n]))));
             changed = true;
         }
         let sunk_ok = self.ships_baselined && sunk_in.complete() && self.sunk_decode_err.is_none();
@@ -888,6 +901,11 @@ impl Fold for SunkClasses {
 
     }
 
+    fn joined(&mut self, missed: bool) {
+        self.class_bank.joined(missed);
+        self.tracker.joined(missed);
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
     }
@@ -917,11 +935,13 @@ impl Fold for SunkClasses {
             && self.opening_classes.export(OPENING_CLASSES, out, put_counts)
             && self.incomplete.export(INCOMPLETE, out, put_why)
             && self.kept_parts.export(PARTS, out, put_part)
+            && self.class_bank.export(CLASS_BANK, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let [entries, ships, convoys] = LossTracker::parts(TRACKER);
-        handover::claimed(records, &[SCALARS, handover::SHOWN, entries, ships, convoys, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS])?;
+        let tracker = LossTracker::parts(TRACKER);
+        let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2];
+        handover::claimed(records, &[&own[..], &tracker[..]].concat())?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the sunk ship classes' loose fields are not one record".to_owned());
@@ -935,6 +955,7 @@ impl Fold for SunkClasses {
         self.opening_classes.import(OPENING_CLASSES, records, counts_of)?;
         self.incomplete.import(INCOMPLETE, records, why_of)?;
         self.kept_parts.import(PARTS, records, part_of)?;
+        self.class_bank.import(CLASS_BANK, records)?;
         if self.kept_parts.keys().enumerate().any(|(at, &held)| usize::try_from(held).ok() != Some(at)) {
             return Err("the handed-over ship class columns are not numbered from 0 without a gap".to_owned());
         }
@@ -952,6 +973,7 @@ impl Fold for SunkClasses {
         let opening_classes = self.opening_classes.changed(OPENING_CLASSES, out, put_counts);
         let incomplete = self.incomplete.changed(INCOMPLETE, out, put_why);
         let parts = self.kept_parts.changed(PARTS, out, put_part);
-        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts
+        let class_bank = self.class_bank.changed(CLASS_BANK, out);
+        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts && class_bank
     }
 }

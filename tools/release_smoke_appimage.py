@@ -10,7 +10,7 @@ packaging/linux/appimage/shipped.json. Exits 1 when anything differs. Runs on Li
 
 --run         also audits dynamic dependencies of the runtime, executable and DXC, starts the
               image through FUSE and again with APPIMAGE_EXTRACT_AND_RUN=1 (usage, data CLI,
-              bake worker, and when --recording is given, recording open, self-bake and frame
+              and when --recording is given, recording open, data reads and frame
               render), and verifies zero desktop or MIME registrations are created.
 """
 import argparse
@@ -256,30 +256,10 @@ def run_mode(image, label, extra, recording=None):
                     if not parsed:
                         problems.append(f"{label}: data datasets --json returned empty data")
 
-        try:
-            worker = invoke(["--bake-worker", "--list"])
-        except (OSError, subprocess.TimeoutExpired) as error:
-            problems.append(f"{label}: --bake-worker --list failed to run: {error}")
-        else:
-            if worker.returncode != 0 or not worker.stdout.strip():
-                problems.append(f"{label}: --bake-worker --list failed (exit {worker.returncode}): {worker.stderr.strip()[:400]}")
-
         if recording is not None:
             rec_path = str(Path(recording).resolve())
-            worker_cache = scratch / "worker-cache"
-            worker_cache.mkdir()
             try:
-                baked = invoke(["--bake-worker", rec_path, "--cache", str(worker_cache), "--dataset", "world.factories"], timeout=180)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                problems.append(f"{label}: --bake-worker on recording failed: {error}")
-            else:
-                if baked.returncode != 0:
-                    problems.append(f"{label}: --bake-worker exited {baked.returncode}: {baked.stderr.strip()[:400]}")
-
-            cli_data = scratch / "cli-data"
-            cli_data.mkdir()
-            try:
-                read_out = invoke(["data", "read", rec_path, "world.factories", "--hour", "0", "--format", "json", "--data", str(cli_data)], timeout=180)
+                read_out = invoke(["data", "read", rec_path, "world.factories", "--hour", "0", "--format", "json"], timeout=180)
             except (OSError, subprocess.TimeoutExpired) as error:
                 problems.append(f"{label}: data read failed: {error}")
             else:

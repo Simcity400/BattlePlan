@@ -30,7 +30,7 @@ fn spring_1940(edit: impl FnOnce(&mut TimeChartBuilder)) -> TimeChartModel {
 }
 
 fn labels(l: &ChartLayout) -> Vec<String> {
-    l.months.as_ref().unwrap().slots.iter().filter_map(|s| s.label.as_ref().map(|x| x.text.clone())).collect()
+    l.months.as_ref().unwrap().slots.iter().flat_map(|s| s.labels.iter().map(|x| x.text.clone())).collect()
 }
 
 fn bar(l: &ChartLayout, month: u8) -> Vec<(String, i64)> {
@@ -54,7 +54,7 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
     assert!(months.cols[2].read && months.cols[2].parts[1].lo == months.cols[2].parts[1].hi, "a zero reading is read and stacks no height");
     let april = &months.cols[3];
     assert_eq!((april.open, april.hour, bar(l, 4)), (true, m.hour(), vec![("G".to_owned(), 30), ("A".to_owned(), 2)]), "the unfinished month shows its reading at the chart's hour");
-    assert_eq!(labels(l), ["1940", "Feb", "Mar", "Apr"], "January is its year; the other months are named");
+    assert_eq!(labels(l), ["Jan", "1940", "Feb", "Mar", "Apr"], "every month is named, its year under January");
     assert!(months.slots.windows(2).all(|w| w[0].x1 == w[1].x0) && months.slots.iter().all(|s| s.bar.0 > s.x0 && s.bar.1 < s.x1), "months share the plot evenly, each bar inside its slot");
     assert!(l.labels.is_empty() && l.time_ticks.is_empty() && l.playhead.is_none() && l.stamps.chunks.is_empty(), "the hour axis, line ends and history chunks give way to the month axis");
     assert_eq!(l.axis.lo, 0.0);
@@ -66,8 +66,8 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
     assert_eq!(tip.title, "February 1940");
     let rows: Vec<(String, String)> = tip.rows.iter().map(|r| (r.label.clone(), format!("{:?}", r.value))).collect();
     assert!(rows.iter().any(|(label, v)| label == "Ground" && v.contains("500")) && rows.iter().any(|(label, v)| label == "Air" && v.contains('9')), "{rows:?}");
-    assert!(rows.last().is_some_and(|(label, v)| label == crate::family::TOTAL && v.contains("509")), "the hover totals the month: {rows:?}");
-    assert_eq!(crate::tooltip(&m, l, &ChartTarget::Hour(m.hour())).unwrap().title, "April 1940, to 14 April", "the unfinished month says how far it runs");
+    assert!(rows.first().is_some_and(|(label, v)| label == crate::family::TOTAL && v.contains("509")), "the hover leads with the month's total: {rows:?}");
+    assert_eq!(crate::tooltip(&m, l, &ChartTarget::Hour(m.hour())).unwrap().title, "April 1940 \u{b7} So Far", "the unfinished month says So Far");
 
     let mut panel = shown_panel(&kit, m.clone(), (700.0, 300.0));
     let pl = panel.layout().unwrap().clone();
@@ -160,6 +160,34 @@ fn month_bars_fold_long_unrecorded_runs_in_true_time_order_and_hatch_a_month_clo
 }
 
 #[test]
+fn a_month_with_no_reading_of_its_own_draws_nothing_and_never_repeats_an_earlier_months_figure() {
+    use game_base::calendar::{month_index, month_last_hour};
+    let kit = Kit::new();
+    let (origin, head) = (at(1936, 9, 1, 1), at(1941, 1, 1, 1));
+    let build = |yearly: bool| {
+        losses(origin, head, true, |b| {
+            b.by_year(yearly);
+            let (sep, oct) = (month_index(origin), month_index(origin) + 1);
+            b.line("G", who("Ground", 0)).readings([(month_last_hour(sep), known(323)), (month_last_hour(oct), known(113))]);
+            b.line("A", who("Air", 1)).readings([(month_last_hour(sep), known(0)), (month_last_hour(oct), Value::NotRecorded(reason("Combat log unread")))]);
+        })
+    };
+    let l = draw(&kit, &build(false), None, &ChartState::default(), 900.0, 300.0).layout;
+    let months = l.months.as_ref().unwrap();
+    assert_eq!(bar(&l, 10)[..1], [("G".to_owned(), 113)], "October draws its own reading");
+    let later: Vec<_> = months.cols.iter().filter(|c| c.month > month_index(origin) + 1).collect();
+    assert!(!later.is_empty() && later.iter().all(|c| !c.read && c.parts.is_empty() && c.missing.is_empty()), "a month the chart holds no reading for draws nothing, never October's 113 again");
+    assert!(months.slots.iter().any(|s| s.folded() && s.months.1 == month_index(head)), "the unrecorded run folds to the chart's hour");
+    let tip = crate::tooltip(&build(false), &l, &ChartTarget::Hour(at(1939, 6, 1, 1))).unwrap();
+    assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "Not Recorded"), ("Air", "Not Recorded")].map(|(a, b)| (a.to_owned(), b.to_owned())), "the hover never repeats October's figure either");
+
+    let l = draw(&kit, &build(true), None, &ChartState::default(), 900.0, 300.0).layout;
+    let years = &l.months.as_ref().unwrap().cols;
+    assert_eq!(years.iter().map(|c| (c.year(), c.read)).collect::<Vec<_>>(), [(1936, true), (1937, false), (1938, false), (1939, false), (1940, false), (1941, false)], "a year with no month of its own is not drawn");
+    assert_eq!(bar(&l, 9), [("G".to_owned(), 436)], "1936 sums September and October once each; Air's unread October leaves its year not recorded");
+}
+
+#[test]
 fn an_unchanged_month_frame_builds_nothing_and_a_step_at_1500_lines_rebuilds_only_the_open_month() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -234,4 +262,152 @@ fn worked_example_a_view_gives_each_month_its_closing_and_steps_the_open_month_a
     let months = l.months.as_ref().unwrap();
     let totals: Vec<(u8, Vec<i64>, bool)> = months.cols.iter().map(|c| (game_base::calendar::month_year(c.month).1, c.parts.iter().map(|p| i64::try_from(p.value.trunc()).unwrap_or_default()).collect(), c.open)).collect();
     assert_eq!(totals, [(9, vec![120, 4, 0], false), (10, vec![950, 10, 3], false), (11, vec![410, 0, 1], false), (12, vec![6, 0, 0], true)], "each month shows the reading in force at its last hour; the new month opens with its own readings");
+}
+
+fn war_years(yearly: bool, head: i32) -> TimeChartModel {
+    use game_base::calendar::{month_index, month_last_hour};
+    let start = at(1940, 1, 1, 1);
+    losses(start, head, true, |b| {
+        b.by_year(yearly);
+        let months: Vec<i32> = (month_index(start)..=month_index(head)).collect();
+        let close = |m: i32| month_last_hour(m).min(head);
+        b.line("G", who("Ground", 0)).readings(months.iter().map(|&m| (close(m), known(100))));
+        b.line("A", who("Air", 1)).readings(months.iter().map(|&m| {
+            let unread = game_base::calendar::month_year(m) == (1941, 3);
+            (close(m), if unread { Value::NotRecorded(reason("Combat log unread")) } else { known(10) })
+        }));
+        b.line("N", who("Navy", 2)).readings(months.iter().map(|&m| (close(m), known(0))));
+    })
+}
+
+fn tip_rows(tip: &widget_core::tooltip::Tooltip) -> Vec<(String, String)> {
+    tip.rows
+        .iter()
+        .map(|r| {
+            let v = match &r.value {
+                TipValue::Figure(f) => f.clone(),
+                TipValue::NotRecorded(_) => "Not Recorded".to_owned(),
+                other => format!("{other:?}"),
+            };
+            (r.label.clone(), v)
+        })
+        .collect()
+}
+
+#[test]
+fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_not_recorded_for_its_year() {
+    let kit = Kit::new();
+    let head = at(1942, 4, 14, 9);
+    let m = war_years(true, head);
+    let l = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout;
+    let months = l.months.as_ref().expect("a yearly chart lays out columns");
+    assert_eq!(months.columns, crate::months::Columns::Years);
+    let years: Vec<(i32, bool)> = months.cols.iter().map(|c| (c.year(), c.open)).collect();
+    assert_eq!(years, [(1940, false), (1941, false), (1942, true)], "one column per year; the year in progress is open");
+    assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0)], "a whole year sums its twelve months");
+    let y1941 = &months.cols[1];
+    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0)], "Air lost March 1941, so its year draws no partial sum");
+    assert_eq!(y1941.missing.iter().map(RowKey::as_str).collect::<Vec<_>>(), ["A"]);
+    assert_eq!(labels(&l), ["1940", "1941", "1942"]);
+
+    let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
+    assert_eq!(tip.title, "1941");
+    assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0");
+    assert_eq!(tip.note, None, "a hover says no more than the data");
+    let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
+    assert_eq!(open.title, "1942 \u{b7} So Far");
+    assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");
+    assert!(months.so_far.is_some(), "a wide open column says So Far");
+
+    let closed = war_years(true, at(1941, 12, 31, 24));
+    let l = draw(&kit, &closed, None, &ChartState::default(), 700.0, 300.0).layout;
+    assert!(l.months.as_ref().unwrap().cols.iter().all(|c| !c.open) && l.months.as_ref().unwrap().so_far.is_none(), "a year closes at its last hour");
+}
+
+#[test]
+fn a_click_on_a_year_drills_into_its_months_and_the_back_chip_or_escape_returns_to_all_years() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = war_years(true, at(1942, 4, 14, 9));
+    let mut panel = shown_panel(&kit, m, (700.0, 300.0));
+    let slot = panel.layout().unwrap().months.as_ref().unwrap().slots[1].clone();
+    let inside = Point::new(f32::midpoint(slot.x0, slot.x1), panel.layout().unwrap().plot.centre().y);
+    let _ = panel.pointer_move(&cx, inside);
+    panel.rebuild(&cx, Fades::NONE);
+    let _ = panel.press(&cx, inside, widget_core::Button::Primary);
+    let intents = panel.release(&cx, inside, widget_core::Button::Primary);
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(intents.is_empty(), "{intents:?}");
+    assert_eq!(panel.state().drill, Some(1941));
+    let months = panel.layout().unwrap().months.as_ref().unwrap();
+    assert_eq!(months.columns, crate::months::Columns::Year(1941));
+    assert_eq!(months.cols.iter().map(|c| game_base::calendar::month_year(c.month)).collect::<Vec<_>>(), (1..=12).map(|mo| (1941, mo)).collect::<Vec<_>>(), "the drilled year shows its twelve months");
+    assert_eq!(labels(panel.layout().unwrap())[..3], ["Jan", "Feb", "Mar"]);
+    let drill = TimeChart::back(panel.model().map(|m| &**m), panel.state()).expect("a drilled year");
+    assert_eq!((drill.title("V"), drill.back("V"), drill.path("V")), ("V In 1941".to_owned(), "Back To V".to_owned(), "V \u{203a} 1941".to_owned()), "the drilled title names the year and the back button steps back to the widget");
+    let crumbs: Vec<String> = panel.semantics().into_iter().filter(|n| n.name == "Back To V").map(|n| n.name).collect();
+    assert_eq!(crumbs.len(), 2, "the back button and the foot's first crumb both step back to all years");
+    let back = panel.semantics().into_iter().find(|n| n.name == "Back To V").expect("the back button takes the icon's slot");
+    let _ = panel.activate(&cx, back.key);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!((panel.state().drill, panel.layout().unwrap().months.as_ref().unwrap().columns), (None, crate::months::Columns::Years));
+
+    let _ = panel.press(&cx, inside, widget_core::Button::Primary);
+    let _ = panel.release(&cx, inside, widget_core::Button::Primary);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.state().drill, Some(1941));
+    let _ = panel.key(&cx, Nav::Escape, Mods::default(), 0);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.state().drill, None, "Escape returns to all years");
+}
+
+#[test]
+fn by_month_columns_show_every_month_with_month_labels_and_each_year_under_january() {
+    let kit = Kit::new();
+    let m = war_years(false, at(1942, 4, 14, 9));
+    let l = draw(&kit, &m, None, &ChartState::default(), 1_400.0, 300.0).layout;
+    let months = l.months.as_ref().unwrap();
+    assert_eq!((months.columns, months.cols.len()), (crate::months::Columns::Months, 28));
+    let rows: Vec<(String, u8)> = months.slots.iter().flat_map(|s| s.labels.iter().map(|x| (x.text.clone(), x.row))).collect();
+    assert!(rows.contains(&("Jan".to_owned(), 0)) && rows.contains(&("Feb".to_owned(), 0)), "{rows:?}");
+    assert_eq!(rows.iter().filter(|(_, row)| *row == 1).map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["1940", "1941", "1942"], "each year sits under its January");
+    let narrow = draw(&kit, &war_years(true, at(1942, 4, 14, 9)), None, &ChartState { drill: Some(1941), ..ChartState::default() }, 360.0, 300.0).layout;
+    assert_eq!(labels(&narrow)[..2], ["J", "F"], "a narrow drilled year shortens months to their initials");
+    let narrow = draw(&kit, &war_years(true, at(1942, 4, 14, 9)), None, &ChartState::default(), 360.0, 300.0).layout;
+    assert_eq!(labels(&narrow), ["'40", "'41", "'42"], "a narrow chart shortens years");
+}
+
+#[test]
+fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed_are_not_gaps() {
+    use game_base::calendar::{month_index, month_last_hour};
+    let kit = Kit::new();
+    let (origin, head) = (at(1936, 1, 1, 1), at(1936, 12, 31, 24));
+    let july = month_index(at(1936, 7, 1, 1));
+    let build = |yearly: bool, gap: bool| {
+        losses(origin, head, true, |b| {
+            b.by_year(yearly);
+            let read: Vec<i32> = (july..july + 6).filter(|m| !gap || ![july + 2, july + 3].contains(m)).collect();
+            b.line("S", who("Spain", 0)).readings(read.iter().map(|&m| (month_last_hour(m), known(100))));
+        })
+    };
+    let year_tip = |model: &TimeChartModel| {
+        let l = draw(&kit, model, None, &ChartState::default(), 700.0, 300.0).layout;
+        crate::tooltip(model, &l, &ChartTarget::Hour(at(1936, 9, 1, 1))).expect("the year has a hover").rows[0].value.clone()
+    };
+    assert_eq!(year_tip(&build(true, false)), TipValue::Figure("600".to_owned()), "the months before the country existed are no gap, so its year is whole");
+    assert!(
+        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
+        "a year whose September and October were not read is at least the months it holds, never a plain total"
+    );
+
+    let monthly = build(false, false);
+    let l = draw(&kit, &monthly, None, &ChartState::default(), 900.0, 300.0).layout;
+    let months = l.months.as_ref().unwrap();
+    assert!(months.cols.iter().filter(|c| c.month < july).all(|c| c.outside && !c.read), "January to June 1936 are outside the country's existence");
+    assert!(months.cols.iter().filter(|c| c.month >= july).all(|c| !c.outside && c.read));
+    let before = crate::tooltip(&monthly, &l, &ChartTarget::Hour(at(1936, 3, 1, 1))).expect("a month before the country existed has a hover");
+    assert!(before.rows.iter().all(|r| r.value == TipValue::NotApplicable(widget_core::value::Reason::from(crate::family::OUTSIDE))), "and says so, not that it was unread: {:?}", before.rows);
+    let gapped = build(false, true);
+    let l = draw(&kit, &gapped, None, &ChartState::default(), 900.0, 300.0).layout;
+    assert!(l.months.as_ref().unwrap().cols.iter().filter(|c| c.month == july + 2).all(|c| !c.outside && !c.read), "a month the country was not read in is unread, not outside it");
 }

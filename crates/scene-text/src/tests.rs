@@ -468,8 +468,8 @@ fn face_of(text: &TextSystem, id: scene_marks::GlyphId) -> (String, u32) {
     (inner.fonts.faces[usize::from(key.face)].name.clone(), key.glyph)
 }
 
-fn roles(interface: Option<&str>, display: Option<&str>, tables: Option<&str>) -> [Option<String>; 4] {
-    [interface.map(str::to_owned), display.map(str::to_owned), tables.map(str::to_owned), None]
+fn roles(interface: Option<&str>, display: Option<&str>, tables: Option<&str>) -> crate::Families {
+    [interface.map(str::to_owned), display.map(str::to_owned), tables.map(str::to_owned), None, None]
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn one_face_is_loaded_once_however_many_roles_and_shapes_use_it() {
     let names = text.face_names();
     assert_eq!(names.iter().filter(|n| *n == "Test Tabular").count(), 1, "faces loaded: {names:?}");
     assert!(!text.choose(roles(Some("Test Tabular"), Some("Test Tabular"), Some("Test Tabular"))), "the same choice changes nothing");
-    assert!(text.choose([None, None, None, None]));
+    assert!(text.choose([None, None, None, None, None]));
     let body = style(12.0, 400, false);
     assert!(text.shape("1111", &body, None).glyphs.iter().all(|g| face_of(&text, g.id).0 == "Inter latin"), "cleared, the role draws Inter again");
 }

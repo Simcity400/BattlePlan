@@ -39,24 +39,24 @@ pub static DOCTRINE: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
     columns: &[
-        ColumnSpec::new(COL_FOLDER_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine folder").label("Folder ordinal"),
-        ColumnSpec::new(COL_FOLDER_ID, CellKind::Text, "The lexical token spelling of the doctrine folder").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine folder").label("Folder Ordinal"),
+        ColumnSpec::new(COL_FOLDER_ID, CellKind::Text, "The lexical token spelling of the doctrine folder").label("Folder Key"),
         ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The doctrine folder's name from the recording's definitions and names, or its name key where the localisation has no entry for it").label("Folder"),
-        ColumnSpec::new(COL_GRAND_NAME, CellKind::Text, "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen").label("Grand doctrine"),
-        ColumnSpec::new(COL_TRACK_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine track; empty on a folder-only row").label("Track ordinal"),
+        ColumnSpec::new(COL_GRAND_NAME, CellKind::Text, "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen").label("Grand Doctrine"),
+        ColumnSpec::new(COL_TRACK_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine track; empty on a folder-only row").label("Track Ordinal"),
         ColumnSpec::new(COL_SUB_NAME, CellKind::Text, "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen").label("Subdoctrine"),
         ColumnSpec::new(COL_UNLOCKED, CellKind::Value, "The recorded count of unlocked mastery reward steps on this track").label("Unlocked"),
         ColumnSpec::new(COL_MASTERY, CellKind::Value, "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row").label("Mastery"),
         ColumnSpec::new(COL_BANK, CellKind::Value, "Recorded banked mastery on this track (fixed5)").label("Banked"),
-        ColumnSpec::new(COL_DAILY, CellKind::Value, "Recorded units' daily mastery gain on this track (fixed5)").label("Units' daily gain"),
-        ColumnSpec::new(COL_EFFECTIVE_DAILY, CellKind::Value, "Recorded effective daily mastery gain on this track (fixed5)").label("Daily gain"),
+        ColumnSpec::new(COL_DAILY, CellKind::Value, "Recorded units' daily mastery gain on this track (fixed5)").label("Units' Daily Gain"),
+        ColumnSpec::new(COL_EFFECTIVE_DAILY, CellKind::Value, "Recorded effective daily mastery gain on this track (fixed5)").label("Daily Gain"),
         ColumnSpec::new(COL_TRACK_NAME, CellKind::Text, "The authored doctrine track's name from the recording's definitions, or partial with Track N when unavailable").label("Track"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The subdoctrine's sprite handle from the recording's content definitions; empty when undeclared"),
-        ColumnSpec::new(COL_MAX, CellKind::Value, "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable").label("Full track"),
+        ColumnSpec::new(COL_MAX, CellKind::Value, "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable").label("Full Track"),
         ColumnSpec::new(COL_REWARD_COUNT, CellKind::Value, "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable").label("Steps"),
-        ColumnSpec::new(COL_NEXT_REWARD, CellKind::Text, "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen").label("Next reward"),
-        ColumnSpec::new(COL_REWARD_ORDINAL, CellKind::Value, "The zero-based reward step ordinal on a reward child row; empty on track and folder rows").label("Reward ordinal"),
-        ColumnSpec::new(COL_COMPLETED, CellKind::Text, "The names of the folder's recorded completed subdoctrines, in recorded order, on its folder and track rows; empty when none is completed").label("Completed subdoctrines"),
+        ColumnSpec::new(COL_NEXT_REWARD, CellKind::Text, "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen").label("Next Reward"),
+        ColumnSpec::new(COL_REWARD_ORDINAL, CellKind::Value, "The zero-based reward step ordinal on a reward child row; empty on track and folder rows").label("Reward Ordinal"),
+        ColumnSpec::new(COL_COMPLETED, CellKind::Text, "The names of the folder's recorded completed subdoctrines, in recorded order, on its folder and track rows; empty when none is completed").label("Completed Subdoctrines"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -94,7 +94,7 @@ pub static DATASET: Dataset = Dataset {
         LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -605,6 +605,7 @@ impl Fold for Doctrine {
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
+            self.shown.populate(Population::default());
             self.shown.refuse(Some(Arc::from(why)));
             self.refused = true;
             return;
@@ -718,7 +719,6 @@ impl Fold for Doctrine {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -811,7 +811,6 @@ impl Fold for DoctrineFolders {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
     }
-
 
     fn settle(&mut self) -> bool {
 
@@ -1019,7 +1018,7 @@ pub(crate) mod tests {
     #[test]
     fn doctrine_fold_resolves_names_tracks_unplaced_slots_and_refusals() {
         let campaign = doctrine_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
         let s0 = &states[&0];
         assert!(s0.missing.is_none());
         assert_eq!(s0.population.unplaced, 1, "unheld slot 9 counted as unplaced");
@@ -1057,5 +1056,6 @@ pub(crate) mod tests {
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");
         assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Doctrine folders")));
+        assert_eq!(states[&35].population, dataset::rows::Population::default(), "a refused hour keeps no unplaced count from the hour before it, so it reads the same however it was reached");
     }
 }

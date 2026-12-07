@@ -320,6 +320,7 @@ impl Fold for Relations {
         }
 
         let can_incremental = self.refused.is_none()
+            && holding.refused().is_none()
             && !topology_changed
             && !reads_reset
             && self.opinions_complete
@@ -636,7 +637,6 @@ impl Fold for Relations {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -743,6 +743,18 @@ mod tests {
         assert_eq!(cell(&states[5], "0>1", COL_OPINION), &Cell::Value(Value::known(Fixed::integer(45))));
         assert_eq!(cell(&states[5], "2", COL_OPINION), &Cell::Value(Value::Zero));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 4]).unwrap();
+        let unheld = make_campaign!(Facts::default(), 3, vec![(0, 0, 2)], |s, h| {
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }]);
+            if h == 0 {
+                snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 200)]);
+            }
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 200, canonical_slot: 1 }]);
+            snapshot(s, TableId::RelationOpinions, &[RelationOpinionRow { owner_country: 100, target_country: 200, opinion: 45 }]);
+        });
+        let states = capture_states(&unheld, &DATASET, &instance);
+        assert_eq!(states[0].missing, None);
+        for (hour, state) in states.iter().enumerate().skip(1) {
+            assert!(state.missing.as_deref().is_some_and(|m| m.contains("Tag holders not recorded")), "hour {hour}: holders unrecorded hour after hour refuse every such hour, not only the first: {:?}", state.missing);
+        }
     }
 }

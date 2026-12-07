@@ -15,8 +15,8 @@ use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE
 
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
-pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank both measures by", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
-pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals in chart labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
+pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank Both Measures By", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
+pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
 const OTHER: &str = "other";
 const HELD_STATES: &str = "held";
@@ -45,7 +45,7 @@ fn base(key: &RowKey) -> &str {
     key.as_str().split_once(':').map_or(key.as_str(), |(base, _)| base)
 }
 
-fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -85,13 +85,13 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         unplaced: population.unplaced,
         breakdown: population.breakdown.clone(),
     };
-    widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
     kind: "occupation-trend",
     view: "race",
-    title: "Occupation trend",
+    title: "Occupation Trend",
     group: "Occupation",
     label: "Race",
     family: Family::Bars,
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn occupation_trend_race_ranks_occupiers_by_average_resistance_and_keeps_missing_named() {
         assert_eq!(RACE.hosted(), Ok(()));
-        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("occupation-trend", "race", "Occupation trend", "Occupation", "Race"));
+        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("occupation-trend", "race", "Occupation Trend", "Occupation", "Race"));
         let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("occupation trend race is BarsAt") };
 
         let held = BTreeMap::from([

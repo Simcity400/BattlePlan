@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtSize, BandEdges, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -48,6 +48,132 @@ pub struct Moving {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ranked {
+    pub row: Key,
+    pub with: (Option<Key>, Option<Key>),
+    pub place: u32,
+    pub enter: Option<f32>,
+    pub leave: Option<f32>,
+    pub reach: f32,
+    pub plate: Key,
+    pub up: Key,
+    pub down: Key,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankedSlots {
+    pub plate: SlotId,
+    pub up: SlotId,
+    pub down: SlotId,
+}
+
+impl Ranked {
+    pub fn keys(&self) -> impl Iterator<Item = Key> {
+        [Some(self.row), self.with.0, self.with.1].into_iter().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Length {
+    pub key: Key,
+    pub length: Tween<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eased {
+    pub key: Key,
+    pub within: Key,
+    pub to: Tween<scene_marks::Lanes>,
+    pub shade: Tween<f32>,
+    pub shift: bool,
+}
+
+impl Eased {
+    pub fn rect(key: Key, within: Key, rect: Tween<Rect>) -> Self {
+        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false }
+    }
+
+    pub fn sector(key: Key, within: Key, radii: (f32, f32), angles: Tween<(f32, f32)>) -> Self {
+        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false }
+    }
+
+    pub fn band(key: Key, within: Key, edges: Tween<BandEdges>) -> Self {
+        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false }
+    }
+
+    pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
+        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false }
+    }
+
+    pub fn shift(key: Key, within: Key, at: Tween<Point>) -> Self {
+        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true }
+    }
+
+    pub fn flip(key: Key, within: Key, about: Point, vertical: f32) -> Self {
+        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true }
+    }
+
+    pub fn placed(&self, rides: Transform, lanes: scene_marks::Lanes) -> Transform {
+        let [x, y, sx, sy] = lanes;
+        let [fx, fy, ..] = self.to.from;
+        let (tx, ty) = (x - fx * sx, y - fy * sy);
+        Transform {
+            translate: Point::new(rides.translate.x + tx * rides.scale.x, rides.translate.y + ty * rides.scale.y),
+            scale: Point::new(rides.scale.x * sx, rides.scale.y * sy),
+            opacity: rides.opacity,
+        }
+    }
+
+    pub fn at(&self, fraction: f32) -> (scene_marks::Lanes, f32) {
+        let lerp = |a: f32, b: f32| a + (b - a) * fraction;
+        (std::array::from_fn(|i| lerp(self.to.from[i], self.to.to[i])), lerp(self.shade.from, self.shade.to))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickLabel {
+    pub key: Key,
+    pub at: f32,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ticks {
+    pub axis: AxisKey,
+    pub origin: f32,
+    pub sign: f32,
+    pub gap: f32,
+    pub reach: f32,
+    pub labels: Vec<TickLabel>,
+    pub opacity: f32,
+}
+
+impl Ticks {
+    pub fn placed(&self, scale: f32, shown: f32) -> Vec<Option<f32>> {
+        let end = self.origin + self.sign * (shown * scale + self.reach.max(0.0));
+        let (lo, hi) = (self.origin.min(end), self.origin.max(end));
+        let mut free = f32::NEG_INFINITY;
+        let mut out = vec![None; self.labels.len()];
+        let mut order: Vec<usize> = (0..self.labels.len()).collect();
+        order.sort_by(|&a, &b| (self.sign * self.labels[a].at).total_cmp(&(self.sign * self.labels[b].at)));
+        for i in order {
+            let l = &self.labels[i];
+            if l.at > shown || l.at < 0.0 {
+                continue;
+            }
+            let x = self.origin + self.sign * l.at * scale;
+            let left = (x - f32::midpoint(l.width, 0.0)).clamp(lo, (hi - l.width).max(lo)).round();
+            if left < free {
+                continue;
+            }
+            free = left + l.width + self.gap;
+            out[i] = Some(left);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pulse {
     pub key: Key,
     pub low: f32,
@@ -59,7 +185,7 @@ pub struct Pulse {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wants {
-    pub art: Vec<Arc<str>>,
+    pub art: Vec<(Arc<str>, ArtSize)>,
     pub wake_ms: Option<u32>,
 }
 
@@ -67,12 +193,32 @@ pub struct Wants {
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
+    pub lengths: Vec<Length>,
+    pub eased: Vec<Eased>,
+    pub ticks: Vec<Ticks>,
+    pub ranked: Vec<Ranked>,
     pub axes: Vec<Axis>,
     pub pulses: Vec<Pulse>,
     pub domains: Vec<Domain>,
     pub projections: Vec<Projection>,
     pub stacks: Vec<Stack>,
+    pub layers: HashMap<Key, f32>,
+    pub painted: Vec<Vec<(Key, f32)>>,
     pub wants: Wants,
+    pub hour: Option<i32>,
+}
+
+pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Vec<usize> {
+    let mut order: Vec<(bool, f32, usize)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, &(key, top))| match layers.get(&key) {
+            Some(&y) => (true, y, i),
+            None => (layers.is_empty(), top, i),
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+    order.into_iter().map(|(.., i)| i).collect()
 }
 
 impl<T> Default for Picture<T> {
@@ -80,12 +226,19 @@ impl<T> Default for Picture<T> {
         Self {
             targets: HashMap::new(),
             moving: Vec::new(),
+            lengths: Vec::new(),
+            eased: Vec::new(),
+            ticks: Vec::new(),
+            ranked: Vec::new(),
             axes: Vec::new(),
             pulses: Vec::new(),
             domains: Vec::new(),
             projections: Vec::new(),
             stacks: Vec::new(),
+            layers: HashMap::new(),
+            painted: Vec::new(),
             wants: Wants::default(),
+            hour: None,
         }
     }
 }
@@ -99,12 +252,17 @@ impl<T: Clone> Picture<T> {
 #[derive(Clone, Debug)]
 enum Declaration {
     Moving(Moving),
+    Length(Length),
+    Eased(Eased),
+    Ticks(Ticks),
+    Ranked(Ranked),
     Pulse(Pulse),
     Axis(Axis),
     Domain(Domain),
     Projection(Projection),
     Stack(Stack),
-    Art(Arc<str>),
+    Layered(Vec<(Key, f32)>),
+    Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
 }
@@ -113,6 +271,10 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Length(l) => self.lengths.push(l),
+            Declaration::Eased(e) => self.eased.push(e),
+            Declaration::Ticks(t) => self.ticks.push(Ticks { opacity: t.opacity * dim, ..t }),
+            Declaration::Ranked(r) => self.ranked.push(r),
             Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
             Declaration::Axis(a) => {
                 self.axes.retain(|x| x.key != a.key);
@@ -124,25 +286,45 @@ impl<T> Picture<T> {
             }
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
-            Declaration::Art(h) => {
-                if !self.wants.art.contains(&h) {
-                    self.wants.art.push(h);
+            Declaration::Layered(rows) => self.painted.push(rows),
+            Declaration::Art(handle, size) => {
+                if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
+                    self.wants.art.push((handle, size));
                 }
             }
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
-            Declaration::Clock(_) => {}
+            Declaration::Clock(hour) => self.hour = Some(hour),
         }
     }
 
     fn mark(&self) -> Mark {
-        Mark { moving: self.moving.len(), pulses: self.pulses.len(), projections: self.projections.len(), stacks: self.stacks.len(), art: self.wants.art.len(), wake_ms: self.wants.wake_ms }
+        Mark {
+            moving: self.moving.len(),
+            lengths: self.lengths.len(),
+            eased: self.eased.len(),
+            ticks: self.ticks.len(),
+            ranked: self.ranked.len(),
+            pulses: self.pulses.len(),
+            projections: self.projections.len(),
+            stacks: self.stacks.len(),
+            painted: self.painted.len(),
+            art: self.wants.art.len(),
+            wake_ms: self.wants.wake_ms,
+            hour: self.hour,
+        }
     }
 
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
+        self.lengths.truncate(mark.lengths);
+        self.eased.truncate(mark.eased);
+        self.ticks.truncate(mark.ticks);
+        self.ranked.truncate(mark.ranked);
+        self.hour = mark.hour;
         self.pulses.truncate(mark.pulses);
         self.projections.truncate(mark.projections);
         self.stacks.truncate(mark.stacks);
+        self.painted.truncate(mark.painted);
         self.wants.art.truncate(mark.art);
         self.wants.wake_ms = mark.wake_ms;
         for r in replaced {
@@ -175,11 +357,17 @@ impl<T> Picture<T> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mark {
     moving: usize,
+    lengths: usize,
+    eased: usize,
+    ticks: usize,
+    ranked: usize,
     pulses: usize,
     projections: usize,
     stacks: usize,
+    painted: usize,
     art: usize,
     wake_ms: Option<u32>,
+    hour: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -234,15 +422,34 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
+    pub(crate) fn hold(&mut self, held: impl Iterator<Item = (Key, f32)>) {
+        self.picture.layers.clear();
+        self.picture.layers.extend(held);
+    }
+
+    pub fn layered(&mut self, rows: impl IntoIterator<Item = (Key, f32)>) -> Vec<usize> {
+        let rows: Vec<(Key, f32)> = rows.into_iter().collect();
+        let order = paint_order(&rows, &self.picture.layers);
+        self.record(Declaration::Layered(rows));
+        order
+    }
+
     pub fn begin(&mut self) {
         self.b.clear();
         let p = &mut self.picture;
         p.moving.clear();
+        p.lengths.clear();
+        p.eased.clear();
+        p.ticks.clear();
+        p.ranked.clear();
+        p.hour = None;
         p.axes.clear();
         p.pulses.clear();
         p.domains.clear();
         p.projections.clear();
         p.stacks.clear();
+        p.layers.clear();
+        p.painted.clear();
         p.wants.art.clear();
         p.wants.wake_ms = None;
         self.body = None;
@@ -410,6 +617,38 @@ impl<T: Hash + Clone> Out<T> {
         slot
     }
 
+    pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {
+        self.record(Declaration::Ranked(ranked));
+        let hidden = Transform::IDENTITY.with_opacity(0.0);
+        RankedSlots { plate: self.b.slot(ranked.plate, hidden), up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
+    }
+
+    pub fn length(&mut self, key: Key, length: Tween<f32>) {
+        self.record(Declaration::Length(Length { key, length }));
+    }
+
+    pub fn eased(&mut self, eased: Eased) -> SlotId {
+        self.record(Declaration::Eased(eased));
+        let rides = self.b.slot_transform(eased.within).unwrap_or(Transform::IDENTITY);
+        let at_rest = if eased.shift { eased.placed(rides, eased.to.from) } else { rides };
+        let slot = self.b.slot(eased.key, at_rest);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn ticks(&mut self, ticks: Ticks, scale: f32, shown: f32) -> Vec<SlotId> {
+        let placed = ticks.placed(scale, shown);
+        let opacity = ticks.opacity * self.dim;
+        let slots = ticks
+            .labels
+            .iter()
+            .zip(placed)
+            .map(|(l, left)| self.b.slot(l.key, Transform { translate: Point::new(left.unwrap_or(0.0), 0.0), scale: Point::new(1.0, 1.0), opacity: if left.is_some() { opacity } else { 0.0 } }))
+            .collect();
+        self.record(Declaration::Ticks(ticks));
+        slots
+    }
+
     pub fn domain(&mut self, domain: Domain) {
         self.record(Declaration::Domain(domain));
     }
@@ -430,14 +669,19 @@ impl<T: Hash + Clone> Out<T> {
     pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
         self.record(Declaration::Stack(stack.clone()));
         let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
-        let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
-        let slots = stack
+        let wanted: Vec<f32> = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.wanted(0.0, d));
+        let ys = stack.placed(&wanted);
+        for ((i, y), w) in stack.items.iter().zip(&ys).zip(&wanted) {
+            if let Some(leader) = i.leader {
+                self.b.slot(leader.key, leader.transform(*w, *y, stack.opacity));
+            }
+        }
+        stack
             .items
             .iter()
             .zip(ys)
             .map(|(i, y)| self.b.slot(i.key, Transform { translate: Point::new(i.x, y), scale: Point::new(1.0, 1.0), opacity: stack.opacity }))
-            .collect();
-        slots
+            .collect()
     }
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
@@ -456,8 +700,8 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
-    pub fn want_art(&mut self, handle: &Arc<str>) {
-        self.record(Declaration::Art(handle.clone()));
+    pub fn want_art(&mut self, handle: &Arc<str>, size: ArtSize) {
+        self.record(Declaration::Art(handle.clone(), size));
     }
 
     pub fn wake_after(&mut self, ms: u32) {

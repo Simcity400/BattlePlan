@@ -5,7 +5,6 @@ use playback_clock::Sample;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Holding, Order, Part, Wants};
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::details::{Details, DetailsEffect, DetailsEvent, Origin};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
@@ -30,9 +29,8 @@ use crate::update::{Update, UpdateEffect, UpdateEvent};
 pub enum Section {
     Folders,
     Appearance,
-    Graphics,
-    Updates,
-    Diagnostics,
+    Map,
+    About,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +50,6 @@ pub struct Start {
     pub launch: Option<Launch>,
     pub session: Folders,
     pub set_aside: Folders,
-    pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
     pub grid: GridMetrics,
 }
@@ -86,10 +83,6 @@ pub enum AppEvent {
     Open(PathBuf),
     Show(Role),
     Campaign(Role, CampaignEvent),
-    Bake(BakeEvent),
-    Missing { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
-    RetryBake { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
-    Damaged { role: Role, revision: String, branch: u64, part: Part },
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
@@ -129,7 +122,6 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
-    Bake(BakeEffect),
     Header(Role, HeaderEffect),
     Map(MapSurface, MapEffect),
     PopOut(PopOutEffect),
@@ -151,7 +143,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } | AppEvent::FoldersChecked { .. } => true,
+            AppEvent::FoldersChecked { .. } => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -172,7 +164,6 @@ impl AppEvent {
         match self {
             AppEvent::Go(_) => "navigation",
             AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
@@ -212,7 +203,6 @@ pub const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
 pub struct App {
     location: Location,
     campaigns: Campaigns,
-    bakes: Bakes,
     library: Library,
     edits: Edits,
     notes: Persisted<CampaignNotes>,
@@ -237,7 +227,6 @@ pub struct App {
     borrowed: bool,
     notices: Notices,
     files: FileJobs,
-    built_in_themes: Vec<String>,
     paths: PathSyntax,
     grid: GridMetrics,
     set_aside: Folders,
@@ -289,7 +278,6 @@ impl App {
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
-            bakes: Bakes::default(),
             library: Library::default(),
             edits: Edits::default(),
             notes: Persisted::loaded(notes),
@@ -314,7 +302,6 @@ impl App {
             borrowed: false,
             notices: Notices::new(notices),
             files: FileJobs::default(),
-            built_in_themes: start.built_in_themes,
             paths: start.paths,
             grid: start.grid,
             set_aside: start.set_aside,
@@ -362,12 +349,12 @@ impl App {
         }
     }
 
-    pub fn campaigns(&self) -> &Campaigns {
-        &self.campaigns
+    pub fn page(&self) -> Location {
+        self.back()
     }
 
-    pub fn bakes(&self) -> &Bakes {
-        &self.bakes
+    pub fn campaigns(&self) -> &Campaigns {
+        &self.campaigns
     }
 
     pub fn library(&self) -> &Library {
@@ -388,6 +375,10 @@ impl App {
 
     pub fn sample(&self) -> Option<Sample> {
         self.playback.sample()
+    }
+
+    fn playhead(&self, extent: playback_clock::Extent) -> i32 {
+        self.sample().map_or(extent.first, |sample| (sample.position.floor() as i32).clamp(extent.first, extent.last))
     }
 
     pub fn pages(&self) -> &Pages {
@@ -587,6 +578,10 @@ impl App {
         crate::layout::arranged(self.pages.placements(), self.width, self.grid)
     }
 
+    pub fn narrow(&self) -> bool {
+        crate::layout::narrow(self.width)
+    }
+
     pub fn unsaved(&self) -> Unsaved {
         use crate::leaving::{Item, Pending};
         let pending = |status: WriteStatus| match status {
@@ -609,9 +604,6 @@ impl App {
             Exporting::Failed { .. } => Some(Item::Export { failed: true }),
             _ => None,
         });
-        if self.bakes.in_flight() {
-            items.insert(Item::Bake);
-        }
         Unsaved { items }
     }
 
@@ -672,7 +664,6 @@ impl App {
         loop {
             self.follow_layout_save(effects);
             self.follow_frames();
-            self.follow_bakes(effects);
             if !self.follow_leaving(effects) {
                 break;
             }
@@ -846,32 +837,6 @@ impl App {
                 out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                 Outcome::Applied(out)
             }
-            AppEvent::Bake(BakeEvent::Held { .. } | BakeEvent::Missing(_) | BakeEvent::Retry(_) | BakeEvent::Damaged { .. } | BakeEvent::Tick(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Bake(event) => {
-                let outcome = self.bakes.step(event);
-                self.baked(outcome)
-            }
-            AppEvent::Missing { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
-                Some((chain, recording, path)) => {
-                    let outcome = self.bakes.step(BakeEvent::Missing(Order { chain, recording, path, from, wants }));
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
-            AppEvent::RetryBake { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
-                Some((chain, recording, path)) => {
-                    let outcome = self.bakes.step(BakeEvent::Retry(Order { chain, recording, path, from, wants }));
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
-            AppEvent::Damaged { role, revision, branch, part } => match self.bake_key(role, revision, branch) {
-                Some((chain, ..)) => {
-                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, part });
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
             AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset | HeaderEvent::Choose { .. }) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Header(role, HeaderEvent::Pick { tag, slot }) => {
                 let at = self.sample().filter(|_| self.campaigns.shown_role() == Some(role)).map(|sample| (sample.branch, sample.hour()));
@@ -896,7 +861,7 @@ impl App {
             AppEvent::PopOut(PopOutEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
             AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
             AppEvent::MapHere(id) => {
-                let on_page = self.location == Location::Analytics && self.map_tiles().contains(&id);
+                let on_page = self.page() == Location::Analytics && self.map_tiles().contains(&id);
                 if !on_page || self.popout.open() || self.borrowed {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
@@ -946,22 +911,34 @@ impl App {
             AppEvent::Files(FilesEvent::StartUnder(..)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Files(FilesEvent::Start(job @ Job::StoreImage { .. })) => {
                 let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
-                let under = self.settings.value().choice(use_for);
+                let under = self.settings.value().choice(use_for, self.theme.draft());
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Retry) if matches!(self.files.state(), crate::files::Files::Failed { job: Job::StoreImage { .. }, .. }) => {
                 let Some(job) = self.files.job().cloned() else { unreachable!("matched above") };
                 let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
-                let under = self.settings.value().choice(use_for);
+                let under = self.settings.value().choice(use_for, self.theme.draft());
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
-                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for)) {
+                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft())) {
                     let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
                     let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
                     self.notices.step(NoticeEvent::Raise(notice));
                     return outcome;
+                }
+                if use_for == crate::files::ImageUse::Backdrop {
+                    let Some(mut draft) = self.theme.draft().cloned() else {
+                        return self.files.step(FilesEvent::NotDone { token, why: crate::files::NO_THEME_OPEN.into() }).map(AppEffect::Files);
+                    };
+                    draft.style.backdrop = crate::settings::Backdrop::Image(image.clone());
+                    let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
+                        Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
+                        Err(outcome) => return outcome,
+                    };
+                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
+                    return Outcome::Applied(out);
                 }
                 let next = self.settings.value().with_image(image.clone(), &use_for);
                 if let Err(refusal) = Document::check(&next) {
@@ -985,8 +962,9 @@ impl App {
                 };
                 match imported {
                     Some(theme) if self.theme == ThemeEditor::Closed => {
-                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
-                        self.location = Location::Settings(Section::Appearance);
+                        let half = crate::settings::Half::Dark;
+                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme, half });
+                        self.location = self.back();
                     }
                     Some(theme) => {
                         let about = crate::notice::About::Fact(format!("imported theme {}", theme.id));
@@ -1051,7 +1029,7 @@ impl App {
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
+            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
@@ -1072,9 +1050,9 @@ impl App {
             }
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
-                let hour = self.sample().map_or(branch.extent.first, |sample| (sample.position.floor() as i32).clamp(branch.extent.first, branch.extent.last));
+                let hour = self.playhead(branch.extent);
                 let place = matches!(target, crate::export::Target::Map).then(|| self.map.kept().place).flatten();
-                let framed = crate::export::Framed { hour, place, viewport: None };
+                let framed = crate::export::Framed { hour, place, viewport: None, drill: None };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1220,17 +1198,13 @@ impl App {
                     self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),
                     self.framed(FramesEvent::Tick(seconds)),
                     self.update.step(UpdateEvent::Tick(seconds)).map(AppEffect::Update),
-                    {
-                        let outcome = self.bakes.step(BakeEvent::Tick(seconds));
-                        self.baked(outcome)
-                    },
                     self.leave(LeavingEvent::Tick(seconds)),
                 ];
                 if !outcomes.iter().any(Outcome::applied) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 let effected = |outcome: &Outcome<AppEffect>| matches!(outcome, Outcome::Applied(effects) if !effects.is_empty());
-                self.changes.beside_clock = outcomes[1].applied() || outcomes[4].applied() || (outcomes[2].applied() && (self.update.kind() != update || effected(&outcomes[2]))) || effected(&outcomes[3]);
+                self.changes.beside_clock = outcomes[1].applied() || outcomes[3].applied() || (outcomes[2].applied() && (self.update.kind() != update || effected(&outcomes[2])));
                 Outcome::Applied(outcomes.into_iter().flat_map(Outcome::effects).collect())
             }
         }
@@ -1339,13 +1313,21 @@ impl App {
     }
 
     fn theme_step(&mut self, event: ThemeEvent) -> Result<Vec<AppEffect>, Outcome<AppEffect>> {
+        let opening = matches!(event, ThemeEvent::Begin { .. });
         let (theme, next) = self.themed(event)?;
+        let closing = theme == ThemeEditor::Closed && self.theme != ThemeEditor::Closed;
         self.theme = theme;
+        if opening {
+            self.location = self.back();
+        } else if closing {
+            self.back = self.back();
+            self.location = Location::Settings(Section::Appearance);
+        }
         Ok(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
     }
 
     fn not_built_in(&self, next: &Settings) -> Result<(), Refusal> {
-        let built_in = |theme: &&crate::settings::Theme| self.built_in_themes.iter().any(|name| name.trim().to_lowercase() == theme.name.trim().to_lowercase());
+        let built_in = |theme: &&crate::settings::Theme| crate::look::built_ins().any(|built| built.name.to_lowercase() == theme.name.trim().to_lowercase());
         match next.themes.iter().find(built_in) {
             Some(theme) => Err(Refusal(crate::settings::built_in(&theme.name))),
             None => Ok(()),
@@ -1514,51 +1496,6 @@ impl App {
         out
     }
 
-    fn bake_key(&self, role: Role, revision: String, branch: u64) -> Option<(Chain, RecordingId, PathBuf)> {
-        match self.campaigns.slot(role).and_then(Slot::followed) {
-            Some((recording, joins)) if recording.revision == revision && recording.branch(branch).is_some() => Some((Chain { revision, branch, joins: joins.clone() }, recording.id.clone(), recording.path.clone())),
-            _ => None,
-        }
-    }
-
-    pub fn holders<'a>(&'a self, chain: &'a Chain) -> impl Iterator<Item = Role> + 'a {
-        self.campaigns.roles().filter_map(move |(role, slot)| match slot.state() {
-            Campaign::Open { recording, joins, .. } if recording.revision == chain.revision && *joins == chain.joins && recording.branch(chain.branch).is_some() => Some(role),
-            _ => None,
-        })
-    }
-
-    fn baked(&mut self, outcome: Outcome<BakeEffect>) -> Outcome<AppEffect> {
-        let effects = match outcome.split() {
-            Ok(effects) => effects,
-            Err(outcome) => return outcome,
-        };
-        let mut out = Vec::new();
-        for effect in effects {
-            match effect {
-                BakeEffect::Tell { about, text } => {
-                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(about), text, dismissal: crate::notice::Dismissal::ByUser }));
-                }
-                effect => out.push(AppEffect::Bake(effect)),
-            }
-        }
-        Outcome::Applied(out)
-    }
-
-    fn follow_bakes(&mut self, effects: &mut Vec<AppEffect>) {
-        let held = self
-            .campaigns
-            .roles()
-            .filter_map(|(_, slot)| match slot.state() {
-                Campaign::Open { recording, joins, .. } => Some(Holding { revision: recording.revision.clone(), joins: joins.clone() }),
-                _ => None,
-            })
-            .collect();
-        let leaving = matches!(self.leaving, Leaving::Finishing { .. } | Leaving::Going { .. });
-        let outcome = self.bakes.step(BakeEvent::Held { held, leaving });
-        effects.extend(self.baked(outcome).effects());
-    }
-
     fn released(&mut self, role: Role) {
         self.assigning.retain(|(waiting, _)| *waiting != role);
         if let Some((held, header)) = self.headers.get_mut(&role) {
@@ -1571,7 +1508,7 @@ impl App {
         let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
         let event = match (self.export.state(), self.campaigns.shown()) {
             (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
-            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent },
+            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent) },
             (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
             _ => return,
         };
@@ -1678,11 +1615,11 @@ impl App {
         if self.popout.open() {
             return Some(MapSurface::PopOut);
         }
-        let in_app = matches!(self.location, Location::Map | Location::Analytics);
+        let in_app = matches!(self.page(), Location::Map | Location::Analytics);
         if in_app && self.borrowed {
             return Some(MapSurface::Battle);
         }
-        match self.location {
+        match self.page() {
             Location::Map => Some(MapSurface::Page),
             Location::Analytics => {
                 let tiles = self.map_tiles();

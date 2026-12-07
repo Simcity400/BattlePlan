@@ -12,7 +12,7 @@ use widget_core::value::{Direction, Reason};
 use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, TextValue, TimeChip, Value, ViewSwitch};
 use widget_time_chart::TimeChart;
 
-pub use crate::family_charts::{CHARTS, Chart, Feed};
+pub use crate::family_charts::{CAMPAIGN_END, CHARTS, Chart, Feed};
 pub use app_capture::{fades, look};
 use crate::Look;
 use crate::table_page::{TABLES, TableLive};
@@ -150,7 +150,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
             b.build()
         }
         Kind::Net => {
-            let mut b = BarsBuilder::net(hour, "Net a day", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
+            let mut b = BarsBuilder::net(hour, "Net A Day", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
             for (i, res) in ["Oil", "Steel", "Rubber", "Chromium", "Tungsten"].into_iter().enumerate() {
                 if i == 4 {
                     b.row(res, Who::named(res, Paint::Series(9)), Value::NotApplicable(reason("This mod has no tungsten")));
@@ -177,13 +177,13 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
 
 pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     let (title, summary, icon) = match kind {
-        Kind::Race => ("Army size", "Ranked by divisions", widget_core::Icon::Shield),
+        Kind::Race => ("Army Size", "", widget_core::Icon::Shield),
         Kind::Need => ("Fuel by branch", "Against need", widget_core::Icon::Droplet),
         Kind::Shares => ("Air superiority by region", "Share of air wings", widget_core::Icon::Plane),
         Kind::Stacked => ("Supply", "Share of divisions", widget_core::Icon::Shield),
         Kind::Butterfly => ("Lend-lease balance", "Industry", widget_core::Icon::ChartBars),
         Kind::Opponents => ("Casualties between countries", "Both sides", widget_core::Icon::Target),
-        Kind::Net => ("Resource balance", "Net a day", widget_core::Icon::Layers),
+        Kind::Net => ("Resource balance", "Net A Day", widget_core::Icon::Layers),
         Kind::Pair => ("Air kills & losses", "Planes", widget_core::Icon::Target),
         Kind::Gap => ("Naval losses", "Ships", widget_core::Icon::Shield),
         Kind::Waiting => ("Army size", "Reading", widget_core::Icon::Shield),
@@ -203,6 +203,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         },
     };
     let time = match kind {
+        Kind::Chart(Chart::Campaign) => TimeChip::Campaign,
         Kind::Gap if (GAP.0..GAP.1).contains(&hour) => TimeChip::Held { hour: GAP.0 - 1 },
         Kind::Waiting => TimeChip::Reading { hour, spinner: true },
         _ => TimeChip::Live { playing },
@@ -211,10 +212,23 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
         summary: (!summary.is_empty()).then(|| summary.into()),
-        country: matches!(kind, Kind::Race | Kind::Need).then(|| CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])) }),
-        views: (kind == Kind::Race).then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        country: match kind {
+            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None }),
+            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok() }),
+            _ => None,
+        },
+        views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(time),
         editing: false,
+        measure: match kind {
+            Kind::Race => Some("Divisions".into()),
+            Kind::Chart(c) if c.countries() => Some("Available".into()),
+            _ => None,
+        },
+        busy: false,
+        window: None,
+        back: None,
+        exported: None,
     }
 }
 
@@ -253,7 +267,7 @@ pub fn subject(kind: Kind) -> Subject {
 pub struct Flags;
 
 impl ArtAtlas for Flags {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         handle.strip_prefix("flag:").and_then(|i| i.parse::<u32>().ok()).map(|i| ArtId(i + FLAG_BASE))
     }
 }
@@ -315,9 +329,11 @@ impl Live {
             Panels::Chart(panel, feed) => {
                 if k != self.reading {
                     self.reading = k;
-                    let now = feed.at(k).clone();
-                    let next = slow.then(|| feed.chart.step(&now, k + 1));
+                    let whole = feed.chart == Chart::Campaign;
+                    let now = feed.at(if whole { CAMPAIGN_END } else { k }).clone();
+                    let next = (slow && !whole).then(|| feed.chart.step(&now, k + 1));
                     panel.set_model(now, next);
+                    panel.set_playback(whole.then_some(k));
                     panel.set_body(Body::Picture);
                     panel.set_frame(frame(self.kind, k, playing));
                 }
@@ -330,6 +346,13 @@ impl Live {
                     for _ in 0..6 {
                         panel.wheel(cx, at, Point::new(0.0, -1.0));
                     }
+                    rebuilt |= panel.rebuild(cx, fades);
+                }
+                if feed.chart == Chart::Parts && !self.zoomed
+                    && let Some(b) = panel.body_rect()
+                {
+                    self.zoomed = true;
+                    panel.pointer_move(cx, Point::new(b.x0 + b.width() * 0.62, b.y0 + b.height() * 0.42));
                     rebuilt |= panel.rebuild(cx, fades);
                 }
                 panel.pose(cx, clock);

@@ -31,15 +31,17 @@ pub enum Role {
     Comparison,
     Ceiling,
     Tail,
+    Part,
 }
 
 const FORMS: &[Form] = &[Form::Lines, Form::Stacked, Form::Share];
 const INTERPOLATIONS: &[Interpolation] = &[Interpolation::Linear, Interpolation::Step];
-const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail];
+const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail, Role::Part];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Months {
     pub fold: bool,
+    pub yearly: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -94,6 +96,7 @@ pub struct ChartSpec {
     pub log: bool,
     pub legend: bool,
     pub area: bool,
+    pub split: bool,
     pub followed: Option<RowKey>,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
@@ -104,6 +107,8 @@ pub struct ChartSpec {
     pub months: Option<Months>,
     pub detail: Option<Arc<str>>,
     pub subject: Option<Arc<str>>,
+    pub ruled: bool,
+    pub soft: bool,
 }
 
 pub mod col {
@@ -172,9 +177,17 @@ impl Scale {
         }
     }
 
+    pub fn point(self, v: f32) -> Option<f32> {
+        (self == Scale::Linear || v > 0.0).then(|| self.y(v))
+    }
+
     pub fn summary(self, s: Summary) -> Summary {
         if self == Scale::Linear || !s.has_value() {
             return s;
+        }
+        if s.drawn_min() <= 0.0 {
+            use widget_core::model::series::flag;
+            return Summary { flags: (s.flags & !(flag::VALUE | flag::EXACT | flag::PARTIAL)) | flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
         }
         let y = |v| self.y(v);
         Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
@@ -276,15 +289,10 @@ pub enum Composition {
     Missing,
     Negative,
     ZeroTotal,
-    Varies,
-    Incomplete,
 }
 
-fn steady(v: &Summary) -> bool {
-    if !v.has_value() {
-        return !v.is_missing() && !v.is_partial();
-    }
-    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+pub(crate) fn ending(v: &Summary) -> Option<f32> {
+    (v.has_value() && !v.breaks_after()).then_some(v.last)
 }
 
 pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, subject: Option<&str>) -> Result<widget_core::model::Valid<TimeChartModel>, widget_core::model::Refusal> {
@@ -294,7 +302,7 @@ pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, su
     widget_core::model::Valid::new(model)
 }
 
-pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Option<Composition> {
+pub fn composition(col: &[Summary], share: bool, known: bool) -> Option<Composition> {
     if !known && col.iter().any(|v| !v.is_empty()) {
         return Some(Composition::Dark);
     }
@@ -304,17 +312,13 @@ pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Opt
     if col.iter().any(Summary::is_partial) {
         return Some(Composition::Partial);
     }
-    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
+    let ends = col.iter().filter_map(ending);
+    if share && ends.clone().any(|v| v < 0.0) {
         return Some(Composition::Negative);
     }
-    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-    let valued = col.iter().any(Summary::has_value);
-    if share && valued && total <= 0.0 {
+    let valued = ends.clone().next().is_some();
+    if share && valued && ends.map(f64::from).sum::<f64>() <= 0.0 {
         return Some(Composition::ZeroTotal);
-    }
-    if held && valued && !col.iter().all(steady) {
-        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
-        return Some(if whole { Composition::Varies } else { Composition::Incomplete });
     }
     valued.then_some(Composition::Exact)
 }
@@ -363,10 +367,6 @@ impl TimeChartModel {
 
     pub fn floor(&self) -> u32 {
         self.series.shift()
-    }
-
-    pub fn held_end(&self) -> u64 {
-        self.series.lines().iter().filter_map(|l| l.history.prefix().map(|p| p.end())).max().unwrap_or(0)
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
@@ -427,7 +427,7 @@ impl TimeChartModel {
             });
         }
         let (first, last) = span?;
-        composition(&col, self.spec().form == Form::Share, self.known(first, last), true)
+        composition(&col, self.spec().form == Form::Share, self.known(first, last))
     }
 
     pub fn shows(&self, key: &RowKey, lo: i32, hi: i32) -> bool {
@@ -526,6 +526,15 @@ impl TimeChartModel {
 
     pub fn stroke(&self, line: &RowKey) -> u8 {
         self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
+    }
+
+    pub fn parts_of(&self, line: &RowKey) -> impl Iterator<Item = &RowKey> + '_ {
+        let at = self.looks.position(line).map_or(self.looks.len(), |i| i + 1);
+        self.looks.rows()[at.min(self.looks.len())..].iter().map(|r| &r.key).take_while(|k| self.role(k) == Role::Part)
+    }
+
+    pub fn has_parts(&self) -> bool {
+        self.keys().any(|k| self.role(k) == Role::Part)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -681,6 +690,14 @@ impl TimeChartModel {
             Some(p) => self.read(&line.history, p, hour),
             None => Answer::Absent { onset: self.onset(self.listed_in(&line.history), hour), reason: Reason::new(NOT_LISTED).expect("a fixed reason") },
         })
+    }
+
+    pub fn summarised(&self, hour: i32) -> bool {
+        if hour < self.first() || hour > self.hour() || self.spec.0.months.is_some() || self.gap_at(hour).is_some() {
+            return false;
+        }
+        let Some(at) = self.series.offset(hour) else { return false };
+        self.partly_at(hour).is_some() || self.series.lines().iter().any(|line| line.history.prefix().is_some_and(|p| at < p.end()))
     }
 
     pub(crate) fn coverage_extends(&self, earlier: &TimeChartModel) -> bool {
@@ -1340,10 +1357,11 @@ impl TimeChartBuilder {
                 unit: None,
                 span: Span::All,
                 axis: AxisRule::default(),
-                end_labels: form == Form::Lines,
+                end_labels: true,
                 log: false,
-                legend: form != Form::Lines,
+                legend: false,
                 area: false,
+                split: false,
                 followed: None,
                 first: None,
                 partly: Vec::new(),
@@ -1354,6 +1372,8 @@ impl TimeChartBuilder {
                 months: None,
                 detail: None,
                 subject: None,
+                ruled: false,
+                soft: false,
             },
             origin,
             hour,
@@ -1411,10 +1431,17 @@ impl TimeChartBuilder {
     }
 
     pub fn months(&mut self, fold: bool) -> &mut Self {
-        self.spec.months = Some(Months { fold });
+        self.spec.months = Some(Months { fold, yearly: false });
         self.spec.interpolation = Interpolation::Step;
         self.spec.end_labels = false;
         self.spec.legend = true;
+        self
+    }
+
+    pub fn by_year(&mut self, on: bool) -> &mut Self {
+        if let Some(m) = &mut self.spec.months {
+            m.yearly = on;
+        }
         self
     }
 
@@ -1469,6 +1496,26 @@ impl TimeChartBuilder {
 
     pub fn area(&mut self) -> &mut Self {
         self.spec.area = true;
+        self
+    }
+
+    pub fn subject(&mut self, subject: &str) -> &mut Self {
+        self.spec.subject = Some(subject.into());
+        self
+    }
+
+    pub fn ruled(&mut self) -> &mut Self {
+        self.spec.ruled = true;
+        self
+    }
+
+    pub fn soft(&mut self) -> &mut Self {
+        self.spec.soft = true;
+        self
+    }
+
+    pub fn split(&mut self, on: bool) -> &mut Self {
+        self.spec.split = on;
         self
     }
 
@@ -1831,6 +1878,7 @@ impl Codec for ChartSpec {
         w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
+        w.bool(self.split);
         w.opt(&self.followed, |w, k| k.encode(w));
         w.opt(&self.first, |w, h| w.i64(i64::from(*h)));
         w.list(&self.partly, |w, (a, z)| {
@@ -1844,9 +1892,14 @@ impl Codec for ChartSpec {
             w.str(&f.label);
             f.format.encode(w);
         });
-        w.opt(&self.months, |w, m| w.bool(m.fold));
+        w.opt(&self.months, |w, m| {
+            w.bool(m.fold);
+            w.bool(m.yearly);
+        });
         w.opt(&self.detail, |w, s| w.str(s));
         w.opt(&self.subject, |w, s| w.str(s));
+        w.bool(self.ruled);
+        w.bool(self.soft);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1864,6 +1917,7 @@ impl Codec for ChartSpec {
         let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
+        let split = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
@@ -1872,10 +1926,12 @@ impl Codec for ChartSpec {
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        let months = r.opt(|r| Ok(Months { fold: r.bool()? }))?;
+        let months = r.opt(|r| Ok(Months { fold: r.bool()?, yearly: r.bool()? }))?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject })
+        let ruled = r.bool()?;
+        let soft = r.bool()?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft })
     }
 }
 

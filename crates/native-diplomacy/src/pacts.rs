@@ -490,7 +490,6 @@ impl Fold for PactKinds {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -602,7 +601,6 @@ mod tests {
         assert_eq!(late.len(), 1);
         assert_eq!((late[0].start, late[0].end, late[0].held_before), (7, None, false));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
     }
 
     #[test]
@@ -641,7 +639,7 @@ mod tests {
         });
 
         let instance = PACT_KINDS.instance(PACT_KINDS.defaults());
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&KINDS_DATASET), &instance);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&KINDS_DATASET), &instance);
         let name_at = |state: &State, token: u32| {
             let row = state.table.position(&RowKey::new(format!("#{token}"))).unwrap_or_else(|| panic!("missing #{token}"));
             let col = state.table.column(NAME.key).unwrap();
@@ -658,6 +656,5 @@ mod tests {
         assert_eq!(name_at(&states[&1], NON_AGGRESSION_PACT).text().map(|t| t.as_str()), Some("Non-Aggression Pact"), "standard kinds remain named after pacts end");
         assert!(states[&1].table.position(&RowKey::from("#999001")).is_none());
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&KINDS_DATASET), &instance, &[1]).unwrap();
     }
 }

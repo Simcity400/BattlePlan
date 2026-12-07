@@ -9,47 +9,86 @@ use widget_table::TableModel;
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
-use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 
 pub const DETAIL: &str = "army:size";
 
-pub(crate) const COUNT_FOR: OptionSpec = OptionSpec {
+pub const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
-    label: "Expeditionary forces count for",
+    label: "Expeditionary Forces Count For",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
-pub(crate) const MEASURE: OptionSpec = OptionSpec {
-    name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice {
-        choices: &[("battalions", "Battalions"), ("manpower", "Fielded manpower"), ("divisions", "Divisions"), ("strength", "Strength")],
-        default: "manpower",
-    },
-};
-const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions by unit group", kind: OptionKind::Toggle { default: false } };
-const OPTIONS: &[OptionSpec] = &[COUNT_FOR, TOP, FOLLOW, COUNTRIES];
+pub const MEASURES: &[(&str, &str)] = &[
+    ("manpower", "Fielded Manpower"),
+    ("divisions", "Divisions"),
+    ("battalions", "Line Battalions"),
+    ("support", "Support Companies"),
+    ("strength", "Strength"),
+    ("equipment", "Equipment Value"),
+];
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: crate::MEASURE, kind: OptionKind::Choice { choices: MEASURES, default: "manpower" } };
+pub const WITH_PARTS: &[&str] = &["battalions", "support", "equipment"];
+pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
+const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
+const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
+const MIX_MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..MEASURE };
+const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]];
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }];
+pub const READ: Read = Read {
+    dataset: &dataset::catalogue::ARMY,
+    params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
+};
+const READS: &[Read] = &[READ];
+
+pub fn has_parts(options: &Options) -> bool {
+    WITH_PARTS.contains(&options.choice(MEASURE.name))
+}
+
+pub fn no_breakdown(measure: &str) -> String {
+    format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
+}
+
+pub struct Measured {
+    pub column: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub format: Format,
+    pub decimals: u8,
+    pub part: u32,
+}
+
+pub fn measured(options: &Options) -> Measured {
+    let plain = |column, label, unit, part| Measured { column, label, unit, format: Format::Integer, decimals: 0, part };
+    match options.choice(MEASURE.name) {
+        "divisions" => plain("divisions", "Divisions", "Divisions", dataset::army::PART_DIVISIONS),
+        "battalions" => plain("battalions", "Line Battalions", "Battalions", dataset::army::PART_BATTALIONS),
+        "support" => plain("support", "Support Companies", "Companies", dataset::army::PART_SUPPORT),
+        "strength" => Measured { format: Format::Number(NumberFormat::new(2)), decimals: 5, ..plain("strength", "Strength", "Strength", dataset::army::PART_STRENGTH) },
+        "equipment" => Measured { decimals: dataset::army::EQUIPMENT_DECIMALS, ..plain("equipment", "Equipment Value", "IC", dataset::army::PART_EQUIPMENT) },
+        _ => plain("manpower", "Fielded Manpower", "Manpower", dataset::army::PART_MANPOWER),
+    }
+}
+
+fn labelled(base: Bind, measured: &Measured, o: &Options) -> Bind {
+    Bind { label: Some(Arc::from(measured.label)), unit: Some(Arc::from(measured.unit)), format: Some(measured.format.clone()), detail: Some(Arc::from(DETAIL)), ..countries(base, o) }
+}
 
 fn race(o: &Options) -> Bind {
-    let (column, label, unit, format) = match o.choice(MEASURE.name) {
-        "manpower" => ("manpower", "Fielded manpower", "people", Format::Integer),
-        "divisions" => ("divisions", "Divisions", "divisions", Format::Integer),
-        "strength" => ("strength", "Strength", "strength", Format::Number(NumberFormat::new(2))),
-        _ => ("battalions", "Battalions", "battalions", Format::Integer),
-    };
-    let base = if column == "battalions" && o.toggle(BY_TYPE.name) {
-        Bind::race_with_parts(column, Parts::Prefix(Arc::from(PART)))
-    } else {
-        Bind::race(column)
-    };
-    Bind { ranks: true, label: Some(Arc::from(label)), unit: Some(Arc::from(unit)), format: Some(format), detail: Some(Arc::from(DETAIL)), ..countries(base, o) }
+    let measured = measured(o);
+    let base = if o.toggle(BY_TYPE.name) { Bind::race_with_parts(measured.column, Parts::Prefix(Arc::from(PART))) } else { Bind::race(measured.column) };
+    Bind { ranks: true, ..labelled(base, &measured, o) }
+}
+
+fn mix(o: &Options) -> Bind {
+    let measured = measured(o);
+    let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
+    Bind { nothing, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
 pub static RACE: View = View {
     kind: "army-size",
     view: "race",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Race",
     family: Family::Bars,
@@ -62,35 +101,48 @@ pub static RACE: View = View {
 pub static MIX: View = View {
     kind: "army-size",
     view: "mix",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
-    label: "Battalion mix",
+    label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: OPTIONS,
+    options: MIX_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares("battalions", Parts::Prefix("part:".into())), o) }),
+    program: Program::Bars(mix),
 };
 
-const TABLE_LOOK: TableLook = TableLook {
-    who: "Country",
-    countries: true,
-    shown: &[Shown::Figure("battalions"), Shown::Family(PART)],
-    sort: Some(("battalions", Direction::Descending)),
-    ranked: true,
-    absent: "The recording holds no battalion count for this country at this hour.",
-    missing: "The dataset holds no battalion totals",
-    empty: "No countries have armies at this date.",
-};
+const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str) -> TableLook {
+    TableLook {
+        who: "Country",
+        countries: true,
+        shown,
+        sort: Some((sort, Direction::Descending)),
+        ranked: true,
+        absent: "The recording holds no army totals for this country at this hour.",
+        missing,
+        empty: "No countries have armies at this date.",
+    }
+}
+
+fn table_look(options: &Options) -> TableLook {
+    match options.choice(MEASURE.name) {
+        "divisions" => look(&[Shown::Figure("divisions"), Shown::Family(PART)], "divisions", "The dataset holds no division counts"),
+        "battalions" => look(&[Shown::Figure("battalions"), Shown::Family(PART)], "battalions", "The dataset holds no line battalion counts"),
+        "support" => look(&[Shown::Figure("support"), Shown::Family(PART)], "support", "The dataset holds no support company counts"),
+        "strength" => look(&[Shown::Figure("strength"), Shown::Family(PART)], "strength", "The dataset holds no army strength"),
+        "equipment" => look(&[Shown::Figure("equipment"), Shown::Family(PART)], "equipment", "The dataset holds no equipment value"),
+        _ => look(&[Shown::Figure("manpower"), Shown::Family(PART)], "manpower", "The dataset holds no fielded manpower"),
+    }
+}
 
 fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&TABLE_LOOK, options, state, population, hour)
+    table(&table_look(options), options, state, population, hour)
 }
 
 pub static TABLE: View = View {
     kind: "army-size",
     view: "table",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Table",
     family: Family::Table,

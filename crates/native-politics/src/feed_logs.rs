@@ -105,7 +105,7 @@ const CHOICE_INPUTS: [Input; 3] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 2,
+    version: 3,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -116,11 +116,11 @@ pub static DECISIONS: Descriptor = Descriptor {
         ColumnSpec::new("actor", CellKind::Value, "The deciding country's holder slot when the decision opened; not recorded naming why").label("Country"),
         ColumnSpec::new("target", CellKind::Value, "The target country's holder slot; not applicable for a decision without one").label("Target"),
         ColumnSpec::new("status", CellKind::Text, "Taken, Active, Available, Completed, Failed, Aborted, Cancelled, Timed out, Removed or Unsupported by its latest recorded event and event-feed-history lifecycle; not recorded naming the hours while an active decision's events were not recorded since").label("Status"),
-        ColumnSpec::new("timer", CellKind::Value, "The decision's timer in days from its latest timed event; not applicable without one").label("Timer").unit("days"),
-        ColumnSpec::new("timer-from", CellKind::Value, "The game hour the timer was read from").label("Timer from"),
+        ColumnSpec::new("timer", CellKind::Value, "The decision's timer in days from its latest timed event; not applicable without one").label("Timer").unit("Days"),
+        ColumnSpec::new("timer-from", CellKind::Value, "The game hour the timer was read from").label("Timer From"),
         ColumnSpec::new("country", CellKind::Value, "The deciding country's holder slot: the column a view filters on").indexed(),
-        ColumnSpec::new("pp-cost", CellKind::Value, "The political power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no political power was charged; not recorded or partial naming why").label("PP cost").unit("PP").decimals(5),
-        ColumnSpec::new("cp-cost", CellKind::Value, "The command power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no command power was charged; not recorded or partial naming why").label("CP cost").unit("CP").decimals(5),
+        ColumnSpec::new("pp-cost", CellKind::Value, "The political power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no political power was charged; not recorded or partial naming why").label("PP Cost").unit("PP").decimals(5),
+        ColumnSpec::new("cp-cost", CellKind::Value, "The command power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no command power was charged; not recorded or partial naming why").label("CP Cost").unit("CP").decimals(5),
         ColumnSpec::new("art", CellKind::Art, "The decision's sprite handle from the recording's decision and sprite definitions; empty when absent or refused").label("Icon"),
         ColumnSpec::new("place", CellKind::Text, "The localised name of the state the decision targets, from the state target of the event that opened it through the recording's state definitions; not applicable when it targets a country or no state; not recorded when its state target was not recorded").label("Place"),
         ColumnSpec::new("token", CellKind::Text, "The decision's recorded token; not recorded naming why").label("Token"),
@@ -135,7 +135,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 2,
+    version: 3,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -652,8 +652,8 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
         Ok(Some(ev)) => {
             let title = match ev.title_key {
                 Ok(Some(key)) => names.text(&key),
-                Ok(None) => TextValue::NotRecorded(reason("The event has no title in the recording's content")),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
+                Ok(None) => keyed(token),
+                Err(why) => partial(token, &why),
             };
             let description = match ev.description_key {
                 Ok(Some(key)) => Some(names.text(&key)),
@@ -663,7 +663,8 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
             let short = title.text().map_or(token, |t| t.as_str());
             let art = match ev.picture {
                 Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
-                Ok(None) | Err(_) => Cell::Empty,
+                Ok(None) => Cell::Empty,
+                Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
             };
             let options = Ok(ev
                 .option_keys
@@ -683,14 +684,14 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
         Ok(None) => {
             let why = "This event is absent from the recording's content".to_owned();
             ResolvedEvent {
-                title: TextValue::NotRecorded(reason(&why)),
+                title: partial(token, &why),
                 description: Some(TextValue::NotRecorded(reason(&why))),
                 art: Cell::Empty,
                 options: Err(why),
             }
         }
         Err(why) => ResolvedEvent {
-            title: TextValue::NotRecorded(reason(&why)),
+            title: partial(token, &why),
             description: Some(TextValue::NotRecorded(reason(&why))),
             art: Cell::Empty,
             options: Err(why),
@@ -722,12 +723,11 @@ pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, tok
 }
 
 pub(crate) fn decision_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
+    let short = name.text().map_or(token, |t| t.as_str());
     match definitions.decision_icon(token) {
-        Ok(Some(sprite)) => {
-            let short = name.text().map_or(token, |t| t.as_str());
-            Cell::Art(dataset::art::sprite(&sprite, short))
-        }
-        Ok(None) | Err(_) => Cell::Empty,
+        Ok(Some(sprite)) => Cell::Art(dataset::art::standing_in(dataset::art::DECISION_UNKNOWN, dataset::art::sprite(&sprite, short))),
+        Ok(None) => Cell::Art(dataset::art::sprite(dataset::art::DECISION_UNKNOWN, short)),
+        Err(why) => Cell::Art(dataset::art::unknown(dataset::art::DECISION_UNKNOWN, short, &why)),
     }
 }
 
@@ -1086,6 +1086,10 @@ fn words(text: &str) -> Cell {
 
 fn absent(why: &str) -> Cell {
     Cell::Value(Value::NotApplicable(reason(why)))
+}
+
+fn keyed(key: &str) -> TextValue {
+    Text::new(key).map_or_else(|_| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known)
 }
 
 fn partial(text: &str, why: &str) -> TextValue {
@@ -1713,5 +1717,64 @@ impl Stream for FeedLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::Names;
+    use widget_core::{Text, TextValue};
+
+    struct Untitled;
+
+    impl DefinitionSource for Untitled {
+        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
+            Ok(None)
+        }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
+            Ok(None)
+        }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
+            Ok(None)
+        }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
+            Ok(None)
+        }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
+            Ok(None)
+        }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
+            Ok(None)
+        }
+        fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+            match token {
+                "zz_untitled.1" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
+                "zz_unnamed.2" => Ok(Some(definitions::Event { title_key: Ok(Some("zz_unnamed.2.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
+                _ => Ok(None),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"untitled");
+        }
+    }
+
+    #[test]
+    fn an_event_without_localisation_shows_its_title_key_and_one_without_a_title_its_event_id() {
+        let definitions = Definitions::with_source(Arc::new(Untitled));
+        let mut names = Names::default();
+        names.insert("zz_other.t", "Other");
+        let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }

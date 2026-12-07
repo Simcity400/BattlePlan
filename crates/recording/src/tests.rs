@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fixture::{
-    LOG, Memory, NOT_SEEDED, OWNER, Rng, SEEDED, SPANS, STATE, STATE_KINDS, TOTALS, TableTruth, Ticks, UNSEEDED, World, build, build_with, column, three_runs,
+    LOG, Memory, NOT_SEEDED, OWNER, Rng, SEEDED, SEEDED_TABLE, SPANS, STATE, STATE_KINDS, TOTALS, TableTruth, Ticks, UNSEEDED, UNSEEDED_TABLE, World, build, build_with, column, three_runs,
 };
 use replay_frame::frame::{TableView, Tables};
 
@@ -1827,26 +1827,27 @@ fn a_carried_join_carries_each_dataset_its_carry_table_says_was_seeded_and_no_ot
     let generation = Generation::new(0);
     let mut rng = Rng::new(97);
     let not_carried = |title: &str| crate::carry::not_carried(title);
+    let datasets = [(SEEDED, "Identities", false), (SEEDED_TABLE, "Identities#table", false), (UNSEEDED, "Raids", true), (UNSEEDED_TABLE, "Raids#table", true)];
     for _ in 0..60 {
         for (line, hour) in [(&short, rng.hour(3_000, 4_999)), (&long, rng.hour(6_000, 8_999)), (&long, rng.hour(0, 5_999))] {
             let (_, stretch) = stretch_at(line, hour).expect("a recorded hour");
             let at = reader_at(&reader, line, hour);
             let mut batch = reader.batch(&generation);
-            let seeded = batch.carried(&at, SEEDED);
-            let unseeded = batch.carried(&at, UNSEEDED);
+            let slots: Vec<_> = datasets.iter().map(|&(form, ..)| batch.carried(&at, form)).collect();
             let mut answers = batch.run(None);
-            let (seeded, unseeded) = (answers.take(seeded).expect("a seeded dataset"), answers.take(unseeded).expect("an unseeded dataset"));
-            let (seeded_note, unseeded_note) = match (stretch.run, line.joins.iter().any(|join| join.child == stretch.run)) {
-                (_, false) => (None, None),
-                (RunId(2), true) => (None, Some(format!("{}: {NOT_SEEDED}", not_carried("Raids")))),
-                (_, true) => (Some(not_carried("Identities")), Some(not_carried("Raids"))),
-            };
-            assert_eq!(seeded.note.as_deref(), seeded_note.as_deref(), "hour {hour} of session {}: the seeded dataset", stretch.run.0);
-            assert_eq!(unseeded.note.as_deref(), unseeded_note.as_deref(), "hour {hour} of session {}: the dataset its fold did not take up", stretch.run.0);
-            for (form, got) in [(SEEDED, &seeded), (UNSEEDED, &unseeded)] {
+            let joined = line.joins.iter().any(|join| join.child == stretch.run);
+            for (&(form, title, refused), slot) in datasets.iter().zip(slots) {
+                let got = answers.take(slot).unwrap_or_else(|why| panic!("{title} at hour {hour} is answered: {why:?}"));
+                let note = match (stretch.run, joined, refused) {
+                    (_, false, _) => None,
+                    (RunId(2), true, false) => None,
+                    (RunId(2), true, true) => Some(format!("{}: {NOT_SEEDED}", not_carried(title))),
+                    (_, true, _) => Some(not_carried(title)),
+                };
+                assert_eq!(got.note.as_deref(), note.as_deref(), "hour {hour} of session {}: {title}, which its dataset's carry table governs", stretch.run.0);
                 let Some(want) = own_rows(&world, stretch.run, form, hour) else { continue };
                 let Carried::Table { keys, .. } = &got.body else { panic!("a dataset's carry is a table") };
-                assert_eq!(keys.iter().copied().collect::<BTreeSet<_>>(), want, "hour {hour}: a dataset with no carry law shows its session's own rows, carried or not");
+                assert_eq!(keys.iter().copied().collect::<BTreeSet<_>>(), want, "hour {hour}: {title} with no carry law shows its session's own rows, carried or not");
             }
         }
     }
@@ -1959,6 +1960,29 @@ fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask
             let births = births.expect("births away from the damaged block");
             assert_eq!(births.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![from..to], "hour {hour}");
         }
+    }
+}
+
+#[test]
+fn a_one_column_chain_is_refused_even_when_it_occurs_only_in_a_later_run() {
+    use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, RunStart, Seed, StartReason, TableSpec};
+    for (companion, widths, refused) in [(true, [2, 2], false), (true, [2, 1], true), (false, [1, 1], false)] {
+        let mut writer = FileWriter::create(Vec::new()).unwrap();
+        let declaration = |name: &str| FormDecl { name: name.into(), kind: FormKind::Points, carry: Carry::Local, seed: Seed::Run, carry_table: false };
+        let form = writer.form(declaration("sample"));
+        if companion {
+            writer.form(declaration("sample#table"));
+        }
+        for (index, width) in widths.into_iter().enumerate() {
+            let run = RunId(index as u32);
+            let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).unwrap();
+            let fields = [(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)];
+            started.declare(TableSpec::state(TableId::Form(form), Refresh::Hourly, false, &fields[2 - width..]));
+            writer.end_hour(run, 0).unwrap();
+            writer.finish_run(run).unwrap();
+        }
+        let error = open_file(writer.into_sink()).err();
+        assert_eq!(error.as_ref().map(|error| error.name), refused.then_some("one-column chain form"));
     }
 }
 

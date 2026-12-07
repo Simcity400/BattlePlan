@@ -13,7 +13,6 @@ pub mod training;
 pub mod training_view;
 pub mod experience;
 pub mod experience_view;
-pub mod army_parts;
 pub mod army_parts_view;
 pub mod supply;
 pub mod supply_view;
@@ -27,6 +26,7 @@ pub mod battles_log;
 pub mod battles_log_view;
 pub mod leader_choices;
 pub mod leader_career;
+pub mod leader_values;
 pub mod leader_commands;
 pub mod career_views;
 pub mod battle_link;
@@ -44,7 +44,6 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&template_equipment::DATASET),
     dataset::Registration::Chain(&training::DATASET),
     dataset::Registration::Stream(&experience::DATASET),
-    dataset::Registration::Chain(&army_parts::DATASET),
     dataset::Registration::Stream(&supply::DATASET),
     dataset::Registration::Stream(&losses_months::DATASET),
     dataset::Registration::Chain(&losses_month_totals::DATASET),
@@ -53,6 +52,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&battles_log::DATASET),
     dataset::Registration::Chain(&leader_choices::DATASET),
     dataset::Registration::Chain(&leader_career::DATASET),
+    dataset::Registration::Chain(&leader_values::TRAIT_DATASET),
+    dataset::Registration::Chain(&leader_values::SKILL_DATASET),
     dataset::Registration::Stream(&leader_commands::DATASET),
     dataset::Registration::Chain(&leader_commands::NAMES_DATASET),
     dataset::Registration::Stream(&battle_link::DATASET),
