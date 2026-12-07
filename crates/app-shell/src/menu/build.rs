@@ -356,7 +356,7 @@ impl<'u> Menu<'u> {
 
     pub fn rule(&mut self) {
         let c = &self.kit.c;
-        let (stroke, pad, inset) = (c.control_stroke, c.menu_separator_pad_y, c.menu_separator_inset_x);
+        let (stroke, pad, inset) = (self.kit.hairline(), c.menu_separator_pad_y, c.menu_separator_inset_x);
         self.add(
             Style { size: Size { width: auto(), height: length(stroke) }, margin: taffy::Rect { left: length(inset), right: length(inset), top: length(pad), bottom: length(pad) }, flex_shrink: 0.0, ..Default::default() },
             Kind::Rule,
@@ -430,6 +430,10 @@ impl<'u> Menu<'u> {
     pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
         let c = self.kit.c;
         let sense = if item.disabled { Sense::hover() } else { Sense::click() };
+        let (shown, held) = match item.hint.filter(|hint| !hint.is_empty()) {
+            Some(why) if item.disabled => (None, Some(why)),
+            hint => (hint, None),
+        };
         let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
         let (response, ()) = self.hit(id, Look::Row { checked: item.checked, danger: item.danger }, sense, style, |m, _| {
             let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
@@ -443,7 +447,7 @@ impl<'u> Menu<'u> {
             let title = if item.danger { c.negative_ink } else { c.row_ink };
             m.boxed(grow(column(c.menu_item_gap)), |m| {
                 m.label(item.label, TypeRole::Body, title, item.disabled);
-                if let Some(hint) = item.hint.filter(|hint| !hint.is_empty()) {
+                if let Some(hint) = shown {
                     m.label(hint, TypeRole::Label, c.overlay_quiet_ink, false);
                 }
             });
@@ -456,7 +460,13 @@ impl<'u> Menu<'u> {
             info.selected = item.checked.then_some(true);
             info
         });
-        response
+        match held {
+            Some(why) => {
+                self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+                kit_ui::on_hover_tooltip(response, &self.kit, why, false)
+            }
+            None => response,
+        }
     }
 
     pub fn choice(&mut self, id: Id, label: &str, checked: bool) -> Response {
@@ -557,6 +567,15 @@ impl<'u> Menu<'u> {
         }
         let now = *on;
         response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, now, label));
+        response
+    }
+
+    pub fn switch_held(&mut self, id: Id, label: &str) -> Response {
+        let c = self.kit.c;
+        let (response, ()) = self.hit(id, Look::Bare, Sense::hover(), fixed(c.switch_width, c.switch_height), |m, _| {
+            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on: false, live: Live { dim: true, ..Live::default() } });
+        });
+        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, false, false, label));
         response
     }
 

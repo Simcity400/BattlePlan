@@ -97,8 +97,11 @@ class Slots(unittest.TestCase):
     def test_the_entry_point_downloads_a_spilled_build_and_preserves_local_argv(self):
         args = ["build", "--release", "-p", "collector"]
         shared = self.root / "cargo-slots"
-        git = lambda cwd, *flags: str(self.root if flags[-1] == "--git-common-dir" else ROOT)
-        with mock.patch.object(cargo, "git", side_effect=git), mock.patch.object(Path, "cwd", return_value=ROOT):
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.object(Path, "cwd", return_value=ROOT),
+        ):
             cargo.main(["config", "cap", "1"])
             cargo.main(["config", "boat", "on"])
             with cargo.admission(shared, lambda: False), mock.patch.object(cargo.subprocess, "call", return_value=7) as call:

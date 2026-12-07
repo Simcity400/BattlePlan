@@ -29,6 +29,7 @@ mod names;
 pub mod parts;
 pub mod resources;
 pub mod rows;
+pub mod sided;
 mod state;
 mod store;
 pub mod source;
@@ -47,7 +48,7 @@ pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use handover::StateKey;
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
-pub use names::{Arg, NameSource, Names};
+pub use names::{Arg, NameSource, Names, Scope, Scripted, ScriptedSource};
 pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed, take_changed_with};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 

@@ -82,6 +82,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[1],
         Input { table: TableId::AirLossTotals, columns: &FIELDS, keyed: false },
         Input { table: TableId::AirLossEvents, columns: &[], keyed: false },
+        fold::LINKS,
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -129,6 +130,7 @@ pub const OVERFLOW_WHY: &str = "Air loss total overflowed or was not recorded at
 const UNPLACED_WHY: &str = "Some air loss totals could not be placed on a country because who holds a tag is not known at this hour";
 
 const PROVED_CAUSES: [u32; 6] = [1, 2, 3, 4, 5, 6];
+const LINKS: usize = 4;
 
 fn format_aircraft() -> Format {
     Format::Number(NumberFormat::new(0))
@@ -292,6 +294,7 @@ pub struct AirLosses {
     by_holder: HashMap<(u32, u32), HolderTotals>,
     bank: Banked<RawKey, 4>,
     banked: HashMap<(u32, u32), HolderTotals>,
+    placed: BTreeMap<u32, BTreeSet<u32>>,
     told: handover::Scalars,
     fields: [usize; 4],
     seen_holders: u64,
@@ -324,6 +327,7 @@ impl AirLosses {
             by_holder: HashMap::new(),
             bank: Banked::default(),
             banked: HashMap::new(),
+            placed: BTreeMap::new(),
             told: handover::Scalars::default(),
             fields: FIELDS.map(|f| fold::column(TableId::AirLossTotals, f)),
             seen_holders: u64::MAX,
@@ -369,7 +373,6 @@ impl AirLosses {
         handover::bytes(|w| {
             w.bool(self.stale);
             w.bool(self.refused);
-            w.u64(self.seen_holders);
             w.bool(self.unattributed_flags.0);
             w.bool(self.unattributed_flags.1);
             w.bool(self.events_read);
@@ -409,13 +412,23 @@ impl AirLosses {
         true
     }
 
-    fn active_totals(&self, holders: &Holders, slot: u32) -> Option<HolderTotals> {
-        holders.holding().ids_of_slot(slot).find_map(|id| match (self.by_holder.get(&(slot, id)), self.banked.get(&(slot, id))) {
+    fn place(&mut self, holders: &Holders, links: &In<'_>) {
+        self.placed.clear();
+        for &(slot, id) in self.by_holder.keys().chain(self.banked.keys()) {
+            if slot != AirLossTotalRow::NONE && (holders.holding().ids_of_slot(slot).any(|held| held == id) || holders.country_of(links, id) == Some(slot)) {
+                self.placed.entry(slot).or_default().insert(id);
+            }
+        }
+    }
+
+    fn active_totals(&self, slot: u32) -> Option<HolderTotals> {
+        let totals = self.placed.get(&slot)?.iter().filter_map(|&id| match (self.by_holder.get(&(slot, id)), self.banked.get(&(slot, id))) {
             (None, None) => None,
             (Some(now), None) => Some(now.clone()),
             (None, Some(before)) => Some(before.clone()),
             (Some(now), Some(before)) => Some(now.merged(before)),
-        })
+        });
+        totals.reduce(|held, next| held.merged(&next))
     }
 
     fn unattributed_state(&self) -> (bool, bool) {
@@ -443,7 +456,7 @@ impl AirLosses {
     }
 
     fn emit_row(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool)) {
-        let (Some(totals), Some(country)) = (self.active_totals(holders, slot), holders.country(slot)) else {
+        let (Some(totals), Some(country)) = (self.active_totals(slot), holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
@@ -459,11 +472,11 @@ impl AirLosses {
         self.shown.set(slot, country.key.clone(), cells);
     }
 
-    fn emit_series_slot(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool)) {
+    fn emit_series_slot(&mut self, slot: u32, unattributed: (bool, bool)) {
         let taken_key = part_key(u64::from(slot), TAKEN_PART);
         let dealt_key = part_key(u64::from(slot), DEALT_PART);
         let missed = self.bank.missed();
-        let readings = self.shown.has(slot).then(|| self.active_totals(holders, slot)).flatten().map(|totals| {
+        let readings = self.shown.has(slot).then(|| self.active_totals(slot)).flatten().map(|totals| {
             (
                 series_reading(totals.taken_sum, totals.taken_missing, unattributed.0, missed),
                 series_reading(totals.dealt_sum, totals.dealt_missing, unattributed.1, missed),
@@ -481,7 +494,7 @@ impl AirLosses {
         }
     }
 
-    fn emit_series(&mut self, holders: &Holders, all: bool, touched: &[u32], unattributed: (bool, bool)) {
+    fn emit_series(&mut self, all: bool, touched: &[u32], unattributed: (bool, bool)) {
         if self.series.lit() || all {
             let shown: BTreeSet<u32> = self.shown.ids().chain(touched.iter().copied()).filter(|&slot| self.shown.has(slot)).collect();
             let live: BTreeSet<u64> = shown
@@ -493,12 +506,12 @@ impl AirLosses {
                 self.series.gone(key);
             }
             for slot in shown {
-                self.emit_series_slot(slot, holders, unattributed);
+                self.emit_series_slot(slot, unattributed);
             }
             return;
         }
         for &slot in touched {
-            self.emit_series_slot(slot, holders, unattributed);
+            self.emit_series_slot(slot, unattributed);
         }
     }
 
@@ -507,10 +520,10 @@ impl AirLosses {
         let mut count = 0_u32;
         let pairs: BTreeSet<(u32, u32)> = self.by_holder.keys().chain(self.banked.keys()).copied().collect();
         for (slot, id) in pairs {
-            if slot == AirLossTotalRow::NONE {
+            if slot == AirLossTotalRow::NONE || holders.placeholder(id) {
                 continue;
             }
-            let matched = holding.held(slot) && holding.ids_of_slot(slot).any(|held_id| held_id == id);
+            let matched = holding.held(slot) && self.placed.get(&slot).is_some_and(|ids| ids.contains(&id));
             if !matched {
                 count = count.saturating_add(1);
             }
@@ -648,10 +661,11 @@ impl Fold for AirLosses {
         let touched: Vec<u32> = touched.into_iter().collect();
 
         if !touched.is_empty() || holders_moved || all || self.series.lit() {
+            self.place(held, &at.input(LINKS));
             for &slot in &touched {
                 self.emit_row(slot, held, unattributed);
             }
-            self.emit_series(held, all, &touched, unattributed);
+            self.emit_series(all, &touched, unattributed);
             let population = self.unplaced(held, unattributed);
             self.shown.populate(population);
         }
@@ -714,8 +728,8 @@ impl Fold for AirLosses {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the air losses' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused, self.seen_holders, self.unattributed_flags, self.events_read) =
-            handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?), r.bool()?)))?;
+        (self.stale, self.refused, self.unattributed_flags, self.events_read) =
+            handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?), r.bool()?)))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;

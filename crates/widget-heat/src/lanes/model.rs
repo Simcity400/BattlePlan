@@ -4,7 +4,7 @@ use std::sync::Arc;
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::legend_at::LegendAt;
 use widget_core::value::Reason;
-use widget_core::{Art, Fixed, TextValue, Value};
+use widget_core::{Art, Drillable, Fixed, TextValue, Value};
 
 use crate::scale::{Category, Scale, check_categories, i32_of, pick, tag};
 
@@ -43,6 +43,51 @@ impl Run {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Score {
+    pub lane: RowKey,
+    pub start: i32,
+    pub end: Option<i32>,
+    pub friendly: Value,
+    pub enemy: Value,
+}
+
+impl Score {
+    pub fn last(&self, hour: i32) -> i32 {
+        self.end.unwrap_or(hour)
+    }
+}
+
+pub(crate) trait Spanned {
+    fn lane(&self) -> &RowKey;
+    fn start(&self) -> i32;
+    fn end(&self) -> Option<i32>;
+}
+
+impl Spanned for Run {
+    fn lane(&self) -> &RowKey {
+        &self.lane
+    }
+    fn start(&self) -> i32 {
+        self.start
+    }
+    fn end(&self) -> Option<i32> {
+        self.end
+    }
+}
+
+impl Spanned for Score {
+    fn lane(&self) -> &RowKey {
+        &self.lane
+    }
+    fn start(&self) -> i32 {
+        self.start
+    }
+    fn end(&self) -> Option<i32> {
+        self.end
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Gap {
     pub first: i32,
     pub last: i32,
@@ -59,8 +104,16 @@ pub struct LanesSpec {
     pub empty: Option<Arc<str>>,
     pub legend: LegendAt,
     pub ends: Option<(Arc<str>, Arc<str>)>,
-    pub drill: bool,
+    pub drill: Option<Drillable>,
     pub hidden: Vec<Arc<str>>,
+    pub scores: Option<Arc<str>>,
+    pub ships: Option<(Value, Value)>,
+}
+
+impl LanesSpec {
+    pub fn drilled(&self) -> bool {
+        self.drill.as_ref().is_some_and(|d| !d.trail.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +122,7 @@ pub struct LanesModel {
     pub spec: Spec<LanesSpec>,
     pub lanes: Table<Cell>,
     pub runs: Log<Run>,
+    pub scores: Log<Score>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -77,6 +131,7 @@ pub struct LanesDelta {
     pub spec: Option<LanesSpec>,
     pub lanes: TableDelta<Cell>,
     pub runs: LogDelta<Run>,
+    pub scores: LogDelta<Score>,
 }
 
 pub mod col {
@@ -84,6 +139,7 @@ pub mod col {
     pub const ART: &str = "art";
     pub const SECTION: &str = "section";
     pub const RUN: &str = "run";
+    pub const SCORE: &str = "score";
 }
 
 const LANE_COLUMNS: &[&str] = &[col::NAME, col::ART, col::SECTION];
@@ -100,6 +156,7 @@ pub const RUN_SPAN: &str = "a run starts before the window, after the displayed 
 pub const OVERLAP: &str = "a run starts before the lane's previous run has ended";
 pub const UNKNOWN_CATEGORY: &str = "a tile names a category the view does not declare";
 pub const PARTS_OVER: &str = "a tile's parts are negative, repeated, or add up to more than the whole";
+pub const UNSCORED: &str = "a score names no unit, or the lanes hold scores without one";
 
 fn check_window(s: &LanesSpec, hour: i32) -> Result<(), Refusal> {
     if s.start > s.end || hour < s.start || hour > s.end {
@@ -155,93 +212,132 @@ struct Lane {
     end: Option<i32>,
 }
 
-fn check_run(s: &LanesSpec, lanes: &Table<Cell>, hour: i32, key: &RowKey, run: &Run, last: Option<&Lane>, latest: Option<i32>) -> Result<(), Refusal> {
+fn check_span<T: Spanned>(s: &LanesSpec, lanes: &Table<Cell>, hour: i32, key: &RowKey, run: &T, last: Option<&Lane>, latest: Option<i32>) -> Result<(), Refusal> {
     let at = |rule: &'static str| Refusal::new(rule).row(key.clone());
-    if !lane_ok(lanes, &run.lane) {
+    if !lane_ok(lanes, run.lane()) {
         return Err(at(UNKNOWN_LANE));
     }
-    if *key != Run::key(&run.lane, run.start) {
+    if *key != Run::key(run.lane(), run.start()) {
         return Err(at(RUN_KEY));
     }
-    if latest.is_some_and(|l| run.start < l) {
+    if latest.is_some_and(|l| run.start() < l) {
         return Err(at(RUN_ORDER));
     }
-    if run.start < s.start || run.start > hour || run.end.is_some_and(|e| e < run.start || e > hour) {
+    if run.start() < s.start || run.start() > hour || run.end().is_some_and(|e| e < run.start() || e > hour) {
         return Err(at(RUN_SPAN));
     }
     if let Some(prev) = last
-        && prev.end.is_none_or(|e| e >= run.start)
+        && prev.end.is_none_or(|e| e >= run.start())
     {
         return Err(at(OVERLAP));
     }
-    check_tile(s, &run.tile).map_err(at)
+    Ok(())
 }
 
-pub fn check(hour: i32, s: &LanesSpec, lanes: &Table<Cell>, runs: &Log<Run>) -> Result<(), Refusal> {
+fn check_run(s: &LanesSpec, lanes: &Table<Cell>, hour: i32, key: &RowKey, run: &Run, last: Option<&Lane>, latest: Option<i32>) -> Result<(), Refusal> {
+    check_span(s, lanes, hour, key, run, last, latest)?;
+    check_tile(s, &run.tile).map_err(|rule| Refusal::new(rule).row(key.clone()))
+}
+
+fn check_score(s: &LanesSpec, lanes: &Table<Cell>, hour: i32, key: &RowKey, score: &Score, last: Option<&Lane>, latest: Option<i32>) -> Result<(), Refusal> {
+    if s.scores.is_none() {
+        return Err(Refusal::new(UNSCORED).row(key.clone()));
+    }
+    check_span(s, lanes, hour, key, score, last, latest)
+}
+
+fn check_log<T: Spanned>(log: &Log<T>, column: &str, each: impl Fn(&RowKey, &T, Option<&Lane>, Option<i32>) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    let keys: Vec<&str> = log.columns().iter().map(|c| &*c.key).collect();
+    if keys != [column] {
+        return Err(Refusal::new(WRONG_COLUMNS));
+    }
+    let mut last: HashMap<&RowKey, Lane> = HashMap::new();
+    let mut latest = None;
+    for row in log.rows() {
+        let Some(run) = row.cells.first() else { return Err(Refusal::new(WRONG_COLUMNS)) };
+        each(&row.key, run, last.get(run.lane()), latest)?;
+        latest = Some(run.start());
+        last.insert(run.lane(), Lane { end: run.end() });
+    }
+    Ok(())
+}
+
+pub fn check(hour: i32, s: &LanesSpec, lanes: &Table<Cell>, runs: &Log<Run>, scores: &Log<Score>) -> Result<(), Refusal> {
     s.scale.check()?;
     check_categories(&s.categories)?;
     check_window(s, hour)?;
+    if s.scores.as_deref().is_some_and(|unit| unit.trim().is_empty()) {
+        return Err(Refusal::new(UNSCORED));
+    }
     let keys: Vec<&str> = lanes.columns().iter().map(|c| &*c.key).collect();
-    let run_keys: Vec<&str> = runs.columns().iter().map(|c| &*c.key).collect();
-    if keys != LANE_COLUMNS || run_keys != [col::RUN] {
+    if keys != LANE_COLUMNS {
         return Err(Refusal::new(WRONG_COLUMNS));
     }
     for r in lanes.rows() {
         check_lane(&r.cells, &r.key)?;
     }
-    let mut last: HashMap<&RowKey, Lane> = HashMap::new();
-    let mut latest = None;
-    for row in runs.rows() {
-        let Some(run) = row.cells.first() else { return Err(Refusal::new(WRONG_COLUMNS)) };
-        check_run(s, lanes, hour, &row.key, run, last.get(&run.lane), latest)?;
-        latest = Some(run.start);
-        last.insert(&run.lane, Lane { end: run.end });
-    }
-    Ok(())
+    check_log(runs, col::RUN, |key, run, last, latest| check_run(s, lanes, hour, key, run, last, latest))?;
+    check_log(scores, col::SCORE, |key, score, last, latest| check_score(s, lanes, hour, key, score, last, latest))
 }
 
-fn last_of<'a>(runs: &'a Log<Run>, lane: &RowKey) -> Option<(&'a RowKey, &'a Run)> {
-    runs.rows().rev().filter_map(|r| r.cells.first().map(|run| (&r.key, run))).find(|(_, run)| run.lane == *lane)
+fn last_of<'a, T: Spanned>(runs: &'a Log<T>, lane: &RowKey) -> Option<(&'a RowKey, &'a T)> {
+    runs.rows().rev().filter_map(|r| r.cells.first().map(|run| (&r.key, run))).find(|(_, run)| run.lane() == lane)
+}
+
+fn admits_appended<T: Spanned>(
+    log: &Log<T>,
+    delta: &LogDelta<T>,
+    hour: i32,
+    same: impl Fn(&T, &T) -> bool,
+    each: impl Fn(&RowKey, &T, Option<&Lane>, Option<i32>) -> Result<(), Refusal>,
+) -> Option<Result<(), Refusal>> {
+    if delta.reset.is_some() || delta.dropped != 0 {
+        return None;
+    }
+    if let Err(e) = log.check(delta) {
+        return Some(Err(Refusal::new(e.to_string())));
+    }
+    let mut lasts: HashMap<RowKey, Lane> = HashMap::new();
+    for (key, _, run) in &delta.cells {
+        let old = log.row(key).and_then(|r| r.cells.first())?;
+        let is_last = last_of(log, old.lane()).is_some_and(|(k, _)| k == key);
+        if !is_last || old.lane() != run.lane() || old.start() != run.start() || !same(old, run) || run.end().is_some_and(|e| e < run.start() || e > hour) {
+            return None;
+        }
+        lasts.insert(run.lane().clone(), Lane { end: run.end() });
+    }
+    let mut latest = log.rows().next_back().and_then(|r| r.cells.first()).map(Spanned::start);
+    for row in &delta.appended {
+        let Some(run) = row.cells.first() else { return Some(Err(Refusal::new(WRONG_COLUMNS))) };
+        if !lasts.contains_key(run.lane())
+            && let Some((_, r)) = last_of(log, run.lane())
+        {
+            lasts.insert(run.lane().clone(), Lane { end: r.end() });
+        }
+        if let Err(e) = each(&row.key, run, lasts.get(run.lane()), latest) {
+            return Some(Err(e));
+        }
+        latest = Some(run.start());
+        lasts.insert(run.lane().clone(), Lane { end: run.end() });
+    }
+    Some(Ok(()))
 }
 
 impl LanesModel {
     fn admits_quickly(&self, d: &LanesDelta) -> Option<Result<(), Refusal>> {
         let hour = d.hour.unwrap_or(self.hour);
-        let simple = d.spec.is_none() && d.lanes.is_empty() && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= self.hour;
-        if !simple {
+        if d.spec.is_some() || !d.lanes.is_empty() || hour < self.hour {
             return None;
         }
         let s = &self.spec.0;
         if let Err(e) = check_window(s, hour) {
             return Some(Err(e));
         }
-        if let Err(e) = self.runs.check(&d.runs) {
-            return Some(Err(Refusal::new(e.to_string())));
+        let runs = admits_appended(&self.runs, &d.runs, hour, |a, b| a.tile == b.tile, |key, run, last, latest| check_run(s, &self.lanes, hour, key, run, last, latest))?;
+        if runs.is_err() {
+            return Some(runs);
         }
-        let mut lasts: HashMap<RowKey, Lane> = HashMap::new();
-        for (key, _, run) in &d.runs.cells {
-            let Some(old) = self.runs.row(key).and_then(|r| r.cells.first()) else { return None };
-            let is_last = last_of(&self.runs, &old.lane).is_some_and(|(k, _)| k == key);
-            if !is_last || old.lane != run.lane || old.start != run.start || old.tile != run.tile || run.end.is_some_and(|e| e < run.start || e > hour) {
-                return None;
-            }
-            lasts.insert(run.lane.clone(), Lane { end: run.end });
-        }
-        let mut latest = self.runs.rows().next_back().and_then(|r| r.cells.first()).map(|r| r.start);
-        for row in &d.runs.appended {
-            let Some(run) = row.cells.first() else { return Some(Err(Refusal::new(WRONG_COLUMNS))) };
-            if !lasts.contains_key(&run.lane)
-                && let Some((_, r)) = last_of(&self.runs, &run.lane)
-            {
-                lasts.insert(run.lane.clone(), Lane { end: r.end });
-            }
-            if let Err(e) = check_run(s, &self.lanes, hour, &row.key, run, lasts.get(&run.lane), latest) {
-                return Some(Err(e));
-            }
-            latest = Some(run.start);
-            lasts.insert(run.lane.clone(), Lane { end: run.end });
-        }
-        Some(Ok(()))
+        admits_appended(&self.scores, &d.scores, hour, |a, b| a.friendly == b.friendly && a.enemy == b.enemy, |key, score, last, latest| check_score(s, &self.lanes, hour, key, score, last, latest))
     }
 }
 
@@ -254,12 +350,14 @@ impl Model for LanesModel {
             spec: self.spec.diff(&next.spec),
             lanes: self.lanes.diff(&next.lanes),
             runs: self.runs.diff(&next.runs),
+            scores: self.scores.diff(&next.scores),
         }
     }
 
     fn change(&mut self, d: &LanesDelta) -> Result<(), DeltaError> {
         self.lanes.change(&d.lanes)?;
         self.runs.change(&d.runs)?;
+        self.scores.change(&d.scores)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
@@ -267,7 +365,7 @@ impl Model for LanesModel {
     }
 
     fn check(&self) -> Result<(), Refusal> {
-        check(self.hour, &self.spec.0, &self.lanes, &self.runs)
+        check(self.hour, &self.spec.0, &self.lanes, &self.runs, &self.scores)
     }
 
     fn admits(&self, d: &LanesDelta) -> Result<(), Refusal> {
@@ -307,6 +405,7 @@ pub struct LanesBuilder {
     spec: LanesSpec,
     lanes: Table<Cell>,
     runs: Log<Run>,
+    scores: Log<Score>,
     error: Option<Refusal>,
 }
 
@@ -314,9 +413,10 @@ impl LanesBuilder {
     pub fn new(hour: i32, window: (i32, i32), scale: Scale) -> Self {
         Self {
             hour,
-            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None, legend: LegendAt::Top, ends: None, drill: false, hidden: Vec::new() },
+            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None, legend: LegendAt::Top, ends: None, drill: None, hidden: Vec::new(), scores: None, ships: None },
             lanes: Table::new(LANE_COLUMNS.iter().map(|k| Column::new(*k, *k)).collect()),
             runs: Log::new(vec![Column::new(col::RUN, col::RUN)]),
+            scores: Log::new(vec![Column::new(col::SCORE, col::SCORE)]),
             error: None,
         }
     }
@@ -355,8 +455,27 @@ impl LanesBuilder {
         self
     }
 
-    pub fn drillable(&mut self) -> &mut Self {
-        self.spec.drill = true;
+    pub fn drill(&mut self, drill: Drillable) -> &mut Self {
+        self.spec.drill = Some(drill);
+        self
+    }
+
+    pub fn scored(&mut self, unit: &str) -> &mut Self {
+        self.spec.scores = Some(unit.into());
+        self
+    }
+
+    pub fn ships(&mut self, own: Value, enemy: Value) -> &mut Self {
+        self.spec.ships = Some((own, enemy));
+        self
+    }
+
+    pub fn score(&mut self, lane: &str, start: i32, end: Option<i32>, friendly: Value, enemy: Value) -> &mut Self {
+        let lane = RowKey::from(lane);
+        let key = Run::key(&lane, start);
+        if self.scores.append(key.clone(), vec![Score { lane, start, end, friendly, enemy }]).is_err() {
+            self.fail(Refusal::new(RUN_KEY).row(key));
+        }
         self
     }
 
@@ -393,7 +512,7 @@ impl LanesBuilder {
         if let Some(e) = self.error {
             return Err(e);
         }
-        Valid::new(LanesModel { hour: self.hour, spec: Spec(self.spec), lanes: self.lanes, runs: self.runs })
+        Valid::new(LanesModel { hour: self.hour, spec: Spec(self.spec), lanes: self.lanes, runs: self.runs, scores: self.scores })
     }
 }
 
@@ -440,6 +559,20 @@ impl Codec for Run {
     }
 }
 
+impl Codec for Score {
+    fn encode(&self, w: &mut Writer) {
+        self.lane.encode(w);
+        w.i64(i64::from(self.start));
+        w.opt(&self.end, |w, e| w.i64(i64::from(*e)));
+        self.friendly.encode(w);
+        self.enemy.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Score { lane: RowKey::decode(r)?, start: i32_of(r.i64()?)?, end: r.opt(|r| i32_of(r.i64()?))?, friendly: Value::decode(r)?, enemy: Value::decode(r)? })
+    }
+}
+
 impl Codec for LanesSpec {
     fn encode(&self, w: &mut Writer) {
         self.scale.encode(w);
@@ -457,8 +590,13 @@ impl Codec for LanesSpec {
             w.str(low);
             w.str(high);
         });
-        w.bool(self.drill);
+        w.opt(&self.drill, |w, d| d.encode(w));
         w.list(&self.hidden, |w, id| w.str(id));
+        w.opt(&self.scores, |w, unit| w.str(unit));
+        w.opt(&self.ships, |w, (own, enemy)| {
+            own.encode(w);
+            enemy.encode(w);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -471,8 +609,10 @@ impl Codec for LanesSpec {
             empty: r.opt(Reader::str)?,
             legend: LegendAt::decode(r)?,
             ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,
-            drill: r.bool()?,
+            drill: r.opt(Drillable::decode)?,
             hidden: r.list(Reader::str)?,
+            scores: r.opt(Reader::str)?,
+            ships: r.opt(|r| Ok((Value::decode(r)?, Value::decode(r)?)))?,
         })
     }
 }
@@ -483,10 +623,11 @@ impl Codec for LanesModel {
         self.spec.encode(w);
         self.lanes.encode(w);
         self.runs.encode(w);
+        self.scores.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(LanesModel { hour: i32_of(r.i64()?)?, spec: Spec::decode(r)?, lanes: Table::decode(r)?, runs: Log::decode(r)? })
+        Ok(LanesModel { hour: i32_of(r.i64()?)?, spec: Spec::decode(r)?, lanes: Table::decode(r)?, runs: Log::decode(r)?, scores: Log::decode(r)? })
     }
 }
 
@@ -496,9 +637,10 @@ impl Codec for LanesDelta {
         w.opt(&self.spec, |w, s| s.encode(w));
         self.lanes.encode(w);
         self.runs.encode(w);
+        self.scores.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(LanesDelta { hour: r.opt(|r| i32_of(r.i64()?))?, spec: r.opt(LanesSpec::decode)?, lanes: TableDelta::decode(r)?, runs: LogDelta::decode(r)? })
+        Ok(LanesDelta { hour: r.opt(|r| i32_of(r.i64()?))?, spec: r.opt(LanesSpec::decode)?, lanes: TableDelta::decode(r)?, runs: LogDelta::decode(r)?, scores: LogDelta::decode(r)? })
     }
 }

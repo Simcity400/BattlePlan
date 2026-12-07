@@ -48,6 +48,25 @@ pub struct Moving {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub key: Key,
+    pub at: Point,
+    pub offset: Point,
+    pub enter: Option<(Point, Point)>,
+    pub opacity: f32,
+}
+
+pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
+
+impl Slide {
+    pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
+        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
+        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), opacity: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ranked {
     pub row: Key,
     pub with: (Option<Key>, Option<Key>),
@@ -193,6 +212,7 @@ pub struct Wants {
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
+    pub slides: Vec<Slide>,
     pub lengths: Vec<Length>,
     pub eased: Vec<Eased>,
     pub ticks: Vec<Ticks>,
@@ -226,6 +246,7 @@ impl<T> Default for Picture<T> {
         Self {
             targets: HashMap::new(),
             moving: Vec::new(),
+            slides: Vec::new(),
             lengths: Vec::new(),
             eased: Vec::new(),
             ticks: Vec::new(),
@@ -252,6 +273,7 @@ impl<T: Clone> Picture<T> {
 #[derive(Clone, Debug)]
 enum Declaration {
     Moving(Moving),
+    Slide(Slide),
     Length(Length),
     Eased(Eased),
     Ticks(Ticks),
@@ -271,6 +293,7 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Slide(s) => self.slides.push(Slide { opacity: s.opacity * dim, ..s }),
             Declaration::Length(l) => self.lengths.push(l),
             Declaration::Eased(e) => self.eased.push(e),
             Declaration::Ticks(t) => self.ticks.push(Ticks { opacity: t.opacity * dim, ..t }),
@@ -300,6 +323,7 @@ impl<T> Picture<T> {
     fn mark(&self) -> Mark {
         Mark {
             moving: self.moving.len(),
+            slides: self.slides.len(),
             lengths: self.lengths.len(),
             eased: self.eased.len(),
             ticks: self.ticks.len(),
@@ -316,6 +340,7 @@ impl<T> Picture<T> {
 
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
+        self.slides.truncate(mark.slides);
         self.lengths.truncate(mark.lengths);
         self.eased.truncate(mark.eased);
         self.ticks.truncate(mark.ticks);
@@ -357,6 +382,7 @@ impl<T> Picture<T> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mark {
     moving: usize,
+    slides: usize,
     lengths: usize,
     eased: usize,
     ticks: usize,
@@ -438,6 +464,7 @@ impl<T: Hash + Clone> Out<T> {
         self.b.clear();
         let p = &mut self.picture;
         p.moving.clear();
+        p.slides.clear();
         p.lengths.clear();
         p.eased.clear();
         p.ticks.clear();
@@ -613,6 +640,14 @@ impl<T: Hash + Clone> Out<T> {
             opacity: moving.opacity,
         };
         let slot = self.b.slot(moving.key, transform);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn slide(&mut self, slide: Slide) -> SlotId {
+        self.record(Declaration::Slide(slide));
+        let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: UNSCALED, opacity: slide.opacity * self.dim };
+        let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot
     }

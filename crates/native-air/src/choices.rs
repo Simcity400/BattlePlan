@@ -115,7 +115,7 @@ pub static STRATEGIC_DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| Box::new(LossChoices::new(Axis::Strategic, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
+    open: |_, facts| Box::new(LossChoices::new(Axis::Strategic, Arc::clone(&facts.names), Arc::clone(&facts.definitions)).showing(facts.show_hidden)),
 };
 
 pub static STRATEGIC_CHOICES: Choices = Choices {
@@ -182,6 +182,7 @@ pub struct LossChoices {
     axis: Axis,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    show_hidden: bool,
     shown: Shown<u32>,
     keys: HashSet<u128>,
     counts: BTreeMap<u32, u32>,
@@ -190,7 +191,11 @@ pub struct LossChoices {
 
 impl LossChoices {
     fn new(axis: Axis, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        Self { axis, names, definitions, shown: Shown::new(columns(axis)), keys: HashSet::new(), counts: BTreeMap::new(), stale: true }
+        Self { axis, names, definitions, show_hidden: true, shown: Shown::new(columns(axis)), keys: HashSet::new(), counts: BTreeMap::new(), stale: true }
+    }
+
+    fn showing(self, show_hidden: bool) -> Self {
+        Self { show_hidden, ..self }
     }
 
     fn name(&self, id: u32) -> TextValue {
@@ -201,10 +206,13 @@ impl LossChoices {
     }
 
     fn up(&mut self, key: u128) {
+        let id = self.axis.of(key);
+        if !self.show_hidden && matches!(self.definitions.strategic_region_empty(id), Ok(true)) {
+            return;
+        }
         if !self.keys.insert(key) {
             return;
         }
-        let id = self.axis.of(key);
         let count = self.counts.entry(id).or_default();
         *count += 1;
         if *count == 1 {

@@ -367,6 +367,26 @@ fn repairs_sum_each_hours_rate_from_the_branch_start_and_mark_an_unsplit_hour() 
 }
 
 #[test]
+fn repairs_banked_by_a_country_object_the_game_recreated_at_a_load_stay_on_that_country() {
+    const EARLIER: u32 = 440;
+    let recording = recording(1, |s, ordinal| {
+        let h = ordinal as i32;
+        let id = if h < 2 { EARLIER } else { KRR };
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, id)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: EARLIER, canonical_slot: 0 }, CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: id, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 9, literal: b"zq_hull_light".to_vec() }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok")]);
+        snapshot(s, TableId::DockyardRepairRates, &[rate(id, DockyardRepairRateRow::TOTAL, 0, Some(240_000), true), rate(id, DockyardRepairRateRow::DESIGN, SKIFF, Some(240_000), true)]);
+    });
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 1), (0, 2, 3)], span: Span::new(0, 3).unwrap(), ..campaign() };
+    let after = &states(&campaign, &repairs::DATASET, &[])[&3];
+    assert_eq!((after.population.unplaced, after.population.refused.as_ref()), (0, None), "the earlier object's link names the country's slot, so nothing is left unplaced");
+    assert_eq!(value(after, "KRR#0/t9/v1003"), &ic(40_000), "four hours at a daily rate of 2.4 IC, two of them banked by the earlier object");
+}
+
+#[test]
 fn construction_splits_new_buildings_and_repairs_by_building_type() {
     let campaign = campaign();
     let by_hour = states(&campaign, &construction::DATASET, &[]);
@@ -415,6 +435,31 @@ fn loaded_campaign(missed: bool) -> Campaign {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(BuildingDefs))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     }
+}
+
+#[test]
+fn spending_and_repairs_carried_across_a_load_that_gave_the_country_a_new_object_stay_on_that_country() {
+    const REMADE: u32 = 453;
+    let recording = dataset::testing::recording_runs(&[(0, 6), (6, 4)], |s, run, ordinal| {
+        let id = if run == 0 { KRR } else { REMADE };
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, id)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: REMADE, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: id, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle_kit".to_vec() }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")]);
+        let spent = if run == 0 { 100_000 } else { 10_000 } * (i64::from(ordinal) + 1);
+        snapshot(s, TableId::ProductionTotals, &[line(id, RIFLE, OutputPurpose::New, Recorded::Value(spent))]);
+        snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: id, spent: Recorded::Value(spent), spent_without_refits: Recorded::Value(spent), ..Default::default() }]);
+        snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, None), coverage(ProductionCoverageRow::ROCKET, None)]);
+        snapshot(s, TableId::DockyardRepairRates, &[rate(id, DockyardRepairRateRow::TOTAL, 0, Some(240_000), true), rate(id, DockyardRepairRateRow::UNATTRIBUTED, 0, Some(240_000), true)]);
+    });
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 5), (1, 6, 9)], span: Span::new(0, 9).unwrap(), ..loaded_campaign(false) };
+    let military = &scope(&campaign, "military")[&9];
+    assert_eq!((military.population.unplaced, military.population.refused.as_ref()), (0, None), "the earlier object's link names the country's slot");
+    assert_eq!(value(military, "KRR#0/land/t7/v1001"), &ic(640_000), "the total banked by the earlier object carries on under the country");
+    let repaired = &states(&campaign, &repairs::DATASET, &[])[&9];
+    assert_eq!((repaired.population.unplaced, value(repaired, "KRR#0")), (0, &ic(100_000)), "repairs sum every hour of the branch whichever object the game gave the country");
 }
 
 #[test]
@@ -608,4 +653,51 @@ fn production_spending_stored_bytes_and_version_pins() {
             dataset_fixtures::shapes::property(&campaign, Registration::Chain(dataset), &instance, 16).unwrap();
         }
     }
+}
+
+fn project_row(id: u64, date: i64, slot: i64, building: &str, levels: &str, status: &str) -> dataset::log_read::Row {
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    let cells = vec![Cell::Int(date), text(building), Cell::Empty, Cell::Int(slot), text("Zeqq Heights"), text(levels), Cell::Value(Value::known(Fixed::from(5))), text(status)];
+    dataset::log_read::Row { position: id, occurrence: dataset::log::Occurrence::of(date as i32, dataset::log::Birth { id, index: vec![(3, slot as u64)], cells, children: Vec::new() }) }
+}
+
+#[test]
+fn construction_spending_drills_from_a_building_type_into_its_projects() {
+    use native_production::construction_log::LOG;
+    use native_production::spending_views::{BUILDING_PARTS as view, PROJECTS};
+    use widget_breakdown::{Detail, DetailCell};
+    let campaign = campaign();
+    let construction = states(&campaign, &construction::DATASET, &[]);
+    let page = dataset::log_read::Page {
+        hour: 2,
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 4,
+        bounded: false,
+        rows: vec![
+            project_row(0, 1, 0, "Zeqq civil works", "1 of 2", "Building"),
+            project_row(1, 2, 0, "Zeqq civil works", "0 of 1", "Repairing"),
+            project_row(2, 2, 1, "Zeqq civil works", "0 of 3", "Building"),
+            project_row(3, 0, 0, "Zeqq Iron Way", "0 of 1", "Waiting"),
+        ],
+        gaps: Vec::new(),
+        light: None,
+        cost: dataset::log_read::Cost::default(),
+    };
+    let reads = [views::Read { dataset: &LOG, params: &[] }];
+    let windows = [views::WindowSide::Read(views::Slice { window: views::Window::new(views::Base::Log(Box::new(page)), 0, 2, Vec::new()), through: 2 })];
+    let beside = Beside::with_windows(&[], &[], &reads, &windows);
+    let model = project(&view, &options(&view, &[country("KRR")]), &construction[&2], &beside, 2).unwrap();
+    let projects = |key: &str| match model.spec.0.detail(Some(&RowKey::from(key))) {
+        Some(Detail::Table(table)) => {
+            assert_eq!(&*table.title, PROJECTS);
+            table.rows.iter().map(|row| row.iter().filter_map(|cell| match cell { DetailCell::Text(t) => t.text().map(|t| t.as_str().to_owned()), _ => None }).collect::<Vec<_>>()).collect::<Vec<_>>()
+        }
+        other => panic!("{key}: {other:?}"),
+    };
+    let built = projects(&child_key("new", "b11"));
+    assert_eq!(built.len(), 1, "a building type drills into the chosen country's projects that build it: {built:?}");
+    assert!(built[0].contains(&"1 of 2".to_owned()) && built[0].contains(&"Building".to_owned()), "{built:?}");
+    let repaired = projects(&child_key("repair", "b11"));
+    assert!(repaired.len() == 1 && repaired[0].contains(&"Repairing".to_owned()), "repairs drill into the projects that repair it: {repaired:?}");
+    assert_eq!(projects(&child_key("new", "railway")).len(), 1, "a railway drills into its lines");
 }

@@ -8,7 +8,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, Input, Seed
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, TextValue, Value};
@@ -91,7 +91,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(ProductionLines::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(ProductionLines::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
 pub const MISSED_AT_LOAD: &str = "Units delivered in hours the recording missed at a load are not counted";
@@ -222,6 +222,8 @@ impl LineColumns {
 pub struct ProductionLines {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    scripted: Arc<Scripted>,
+    hour: i32,
     designs: Designs,
     cols: LineColumns,
     org_cols: OrgColumns,
@@ -236,8 +238,10 @@ pub struct ProductionLines {
 }
 
 impl ProductionLines {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
+            scripted,
+            hour: 0,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -386,6 +390,7 @@ impl ProductionLines {
                 let id = lookup_organisation(
                     &self.names,
                     &self.definitions,
+                    (&self.scripted, self.hour),
                     holders,
                     &links,
                     self.cols.link,
@@ -431,6 +436,7 @@ impl ProductionLines {
 
 impl Fold for ProductionLines {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);

@@ -38,6 +38,12 @@ impl NameSource for Recorded {
         localisation::elide_scripted(&text)
     }
 
+    fn scripted(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        self.0.get(key)?;
+        let text = self.0.localise_with_fallbacks(key.as_bytes(), &arguments(args)).0.ok()?;
+        localisation::scripted(&text, View::Scripted, false).is_err().then_some(text)
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         hash.update(&(self.0.len() as u64).to_le_bytes());
         for (key, value) in self.0.iter() {
@@ -78,6 +84,7 @@ mod tests {
         assert_eq!(names.format("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), Ok(None));
         let scripted = names.format("ZZ_SCRIPTED", &[]).unwrap_err();
         assert!(scripted.contains("[Root.GetName]"), "a scripted expression is refused by name: {scripted}");
+        assert!(names.is_scripted("ZZ_SCRIPTED") && !names.is_scripted("ZZ_COUNTED") && !names.is_scripted("ZZ_ABSENT"), "a scripted entry is handed to the evaluator whole");
     }
 
     #[test]

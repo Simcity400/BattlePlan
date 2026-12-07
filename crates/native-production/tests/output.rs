@@ -871,7 +871,11 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     assert!(m.rows.position(&RowKey::new(convoys.as_str())).is_some(), "sunk convoys sit under their category, never Category Not Recorded");
     let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], h2).unwrap();
     assert!(naval.rows.rows().iter().all(|r| r.key.as_str().starts_with("Dockyards")), "one branch holds only its own factories' losses");
-    assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
+    use native_production::losses_view::{self, LAND_SOURCE, SCOPE, SPLIT_BY};
+    let kind = losses_view::PARTS.kind;
+    assert_eq!(losses_view::greyed(kind, SPLIT_BY.name, Some("branch"), &|o| (o == SCOPE.name).then(|| "naval".to_owned())), Some(losses_view::ONE_BRANCH_SHOWN));
+    let land_losses = |scope: &str| losses_view::greyed(kind, LAND_SOURCE.name, None, &|o| (o == SCOPE.name).then(|| scope.to_owned()));
+    assert_eq!((land_losses("air"), land_losses("naval"), land_losses("land"), land_losses("all")), (Some(losses_view::LAND_ONLY), Some(losses_view::LAND_ONLY), None, None), "Land Losses is held while Air or Naval losses are shown, and live for Land and every branch");
 
     let mut unpriced = h2.clone();
     let without: Vec<Column> = unpriced.table.columns().iter().filter(|c| &*c.key != losses::IC.key).cloned().collect();
@@ -884,6 +888,30 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     let older = project(vec![kqa()], &unpriced).unwrap();
     let at = older.rows.position(&RowKey::new(key.as_str())).unwrap();
     assert_eq!(older.rows.cell(at, older.rows.column("value").unwrap()).value(), Some(&Value::NotRecorded(Reason::new(losses_view::FORMED_WITHOUT_IC).unwrap())), "losses formed before they carried IC say so, never that the design was never built");
+}
+
+#[test]
+fn equipment_losses_banked_by_a_country_object_the_game_recreated_at_a_load_stay_on_that_country() {
+    const REMADE: u32 = 453;
+    let recording = dataset::testing::recording_runs(&[(0, 3), (3, 3)], |s, run, _| {
+        let id = if run == 0 { KQA } else { REMADE };
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KQA", 0, 0, id)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: REMADE, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: id, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }]);
+        snapshot(s, TableId::VariantDefinitions, &[VariantDefinitionRow { id: variant_handle(11), equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), ..Default::default() }]);
+        let lost = EquipmentLossTotalRow { slot: 0, country: id, source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8, variant: Some(11), total: Recorded::Value(if run == 0 { 1_000_000 } else { 200_000 }), incomplete_from: None, freed: Recorded::Value(0) };
+        snapshot(s, TableId::EquipmentLossTotals, &[lost]);
+        let run_coverage = EquipmentLossCoverageRow { slot: EquipmentLossCoverageRow::RUN, country: EquipmentLossCoverageRow::RUN, counted_from: Recorded::Value(Some(if run == 0 { 0 } else { 3 })), withheld_from: Recorded::Value(None), drain_state: Recorded::Value(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), unread: Recorded::Value(0), ..Default::default() };
+        snapshot(s, TableId::EquipmentLossCoverage, &[run_coverage, EquipmentLossCoverageRow { slot: 0, country: id, land: Recorded::Value(EquipmentLossCoverageRow::LOGGED), ..Default::default() }]);
+        snapshot(s, TableId::ShipLosses, &Vec::<ShipLossRow>::new());
+    });
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 2), (1, 3, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new(), ..output_campaign() };
+    let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let last = &dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &inst)[&5];
+    assert_eq!((last.population.unplaced, last.population.refused.as_ref().map(Reason::as_str)), (0, None), "the earlier object's link names the country's slot, so its losses are placed");
+    assert!(last.table.position(&RowKey::new("KQA#0")).is_some(), "the country's row holds the losses whichever object the game gave it");
 }
 
 #[test]

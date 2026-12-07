@@ -519,7 +519,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
                 return block()
                     .map_or_else(unsupported, |b| self.any_country_state(name, b, scopes));
             }
-            "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" => {
+            "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" | "any_enemy_country" | "all_enemy_country" => {
                 return block().map_or_else(unsupported, |b| {
                     self.map_country_iterator(name, b, scopes)
                         .unwrap_or_else(Eval::unknown)

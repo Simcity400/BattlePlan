@@ -335,6 +335,16 @@ impl Labels {
         }
     }
 
+    pub fn former(&self, slot: u64) -> Option<usize> {
+        let tenancy = self.tenancy()?;
+        tenancy.by_slot.get(&slot)?.iter().map(|&at| &tenancy.stints[at]).filter_map(|stint| Some((stint.last?, stint.country))).max().map(|(_, country)| country)
+    }
+
+    pub fn former_key(&self, country: usize, slot: u64) -> String {
+        let tag = self.tenancy().map(|tenancy| self.tag_of(tenancy.countries[country].latest)).unwrap_or_default();
+        format!("{tag}#{slot}")
+    }
+
     pub fn country_who(&self, country: usize) -> (TextValue, Option<Paint>, Option<Art>) {
         match self.tenancy() {
             Some(tenancy) => self.cells(tenancy.countries[country].latest),

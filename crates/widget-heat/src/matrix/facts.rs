@@ -7,14 +7,15 @@ use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Art, Fact, Formatted, Shown, TextValue, Value};
 
-use crate::matrix::model::{Entry, MCell, MatrixModel, TipFact, col};
+use crate::matrix::model::{Entry, MCell, MatrixModel, Part, TipFact, col};
 use crate::scale::Category;
 use crate::scale::{Range, Ramp, Scale};
 use crate::span::{NO_RANGE, Seen, Span};
 use widget_core::value::{Bound, Reason};
 use widget_core::Fixed;
 
-pub const OWN: &str = "Own";
+pub const OWN: &str = "Self";
+pub const NOTHING: &str = "Nothing Recorded Between Them";
 
 pub fn name_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
@@ -25,7 +26,6 @@ pub struct Head<'a> {
     pub name: Formatted,
     pub art: Option<&'a Art>,
     pub short: Option<&'a str>,
-    pub group: Option<(&'a RowKey, &'a str)>,
 }
 
 fn at<'a, C>(t: &'a Table<C>, i: usize, name: &str, base: impl Fn(&'a C) -> &'a Cell) -> &'a Cell {
@@ -41,8 +41,7 @@ pub fn head<'a, C>(t: &'a Table<C>, i: usize, base: impl Fn(&'a C) -> &'a Cell +
     let short = text_of(at(t, i, col::SHORT, base));
     let name = at(t, i, col::NAME, base).text().map_or_else(|| name_of(&TextValue::NotRecorded(widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), name_of);
     let name = widget_core::format::name_or_tag(name, short);
-    let group = at(t, i, col::GROUP, base).key().map(|k| (k, text_of(at(t, i, col::GROUP_LABEL, base)).unwrap_or(k.as_str())));
-    Head { key: &t.rows()[i].key, name, art: at(t, i, col::ART, base).art(), short, group }
+    Head { key: &t.rows()[i].key, name, art: at(t, i, col::ART, base).art(), short }
 }
 
 pub fn column_head(m: &MatrixModel, i: usize) -> Head<'_> {
@@ -62,6 +61,8 @@ pub enum Said<'a> {
 pub struct CellFacts<'a> {
     pub said: Said<'a>,
     pub own: bool,
+    pub empty: bool,
+    pub parts: &'a [Part],
 }
 
 impl CellFacts<'_> {
@@ -79,7 +80,7 @@ impl CellFacts<'_> {
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
         };
-        if self.own { format!("{said} ({OWN})") } else { said }
+        if self.own { OWN.to_owned() } else if self.empty { NOTHING.to_owned() } else { said }
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
@@ -102,13 +103,9 @@ pub fn tips_of<'a>(m: &'a MatrixModel, row: usize, column: &str) -> &'a [TipFact
     facts.binary_search_by(|(k, _)| (**k).cmp(column)).map_or(&[][..], |i| &facts[i].1)
 }
 
-pub fn holds(m: &MatrixModel, row: usize, column: &str) -> bool {
-    let cells = m.rows.column(col::CELLS).and_then(|c| m.rows.get(row, c)).map_or(&[][..], MCell::entries);
-    cells.binary_search_by(|(k, _)| (**k).cmp(column)).is_ok()
-}
-
-pub fn vacant_of(m: &MatrixModel, row: usize) -> Option<&TextValue> {
-    m.rows.column(col::VACANT).and_then(|c| m.rows.get(row, c)).map(MCell::base).and_then(Cell::text)
+pub fn parts_of<'a>(m: &'a MatrixModel, row: usize, column: &str) -> &'a [Part] {
+    let parts = m.rows.column(col::PARTS).and_then(|c| m.rows.get(row, c)).map_or(&[][..], MCell::parts);
+    parts.binary_search_by(|(k, _)| (**k).cmp(column)).map_or(&[][..], |i| &parts[i].1)
 }
 
 fn said_row(text: String) -> TipRow {
@@ -116,9 +113,7 @@ fn said_row(text: String) -> TipRow {
 }
 
 pub fn cell_tips(m: &MatrixModel, row: usize, column: &str) -> Vec<TipRow> {
-    let own = tips_of(m, row, column);
-    let vacant = (own.is_empty() && !holds(m, row, column)).then(|| vacant_of(m, row)).flatten();
-    vacant.map(|v| said_row(name_of(v).drawn)).into_iter().chain(own.iter().map(tip_of)).collect()
+    tips_of(m, row, column).iter().map(tip_of).collect()
 }
 
 fn tip_of(fact: &TipFact) -> TipRow {
@@ -145,9 +140,16 @@ fn absent_of(m: &MatrixModel, row: usize) -> &Entry {
     })
 }
 
+fn nothing(v: &Value, ramp: Ramp) -> bool {
+    match v {
+        Value::NotApplicable(_) => true,
+        _ => ramp != Ramp::Diverging && v.exact().is_some_and(Fixed::is_zero),
+    }
+}
+
 pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
     let spec = &m.spec.0;
-    let own = spec.own.is_some() && m.rows.rows()[row].key.as_str() == column;
+    let own = m.rows.rows()[row].key.as_str() == column;
     let said = match entry_of(m, row, column) {
         Entry::Value(v) => Said::Figure(Fact::new("", Cow::Borrowed(v), &spec.scale.format)),
         Entry::Word(w) => Said::Word(w),
@@ -156,7 +158,8 @@ pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
             None => Said::Word(k),
         },
     };
-    CellFacts { said, own }
+    let empty = !own && matches!(&said, Said::Figure(f) if nothing(f.value(), spec.scale.ramp));
+    CellFacts { said, own, empty, parts: parts_of(m, row, column) }
 }
 
 pub struct RowFacts<'a> {
