@@ -1381,11 +1381,8 @@ impl Decoded {
     }
 
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let upgrade = self.faction_upgrades(from)?.upgrade(token.as_bytes())?;
-        match upgrade.name.as_deref() {
-            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
-            None => Ok(Some(token.to_owned())),
-        }
+        let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
+        text_of(name, "The faction upgrade's name key").map(Some)
     }
 }
 
