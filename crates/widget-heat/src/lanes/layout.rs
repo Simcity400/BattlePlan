@@ -26,13 +26,14 @@ pub enum LaneTarget {
     Hole(RowKey, i32),
     Remove(RowKey),
     Add,
+    Legend(Arc<str>),
 }
 
 impl LaneTarget {
     pub fn lane(&self) -> Option<&RowKey> {
         match self {
             LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Run(k, _) | LaneTarget::Hole(k, _) | LaneTarget::Remove(k) => Some(k),
-            LaneTarget::Add => None,
+            LaneTarget::Add | LaneTarget::Legend(_) => None,
         }
     }
 }
@@ -246,7 +247,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
     }
 
     fn position(&self, target: &LaneTarget) -> Option<usize> {
-        if *target == LaneTarget::Add {
+        if matches!(target, LaneTarget::Add | LaneTarget::Legend(_)) {
             return Some(self.layout.order.last().copied().unwrap_or_default());
         }
         let i = self.model.lanes.position(target.lane()?)?;
@@ -259,7 +260,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
             LaneTarget::Readout(_) => self.layout.geo.value.is_some(),
             LaneTarget::Run(lane, s) => ix.starting(self.model, lane, *s).is_some(),
             LaneTarget::Hole(lane, s) => facts::hole_starts(self.model, ix, lane, *s),
-            LaneTarget::Add => true,
+            LaneTarget::Add | LaneTarget::Legend(_) => true,
         };
         valid.then_some(i)
     }
@@ -302,7 +303,11 @@ fn category_sample(c: &crate::scale::Category, cx: &Ctx<'_>) -> Sample {
 
 fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let spec = &model.spec.0;
-    let entries: Vec<Entry> = spec.categories.iter().map(|c| Entry { label: c.label.to_string(), look: category_sample(c, cx) }).collect();
+    let entries: Vec<Entry> = spec
+        .categories
+        .iter()
+        .map(|c| Entry { label: c.label.to_string(), look: category_sample(c, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
+        .collect();
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
     let unit = spec.scale.unit.as_deref().filter(|_| ends.is_none()).map(str::to_owned);
@@ -321,6 +326,9 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
     match facts::at_hour(m, runs, m.hour) {
         Some(run) => {
             let t = facts::tile(m, &run.tile);
+            if t.hidden(&m.spec.0.hidden) {
+                return Said2 { text: facts::IDLE_MARK.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
+            }
             match &t.said {
                 Said::Figure(f) if facts::idle(f.value()) => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
                 Said::Figure(f) if Shown::of(f.text().look) == Shown::Missing => Said2 { text: NOT_RECORDED.to_owned(), spoken: f.text().spoken.clone(), shown: Shown::Missing, quiet: true },
@@ -537,7 +545,10 @@ fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     }
 }
 
-fn look_of(t: &TileFacts<'_>, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+    if t.hidden(hidden) {
+        return (TileLook::Track, Shown::Exact);
+    }
     match &t.said {
         Said::Figure(f) => ramp_look(f, census),
         Said::Category(c, _) => {
@@ -551,7 +562,7 @@ fn look_of(t: &TileFacts<'_>, census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown
             };
             (look, Shown::Exact)
         }
-        Said::Parts(..) => match t.lead() {
+        Said::Parts(..) => match t.lead(hidden) {
             Some((Some(c), lead)) if t.whole() => {
                 let colour = c.paint.map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
                 let st = &cx.styles.heat_lanes;
@@ -646,7 +657,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             continue;
         }
         let t = facts::tile(m, &r.tile);
-        let (look, shown) = look_of(&t, f.census, cx);
+        let (look, shown) = look_of(&t, &m.spec.0.hidden, f.census, cx);
         let target = LaneTarget::Run(key.clone(), r.start);
         let parts = facts::pieces(m, r);
         if r.end.is_some() {

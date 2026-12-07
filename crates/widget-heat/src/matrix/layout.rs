@@ -450,11 +450,11 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let mut entries: Vec<Entry> = spec
         .categories
         .iter()
-        .map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) })
+        .map(|c| Entry::key(&c.label, c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens)))))
         .collect();
-    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry { label: w.to_string(), look: Sample::Fill(cx.ink(st.track_ground)) }));
+    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry::key(w, Sample::Fill(cx.ink(st.track_ground)))));
     if let Some(own) = &spec.own {
-        entries.push(Entry { label: own.to_string(), look: Sample::Outline(cx.ink(st.own_line)) });
+        entries.push(Entry::key(own, Sample::Outline(cx.ink(st.own_line))));
     }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     Legend { states: legend::states(&census.seen, false), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries, states_last: false }

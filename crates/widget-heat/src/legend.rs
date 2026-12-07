@@ -31,6 +31,14 @@ pub enum Sample {
 pub struct Entry {
     pub label: String,
     pub look: Sample,
+    pub id: Option<std::sync::Arc<str>>,
+    pub hidden: bool,
+}
+
+impl Entry {
+    pub fn key(label: &str, look: Sample) -> Self {
+        Self { label: label.to_owned(), look, id: None, hidden: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,16 +100,16 @@ pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> Ram
 pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
     if idle {
-        entries.push(Entry { label: NO_ACTIVITY.into(), look: Sample::Outline(Color::TRANSPARENT) });
+        entries.push(Entry::key(NO_ACTIVITY, Sample::Outline(Color::TRANSPARENT)));
     }
     if seen.missing {
-        entries.push(Entry { label: NOT_RECORDED.into(), look: Sample::Missing });
+        entries.push(Entry::key(NOT_RECORDED, Sample::Missing));
     }
     if seen.unaccounted {
-        entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Unaccounted });
+        entries.push(Entry::key(NOT_ACCOUNTED, Sample::Unaccounted));
     }
     if seen.gap {
-        entries.push(Entry { label: RECORDING_GAP.into(), look: Sample::Hatch });
+        entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
     }
     entries
 }
@@ -210,10 +218,12 @@ fn flow(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) 
 pub struct Placed {
     pub marks: Vec<Mark>,
     pub ramp: bool,
+    pub hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
 }
 
 struct Pen<'a, 'c> {
     marks: Vec<Mark>,
+    hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
     cx: &'a Ctx<'c>,
     ink: Color,
     muted: Color,
@@ -249,8 +259,15 @@ impl Pen<'_, '_> {
                 self.text(x, band, &high_label(k, unit), right - x, self.muted)
             }
             Item::Entry(e) => {
-                let x = self.swatch(x, band, e.look);
-                self.text(x, band, &e.label, right - x, self.ink)
+                let look = if e.hidden { Sample::Outline(Color::TRANSPARENT) } else { e.look };
+                let start = x;
+                let x = self.swatch(x, band, look);
+                let ink = if e.hidden { self.muted } else { self.ink };
+                let end = self.text(x, band, &e.label, right - x, ink);
+                if let Some(id) = &e.id {
+                    self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));
+                }
+                end
             }
         }
     }
@@ -261,7 +278,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
     let lines = flow(legend, rect.width(), max_lines, step, cx);
     let all = items(legend);
     let row_h = rect.height() / lines.len().max(1) as f32;
-    let mut pen = Pen { marks: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     let shown: usize = lines.iter().map(Vec::len).sum();
@@ -281,7 +298,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
             pen.text(x, band, &more(all.len() - shown), rect.x1 - x, muted);
         }
     }
-    Placed { marks: pen.marks, ramp }
+    Placed { marks: pen.marks, ramp, hits: pen.hits }
 }
 
 pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
@@ -290,7 +307,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
     let fit = ((rect.height() / row_h.max(1.0)).floor() as usize).max(1);
     let hidden = all.len().saturating_sub(fit);
     let shown = if hidden > 0 { fit.saturating_sub(1) } else { all.len() };
-    let mut pen = Pen { marks: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     for (r, item) in all.iter().take(shown).enumerate() {
@@ -301,7 +318,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
         let muted = pen.muted;
         pen.text(rect.x0, (rect.y0 + row_h * shown as f32, row_h), &more(all.len() - shown), rect.width(), muted);
     }
-    Placed { marks: pen.marks, ramp }
+    Placed { marks: pen.marks, ramp, hits: pen.hits }
 }
 
 pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
