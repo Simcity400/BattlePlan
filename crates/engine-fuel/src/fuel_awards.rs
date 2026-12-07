@@ -637,11 +637,8 @@ fn finish_hinted_name(
         if header[len] != 0 {
             return (Err("string terminator unreadable or invalid"), 0, 0);
         }
-        let mut bytes = std::mem::MaybeUninit::<[u8; EAGER_NAME_BYTES]>::uninit();
-        let bytes = unsafe {
-            std::ptr::copy_nonoverlapping(header.as_ptr(), bytes.as_mut_ptr().cast::<u8>(), len);
-            bytes.assume_init()
-        };
+        let mut bytes = [0_u8; EAGER_NAME_BYTES];
+        bytes[..len].copy_from_slice(&header[..len]);
         return (Ok(StoredName(StoredNameInner::Loaded { bytes, len })), 0, 0);
     }
     if let Some((source, span)) = msvc_string::heap_span(&header)
@@ -774,16 +771,21 @@ pub unsafe fn unit_with_name_hinted_live(
                 && let Some(desc) = unsafe { live_read::<[u8; msvc_string::STRIDE]>(actual_name_at) }
             {
                 let mut heap_bytes = [0_u8; EAGER_NAME_BYTES];
-                let want_heap = hint.heap_data != 0
-                    && hint.heap_span > 0
-                    && hint.heap_span <= EAGER_NAME_BYTES
-                    && unsafe { live_copy(hint.heap_data, &mut heap_bytes[..hint.heap_span]) };
+                let (hint_data, hint_span) = if let Some((source, span)) =
+                    msvc_string::heap_span(&desc)
+                    && span <= EAGER_NAME_BYTES
+                    && unsafe { live_copy(source, &mut heap_bytes[..span]) }
+                {
+                    (source, span)
+                } else {
+                    (0, 0)
+                };
                 let (name, new_heap_data, new_heap_span) = finish_hinted_name(
                     memory,
                     actual_name_at,
                     desc,
-                    if want_heap { hint.heap_data } else { 0 },
-                    if want_heap { hint.heap_span } else { 0 },
+                    hint_data,
+                    hint_span,
                     &heap_bytes,
                 );
                 hint.name_at = actual_name_at;
@@ -1584,26 +1586,16 @@ impl StoredName {
             if header[len] != 0 {
                 return Err("string terminator unreadable or invalid");
             }
-            let mut bytes = std::mem::MaybeUninit::<[u8; EAGER_NAME_BYTES]>::uninit();
-            // SAFETY: `len <= INLINE_CAPACITY < EAGER_NAME_BYTES`, and `Loaded` only reads `&bytes[..len]`.
-            let bytes = unsafe {
-                std::ptr::copy_nonoverlapping(header.as_ptr(), bytes.as_mut_ptr().cast::<u8>(), len);
-                bytes.assume_init()
-            };
+            let mut bytes = [0_u8; EAGER_NAME_BYTES];
+            bytes[..len].copy_from_slice(&header[..len]);
             return Ok(Self(StoredNameInner::Loaded { bytes, len }));
         }
         if let Some((source, span)) = msvc_string::heap_span(&header)
             && span <= EAGER_NAME_BYTES
         {
             let len = span - 1;
-            let mut bytes = std::mem::MaybeUninit::<[u8; EAGER_NAME_BYTES]>::uninit();
-            // SAFETY: `read_slice` writes initialized bytes into `dst[..span]`, and `Loaded` only reads `&bytes[..len]`.
-            let read_ok = unsafe {
-                let dst = std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u8>(), span);
-                engine_native_memory::memory::read_slice(memory, source, dst)
-            };
-            if read_ok {
-                let bytes = unsafe { bytes.assume_init() };
+            let mut bytes = [0_u8; EAGER_NAME_BYTES];
+            if engine_native_memory::memory::read_slice(memory, source, &mut bytes[..span]) {
                 if bytes[len] != 0 {
                     return Err("string terminator unreadable or invalid");
                 }

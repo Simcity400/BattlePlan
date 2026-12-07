@@ -979,10 +979,6 @@ pub fn visit_fuel_task_forces<M: Memory>(
     visit_task_forces_inner(memory, base, countries, false, |_| false, |_| (), visit)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal task-force walker takes optional page and object selection callbacks"
-)]
 fn visit_task_forces_inner<M: Memory>(
     memory: &M,
     base: usize,

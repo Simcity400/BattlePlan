@@ -167,12 +167,17 @@ impl Watches {
 
 #[inline]
 fn handle(offset: usize, first: usize) -> Option<u64> {
-    let address = first.checked_add(offset)?;
-    if first == 0 || !engine_native_memory::memory::is_canonical_range(address, 8) {
+    use engine_native_memory::Memory;
+    if first == 0 {
         return None;
     }
-    // SAFETY: `first` is the live `CAirBase` receiver on the mutating game thread.
-    Some(unsafe { core::ptr::read_unaligned(address as *const u64) })
+    let address = first.checked_add(offset)?;
+    // SAFETY: `LiveMemory` reads the current process via SEH-guarded probe.
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let mut bytes = [0_u8; 8];
+    memory
+        .copy(address, &mut bytes)
+        .then(|| u64::from_le_bytes(bytes))
 }
 
 pub trait Changes: Sync {

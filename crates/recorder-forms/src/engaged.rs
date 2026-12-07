@@ -67,7 +67,12 @@ fn table_changed_for_engaged(
     id: replay_data::rows::TableId,
     held: &replay_columnar::store::TableHour,
 ) -> bool {
-    if held.whole || held.status_changed || !held.inserted.is_empty() || !held.deleted.is_empty() {
+    if held.whole
+        || held.status_changed
+        || !held.inserted.is_empty()
+        || !held.deleted.is_empty()
+        || !held.witnessed.is_empty()
+    {
         return true;
     }
     if !held.present {

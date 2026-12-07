@@ -479,6 +479,7 @@ mod tests {
             Country {
                 reads: [(24, [1, -2, 3])].into(),
                 runs: [(17, [5, 6, i64::MIN]), (30, [0, 0, 0])].into(),
+                last_written: None,
             },
         );
         let mut blob = Bytes::new();

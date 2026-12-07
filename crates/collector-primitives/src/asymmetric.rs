@@ -296,6 +296,7 @@ impl FlightGate {
             return FlightGuard {
                 gate: self,
                 slot: Some((slot_idx, entry_idx)),
+                _not_send: core::marker::PhantomData,
             };
         }
         self.enter_slow(mark_dirty)
@@ -311,6 +312,7 @@ impl FlightGate {
         FlightGuard {
             gate: self,
             slot: None,
+            _not_send: core::marker::PhantomData,
         }
     }
 
@@ -450,6 +452,7 @@ impl FlightGate {
 pub struct FlightGuard<'a> {
     gate: &'a FlightGate,
     slot: Option<(u8, u8)>,
+    _not_send: core::marker::PhantomData<*mut ()>,
 }
 
 impl FlightGuard<'_> {
@@ -469,7 +472,11 @@ impl FlightGuard<'_> {
                     .min(!RETAIN_BIT);
                 Some(RETAIN_BIT | count)
             });
-            SLOTS[slot_idx as usize].active[entry_idx as usize].store(0, SeqCst);
+            let slot = &SLOTS[slot_idx as usize];
+            slot.active[entry_idx as usize].store(0, SeqCst);
+            let mask = slot.active_mask.load(Relaxed);
+            slot.active_mask
+                .store(mask & !(1_u32 << entry_idx), SeqCst);
         } else {
             self.gate.overflow.fetch_or(RETAIN_BIT, SeqCst);
         }

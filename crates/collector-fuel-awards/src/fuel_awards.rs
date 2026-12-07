@@ -730,19 +730,13 @@ impl PendingBatch {
         memory: &impl Memory,
     ) -> bool {
         let name_required = stored_name.map_or(0, native::StoredName::byte_len);
-        let mut stack_buf = std::mem::MaybeUninit::<[u8; 128]>::uninit();
+        let mut stack_buf = [0_u8; 128];
         let mut copied_start = None;
         let candidate = if let Some(stored) = stored_name {
             if let Some(loaded) = stored.loaded_bytes() {
                 CandidateName::Slice(loaded)
             } else if name_required <= 128 {
-                // SAFETY: `stored.copy` initializes `dst[..name_required]` before returning `Ok(())`.
-                let dst = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        stack_buf.as_mut_ptr().cast::<u8>(),
-                        name_required,
-                    )
-                };
+                let dst = &mut stack_buf[..name_required];
                 match stored.copy(memory, dst) {
                     Ok(()) => CandidateName::Slice(dst),
                     Err(reason) => {

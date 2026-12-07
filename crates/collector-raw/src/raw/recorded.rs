@@ -201,7 +201,6 @@ impl RecordedIndex {
         let mut grew_after_repeat = false;
         for (index, span) in spans.iter().enumerate() {
             let index_u32 = index as u32;
-            self.shape.push((span.addr, span.len, span.ok, span.bulk));
             self.mark_exact_length(span.len);
             if self.slots.is_empty() {
                 self.grow_slots(spans)?;
@@ -275,6 +274,9 @@ impl RecordedIndex {
                 });
         } else {
             self.bulk_disjoint = false;
+        }
+        for span in spans {
+            self.shape.push((span.addr, span.len, span.ok, span.bulk));
         }
         self.update_capacity_charge();
         Ok(false)

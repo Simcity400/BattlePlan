@@ -116,12 +116,14 @@ impl Watches {
             Target::State(id) => Some(self.mark(&self.states, id)),
             Target::Country(id) => Some(self.mark(&self.countries, id)),
             Target::Site(id) => {
+                let guard = self.mark(&self.sites, id);
                 self.sites_version.fetch_add(1, Ordering::SeqCst);
-                Some(self.mark(&self.sites, id))
+                Some(guard)
             }
             Target::EverySite => {
+                let guard = self.sites.notify_every();
                 self.sites_version.fetch_add(1, Ordering::SeqCst);
-                Some(self.sites.notify_every())
+                Some(guard)
             }
             Target::Route(id) => Some(self.mark(&self.routes, id)),
             Target::EveryRoute => Some(self.routes.notify_every()),
@@ -433,13 +435,17 @@ pub fn boundary(invalidate: bool) {
 }
 
 pub fn sites_quiet() -> Option<u64> {
+    let version = WATCHES.sites_version.load(Ordering::SeqCst);
     if !WATCHES.hooks.load(Ordering::SeqCst)
         || WATCHES.sites.poisoned()
         || WATCHES.sites.active() != 0
     {
         return None;
     }
-    Some(WATCHES.sites_version.load(Ordering::SeqCst))
+    if WATCHES.sites_version.load(Ordering::SeqCst) != version {
+        return None;
+    }
+    Some(version)
 }
 
 pub fn poison() {

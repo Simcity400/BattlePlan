@@ -7,7 +7,7 @@ struct CachedStatus {
     state: usize,
     country_ptr: usize,
     owner: native::CountryIdentity,
-    slot_addr: usize,
+    canonical_slot: u32,
 }
 
 #[derive(Default)]
@@ -442,7 +442,16 @@ fn prefetch_status_world<'a, M: Memory>(
                     && live_read::<u64>(cached.country_ptr) == Some(country_vtable_expected as u64)
                     && live_read::<u32>(id_addr) == Some(cached.owner.reference)
                     && live_read::<u32>(target_addr) == Some(cached.owner.instance)
-                    && live_read::<u64>(cached.slot_addr) == Some(cached.country_ptr as u64)
+                    && cached
+                        .state
+                        .checked_add(engine_native::cgame_state::COUNTRIES)
+                        .and_then(|addr| live_read::<[u8; 16]>(addr))
+                        .and_then(|bytes| {
+                            engine_native_memory::cpdx_array::Array::from_header(bytes, 8)
+                        })
+                        .and_then(|arr| arr.element(cached.canonical_slot, 8))
+                        .and_then(|slot_addr| live_read::<u64>(slot_addr))
+                        == Some(cached.country_ptr as u64)
             };
             if hit_ok
                 && let Some(hour) = unsafe { live_read::<i32>(hour_addr) }
@@ -602,8 +611,9 @@ fn prefetch_status_world<'a, M: Memory>(
                                 reference,
                                 instance,
                             )?;
-                            if let Some(slot_addr) =
-                                countries_arr.element(resolved_country.canonical_slot, 8)
+                            if countries_arr
+                                .element(resolved_country.canonical_slot, 8)
+                                .is_some()
                             {
                                 STATUS_CACHE.with(|cache| {
                                     let mut cache = cache.borrow_mut();
@@ -617,7 +627,7 @@ fn prefetch_status_world<'a, M: Memory>(
                                         state,
                                         country_ptr,
                                         owner,
-                                        slot_addr,
+                                        canonical_slot: resolved_country.canonical_slot,
                                     };
                                     if cache.entries.len() < 1024
                                         || cache.entries.contains_key(&status)
@@ -728,7 +738,16 @@ fn prefetch_country_world<'a, M: Memory>(
                     && live_read::<u64>(country_ptr) == Some(country_vtable_expected as u64)
                     && live_read::<u32>(id_addr) == Some(cached.owner.reference)
                     && live_read::<u32>(target_addr) == Some(cached.owner.instance)
-                    && live_read::<u64>(cached.slot_addr) == Some(country_ptr as u64)
+                    && cached
+                        .state
+                        .checked_add(engine_native::cgame_state::COUNTRIES)
+                        .and_then(|addr| live_read::<[u8; 16]>(addr))
+                        .and_then(|bytes| {
+                            engine_native_memory::cpdx_array::Array::from_header(bytes, 8)
+                        })
+                        .and_then(|arr| arr.element(cached.canonical_slot, 8))
+                        .and_then(|slot_addr| live_read::<u64>(slot_addr))
+                        == Some(country_ptr as u64)
             };
             if hit_ok && let Some(hour) = unsafe { live_read::<i32>(hour_addr) } {
                 let world =
@@ -795,8 +814,9 @@ fn prefetch_country_world<'a, M: Memory>(
                     let instance = u32::from_le_bytes(target_bytes);
                     let (resolved_country, owner) =
                         world.verify_country_identity(country_ptr, reference, instance)?;
-                    if let Some(slot_addr) =
-                        countries_arr.element(resolved_country.canonical_slot, 8)
+                    if countries_arr
+                        .element(resolved_country.canonical_slot, 8)
+                        .is_some()
                     {
                         STATUS_CACHE.with(|cache| {
                             let mut cache = cache.borrow_mut();
@@ -815,7 +835,7 @@ fn prefetch_country_world<'a, M: Memory>(
                                         state,
                                         country_ptr,
                                         owner,
-                                        slot_addr,
+                                        canonical_slot: resolved_country.canonical_slot,
                                     },
                                 );
                             }

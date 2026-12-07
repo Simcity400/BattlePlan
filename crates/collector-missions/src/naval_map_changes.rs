@@ -103,13 +103,28 @@ pub fn prepare(demand: usize) {
     MINES.offer(prepared.mine_offer);
     ACCIDENTS.offer(prepared.accident_offer);
     LEDGERS.offer(prepared.ledger_offer);
-    MINES.boundary(reset || mine_growth);
-    ACCIDENTS.boundary(reset || accident_growth);
-    LEDGERS.boundary(reset || ledger_growth);
+    let mines_b = MINES.boundary(reset || mine_growth);
+    let accidents_b = ACCIDENTS.boundary(reset || accident_growth);
+    let ledgers_b = LEDGERS.boundary(reset || ledger_growth);
+    let deferred = matches!(
+        mines_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    ) || matches!(
+        accidents_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    ) || matches!(
+        ledgers_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    );
     LAST_PREP_MINE_OFFER.store(prepared.mine_offer, Ordering::Relaxed);
     LAST_PREP_ACCIDENT_OFFER.store(prepared.accident_offer, Ordering::Relaxed);
     LAST_PREP_LEDGER_OFFER.store(prepared.ledger_offer, Ordering::Relaxed);
-    LAST_PREP_LIFETIME.store(lifetime_id, Ordering::Release);
+    if deferred {
+        prepared.lifetime = None;
+        LAST_PREP_LIFETIME.store(0, Ordering::Release);
+    } else {
+        LAST_PREP_LIFETIME.store(lifetime_id, Ordering::Release);
+    }
 }
 pub fn mine_quiet() -> Option<(u64, u64)> {
     (!METADATA_FAILED.load(Ordering::Acquire))

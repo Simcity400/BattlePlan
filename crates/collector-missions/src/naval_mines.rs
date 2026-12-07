@@ -276,7 +276,7 @@ mod tests {
         held.refresh(
             (1, 0),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || {
                 Ok(Array {
                     data: 10,
@@ -293,7 +293,7 @@ mod tests {
         held.refresh(
             (1, 0),
             (1, 0),
-            |_| panic!("quiet token lookup"),
+            |_, _| panic!("quiet token lookup"),
             || panic!("quiet header"),
             |_, _, _| panic!("quiet value read"),
             || true,
@@ -302,7 +302,7 @@ mod tests {
         held.refresh(
             (1, 1),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || panic!("unrelated header"),
             |_, _, _| panic!("unrelated value read"),
             || true,
@@ -312,7 +312,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 0),
-            |part| Some((1, u64::from(part == 9))),
+            |part, _| Some(((1, u64::from(part == 9)), 0)),
             || panic!("slice header"),
             |_, part, _| {
                 reads.push(part);
@@ -332,7 +332,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Ok(Array {
                     data: 10,
                     count: 49
@@ -350,7 +350,7 @@ mod tests {
             held.refresh(
                 (1, 1),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || panic!("header polled"),
                 |_, _, _| panic!("failed slice polled"),
                 || true
@@ -361,7 +361,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 0),
-            |part| Some((1, u64::from(part == 3))),
+            |part, _| Some(((1, u64::from(part == 3)), 0)),
             || panic!("header polled"),
             |_, part, _| {
                 reads.push(part);
@@ -379,7 +379,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Ok(Array {
                     data: 10,
                     count: 49
@@ -395,7 +395,7 @@ mod tests {
         held.refresh(
             (1, 1),
             (1, 0),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || {
                 Ok(Array {
                     data: 10,
@@ -418,7 +418,7 @@ mod tests {
             held.refresh(
                 (1, 0),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || Err("synthetic header fault"),
                 |_, _, _| panic!("invalid header read values"),
                 || true
@@ -429,7 +429,7 @@ mod tests {
             held.refresh(
                 (1, 1),
                 (1, 0),
-                |_| Some((1, 0)),
+                |_, _| Some(((1, 0), 0)),
                 || panic!("failed header polled"),
                 |_, _, _| panic!("failed header values"),
                 || true
@@ -440,7 +440,7 @@ mod tests {
         held.refresh(
             (1, 2),
             (1, 1),
-            |_| Some((1, 0)),
+            |_, _| Some(((1, 0), 0)),
             || Ok(Array { data: 10, count: 0 }),
             |_, _, _| {
                 reads += 1;

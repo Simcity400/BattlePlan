@@ -724,6 +724,8 @@ mod tests {
                     kit::BASE,
                     world.game_state,
                     &read,
+                    None,
+                    &mut runtime::Runtime::default(),
                     true,
                     Some(ProjectDispatch {
                         lanes: 15,
@@ -765,12 +767,15 @@ mod tests {
         let mut part = ProjectPart {
             ordinal: 0,
             owners: vec![country.id],
+            countries: Vec::new(),
+            use_countries: false,
             projects: Vec::new(),
             history: Vec::new(),
             outcomes: (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 }),
             census_error: None,
             runtime: runtime::Runtime::default(),
             acquire_runtime: false,
+            force_runtime: false,
             runtime_phase: false,
             acquired: false,
             runtime_done: false,
@@ -797,6 +802,8 @@ mod tests {
                 kit::BASE,
                 world.game_state,
                 &read,
+                None,
+                &mut runtime::Runtime::default(),
                 true,
                 Some(ProjectDispatch {
                     lanes: 15,
@@ -850,12 +857,15 @@ mod runtime_merge_tests {
             parts.push(ProjectPart {
                 ordinal: index,
                 owners: vec![row.owner],
+                countries: Vec::new(),
+                use_countries: false,
                 projects: vec![row],
                 history: Vec::new(),
                 outcomes: (Outcome::Rows { len: 1 }, Outcome::Rows { len: 0 }),
                 census_error: None,
                 runtime: runtime::Runtime::default(),
                 acquire_runtime: false,
+                force_runtime: false,
                 runtime_phase: false,
                 acquired: true,
                 runtime_done: false,
@@ -877,7 +887,11 @@ mod runtime_merge_tests {
         }
         let expected = variable_test_kit::encoded(&reference);
         collector_observers::project_variable_changes::retain_live(|_, _| false);
-        assert!(prepare_runtime(&mut parts));
+        assert!(prepare_runtime(
+            &mut parts,
+            &mut runtime::Runtime::default(),
+            true,
+        ));
         let (parts, fixtures): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
             let jobs: Vec<_> = parts
                 .into_iter()
