@@ -38,7 +38,7 @@ const MOVABLE_PACKS: [u8; MOVABLE] = {
     order
 };
 use collector_workers::spool_helper::MAX_HELPERS;
-const _: () = assert!(MAX_HELPERS == MOVABLE);
+const _: () = assert!(MOVABLE >= 1);
 pub const MAX_THREADS: usize = MAX_HELPERS + 1;
 pub const SPOOL: usize = 0;
 const _: () = assert!(PACKS <= u8::MAX as usize + 1 && MAX_THREADS <= u8::MAX as usize);

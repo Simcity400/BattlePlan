@@ -594,10 +594,10 @@ fn a_run_s_first_hour_keeps_no_log_and_reads_as_the_same_hour_logged() {
     a_first_hour(&mut first, hour, &appends);
     for (table, log) in first.log().tables.iter().enumerate() {
         assert!(
-            log.inserted.capacity() == 0 && log.deleted.capacity() == 0 && log.written.capacity() == 0 && log.touched.capacity() == 0 && log.born_written.capacity() == 0,
+            log.inserted.capacity() == 0 && log.deleted.capacity() == 0 && log.written_capacity() == 0 && log.touched.capacity() == 0 && log.born_written.capacity() == 0,
             "table {table}: a run's first hour logs nothing per row or cell; it holds {} inserted, {} written, {} written of rows born",
             log.inserted.len(),
-            log.written.len(),
+            log.written_len(),
             log.born_written.len()
         );
     }

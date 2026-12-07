@@ -547,7 +547,15 @@ pub struct Projects {
     first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
     emitted: HashMap<u32, Vec<RowId>>,
+    watched_programs: HashMap<u32, BTreeSet<u32>>,
+    slot_programs: HashMap<u32, Vec<u32>>,
+    watched_chars: HashMap<u32, BTreeSet<u32>>,
+    slot_chars: HashMap<u32, Vec<u32>>,
+    watched_tokens: HashMap<u32, BTreeSet<u32>>,
+    slot_tokens: HashMap<u32, Vec<u32>>,
     due: BTreeMap<i32, BTreeSet<u32>>,
+    owner_projects_read: HashMap<u32, bool>,
+    owner_history_read: HashMap<u32, Option<i32>>,
     refused: bool,
     seen_holders: u64,
     told: Scalars,
@@ -576,7 +584,15 @@ impl Projects {
             first_state: Kept::new(),
             history_complete: false,
             emitted: HashMap::new(),
+            watched_programs: HashMap::new(),
+            slot_programs: HashMap::new(),
+            watched_chars: HashMap::new(),
+            slot_chars: HashMap::new(),
+            watched_tokens: HashMap::new(),
+            slot_tokens: HashMap::new(),
             due: BTreeMap::new(),
+            owner_projects_read: HashMap::new(),
+            owner_history_read: HashMap::new(),
             refused: false,
             seen_holders: u64::MAX,
             told: Scalars::default(),
@@ -597,6 +613,14 @@ impl Projects {
         self.completions.clear();
         self.history_complete = false;
         self.emitted.clear();
+        self.watched_programs.clear();
+        self.slot_programs.clear();
+        self.watched_chars.clear();
+        self.slot_chars.clear();
+        self.owner_projects_read.clear();
+        self.owner_history_read.clear();
+        self.watched_tokens.clear();
+        self.slot_tokens.clear();
         self.due.clear();
         self.seen_holders = u64::MAX;
     }
@@ -638,9 +662,47 @@ impl Projects {
                 self.shown.remove(k);
             }
         }
+        Self::unwatch_slot(slot, &mut self.slot_programs, &mut self.watched_programs);
+        Self::unwatch_slot(slot, &mut self.slot_chars, &mut self.watched_chars);
+        Self::unwatch_slot(slot, &mut self.slot_tokens, &mut self.watched_tokens);
     }
 
-    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>, tokens: &In<'_>) -> (NameKey, Cell, NameKey) {
+    fn unwatch_slot(slot: u32, by_slot: &mut HashMap<u32, Vec<u32>>, index: &mut HashMap<u32, BTreeSet<u32>>) {
+        if let Some(ids) = by_slot.remove(&slot) {
+            for id in ids {
+                if let Some(slots) = index.get_mut(&id) {
+                    slots.remove(&slot);
+                    if slots.is_empty() {
+                        index.remove(&id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn watch_slot(slot: u32, mut ids: Vec<u32>, by_slot: &mut HashMap<u32, Vec<u32>>, index: &mut HashMap<u32, BTreeSet<u32>>) {
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return;
+        }
+        for &id in &ids {
+            index.entry(id).or_default().insert(slot);
+        }
+        by_slot.insert(slot, ids);
+    }
+
+    fn scientist_cells(
+        &self,
+        program_ref: u64,
+        programs: &In<'_>,
+        characters: &In<'_>,
+        portraits: &In<'_>,
+        tokens: &In<'_>,
+        used_programs: &mut Vec<u32>,
+        used_chars: &mut Vec<u32>,
+        used_tokens: &mut Vec<u32>,
+    ) -> (NameKey, Cell, NameKey) {
         let none = || NameKey::Code(NO_PORTRAIT);
         let unread = |why: &str| NameKey::List(vec![NameKey::Code(SCIENTIST_UNREAD), NameKey::Recorded(Arc::from(why))]);
         if program_ref == 0 {
@@ -653,6 +715,7 @@ impl Projects {
             return (unread(&programs.refusal(TableId::ProjectPrograms)), Cell::Empty, none());
         }
         let prog_id = (program_ref >> 32) as u32;
+        used_programs.push(prog_id);
         let Some(p_slot) = programs.find(u128::from(prog_id)) else {
             return (unread(&format!("Program {prog_id} was not recorded at this hour")), Cell::Empty, none());
         };
@@ -664,6 +727,7 @@ impl Projects {
             return (unread(UNKNOWN_SCIENTIST_REF), Cell::Empty, none());
         }
         let char_id = (scientist >> 32) as u32;
+        used_chars.push(char_id);
         let name_key = if !characters.complete() {
             unread(&characters.refusal(TableId::Characters))
         } else if let Some(c_slot) = characters.find(u128::from(char_id)) {
@@ -673,11 +737,14 @@ impl Projects {
                     Err(_) => unread("The scientist's recorded name key is not text"),
                 },
                 _ => match characters.number(self.character_cols[1], c_slot).and_then(|v| u32::try_from(v).ok()).filter(|&tid| tid != 0) {
-                    Some(tid) => match self.lexicon.spelling(tokens, tid) {
-                        Ok(Some(script_token)) => NameKey::List(vec![NameKey::Code(SCIENTIST_SCRIPT), NameKey::Spelling(Arc::from(script_token))]),
-                        Ok(None) => unread(&format!("Scientist script token {tid} is not recorded in LexicalTokens")),
-                        Err(why) => unread(&why),
-                    },
+                    Some(tid) => {
+                        used_tokens.push(tid);
+                        match self.lexicon.spelling(tokens, tid) {
+                            Ok(Some(script_token)) => NameKey::List(vec![NameKey::Code(SCIENTIST_SCRIPT), NameKey::Spelling(Arc::from(script_token))]),
+                            Ok(None) => unread(&format!("Scientist script token {tid} is not recorded in LexicalTokens")),
+                            Err(why) => unread(&why),
+                        }
+                    }
                     None => unread("The scientist's character has no recorded name or script token"),
                 },
             }
@@ -731,15 +798,20 @@ impl Projects {
         };
         let owners: Vec<u32> = self.links_by_slot.get(&slot).into_iter().flat_map(|s| s.iter().copied()).collect();
         for &owner in &owners {
-            for table in [PROJECTS_TABLE, HISTORY_TABLE] {
-                if let Some(read) = self.slice_hour(&tables.slices, table, owner).filter(|&read| read > hour) {
-                    self.due.entry(read).or_default().insert(slot);
-                }
+            let p_read = self.slice_hour(&tables.slices, PROJECTS_TABLE, owner);
+            if let Some(read) = p_read.filter(|&read| read > hour) {
+                self.due.entry(read).or_default().insert(slot);
             }
+            self.owner_projects_read.insert(owner, p_read.is_some_and(|h| h <= hour));
+            let h_read = self.slice_hour(&tables.slices, HISTORY_TABLE, owner);
+            if let Some(read) = h_read.filter(|&read| read > hour) {
+                self.due.entry(read).or_default().insert(slot);
+            }
+            self.owner_history_read.insert(owner, h_read.filter(|&h| h <= hour));
         }
         let readable_owners: Vec<u32> = owners
             .into_iter()
-            .filter(|&raw| self.slice_hour(&tables.slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
+            .filter(|&raw| self.owner_projects_read.get(&raw).copied().unwrap_or(false))
             .collect();
         if readable_owners.is_empty() {
             let mut cells = vec![Cell::Empty; PROJECTS.columns.len()];
@@ -751,6 +823,9 @@ impl Projects {
         }
         let tag = holder_tag(holders, slot);
         let mut keys = Vec::new();
+        let mut used_programs = Vec::new();
+        let mut used_chars = Vec::new();
+        let mut used_tokens = Vec::new();
         for owner in readable_owners {
             let locals: Vec<u32> = self.projects_by_owner.get(&owner).into_iter().flat_map(|s| s.iter().copied()).collect();
             for local in locals {
@@ -763,10 +838,20 @@ impl Projects {
                     self.first_state.insert((owner, local), phase);
                 }
                 let progress = progress_value(row.phase, row.not_completed, row.prototype_progress);
+                used_tokens.push(row.definition_id);
                 let found = self.lexicon.spelling(&tables.tokens, row.definition_id);
                 let spelled = Spelled::of(&found, row.definition_id);
                 let (name, art, spec) = project_cells(&self.names, &self.definitions, tag, spelled);
-                let (scientist_key, scientist_art, portrait_key) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits, &tables.tokens);
+                let (scientist_key, scientist_art, portrait_key) = self.scientist_cells(
+                    row.program_ref,
+                    &tables.programs,
+                    &tables.characters,
+                    &tables.portraits,
+                    &tables.tokens,
+                    &mut used_programs,
+                    &mut used_chars,
+                    &mut used_tokens,
+                );
                 let scientist_cell = Cell::Text(scientist_name(&self.names, &self.definitions, &scientist_key).unwrap_or_else(|| TextValue::NotRecorded(reason(UNKNOWN_SCIENTIST_REF))));
                 let tag_key = tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
                 let name_key = NameKey::List(vec![NameKey::Code(PROJECT_ROW), spelled.key(), tag_key, portrait_key, scientist_key]);
@@ -799,6 +884,9 @@ impl Projects {
             }
         }
         self.emitted.insert(slot, keys);
+        Self::watch_slot(slot, used_programs, &mut self.slot_programs, &mut self.watched_programs);
+        Self::watch_slot(slot, used_chars, &mut self.slot_chars, &mut self.watched_chars);
+        Self::watch_slot(slot, used_tokens, &mut self.slot_tokens, &mut self.watched_tokens);
     }
 }
 
@@ -848,14 +936,14 @@ impl Fold for Projects {
             || links.whole
             || slices.whole
             || projects.whole
+            || programs.whole
             || programs.moved
-            || !programs.quiet()
+            || characters.whole
             || characters.moved
-            || !characters.quiet()
+            || portraits.whole
             || portraits.moved
-            || !portraits.quiet()
-            || tokens.moved
-            || !tokens.quiet();
+            || tokens.whole
+            || tokens.moved;
 
         if listing || links.whole {
             self.links_by_slot.clear();
@@ -983,23 +1071,88 @@ impl Fold for Projects {
             }
         }
 
+        if !rebuild_all {
+            if !programs.quiet() {
+                for (_, key) in programs.deleted().iter().copied().chain(programs.touched()) {
+                    if let Some(slots) = self.watched_programs.get(&(key as u32)) {
+                        dirty.extend(slots.iter().copied());
+                    }
+                }
+            }
+            if !characters.quiet() {
+                for (_, key) in characters.deleted().iter().copied().chain(characters.touched()) {
+                    if let Some(slots) = self.watched_chars.get(&(key as u32)) {
+                        dirty.extend(slots.iter().copied());
+                    }
+                }
+            }
+            if !portraits.quiet() {
+                for (_, key) in portraits.deleted().iter().copied().chain(portraits.touched()) {
+                    if let Some(slots) = self.watched_chars.get(&(key as u32)) {
+                        dirty.extend(slots.iter().copied());
+                    }
+                }
+            }
+            if !tokens.quiet() {
+                for (_, key) in tokens.deleted().iter().copied().chain(tokens.touched()) {
+                    if let Some(slots) = self.watched_tokens.get(&(key as u32)) {
+                        dirty.extend(slots.iter().copied());
+                    }
+                }
+            }
+        }
+
         if !rebuild_all && !slices.quiet() {
             for &(_, key) in slices.deleted() {
                 let table_id = (key >> 32) as u32;
                 let owner = key as u32;
-                if (table_id == PROJECTS_TABLE || table_id == HISTORY_TABLE)
-                    && let Some(&canon) = self.link_slot_of.get(&owner)
-                {
-                    dirty.insert(canon);
+                if table_id == PROJECTS_TABLE {
+                    self.owner_projects_read.remove(&owner);
+                    if let Some(&canon) = self.link_slot_of.get(&owner) {
+                        dirty.insert(canon);
+                    }
+                } else if table_id == HISTORY_TABLE {
+                    self.owner_history_read.remove(&owner);
+                    if let Some(&canon) = self.link_slot_of.get(&owner) {
+                        dirty.insert(canon);
+                    }
                 }
             }
-            for (_, key) in slices.touched() {
+            for (row_slot, key) in slices.touched() {
                 let table_id = (key >> 32) as u32;
                 let owner = key as u32;
-                if (table_id == PROJECTS_TABLE || table_id == HISTORY_TABLE)
-                    && let Some(&canon) = self.link_slot_of.get(&owner)
-                {
-                    dirty.insert(canon);
+                if table_id == PROJECTS_TABLE {
+                    let Some(&canon) = self.link_slot_of.get(&owner) else { continue };
+                    let read = slices.number(self.slice_col, row_slot).and_then(|v| i32::try_from(v).ok());
+                    if let Some(r) = read.filter(|&r| r > at.hour) {
+                        self.due.entry(r).or_default().insert(canon);
+                    }
+                    let readable = read.is_some_and(|h| h <= at.hour);
+                    if self.owner_projects_read.get(&owner) != Some(&readable) {
+                        dirty.insert(canon);
+                    }
+                } else if table_id == HISTORY_TABLE {
+                    let Some(&canon) = self.link_slot_of.get(&owner) else { continue };
+                    let read = slices.number(self.slice_col, row_slot).and_then(|v| i32::try_from(v).ok());
+                    if let Some(r) = read.filter(|&r| r > at.hour) {
+                        self.due.entry(r).or_default().insert(canon);
+                    }
+                    let now_h = read.filter(|&h| h <= at.hour);
+                    match self.owner_history_read.get(&owner).copied() {
+                        Some(prev_h) if prev_h == now_h => {}
+                        Some(Some(old)) if now_h.is_some_and(|new| new > old) => {
+                            let new = now_h.unwrap();
+                            let affects = self.completions.range((owner, 0, 0)..=(owner, u32::MAX, u32::MAX)).any(|(_, e)| e.date > old && e.date <= new);
+                            if affects {
+                                dirty.insert(canon);
+                            } else {
+                                self.owner_history_read.insert(owner, now_h);
+                            }
+                        }
+                        _ => {
+                            dirty.insert(canon);
+                        }
+                    }
                 }
             }
         }

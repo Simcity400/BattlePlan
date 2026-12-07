@@ -196,15 +196,16 @@ pub struct Hour<'a> {
     before: &'a [Option<Status>],
     holders: Option<&'a Holders>,
     fields: Option<&'a [Vec<usize>]>,
+    field_masks: Option<&'a [u64]>,
 }
 
 impl<'a> Hour<'a> {
     pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, resumed: false, inputs, store: Some(store), map, before, holders: None, fields: None }
+        Self { hour, fresh, resumed: false, inputs, store: Some(store), map, before, holders: None, fields: None, field_masks: None }
     }
 
     pub fn without_tables(hour: i32, fresh: bool) -> Self {
-        Self { hour, fresh, resumed: false, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None }
+        Self { hour, fresh, resumed: false, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None, field_masks: None }
     }
 
     pub fn resuming(self) -> Self {
@@ -212,7 +213,11 @@ impl<'a> Hour<'a> {
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
-        Self { fields: Some(fields), ..self }
+        Self { fields: Some(fields), field_masks: None, ..self }
+    }
+
+    pub fn projecting_with_masks(self, fields: &'a [Vec<usize>], field_masks: &'a [u64]) -> Self {
+        Self { fields: Some(fields), field_masks: Some(field_masks), ..self }
     }
 
     pub fn lending(self, holders: &'a Holders) -> Self {
@@ -230,7 +235,20 @@ impl<'a> Hour<'a> {
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
         let src = Source { input: &self.inputs[shared], store: self.store.expect("an hour with inputs holds their store") };
-        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields: self.fields.map(|fields| fields[at].as_slice()) }
+        let fields = self.fields.map(|fields| fields[at].as_slice());
+        let field_mask = if let Some(masks) = self.field_masks {
+            masks[at]
+        } else {
+            let mut mask = 0u64;
+            let cols = fields.unwrap_or_else(|| src.columns());
+            for &col in cols {
+                if col < 64 {
+                    mask |= 1u64 << col;
+                }
+            }
+            mask
+        };
+        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields, field_mask }
     }
 }
 
@@ -241,13 +259,27 @@ pub struct In<'a> {
     pub moved: bool,
     pub resumed: bool,
     fields: Option<&'a [usize]>,
+    field_mask: u64,
 }
 
 impl<'a> In<'a> {
     fn written(&self) -> impl Iterator<Item = &'a Vec<u32>> + use<'a> {
         let fields = self.fields;
+        let field_mask = self.field_mask;
         let (written, columns) = self.src.written();
-        written.iter().zip(columns).filter(move |(_, field)| fields.is_none_or(|fields| fields.binary_search(field).is_ok())).map(|(slots, _)| slots)
+        written
+            .iter()
+            .zip(columns)
+            .filter(move |&(_, &field)| {
+                if fields.is_none() {
+                    true
+                } else if field < 64 {
+                    (field_mask & (1u64 << field)) != 0
+                } else {
+                    fields.is_some_and(|fields| fields.binary_search(&field).is_ok())
+                }
+            })
+            .map(|(slots, _)| slots)
     }
 
     pub fn quiet(&self) -> bool {
@@ -299,13 +331,20 @@ impl<'a> In<'a> {
         self.src.slot(key)
     }
 
+    #[inline]
     fn declared(&self, column: usize) {
-        let declared = match self.fields {
-            Some(fields) => fields.binary_search(&column).is_ok(),
-            None => self.src.columns().contains(&column),
+        let declared = if column < 64 {
+            (self.field_mask & (1u64 << column)) != 0
+        } else {
+            match self.fields {
+                Some(fields) => fields.binary_search(&column).is_ok(),
+                None => self.src.columns().contains(&column),
+            }
         };
-        let table = self.src.table();
-        assert!(declared, "a fold reads column {} of {table:?}, which its dataset does not declare (fold::Input)", table.field_name(column).unwrap_or("past the table's fields"));
+        if !declared {
+            let table = self.src.table();
+            panic!("a fold reads column {} of {table:?}, which its dataset does not declare (fold::Input)", table.field_name(column).unwrap_or("past the table's fields"));
+        }
     }
 
     pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
@@ -449,6 +488,10 @@ pub struct Holding {
     unresolved: BTreeMap<u32, u32>,
     version: u64,
 }
+
+pub const ZERO_COUNTRY: u32 = 0;
+
+pub const LINKS: Input = Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true };
 
 pub const HOLDER_TABLES: [Input; 2] = [
     Input { table: TableId::TagHolders, columns: &["tag"], keyed: false },
@@ -697,6 +740,24 @@ impl Holders {
         self.countries.get(&slot)
     }
 
+    pub fn country_of(&self, links: &In<'_>, id: u32) -> Option<u32> {
+        if let Some(slot) = self.holding.slots_of_id(id).find(|slot| self.countries.contains_key(slot)) {
+            return Some(slot);
+        }
+        let row = links.find(u128::from(id))?;
+        let slot = u32::try_from(links.number(column(TableId::CountryLinks, "canonical_slot"), row)?).ok()?;
+        self.countries.contains_key(&slot).then_some(slot)
+    }
+
+    pub fn vacant(&self, slot: u32) -> bool {
+        self.holding.held(slot) && !self.countries.contains_key(&slot)
+    }
+
+    pub fn placeholder(&self, id: u32) -> bool {
+        let mut slots = self.holding.slots_of_id(id).peekable();
+        slots.peek().is_some() && slots.all(|slot| self.vacant(slot))
+    }
+
     pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
         self.countries.keys().copied()
     }
@@ -827,6 +888,7 @@ impl<F: Fold> Fold for Lent<F> {
 
 pub fn country(holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<Country> {
     Some(match holding.holder(slot)? {
+        Holder::One { tag, .. } if !identities.holds_country(tag, hour) => return None,
         Holder::One { tag, shared } => {
             let [name, paint, art] = identities.at(tag, hour).cells();
             let shown = if shared { format!("{tag}#{slot}") } else { tag.to_owned() };

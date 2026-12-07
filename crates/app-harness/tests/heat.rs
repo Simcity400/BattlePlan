@@ -22,12 +22,15 @@ fn name(k: HeatKind) -> &'static str {
         HeatKind::Air => "lanes_ramp",
         HeatKind::Weather => "lanes_categorical",
         HeatKind::Convoys => "lanes_gap",
+        HeatKind::AirDrill => "lanes_air_drill",
+        HeatKind::NavalDrill => "lanes_naval_drill",
     }
 }
 
 fn size(k: HeatKind) -> (f32, f32) {
     match k {
         HeatKind::TradeFlows | HeatKind::Relations | HeatKind::Coverage | HeatKind::Spies => (560.0, 340.0),
+        HeatKind::AirDrill | HeatKind::NavalDrill => (560.0, 320.0),
         _ => (560.0, 240.0),
     }
 }

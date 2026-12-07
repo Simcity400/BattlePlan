@@ -119,7 +119,7 @@ impl TerritoryShare {
             self.shown.set(Id::World, row.key(), row.cells());
             return;
         }
-        let Some(&value) = self.values.get(&slot) else {
+        let Some(&value) = self.values.get(&slot).filter(|_| !held.vacant(slot)) else {
             self.shown.remove(Id::Country(slot));
             return;
         };

@@ -14,7 +14,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use crate::raid_tally::COUNT;
 use crate::raids::{LAUNCHED, RAIDS, SUCCEEDED};
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::legend_when(views::When::equal(COUNT.name, "both")), views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[] }, LABELS];
 
 pub const SUCCEEDED_PART: &str = "succeeded-part";

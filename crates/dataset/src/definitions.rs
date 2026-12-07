@@ -5,6 +5,8 @@ use replay_data::rows::TableId;
 
 use crate::fold::{In, Input};
 
+pub use game_base::equipment::ReworkTarget;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Idea {
     pub name_key: Option<String>,
@@ -500,15 +502,7 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
-    fn equipment_can_refit(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {
+    fn equipment_reworkable(&self, _token: &str, _target: ReworkTarget) -> Result<Option<bool>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -846,16 +840,8 @@ impl Definitions {
         self.source()?.equipment_category(token)
     }
 
-    pub fn can_refit(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_refit(token)
-    }
-
-    pub fn can_convert(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_convert(token)
-    }
-
-    pub fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
-        self.source()?.equipment_reworkable(archetype)
+    pub fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
+        self.source()?.equipment_reworkable(token, target)
     }
 
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
@@ -1049,17 +1035,60 @@ pub const LEXICON: Input = Input { table: TableId::LexicalTokens, columns: &["li
 #[derive(Default)]
 pub struct Lexicon {
     spellings: Option<Result<game_model::lexicon::Spellings, String>>,
+    seen_tokens: std::collections::HashSet<u32>,
 }
 
 impl Lexicon {
     pub fn hour(&mut self, tokens: &In<'_>) {
-        if !tokens.quiet() || tokens.moved {
+        if tokens.whole || tokens.moved || !tokens.complete() {
             self.spellings = None;
+            self.seen_tokens.clear();
+            return;
+        }
+        if tokens.quiet() {
+            return;
+        }
+        if !tokens.deleted().is_empty() {
+            self.spellings = None;
+            self.seen_tokens.clear();
+            return;
+        }
+        if let Some(Ok(map)) = &mut self.spellings {
+            let literal_col = crate::fold::column(TableId::LexicalTokens, "literal");
+            for (slot, key) in tokens.touched() {
+                let Ok(token) = u32::try_from(key) else {
+                    self.spellings = None;
+                    self.seen_tokens.clear();
+                    return;
+                };
+                if !self.seen_tokens.insert(token) {
+                    self.spellings = None;
+                    self.seen_tokens.clear();
+                    return;
+                }
+                if let Some(literal) = tokens.text(literal_col, slot) {
+                    match map.entry(literal.to_ascii_lowercase()) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(Ok(token));
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            *entry.get_mut() = Err(format!(
+                                "{} names several lexer tokens",
+                                String::from_utf8_lossy(literal)
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            self.spellings = None;
+            self.seen_tokens.clear();
         }
     }
 
     pub fn forget(&mut self) {
         self.spellings = None;
+        self.seen_tokens.clear();
     }
 
     pub fn spelling<'a>(&self, tokens: &In<'a>, token: u32) -> Result<Option<&'a str>, String> {
@@ -1074,13 +1103,20 @@ impl Lexicon {
     }
 
     pub fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
+        let seen = &mut self.seen_tokens;
         let spellings = self.spellings.get_or_insert_with(|| {
             if !tokens.complete() {
                 return Err(refusal(tokens));
             }
             let literal = crate::fold::column(TableId::LexicalTokens, "literal");
             let rows = tokens.rows();
-            Ok(game_model::lexicon::spellings(rows.iter().filter_map(|&(slot, key)| Some((u32::try_from(key).ok()?, tokens.text(literal, slot)?)))))
+            seen.clear();
+            seen.reserve(rows.len());
+            Ok(game_model::lexicon::spellings(rows.iter().filter_map(|&(slot, key)| {
+                let token = u32::try_from(key).ok()?;
+                seen.insert(token);
+                Some((token, tokens.text(literal, slot)?))
+            })))
         });
         match spellings {
             Ok(spellings) => game_model::lexicon::token_of(spellings, name),

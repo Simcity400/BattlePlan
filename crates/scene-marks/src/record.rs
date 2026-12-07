@@ -107,7 +107,7 @@ pub struct SlotRecord {
     pub phase: f32,
     pub nudge: [f32; 4],
     pub shade: f32,
-    pub pad: [f32; 3],
+    pub tint: [f32; 3],
 }
 
 const _: () = assert!(std::mem::size_of::<SlotRecord>() == 64);
@@ -120,7 +120,7 @@ impl PartialEq for SlotRecord {
 
 impl SlotRecord {
     pub const IDENTITY: SlotRecord =
-        SlotRecord { translate: [0.0, 0.0], scale: [1.0, 1.0], opacity: 1.0, wave: [0.0, 0.0], phase: 0.0, nudge: [0.0; 4], shade: 0.0, pad: [0.0; 3] };
+        SlotRecord { translate: [0.0, 0.0], scale: [1.0, 1.0], opacity: 1.0, wave: [0.0, 0.0], phase: 0.0, nudge: [0.0; 4], shade: 0.0, tint: [0.0; 3] };
 
     pub fn wave(&self) -> Option<crate::Wave> {
         (self.wave[1] > 0.0).then_some(crate::Wave { low: self.wave[0], period: self.wave[1], phase: self.phase })

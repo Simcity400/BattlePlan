@@ -63,10 +63,18 @@ impl HolderHistory {
 
     fn put(&mut self, id: u32, hour: i32) {
         let tenure = &self.tenures.list()[id as usize];
-        let [name, paint, art] = self.identities.at(&tenure.tag, tenure.last.min(hour)).cells();
+        let named = tenure.last.min(hour);
+        let first = match self.identities.country_from(&tenure.tag, tenure.first, named) {
+            Some(first) if self.identities.holds_country(&tenure.tag, named) => first,
+            _ => {
+                self.shown.remove(id);
+                return;
+            }
+        };
+        let [name, paint, art] = self.identities.at(&tenure.tag, named).cells();
         let tag = Text::new(&*tenure.tag).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds no tag for this country")), TextValue::Known);
         let last = if tenure.last < hour { number(i64::from(tenure.last)) } else { Cell::Empty };
-        let cells = vec![name, paint, art, Cell::Text(tag), number(i64::from(tenure.slot)), number(i64::from(tenure.first)), last];
+        let cells = vec![name, paint, art, Cell::Text(tag), number(i64::from(tenure.slot)), number(i64::from(first)), last];
         self.shown.set(id, row_key(tenure), cells);
     }
 

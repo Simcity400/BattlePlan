@@ -184,6 +184,7 @@ fn reserved(links: &TableView<'_>, supremacy: &TableView<'_>) -> bool {
 #[derive(Default)]
 pub struct NavalControl {
     rebuild: bool,
+    reserved_cached: Option<bool>,
     held: HashMap<u32, Vec<u32>>,
 }
 
@@ -269,9 +270,53 @@ impl Writer for NavalControl {
             return Ok(());
         }
         let links_view = hour.table(TableId::CountryLinks);
-        let moved = |range: std::ops::Range<usize>| READS[range].iter().any(|read| hour.changes(read.table).status_changed || hour.wrote(read.table, read.columns));
+        let blockade_tuple_changed = || {
+            let changes = hour.changes(TableId::RelationTuples);
+            if changes.status_changed || changes.whole {
+                return true;
+            }
+            if !changes.present {
+                return false;
+            }
+            let is_blockade = |key: u128| ((key >> 16) as u32) == naval_region_control::NAVAL_BLOCKADE_RELATION_TYPE;
+            if hour.deleted_keys(TableId::RelationTuples).any(is_blockade) {
+                return true;
+            }
+            let tuples = hour.table(TableId::RelationTuples);
+            if changes.inserted.iter().any(|&slot| tuples.key(slot).is_none_or(is_blockade)) {
+                return true;
+            }
+            TUPLE_COUNTRIES.iter().any(|&col| {
+                changes
+                    .written_col(col)
+                    .iter()
+                    .any(|&slot| tuples.key(slot).is_none_or(is_blockade))
+            })
+        };
+        let moved = |range: std::ops::Range<usize>| {
+            READS[range].iter().any(|read| {
+                if read.table == TableId::RelationTuples {
+                    blockade_tuple_changed()
+                } else {
+                    hour.changes(read.table).status_changed || hour.wrote(read.table, read.columns)
+                }
+            })
+        };
         let mut whole = hour.fresh || self.rebuild || moved(RELATIONS);
-        let reserved = reserved(&links_view, &supremacy);
+        let links_or_sup_changed = hour.fresh
+            || self.rebuild
+            || self.reserved_cached.is_none()
+            || hour.changes(TableId::CountryLinks).present
+            || hour.changes(TableId::CountryLinks).whole
+            || hour.changes(TableId::NavalSupremacy).present
+            || hour.changes(TableId::NavalSupremacy).whole;
+        let reserved = if links_or_sup_changed {
+            let value = reserved(&links_view, &supremacy);
+            self.reserved_cached = Some(value);
+            value
+        } else {
+            self.reserved_cached.unwrap()
+        };
         whole |= reserved && moved(RESERVED);
         let mut regions: BTreeSet<u32> = BTreeSet::new();
         if whole {
@@ -288,9 +333,9 @@ impl Writer for NavalControl {
                 let key = supremacy.key(slot).ok_or_else(|| invalid(format!("NavalSupremacy slot {slot} holds no row")))?;
                 regions.insert((key >> 32) as u32);
             }
-            if regions.is_empty() {
-                return Ok(());
-            }
+        }
+        if regions.is_empty() {
+            return Ok(());
         }
         let frame = frame(hour, reserved)?;
         let links: BTreeMap<u32, u32> = frame.complete::<tables::CountryLinks>()?.iter().map(|row| (row.id, row.canonical_slot)).collect();

@@ -96,7 +96,10 @@ impl Stockpile {
             };
             gone.push(Position { country: (key >> 32) as u32, variant: kept(variant)?, amount: kept(amount)? as i64 });
         }
-        let mut written: Vec<u32> = changes.written.iter().filter(|(_, column)| STOCK.contains(&usize::from(*column))).map(|&(slot, _)| slot).collect();
+        let mut written: Vec<u32> = Vec::new();
+        for &column in &STOCK {
+            written.extend_from_slice(changes.written_col(column));
+        }
         written.sort_unstable();
         written.dedup();
         for slot in written {

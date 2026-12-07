@@ -37,13 +37,15 @@ pub struct Watches {
 }
 
 pub struct Released<'a> {
-    structure: &'a AtomicU64,
+    structure: Option<&'a AtomicU64>,
     _notification: Notification<'a>,
 }
 
 impl Drop for Released<'_> {
     fn drop(&mut self) {
-        self.structure.fetch_add(1, Ordering::SeqCst);
+        if let Some(structure) = self.structure {
+            structure.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -85,9 +87,12 @@ impl Watches {
     pub fn release(&self, store: usize) -> Released<'_> {
         self.calls[RELEASE].fetch_add(1, Ordering::Relaxed);
         let notification = self.registry.notify(store);
-        self.structure.fetch_add(1, Ordering::SeqCst);
+        let bump = store == 0 || notification.has_mark() || self.registry.has_refused();
+        if bump {
+            self.structure.fetch_add(1, Ordering::SeqCst);
+        }
         Released {
-            structure: &self.structure,
+            structure: bump.then_some(&self.structure),
             _notification: notification,
         }
     }
@@ -608,10 +613,15 @@ callback!(erase_variable, 1, true, (store_, key));
 callback!(read_variables, 2, false, (store_, reader));
 
 unsafe extern "system" fn release_variables(table: usize, unused: usize) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::VariableChanges);
     let written = store(MUTATIONS[RELEASE].1, table, unused);
     let original: unsafe extern "system" fn(usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[RELEASE].load(Ordering::Acquire)) };
+    if written == temporary() {
+        let timing =
+            crate::hook_timing::enter_ungated(crate::hook_timing::Family::VariableChanges);
+        return timing.original(|| unsafe { original(table, unused) });
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::VariableChanges);
     let _market = collector_observers::market_changes::variable_write(written);
     let _released = WATCHES.release(written);
     let _project = collector_observers::project_variable_changes::writing(written);

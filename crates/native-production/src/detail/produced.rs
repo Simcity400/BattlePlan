@@ -24,7 +24,7 @@ pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "
 pub const REWORKS: ColumnSpec = ColumnSpec::new(
     "reworks",
     CellKind::Value,
-    "1 when the recorded equipment definitions let the design's type be made by converting or refitting other equipment (it or a variant of it has module slots or converts from another type), 0 when they do not",
+    "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions",
 )
 .label("Converts Or Refits");
 pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling").label("Type Key");
@@ -36,10 +36,10 @@ pub const FLAGS: ColumnSpec = ColumnSpec::new(
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
 
-const COLUMNS: [ColumnSpec; 10] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, REWORKS, FLAGS, PAYLOAD];
+const COLUMNS: [ColumnSpec; 11] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE_KEY, REWORKS, dataset::ART, FLAGS, PAYLOAD];
 
-const NAMED: usize = 8;
-const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
+const NAMED: usize = 9;
+const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
@@ -180,17 +180,15 @@ fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextVa
 
 fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; NAMED]> {
     match key.list() {
-        [design, kind] => {
+        [design, kind, targets @ ..] => {
             let design = design_of_key(names, definitions, design)?;
             let [factory, category, art, token] = design.category_cells(names);
             let (type_name, type_key) = type_look(names, definitions, kind);
-            let reworks = match type_key.text().map(|key| definitions.equipment_reworkable(key.as_str())) {
-                Some(Ok(Some(can))) => Cell::Value(Value::known(Fixed::integer(i128::from(can)))),
-                Some(Ok(None)) => Cell::Value(Value::NotRecorded(reason("The recording's equipment definitions hold no such equipment type"))),
-                Some(Err(why)) => Cell::Value(Value::NotRecorded(reason(&why))),
-                None => Cell::Value(Value::NotRecorded(reason(TYPE_UNRECORDED))),
+            let reworks = match type_key.text() {
+                Some(key) => crate::rework::reading(definitions, key.as_str(), targets.first()),
+                None => Value::NotRecorded(reason(TYPE_UNRECORDED)),
             };
-            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key), reworks])
+            Some([design.name_cell(), Cell::Text(type_name), factory, category, art, token, Cell::Text(type_key), Cell::Value(reworks), design.art_cell()])
         }
         _ => None,
     }
@@ -276,6 +274,7 @@ pub struct ProducedModels {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     designs: Designs,
+    targets: crate::rework::Targets,
     fields: Fields,
     shown: Shown<(u8, u32, u8, u64)>,
     keyed: Keyed,
@@ -316,6 +315,7 @@ impl ProducedModels {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            targets: crate::rework::Targets::default(),
             names,
             definitions,
             fields: Fields::new(),
@@ -384,19 +384,20 @@ impl ProducedModels {
     }
 
     fn look(&mut self, at: &Hour<'_>, (id, kind, variant): LookKey, fresh: Option<u32>) -> (NameKey, [Cell; NAMED], bool) {
-        let key = match (fresh, self.looks.get(&(id, kind, variant))) {
-            (None, Some(held)) => held.clone(),
+        let (design, equipment) = match (fresh, self.looks.get(&(id, kind, variant)).map(NameKey::list)) {
+            (None, Some([design, equipment, ..])) => (design.clone(), equipment.clone()),
             (token, _) => {
                 let holders = at.holders();
                 let (_, design) = self.designs.design_keyed(at, holders, variant);
                 let token = token.unwrap_or_else(|| self.archetype_of(&at.input(DEFINITIONS), 0, variant));
-                let key = NameKey::List(vec![design, type_key(token, &at.input(LEXICAL), self.fields.literal)]);
-                if self.looks.get(&(id, kind, variant)) != Some(&key) {
-                    self.looks.insert((id, kind, variant), key.clone());
-                }
-                key
+                (design, type_key(token, &at.input(LEXICAL), self.fields.literal))
             }
         };
+        let targets = self.targets.key(&equipment);
+        let key = NameKey::List(vec![design, equipment, targets]);
+        if self.looks.get(&(id, kind, variant)) != Some(&key) {
+            self.looks.insert((id, kind, variant), key.clone());
+        }
         let cells = model_cells(&self.names, &self.definitions, &key).unwrap_or(UNNAMED);
         let recorded = matches!(key.list().get(1).and_then(NameKey::spelled), Some(Spelled::Spelling(_)));
         (key, cells, recorded)
@@ -676,6 +677,7 @@ impl Fold for ProducedModels {
             let why = totals.refusal(TableId::ProductionTotals);
             return self.refuse(&why);
         }
+        let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
         let run = u128::from(ProductionCoverageRow::RUN);
         let lines_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::LINES));
         let rocket_run_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::ROCKET));
@@ -690,6 +692,7 @@ impl Fold for ProducedModels {
             || holders.whole()
             || holders.renamed()
             || changed.all
+            || targets_changed
             || !totals.complete()
             || !countries.complete()
             || totals.whole

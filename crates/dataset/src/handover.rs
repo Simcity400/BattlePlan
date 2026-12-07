@@ -532,11 +532,13 @@ impl Scalars {
     }
 
     pub fn changed(&mut self, key: u128, now: Vec<u8>, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let Some(was) = self.told.replace(now) else {
+        let Some(was) = self.told.as_mut() else {
+            self.told = Some(now);
             return false;
         };
-        if let Some(now) = self.told.as_deref().filter(|now| *now != was.as_slice()) {
-            out(key, Some(now));
+        if was.as_slice() != now.as_slice() {
+            out(key, Some(now.as_slice()));
+            *was = now;
         }
         true
     }

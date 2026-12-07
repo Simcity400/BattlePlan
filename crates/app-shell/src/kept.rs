@@ -370,7 +370,6 @@ pub struct Inputs {
     map_tile: Option<Rect>,
     grid_height: f32,
     spots: Vec<crate::arrange::Spot>,
-    tooltip_art: crate::components::ArtTextures,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     header: Option<Header>,
     pointer: Option<Pos2>,
@@ -391,7 +390,6 @@ impl Inputs {
             semantics: _,
             spots: _,
             tooltips,
-            tooltip_art: _,
             row_choices,
             cells,
             unavailable: _,
@@ -430,7 +428,6 @@ impl Inputs {
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
             spots: shown.spots.to_vec(),
-            tooltip_art: shown.tooltip_art.clone(),
             unavailable: shown.unavailable.clone(),
             header: shown.header.map(Header::of),
             pointer: shown.pointer,
@@ -450,7 +447,6 @@ impl Inputs {
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
-            && self.tooltip_art == *shown.tooltip_art
             && self.unavailable == *shown.unavailable
             && match (&self.header, shown.header) {
                 (Some(kept), Some(header)) => kept.same(header),

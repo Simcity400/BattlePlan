@@ -26,7 +26,6 @@ const SUPPLY_TRANSFER: u8 = 1;
 const IMPORT: u8 = 2;
 const LEND_LEASE: u8 = 4;
 const MARKET: u8 = 6;
-const NO_ROUTE: u8 = 0;
 const NAVAL_ROUTE: u8 = 2;
 
 pub const ABSENT: &str = "No convoy traffic crossed this sea region for this country at this hour";
@@ -34,7 +33,6 @@ pub const NEGATIVE_EFFICIENCY: &str = "Recorded regional convoy efficiency is ne
 pub const UNSCALED: &str = "The recorded convoy efficiency does not fit a number the table can show";
 pub const ROUTE_NOT_RECORDED: &str = "A convoy route was not recorded at this hour";
 pub const PORTS_NOT_RECORDED: &str = "A naval convoy route's ports were not recorded at this hour";
-pub const NO_PATH: &str = "A convoy route with assigned convoys has no recorded path";
 pub const PATH_UNREADABLE: &str = "A convoy route's sea-region path could not be decoded at this hour";
 const EFFICIENCY_MISSING: &str = "Regional convoy efficiency was not recorded on this row";
 
@@ -53,7 +51,7 @@ pub static CONVOYS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose RegionalConvoyEfficiency or CountryLinks table is not complete is refused and marked dark; when ConvoyClients, ResourceOrigins or TradeRoutes is incomplete or a convoyed route lacks a path or ports, explicit RegionalConvoyEfficiency values are kept and unrecorded traffic is marked via the traffic-unknown sentinel so uncrossed regions show as not recorded instead of no traffic; recording gaps clear rows and mark the series dark",
+    missing: "An hour whose RegionalConvoyEfficiency or CountryLinks table is not complete is refused and marked dark; when ConvoyClients, ResourceOrigins or TradeRoutes is incomplete or a convoyed naval route lacks its ports (a route the game cleared crosses no sea region), explicit RegionalConvoyEfficiency values are kept and unrecorded traffic is marked via the traffic-unknown sentinel so uncrossed regions show as not recorded instead of no traffic; recording gaps clear rows and mark the series dark",
 };
 
 const EFF_AT: usize = 0;
@@ -525,9 +523,6 @@ impl ConvoyFold {
                             slot_traffic_err.entry(slot).or_insert_with(|| why.clone());
                         }
                     },
-                    NO_ROUTE => {
-                        slot_traffic_err.entry(slot).or_insert_with(|| NO_PATH.to_owned());
-                    }
                     _ => {}
                 }
             };
@@ -763,10 +758,12 @@ mod tests {
                     ]);
                     snapshot(s, TableId::ResourceOrigins, &[
                         ResourceOriginRow { country: 200, state: 5, list: 0, convoys_assigned: 4, ..Default::default() },
+                        ResourceOriginRow { country: 100, state: 9, list: 0, convoys_assigned: 3, bad: true, ..Default::default() },
                     ]);
                     snapshot(s, TableId::TradeRoutes, &[
                         TradeRouteRow { country: 100, class: 1, other: 200, kind: NAVAL_ROUTE, from: 1, to: 2, path: vec![10, 11], ..Default::default() },
                         TradeRouteRow { country: 200, class: 0, other: 5, kind: NAVAL_ROUTE, from: 3, to: 4, path: vec![12], ..Default::default() },
+                        TradeRouteRow { country: 100, class: 0, other: 9, kind: 0, ..Default::default() },
                     ]);
                 }
                 1 => {
@@ -831,7 +828,7 @@ mod tests {
         assert_eq!(series.at(0, series_key(1, 10)), Held::Value(72_500));
         assert_eq!(series.at(0, series_key(1, 11)), Held::Value(SCALE));
         assert_eq!(series.at(0, series_key(2, 12)), Held::Value(SCALE));
-        assert_eq!(series.at(0, series_key(1, TRAFFIC_UNKNOWN_REGION)), Held::Absent);
+        assert_eq!(series.at(0, series_key(1, TRAFFIC_UNKNOWN_REGION)), Held::Absent, "a route the game cleared (its country has no capital) crosses no sea region, though convoys are still assigned to it");
         let r11 = states[&0].table.position(&row_key(1, 11)).expect("proven 100% row");
         assert_eq!(states[&0].table.cell(r11, states[&0].table.column(COL_NAME).unwrap()), &Cell::Text(TextValue::Known(Text::new("Tarnreach Sea 11").unwrap())));
 

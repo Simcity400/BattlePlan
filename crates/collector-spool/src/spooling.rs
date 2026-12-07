@@ -86,6 +86,44 @@ impl ReadHours {
         selection: &collector_certificates::slicing::SliceSelection,
         hour: i32,
     ) -> io::Result<()> {
+        if !selection.force_full {
+            let previous = &mut self.0[table.index()];
+            let all_live = previous.iter().all(|&(o, _)| selection.live(o));
+            if all_live {
+                let mut can_update_in_place = true;
+                for &o in owners {
+                    if selection.contains(o)
+                        && previous.binary_search_by_key(&o, |e| e.0).is_err()
+                    {
+                        can_update_in_place = false;
+                        break;
+                    }
+                }
+                if can_update_in_place {
+                    for o in selection.read_owners() {
+                        if previous.binary_search_by_key(&o, |e| e.0).is_err() {
+                            can_update_in_place = false;
+                            break;
+                        }
+                    }
+                }
+                if can_update_in_place {
+                    for &o in owners {
+                        if selection.contains(o)
+                            && let Ok(idx) = previous.binary_search_by_key(&o, |e| e.0)
+                        {
+                            previous[idx].1 = hour;
+                        }
+                    }
+                    for o in selection.read_owners() {
+                        if let Ok(idx) = previous.binary_search_by_key(&o, |e| e.0) {
+                            previous[idx].1 = hour;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let mut ordered;
         let owners = if owners.windows(2).any(|pair| pair[0] >= pair[1]) {
             ordered = engine_allocation::vec(owners.len())?;
@@ -177,22 +215,28 @@ impl ReadHours {
             && token.allows_row_updates()
             && baseline.len() == count
         {
-            let mut changed = 0;
-            let same_keys = rows().zip(baseline).all(|(row, previous)| {
-                changed += usize::from(row.sample_hour != previous.sample_hour);
-                row.table == previous.table && row.owner == previous.owner
-            });
-            if same_keys {
-                if changed == 0 {
-                    return Ok(TableInput::ComparedEqual(token));
+            let mut same_keys = true;
+            let mut indices = Vec::new();
+            let mut current = Vec::new();
+            for (index, (row, previous)) in rows().zip(baseline).enumerate() {
+                if row.table != previous.table || row.owner != previous.owner {
+                    same_keys = false;
+                    break;
                 }
-                let mut indices = engine_allocation::vec(changed)?;
-                let mut current = engine_allocation::vec(changed)?;
-                for (index, (row, previous)) in rows().zip(baseline).enumerate() {
-                    if row.sample_hour != previous.sample_hour {
-                        indices.push(index);
-                        current.push(row);
+                if row.sample_hour != previous.sample_hour {
+                    if indices.len() == indices.capacity() {
+                        engine_allocation::reserve(&mut indices, 1)?;
                     }
+                    if current.len() == current.capacity() {
+                        engine_allocation::reserve(&mut current, 1)?;
+                    }
+                    indices.push(index);
+                    current.push(row);
+                }
+            }
+            if same_keys {
+                if indices.is_empty() {
+                    return Ok(TableInput::ComparedEqual(token));
                 }
                 return Ok(TableInput::ComparedChanges {
                     token,
@@ -823,14 +867,15 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             let live = |owner| selection.live(owner);
             match input {
                 TableInput::SliceUpdate { token, .. }
-                    if token.is_untracked()
-                        && self.owner_sliced(table)
-                        && !selection.force_full =>
+                    if token.is_untracked() && self.owner_sliced(table) =>
                 {
                     if let Some(fresh_owners) = masked_owners(table)? {
                         self.sliced_reads
                             .merge(table, &fresh_owners, selection, hour)?;
-                        if let Some(previous_owners) = self.sliced_owners[table.index()].as_deref()
+                        if selection.force_full {
+                            self.sliced_owners[table.index()] = Some(fresh_owners);
+                        } else if let Some(previous_owners) =
+                            self.sliced_owners[table.index()].as_deref()
                         {
                             let mut next = engine_allocation::vec(
                                 previous_owners.len().saturating_add(fresh_owners.len()),
@@ -2019,7 +2064,9 @@ pub struct PreparedFrame {
     operation_publication:
         Option<collector_operation_outcomes::extended::operation_outcomes::Publication>,
     map_event_publication: Option<collector_capture::extended::map_events::Publication>,
-    event_feed_publication: Option<collector_observers::event_feed_history::Prepared>,
+    event_feed_publication: Option<collector_observers::event_feed_history::PublicationReceipt>,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 impl PreparedFrame {
@@ -2103,15 +2150,15 @@ impl CapturedStatistics {
     }
 }
 
-struct PublicationReceipt(Option<collector_observers::event_feed_history::Prepared>);
+struct PublicationReceipt(Option<collector_observers::event_feed_history::PublicationReceipt>);
 impl Drop for PublicationReceipt {
     fn drop(&mut self) {
-        if let Some(publication) = &self.0 {
+        if let Some(publication) = self.0 {
             // SAFETY: Dropping an uncommitted spool receipt discards its publication once.
             unsafe {
                 collector_observers::event_feed_observer::discarded(
                     publication.publication(),
-                    publication.row().generation,
+                    publication.generation(),
                 );
             }
         }
@@ -2135,6 +2182,8 @@ struct QueuedFrame {
     viewed: Option<ViewedFlag>,
     line_output_receipt: collector_output::line_tables::Receipt,
     construction_ic_receipt: collector_output::construction_tables::Receipt,
+    #[cfg(test)]
+    test_deferred_payload: Vec<u8>,
 }
 
 fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
@@ -2152,6 +2201,16 @@ fn pending_storage(context: &[PendingBranch], capacity: usize) -> usize {
             .sum::<usize>()
 }
 impl QueuedFrame {
+    #[cfg(test)]
+    fn test_payload_bytes(&self) -> usize {
+        self.test_deferred_payload.capacity()
+    }
+
+    #[cfg(not(test))]
+    fn test_payload_bytes(&self) -> usize {
+        0
+    }
+
     fn storage_bytes(&self) -> usize {
         size_of::<Self>()
             + self.id.capacity()
@@ -2165,17 +2224,13 @@ impl QueuedFrame {
                 .map_event_publication
                 .as_ref()
                 .map_or(0, |publication| publication.allocated_bytes())
-            + self
-                .event_feed_publication
-                .0
-                .as_ref()
-                .map_or(0, |publication| publication.allocated_bytes())
             + self.viewed.as_ref().map_or(0, |viewed| {
                 viewed.tag.capacity()
                     + viewed.cosmetic.capacity()
                     + viewed.original.as_ref().map_or(0, String::capacity)
                     + viewed.group.capacity()
             })
+            + self.test_payload_bytes()
     }
 }
 
@@ -2241,7 +2296,9 @@ impl<S: Schedule> Drop for Processor<S> {
                     && let Some(publication) = frame.event_feed_publication.0.take()
                 {
                     // SAFETY: Originating spool resolves a writer-confirmed publication receipt.
-                    let _ = unsafe { collector_observers::event_feed_observer::accepted(&publication) };
+                    let _ = unsafe {
+                        collector_observers::event_feed_observer::accepted_receipt(publication)
+                    };
                 }
             }
         }
@@ -2830,6 +2887,21 @@ impl<S: Schedule> Processor<S> {
                         .untracked_slice_token(table, branch, clock.hour, force)
                         .is_some()
             };
+            let can_mask_projects = campaign.owner_sliced(TableId::Projects)
+                && campaign.sliced_branch == Some(branch)
+                && campaign.sliced_cache.get(&TableId::Projects).is_none()
+                && campaign.sliced_owners[TableId::Projects.index()].is_some()
+                && campaign
+                    .columnar
+                    .has_complete(TableId::Projects, branch, clock.hour)
+                && captured
+                    .extended
+                    .slice_selection(TableId::Projects)
+                    .is_some()
+                && campaign
+                    .encoder
+                    .untracked_slice_token(TableId::Projects, branch, clock.hour, force)
+                    .is_some();
             let has_research_carried = captured.extended.research_carried_owners().is_some();
             let has_technology_carried = captured.extended.technology_carried_owners().is_some();
             collector_projection::projection::SlicedSkip {
@@ -2839,7 +2911,7 @@ impl<S: Schedule> Processor<S> {
                     && can_skip_carried(TableId::ResearchModifiers),
                 technologies_carried: has_technology_carried
                     && can_skip_carried(TableId::ResearchTechnologies),
-                projects_masked: can_skip_carried(TableId::Projects),
+                projects_masked: can_mask_projects,
             }
         };
         let mut characters = CharacterConversion::new(
@@ -2928,14 +3000,18 @@ impl<S: Schedule> Processor<S> {
             },
         )?;
         campaign.assemble_line_output(&mut source, captured);
-        let event_feed_publication = captured.extended.event_feed().prepare_pack()?;
-        if let Some(publication) = &event_feed_publication {
-            let mut rows = engine_allocation::vec(1)?;
-            rows.push(replay_data::rows::RowCodec::try_clone(publication.row())?);
-            source.tables[TableId::EventFeedHistory.index()] = TableInput::Sampled(
-                TableView::Complete(replay_data::rows::TableRows::EventFeedHistory(rows)),
-            );
-        }
+        let event_feed_publication =
+            if let Some(publication) = captured.extended.event_feed().prepare_pack()? {
+                let (row, receipt) = publication.into_parts();
+                let mut rows = engine_allocation::vec(1)?;
+                rows.push(row);
+                source.tables[TableId::EventFeedHistory.index()] = TableInput::Sampled(
+                    TableView::Complete(replay_data::rows::TableRows::EventFeedHistory(rows)),
+                );
+                Some(receipt)
+            } else {
+                None
+            };
         let operation_publication =
         // SAFETY: The spool assembles its own frame's interval while the originating observer is
         // live.
@@ -3029,6 +3105,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         })
     }
 
@@ -3047,13 +3125,13 @@ impl<S: Schedule> Processor<S> {
         let _details = replay_data::codec::error_details_scope();
         let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Spool);
         if collector_memory::terminal::failed() {
-            if let Some(publication) = &prepared.event_feed_publication {
+            if let Some(publication) = prepared.event_feed_publication {
                 // SAFETY: Originating spool discards an uncommitted publication on terminal OOM.
                 unsafe {
                     collector_observers::event_feed_observer::discarded(
-                    publication.publication(),
-                    publication.row().generation,
-                );
+                        publication.publication(),
+                        publication.generation(),
+                    );
                 }
             }
             return Err(io::ErrorKind::OutOfMemory.into());
@@ -3072,6 +3150,8 @@ impl<S: Schedule> Processor<S> {
             operation_publication,
             map_event_publication,
             event_feed_publication,
+            #[cfg(test)]
+            test_deferred_payload,
         } = prepared;
         let event_feed_publication = PublicationReceipt(event_feed_publication);
         self.unpublished_families |= unpublished_families;
@@ -3165,6 +3245,8 @@ impl<S: Schedule> Processor<S> {
             viewed: work.viewed.take(),
             line_output_receipt: work.line_output_receipt,
             construction_ic_receipt: work.construction_ic_receipt,
+            #[cfg(test)]
+            test_deferred_payload,
         })?;
         let receipt_bytes = frame.storage_bytes();
         let write_bytes = work
@@ -3251,7 +3333,7 @@ impl<S: Schedule> Processor<S> {
         } = *frame;
         if let Some(publication) = event_feed_publication.0.take() {
             // SAFETY: Originating spool resolves a writer-confirmed event-feed publication receipt.
-            unsafe { collector_observers::event_feed_observer::accepted(&publication)? };
+            unsafe { collector_observers::event_feed_observer::accepted_receipt(publication)? };
         }
         if let Some(publication) = operation_publication {
             // SAFETY: The originating spool has the writer receipt and still owns the observers.
@@ -4435,10 +4517,15 @@ fn decoded_with_helper_steps(
     // SAFETY: This worker records phases on the counters assigned to its spool role.
     unsafe { collector_workers::spool_phases::SPOOL
         .span(collector_workers::spool_phases::Phase::ConvertCore) };
+    let mut rounded = [false; TABLE_COUNT];
     let tables = if let Some(reason) = failure {
         unavailable_tables(reason)
     } else {
-        let mut tables = unavailable_tables(NOT_ACQUIRED);
+        let mut tables = std::array::from_fn(|_| {
+            TableInput::Sampled(TableView::Unavailable {
+                reason: String::new(),
+            })
+        });
         match conversion.helper {
             None => {
                 let started = std::time::Instant::now();
@@ -4472,6 +4559,7 @@ fn decoded_with_helper_steps(
                     conversion,
                     split,
                     &mut tables,
+                    &mut rounded,
                     &mut costs,
                     (span, helper_steps),
                 );
@@ -4481,23 +4569,41 @@ fn decoded_with_helper_steps(
             .state_inputs
             .occupation
             .input(conversion.projection.as_deref_mut());
+        rounded[TableId::StateResistance.index()] = false;
         for (table, value) in collector_factions::faction_companions::TABLES
             .into_iter()
             .zip(captured.faction_companions.inputs())
         {
             tables[table.index()] = value;
+            rounded[table.index()] = false;
         }
         for (table, value) in collector_factions::faction_goals::TABLES
             .into_iter()
             .zip(captured.faction_goals.inputs())
         {
             tables[table.index()] = value;
+            rounded[table.index()] = false;
         }
         captured
             .map
             .naval
             .management
             .insert(collector_naval_management::forces::TABLES, &mut tables);
+        for table in collector_naval_management::forces::TABLES {
+            rounded[table.index()] = false;
+        }
+        for (index, slot) in tables.iter_mut().enumerate() {
+            if matches!(
+                slot,
+                TableInput::Sampled(TableView::Unavailable { reason }) if reason.is_empty()
+            ) {
+                *slot = TableInput::Sampled(match retired_reason(TableId::ALL[index]) {
+                    Some(retired) => unavailable(retired),
+                    None => unavailable(NOT_ACQUIRED),
+                });
+                rounded[index] = true;
+            }
+        }
         tables
     };
     let mut input = FrameInput {
@@ -4506,7 +4612,11 @@ fn decoded_with_helper_steps(
         tables,
         metrics,
     };
-    input.round_to_display();
+    for (index, table) in input.tables.iter_mut().enumerate() {
+        if !rounded[index] {
+            table.round_to_display();
+        }
+    }
     (input, costs)
 }
 
@@ -4704,6 +4814,7 @@ fn convert_with_helper(
     conversion: &mut SpoolConversion<'_, '_>,
     split: HelperSplit<'_>,
     tables: &mut [TableInput; TABLE_COUNT],
+    rounded: &mut [bool; TABLE_COUNT],
     costs: &mut collector_capture::pack_conversion::HourCosts,
     (span, helper_steps): (
         collector_workers::spool_phases::Span<'static>,
@@ -4789,7 +4900,7 @@ fn convert_with_helper(
         let span =
         // SAFETY: This worker records phases on the counters assigned to its spool role.
         unsafe { helper_steps.span(Phase::ConvertCore) };
-        let map = (index == 0).then(|| crate::map_spool::table_inputs(map, projection.as_mut()));
+        let mut map = (index == 0).then(|| crate::map_spool::table_inputs(map, projection.as_mut()));
         let span = span.switch(Phase::ConvertPacks);
         // SAFETY: This conversion belongs to the joined spool round and uses its shared queue.
         unsafe {
@@ -4802,6 +4913,14 @@ fn convert_with_helper(
                 &mut costs,
             )
         };
+        if let Some(map) = map.as_mut() {
+            for value in map.iter_mut() {
+                value.round_to_display();
+            }
+        }
+        for value in packs.iter_mut().flatten() {
+            value.round_to_display();
+        }
         costs.thread(started);
         span.finish();
         take_in(&converted, map, &mut packs, Some(&costs));
@@ -4834,6 +4953,9 @@ fn convert_with_helper(
                 costs,
             )
         };
+        for value in packs.iter_mut().flatten() {
+            value.round_to_display();
+        }
         costs.thread(started);
         take_in(&converted, None, &mut packs, None);
         span.switch(Phase::HelperWait)
@@ -4848,13 +4970,16 @@ fn convert_with_helper(
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(map) = map {
-        for (destination, value) in tables[TableId::Players.index()..].iter_mut().zip(map) {
+        let start = TableId::Players.index();
+        for (offset, (destination, value)) in tables[start..].iter_mut().zip(map).enumerate() {
             *destination = value;
+            rounded[start + offset] = true;
         }
     }
-    for (destination, value) in tables.iter_mut().zip(packs) {
+    for (index, (destination, value)) in tables.iter_mut().zip(packs).enumerate() {
         if let Some(value) = value {
             *destination = value;
+            rounded[index] = true;
         }
     }
     costs.merge(&helper_costs);
@@ -6718,6 +6843,8 @@ mod tests {
             operation_publication: None,
             map_event_publication: None,
             event_feed_publication: None,
+            #[cfg(test)]
+            test_deferred_payload: Vec::new(),
         }
     }
 
@@ -10522,7 +10649,7 @@ mod tests {
     #[test]
     fn sparse_carried_research_updates_preserve_columnar_rows_and_slice_reads() {
         use collector_certificates::slicing::SliceSelection;
-        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow, RowCodec};
+        use replay_data::rows::{ResearchAppliedBonusRow, ResearchTechnologyRow};
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {

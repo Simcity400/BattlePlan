@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, 
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
-use widget_core::out::{Eased, Moving, Out};
+use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
 use widget_core::paint::{focus_ring, hatch, lift_plate, ramp_id};
 use widget_core::project::{Projection, Window};
 use widget_core::states::{Nothing, nothing};
@@ -21,6 +21,14 @@ pub fn lane_slot(rk: &str) -> Key {
 
 fn add_slot() -> Key {
     Key::of(("heat-lanes", "slot", "add"))
+}
+
+fn level_member(drilled: bool) -> Key {
+    Key::of(("heat-lanes", "level", drilled))
+}
+
+fn detail_slot() -> Key {
+    Key::of(("heat-lanes", "slot", "detail"))
 }
 
 fn playhead_slot() -> Key {
@@ -45,11 +53,17 @@ fn select(out: &mut Out<LaneTarget>, slot: Key, clip: Option<Rect>) {
 
 fn rows_clip(l: &LanesLayout) -> Rect {
     let g = &l.geo;
+    if l.drill.grow.is_some() {
+        return l.drill.clip;
+    }
     Rect::new(g.body.x0, g.rows_top, g.body.x1, g.rows_top + g.viewport)
 }
 
 fn plot_clip(l: &LanesLayout) -> Rect {
     let g = &l.geo;
+    if l.drill.grow.is_some() {
+        return Rect::new(g.plot.x0, l.drill.clip.y0, g.plot.x1, l.drill.clip.y1);
+    }
     Rect::new(g.plot.x0, g.rows_top, g.plot.x1, g.rows_top + g.viewport)
 }
 
@@ -84,16 +98,33 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     out.project(Projection { key: playhead_slot(), x: Some(window), y: None, point: Some(Tween::new(Point::new(at(l.playhead.from), 0.0), Point::new(at(l.playhead.to), 0.0))), fade: None, opacity: 1.0 });
     out.still();
     out.node(Node::new(list_key(), Role::List, rows_clip(l)).hour(model.hour));
+    out.members([level_member(model.spec.0.drilled())]);
     out.group(Key::of(("heat-lanes", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-lanes", "under")), l.overlay, |out| under(model, l, state, cx, out));
     for p in &l.visible {
         let rk = p.key.as_str();
         let slot = lane_slot(rk);
-        let (y, offset, glide) = match state.drag.as_ref().filter(|_| p.lifted) {
-            Some(d) => ((d.at.y - d.grab).clamp(g.rows_top - f32::midpoint(p.height, 0.0), g.rows_top + g.viewport - f32::midpoint(p.height, 0.0)), 0.0, false),
-            None => (g.rows_top + p.top, -l.scroll, true),
-        };
-        out.moving(Moving { key: slot, x: 0.0, y, offset, glide, axis: None, opacity: 1.0 });
+        match state.drag.as_ref().filter(|_| p.lifted) {
+            Some(d) => {
+                let y = (d.at.y - d.grab).clamp(g.rows_top - f32::midpoint(p.height, 0.0), g.rows_top + g.viewport - f32::midpoint(p.height, 0.0));
+                out.moving(Moving { key: slot, x: 0.0, y, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+            }
+            None => {
+                let below = g.rows_top + p.top + l.drill.shift;
+                let arrived = l.drill.arrived.contains(&p.key);
+                let enter = match l.drill.entering.contains(&p.key) {
+                    true => Some((Point::new(0.0, below), UNSCALED)),
+                    false => arrived.then(|| (Point::new(0.0, if p.index == 0 { g.rows_top - p.height } else { g.rows_top + g.extent.max(g.viewport) }), UNSCALED)),
+                };
+                let leave = Some(Leave { x: None, y: Some(Exit { member: level_member(false), to: below, along: None }), fit: None });
+                let plate = slot.child("plate");
+                let lane = out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, lift: Some(plate), opacity: 1.0 });
+                let s = out.b.select_slot(plate);
+                out.b.set_slot(s);
+                widget_core::paint::clipped_lift_plate(out, plate, Rect::new(g.body.x0, 0.0, g.body.x1, p.height), Some(rows_clip(l)), cx);
+                out.b.set_slot(lane);
+            }
+        }
         if p.lifted {
             lift_plate(out, slot.child("lift"), Rect::new(g.body.x0, 0.0, g.body.x1, p.height), cx);
         }
@@ -122,6 +153,14 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
         });
     }
     out.still();
+    if let Some(d) = &l.detail {
+        let (to, lane) = (d.area, l.drill.grow.unwrap_or(d.area));
+        out.slide(Slide { leave: Some(Leave::into_rect(level_member(true), lane, to)), ..Slide::growing(detail_slot(), lane, to) });
+        out.group(Key::of(("heat-lanes", "scores")), l.drill.detail_stamp, |out| {
+            select(out, detail_slot(), None);
+            crate::lanes::scores::marks(d, cx, out);
+        });
+    }
     out.group(Key::of(("heat-lanes", "playhead-rule")), l.chrome, |out| playhead(l, cx, out));
     out.group(Key::of(("heat-lanes", "over")), l.overlay, |out| over(model, l, state, cx, out));
 }
@@ -134,7 +173,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or("", |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
     }
     let grid = cx.ink(st.grid_rule);
@@ -174,10 +213,30 @@ fn tile_rounding(rect: Rect, track: Rect, cx: &Ctx<'_>) -> (f32, Corners) {
     }
 }
 
-fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, track: Rect, l: &LanesLayout, cx: &Ctx<'_>) {
+fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l: &LanesLayout, cx: &Ctx<'_>) {
     let kind = legend::kind_of(l.census.span.ramp);
     let rect = t.rect;
     let (radius, corners) = tile_rounding(rect.from, track, cx);
+    match &t.look {
+        TileLook::Ramp { t: at } if l.census.span.ramp == crate::scale::Ramp::Status => {
+            out.b.rect(key, rect, &legend::shade(crate::scale::Ramp::Status, *at, cx).radius(radius).corners(corners));
+        }
+        TileLook::Ramp { t: at } => {
+            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
+        }
+        TileLook::Shade(ramp, at) => out.b.rect(key, rect, &legend::shade(*ramp, *at, cx).radius(radius).corners(corners)),
+        TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
+        TileLook::Missing => {
+            out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
+            legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
+        }
+        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
+        TileLook::Track | TileLook::Nothing => {}
+    }
+}
+
+fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, track: Rect, l: &LanesLayout, cx: &Ctx<'_>) {
+    let rect = t.rect;
     match &t.look {
         TileLook::Track | TileLook::Nothing => {
             out.area(t.target.clone(), rect);
@@ -188,22 +247,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, tr
                 _ => Tween::from(0.0),
             };
             out.eased(Eased { shade, ..Eased::rect(key.child("eased"), slot, rect) });
-            out.owned(t.target.clone(), Reach::EXACT, |out| match &t.look {
-                TileLook::Ramp { t: at } if l.census.span.ramp == crate::scale::Ramp::Status => {
-                    out.b.rect(key, rect, &legend::shade(crate::scale::Ramp::Status, *at, cx).radius(radius).corners(corners));
-                }
-                TileLook::Ramp { t: at } => {
-                    out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
-                }
-                TileLook::Shade(ramp, at) => out.b.rect(key, rect, &legend::shade(*ramp, *at, cx).radius(radius).corners(corners)),
-                TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
-                TileLook::Missing => {
-                    out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
-                    legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
-                }
-                TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
-                TileLook::Track | TileLook::Nothing => {}
-            });
+            out.owned(t.target.clone(), Reach::EXACT, |out| draw_tile(out, key, t, track, l, cx));
             out.b.select_slot(slot);
         }
     }
@@ -240,7 +284,9 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);
     }
     out.area(LaneTarget::Lane(p.key.clone()), p.name_band);
-    out.area(LaneTarget::Remove(p.key.clone()), p.remove);
+    if p.remove.width() > 0.0 {
+        out.area(LaneTarget::Remove(p.key.clone()), p.remove);
+    }
     out.b.rect(k("track"), p.track, &RectStyle::fill(Color::TRANSPARENT).radius(st.tile_radius).stroke(cx.hairline(), cx.ink(st.track_ground)));
     let clip = if p.lifted { None } else { Some(plot_clip(l)) };
     select(out, slot, clip);
@@ -319,6 +365,7 @@ fn over(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, o
     }
     let dragging = state.drag.as_ref().is_some_and(|d| d.moved);
     if !dragging
+        && !model.spec.0.drilled()
         && let Some(lane) = state.list.hover.as_ref().and_then(LaneTarget::lane)
         && let Some(r) = row_band(model, l, lane)
         && let Some(p) = l.placed(lane)
