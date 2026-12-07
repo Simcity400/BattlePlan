@@ -1119,7 +1119,7 @@ impl<const N: usize> SwitchedBatch<N> {
         if N == 0 || pointers.is_empty() || pointers.len() > SWITCHED_BATCH_MAX {
             return false;
         }
-        if pointers.iter().any(|&p| p == 0) {
+        if pointers.contains(&0) {
             return false;
         }
         let needed = pointers.len().saturating_mul(self.stride);

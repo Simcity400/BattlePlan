@@ -261,7 +261,7 @@ impl Preparation {
         if countries.is_none() {
             self.reads.incomplete();
         }
-        let store_ptr = store as *const Store as usize;
+        let store_ptr = std::ptr::from_ref::<Store>(store) as usize;
         let (can_settle, is_admitted) = match self.store_checked {
             Some((ptr, settle, admitted)) if ptr == store_ptr => (settle, admitted),
             _ => {

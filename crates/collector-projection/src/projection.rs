@@ -1437,10 +1437,6 @@ pub fn ledger_table<S: TableSchema, T, C: Copy + PartialEq + Send + 'static>(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "masked ledger projection takes key, record, keep-mask and masked row converter"
-)]
 pub fn ledger_table_masked<S: TableSchema, T, C: Copy + PartialEq + Send + 'static>(
     projection: Option<&mut Projection<'_>>,
     outcome: Outcome,

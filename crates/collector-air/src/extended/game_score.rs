@@ -270,6 +270,7 @@ impl AirInputs {
                 self.sites_cache_base = base;
                 self.sites_cache_token = token;
                 self.sites_cache.clear();
+                self.pending_sites_cache.clear();
             }
             if self.sites_cache.get(slot_index).and_then(Option::as_ref).is_none()
                 && let Ok(guard) = FIRST_SITES_CACHE.read()

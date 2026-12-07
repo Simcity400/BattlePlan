@@ -279,7 +279,7 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
     let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode), Box::new(NoForms))?;
     records::append(writer.file(), &records_chunk(records, &[])?)?;
     let revision = writer.commit(None, &ResumeState::outside(campaign).encode()?)?;
-    writer.into_sink().into_inner().sync_all()?;
+    writer.into_sink().into_inner()?.sync_all()?;
     Ok(revision)
 }
 
@@ -310,7 +310,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
         writer.file().fact(SESSION_FACTS, SESSION_FACTS_FORMAT, pack)?;
     }
     let revision = writer.commit(None, &state.encode()?)?;
-    writer.into_sink().into_inner().sync_all()?;
+    writer.into_sink().into_inner()?.sync_all()?;
     Ok(revision)
 }
 

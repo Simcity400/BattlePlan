@@ -532,6 +532,29 @@ impl<T: Clone> Store<T> {
             .and_then(|at| self.held.get(at))
     }
 
+    #[cfg(test)]
+    fn prefetch_held_at(
+        &self,
+        index: usize,
+        division: u64,
+        order: &mut Order,
+    ) -> Option<&Held<T>> {
+        self.prefetch_slot(index, division, order)
+            .and_then(|at| self.held.get(at))
+    }
+
+    #[cfg(test)]
+    fn prefetch_held(
+        &self,
+        index: usize,
+        seed: &DivisionSeed,
+        certificate: (u64, u64),
+        order: &mut Order,
+    ) -> Option<&Held<T>> {
+        self.prefetch_held_at(index, seed.division, order)
+            .filter(|held| held.army == seed.pointer && self.matches(held, certificate))
+    }
+
     #[inline]
     pub(super) fn prefetch_quiet_hint(
         &self,
@@ -552,6 +575,27 @@ impl<T: Clone> Store<T> {
             self.daily && epoch == held.certificate.0
         };
         quiet.then(|| (held.certificate, held.value.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn prefetch_value(
+        &self,
+        base: usize,
+        index: usize,
+        seed: &DivisionSeed,
+        certificate: Option<(u64, u64)>,
+        order: &mut Order,
+        read: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Option<Result<T, &'static str>> {
+        self.prefetch_value_with_vtables_hint(
+            Vtables::resolve(base),
+            index,
+            seed,
+            certificate,
+            order,
+            None,
+            read,
+        )
     }
 
     #[inline]

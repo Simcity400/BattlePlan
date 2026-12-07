@@ -201,7 +201,7 @@ fn pack(
     std::fs::write(&staged, &bytes)
         .and_then(|()| std::fs::rename(&staged, file))
         .map_err(|error| format!("{}: {error}", file.display()))?;
-    if withheld.is_empty() {
+    if withheld.is_empty() && stats.withheld_layers == 0 {
         let _ = std::fs::create_dir_all(cache);
         let cache_tmp = cached.with_extension(format!("bin.{}.tmp", std::process::id()));
         if std::fs::write(&cache_tmp, &bytes).is_ok() {

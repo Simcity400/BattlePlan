@@ -361,11 +361,13 @@ fn compact_source_observations_match_the_original_field_faults_and_admission() {
         let capture = || {
             for seed in &seeds {
                 old.capture(&old_memory, 0, 0, &store, seed, selection, None);
-                current.capture(
+                current.capture_checked(
                     &memory,
                     0,
                     0,
                     &store,
+                    store.can_settle_owned(),
+                    store.admitted().is_some(),
                     seed,
                     selection,
                     None,
