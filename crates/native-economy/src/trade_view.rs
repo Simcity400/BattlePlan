@@ -283,7 +283,7 @@ pub static FLOW_VIEW: View = View {
     view: "flow",
     title: "Trade Flows",
     group: "Economy",
-    label: "Flow",
+    label: "Flows",
     family: Family::Flow,
     reads: FLOW_READS,
     options: &[MEASURE, views::flow::period(views::When::equal(MEASURE.name, IC)), views::flow::SINCE, views::flow::UNTIL, TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::chart::HIDDEN],

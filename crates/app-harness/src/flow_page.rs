@@ -5,7 +5,7 @@ use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::legend_at::LegendAt;
 use widget_core::value::Reason;
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value};
+use widget_core::{Art, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value, ViewSwitch};
 use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Tint, Who};
 
 use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
@@ -261,20 +261,21 @@ pub fn model(shape: Shape, hour: i32) -> Valid<FlowModel> {
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, icon) = match shape {
-        Shape::Licences => ("Production Licences", widget_core::Icon::Factory),
-        Shape::Volunteers => ("Volunteers & Expeditionaries", widget_core::Icon::Flows),
-        _ => ("Trade Flows", widget_core::Icon::Flows),
+    let (title, icon, measure) = match shape {
+        Shape::Licences => ("Production Licences", widget_core::Icon::Factory, Some("Licensed Production")),
+        Shape::Volunteers => ("Volunteers & Expeditionaries", widget_core::Icon::Flows, None),
+        _ => ("Trade Flows", widget_core::Icon::Flows, Some("Resources")),
     };
+    let trade = !matches!(shape, Shape::Licences | Shape::Volunteers);
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
         summary: None,
-        country: None,
-        views: None,
+        country: Some(CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10) }),
+        views: trade.then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Flows".into(), "Table".into(), "Matrix".into()], current: 0, icon }),
         time: Some(TimeChip::Live { playing }),
         editing: false,
-        measure: None,
+        measure: measure.map(str::to_owned),
         busy: false,
         window: None,
         back: None,

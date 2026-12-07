@@ -345,7 +345,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
 
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
-    assert_eq!((FLOW_VIEW.kind, FLOW_VIEW.view, FLOW_VIEW.group, FLOW_VIEW.label), ("trade-flows", "flow", "Economy", "Flow"));
+    assert_eq!((FLOW_VIEW.kind, FLOW_VIEW.view, FLOW_VIEW.group, FLOW_VIEW.label), ("trade-flows", "flow", "Economy", "Flows"));
 }
 
 #[test]
