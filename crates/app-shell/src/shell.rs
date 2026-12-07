@@ -3695,7 +3695,7 @@ impl Shell {
             }
             Ok(plan) => {
                 let next_id = app_state::layout::fresh_placement(self.app.pages().placements());
-                self.act(AppEvent::Pages(app_state::pages::PagesEvent::AddBelow { source: plan.source, view: plan.view.clone() }));
+                self.act(AppEvent::Pages(app_state::pages::PagesEvent::Add(plan.view.clone())));
                 if let Some(added) = self.app.pages().placement(next_id).cloned() {
                     let configured = crate::details::leaders::configure_pinned(&added, &plan);
                     self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(next_id, app_state::layout::Change::Settings(Box::new(configured)))));
