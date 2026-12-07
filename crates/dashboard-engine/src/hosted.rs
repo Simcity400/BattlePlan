@@ -506,11 +506,12 @@ pub struct Presentation {
     pub exported: Option<widget_core::Exported>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
+    pub folded: Vec<String>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
     }
 }
 
@@ -532,6 +533,8 @@ pub trait Hosted: Send {
     fn set_presentation(&mut self, presentation: Presentation);
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
+
+    fn folded(&self) -> Option<Vec<String>>;
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent>;
 
@@ -1313,6 +1316,13 @@ where
                 let state = table.state().with_saved(saved);
                 table.set_state(state);
             }
+            if presentation.folded != self.presentation.folded
+                && let Some(card) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_card::Card>>()
+                && card.state().saved() != presentation.folded
+            {
+                let state = card.state().with_saved(&presentation.folded);
+                card.set_state(state);
+            }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
@@ -1323,6 +1333,10 @@ where
             self.presentation = presentation;
             self.panel.set_frame(frame(self.placement.view, self.panel.frame().time, &self.presentation));
         }
+    }
+
+    fn folded(&self) -> Option<Vec<String>> {
+        (&self.panel as &dyn Any).downcast_ref::<Panel<widget_card::Card>>().map(|card| card.state().saved())
     }
 
     fn drilled(&self) -> Option<(Vec<String>, String)> {

@@ -269,7 +269,7 @@ fn pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states() {
     assert!(matches!(effects[..], [PagesEffect::Save(_)]));
     let added = pages.placement(next_id).expect("new placement added below generals").clone();
     let configured = configure_pinned(&added, &follow_plan);
-    let changed = pages.step(PagesEvent::Change(next_id, Change::Settings(configured))).effects();
+    let changed = pages.step(PagesEvent::Change(next_id, Change::Settings(Box::new(configured)))).effects();
     assert!(matches!(changed[..], [PagesEffect::Save(_)]));
     let saved = pages.placement(next_id).unwrap();
     assert_eq!(saved.options.get("leader"), Some(&OptionValue::Row(Some("101".into()))));
@@ -281,7 +281,7 @@ fn pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states() {
     pages.step(PagesEvent::AddBelow { source: pinned_plan.source, view: pinned_plan.view.clone() });
     let added_pinned = pages.placement(pinned_id).unwrap().clone();
     let configured_pinned = configure_pinned(&added_pinned, &pinned_plan);
-    assert!(pages.step(PagesEvent::Change(pinned_id, Change::Settings(configured_pinned))).applied());
+    assert!(pages.step(PagesEvent::Change(pinned_id, Change::Settings(Box::new(configured_pinned)))).applied());
     let saved_pinned = pages.placement(pinned_id).unwrap();
     assert_eq!(saved_pinned.options.get("leader"), Some(&OptionValue::Row(Some("202".into()))));
     assert_eq!(saved_pinned.time, TimeMode::Range { from: 0, to: 60 });

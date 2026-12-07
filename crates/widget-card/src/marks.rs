@@ -5,8 +5,11 @@ use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{band, focus_ring};
 
 use crate::draw::Mark;
-use crate::layout::{CardLayout, CardState, CardTarget, flag_group, head_slot};
+use crate::layout::{CardLayout, CardState, CardTarget, flag_group, head_slot, profile_group};
 use crate::model::{CardModel, RowKind};
+
+pub const OPEN: &str = "Open";
+pub const FOLDED: &str = "Folded";
 
 pub fn list_key() -> Key {
     Key::of(("card", "list"))
@@ -20,6 +23,14 @@ fn flag_marks() -> Key {
     Key::of(("card", "flag marks"))
 }
 
+fn profile_node() -> Key {
+    Key::of(("card", "profile node"))
+}
+
+fn profile_marks() -> Key {
+    Key::of(("card", "profile marks"))
+}
+
 pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx: &Ctx<'_>) {
     for (n, m) in marks.iter().enumerate() {
         let k = key.child(n);
@@ -29,6 +40,7 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
             Mark::Ring { rect, width, ink } => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(f32::midpoint(rect.width(), 0.0)).stroke(*width, *ink)),
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
+            Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, k, *rect, *icon, *ink),
             Mark::Wedge { area, ink } => out.b.area(k, *area, &AreaPaint::Solid(*ink)),
             Mark::Flip(Some((about, vertical))) => {
                 out.eased(Eased::flip(key.child("flip"), within, *about, *vertical));
@@ -44,7 +56,7 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
 
 pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
     let body = l.body;
-    if model.rows.is_empty() && model.spec.0.heroes.is_empty() {
+    if model.rows.is_empty() && model.spec.0.heroes.is_empty() && l.head.profile.is_none() {
         let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
         widget_core::states::nothing("card", model.hour, &said, body, cx, out);
         return;
@@ -61,6 +73,13 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             out.group(flag_group(), head.flag_stamp, |out| {
                 emit(out, flag_marks(), &head.flag_marks, head_slot(), cx);
                 out.b.node_in(Node::new(flag_node(), Role::Image, *rect).name(a.short.to_string()), list_key());
+            });
+        }
+        if let Some((rect, drawn)) = &head.profile {
+            out.group(profile_group(), head.profile_stamp, |out| {
+                emit(out, profile_marks(), &drawn.marks, head_slot(), cx);
+                let s = &drawn.spoken;
+                out.b.node_in(Node::new(profile_node(), Role::Label, *rect).name(s.spoken.clone()), list_key());
             });
         }
         for h in &head.heroes {
@@ -80,11 +99,11 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     }
     let inset = cx.hairline();
     for p in &l.visible {
-        let _ = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+        let _ = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.slot.top, offset, glide: true, axis: None, opacity: 1.0 });
         out.group(p.ids.group, p.stamp, |out| {
-            let row = Rect::new(body.x0, 0.0, body.x1, p.height);
-            if p.kind != RowKind::Section && p.hovered && !p.focused {
-                let fill = if p.height > inset + inset { Rect::new(body.x0, inset, body.x1, p.height - inset) } else { row };
+            let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
+            if p.hovered && !p.focused {
+                let fill = if p.slot.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.slot.height - inset) } else { row };
                 band(out, p.ids.marks.child("hover"), fill, cx.styles.card.hover_band, cx);
             }
             if p.focused {
@@ -92,10 +111,10 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             }
             emit(out, p.ids.marks, &p.marks, p.ids.slot, cx);
             let s = &p.spoken;
+            out.area(CardTarget::Row(p.key.clone()), row);
             let node = if p.kind == RowKind::Section {
-                Node::new(p.ids.node, Role::Label, row).name(s.spoken.clone())
+                Node::new(p.ids.node, Role::Button, row).name(s.spoken.clone()).value(String::new(), if p.folded { FOLDED } else { OPEN })
             } else {
-                out.area(CardTarget::Row(p.key.clone()), row);
                 Node::new(p.ids.node, Role::ListItem, row).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone())
             };
             out.b.node_in(node, list_key());
