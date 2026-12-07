@@ -72,7 +72,7 @@ In game build 1.20.1.0 (724a), the equipment reader copies `can_convert_from` na
 
 The build 724a `hoi4re` entries for `CreateShipRefitProductionLine` and `GatherConversionSources` contain the function addresses, field reads and call sites for these checks, including the parser and source-list finalizer. Both notes are filed under `codex-equipment-conversion`.
 
-A measured rework stays visible. An unknown answer leaves the part and its option available. Only a known refusal holds Count Refits or Count Conversions with its reason. Kept display keys carry the design lineage operands so the answer can be resolved again when the recording is opened. Older keys supply only the type spelling. When the recorded equipment files alone cannot settle that case, the answer is unknown.
+A measured rework stays visible. Types with unknown eligibility keep their Refits or Conversions parts. Kept display keys carry the design lineage operands so the answer can be resolved again when the recording is opened. Older keys supply only the type spelling. When the recorded equipment files alone cannot settle that case, the answer is unknown.
 
 ## Price lost equipment at each design's production cost, in the losses dataset
 
