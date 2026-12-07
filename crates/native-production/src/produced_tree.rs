@@ -79,7 +79,7 @@ pub struct Kind {
     pub category: Category,
     pub key: Arc<str>,
     pub name: TextValue,
-    pub reworks: Option<bool>,
+    pub reworks: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -188,12 +188,10 @@ impl Produced {
             let key: Arc<str> = Arc::from(text(t.cell(row, type_key)).unwrap_or(""));
             let can = reworks.and_then(|c| t.cell(row, c).value()).and_then(Value::measured).map(|v| !v.is_zero());
             let kind = *kind_at.entry((cat, Arc::clone(&key))).or_insert_with(|| {
-                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE), reworks: None });
+                out.kinds.push(Kind { category: cat, key, name: text_value(t.cell(row, type_name), NO_TYPE), reworks: false });
                 out.kinds.len() - 1
             });
-            if let Some(can) = can {
-                out.kinds[kind].reworks = Some(out.kinds[kind].reworks.unwrap_or(false) || can);
-            }
+            out.kinds[kind].reworks |= can != Some(false);
             let design = out.designs.len();
             let art = design_art.and_then(|c| match t.cell(row, c) {
                 Cell::Art(a) => Some(a.clone()),
@@ -461,8 +459,13 @@ impl Scope<'_> {
 
     pub fn reworks(&self, node: &Node) -> bool {
         let p = self.produced;
-        let converted = p.leaves.iter().any(|l| l.purpose == Purpose::Conversions && p.holds(node, self.counting.factory, l) && self.in_scope(p.designs[l.design].country));
-        converted || p.kinds.iter().enumerate().any(|(k, kind)| kind.reworks == Some(true) && self.covers(node, k))
+        let converted = p.leaves.iter().any(|leaf| {
+            leaf.purpose == Purpose::Conversions
+                && p.holds(node, self.counting.factory, leaf)
+                && self.in_scope(p.designs[leaf.design].country)
+                && [&leaf.ic, &leaf.units].iter().any(|value| value.measured().is_some_and(|n| !n.is_zero()))
+        });
+        converted || p.designs.iter().any(|d| p.kinds[d.kind].reworks && self.in_scope(d.country) && self.covers(node, d.kind))
     }
 
     fn covers(&self, node: &Node, kind: usize) -> bool {
@@ -506,12 +509,13 @@ impl Scope<'_> {
             *sizes.entry(child).or_default() += size;
         }
         let mut children: Vec<(Node, i128)> = order.into_iter().map(|n| (n.clone(), sizes[&n])).collect();
-        if let Node::Kind(k) = node
-            && self.counting.conversions
-            && p.kinds[*k].reworks == Some(true)
-            && !children.iter().any(|(n, _)| matches!(n, Node::Purpose(_, Purpose::Conversions)))
-        {
-            children.push((Node::Purpose(*k, Purpose::Conversions), 0));
+        if let Node::Kind(k) = node && self.counting.conversions {
+            let conversions = Node::Purpose(*k, Purpose::Conversions);
+            if !self.reworks(node) {
+                children.retain(|(child, _)| *child != conversions);
+            } else if !sizes.contains_key(&conversions) {
+                children.push((conversions, 0));
+            }
         }
         match node {
             Node::Top => children.sort_by_key(|(n, _)| match n {

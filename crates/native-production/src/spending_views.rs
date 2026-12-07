@@ -274,7 +274,7 @@ fn regroup(read: &Parts, from: &Source<'_>, keep: &dyn Fn(Group) -> bool, gated:
                 ty.children.iter().map(|d| (category_of(&from.cats, &[format!("{type_key}/{}", d.key), type_key.clone()]), d.clone())).collect()
             };
             for (cat, design) in designs {
-                if can.allow(gated) {
+                if can.allow(gated) || (group == gated && design.value.measured().is_some_and(|f| !f.is_zero())) {
                     open.insert(format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key));
                 }
                 if keep(group) {

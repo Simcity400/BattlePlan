@@ -74,18 +74,13 @@ pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnS
 pub const REWORKS: dataset::ColumnSpec = dataset::ColumnSpec::new(
     "reworks",
     dataset::CellKind::Value,
-    "1 when the recorded content lets the equipment type be refit or converted (it, its archetype or a variant of it has module slots, says is_convertable = yes, lists can_convert_from, or is listed in another type's can_convert_from), 0 when it does not; only equipment type rows hold it",
+    "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions",
 )
 .label("Refits Or Converts");
-const NO_TYPE: &str = "The recording's equipment definitions hold no such equipment type";
 
 pub(crate) fn reworks_cell(definitions: &Definitions, key: &NameKey) -> Cell {
-    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] = key.list() else { return Cell::Empty };
-    Cell::Value(match definitions.equipment_reworkable(spelling) {
-        Ok(Some(yes)) => Value::known(Fixed::integer(i128::from(yes))),
-        Ok(None) => Value::NotRecorded(reason(NO_TYPE)),
-        Err(why) => Value::NotRecorded(reason(&why)),
-    })
+    let [NameKey::Code(LOOKED), NameKey::Spelling(spelling), targets @ ..] = key.list() else { return Cell::Empty };
+    Cell::Value(crate::rework::reading(definitions, spelling, targets.first()))
 }
 
 pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
@@ -272,7 +267,7 @@ type Categorised = Option<Result<Option<Category>, String>>;
 fn named_cells(facts: &Facts, key: &NameKey) -> Option<(Vec<Cell>, Categorised)> {
     Some(match key.list() {
         [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => (vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty], None),
-        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
+        [NameKey::Code(LOOKED), NameKey::Spelling(spelling), ..] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
         [NameKey::Code(MISSING), NameKey::Recorded(why)] => (vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty], None),
         [NameKey::Code(DESIGNED), query] => {
             let design = designs::design_of_key(&facts.names, &facts.definitions, query)?;
