@@ -534,7 +534,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     );
     assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
     let drill = top.spec.0.drill.as_ref().unwrap();
-    let into = drill.part("part:1").map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
+    let into = drill.part(&format!("part:{armor}/t:heavy_tread")).map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
     assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tread".to_owned()], "Heavy Tread Produced".to_owned())), "a part inside an open part drills through it");
 
     let heavy = at(&[&armor, "t:heavy_tread"], 0, &[("count", O::Choice(Arc::from("units")))]);
