@@ -619,6 +619,14 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn hold_drill(&mut self, drill: &[String]) {
+        let state = F::holding(&self.state, drill);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+    }
+
     pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
         let drill = self.drill()?;
         Some((F::root_of(self.model.as_deref(), &self.state), drill.title(&self.frame.title)))

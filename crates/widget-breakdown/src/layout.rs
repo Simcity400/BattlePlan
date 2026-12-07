@@ -55,6 +55,7 @@ pub struct BreakdownState {
     pub path: Vec<Step>,
     pub root: usize,
     pub root_label: Option<String>,
+    pub held: usize,
     pub colours: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
     pub seen: Option<Seen2>,

@@ -164,12 +164,13 @@ impl Family for Breakdown {
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {
         let spec = &model.spec.0;
         let mut s = state.clone();
+        let floor = s.root.max(s.held);
         if s.seen.as_ref().is_some_and(|seen| seen.hierarchy != spec.hierarchy) {
-            s.path.truncate(s.root);
+            s.path.truncate(floor);
         }
         let tree = Tree::of(&model.rows);
         let resolved = level::resolve(model, &tree, &s.path);
-        s.path.truncate(resolved.depth.max(s.root));
+        s.path.truncate(resolved.depth.max(floor));
         if s.path != state.path {
             s.list = widget_core::ListState::default();
             return s;
@@ -234,6 +235,14 @@ impl Family for Breakdown {
         s.root = steps.len();
         s.root_label = label;
         s
+    }
+
+    fn holding(state: &BreakdownState, drill: &[String]) -> BreakdownState {
+        let steps: Vec<Step> = drill.iter().filter_map(|t| step(t)).collect();
+        if !steps.starts_with(&state.path[..state.root.min(state.path.len())]) {
+            return state.clone();
+        }
+        BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() }
     }
 
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {

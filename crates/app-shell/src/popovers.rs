@@ -812,6 +812,10 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     if export.is_some_and(|button| button.clicked()) {
         acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
+        if let Some((path, title)) = drilled {
+            let drill = app_state::export::Drill { path: path.clone(), title: title.clone() };
+            acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
+        }
         m.scope.close();
     }
     let add_below_id = Id::new(("add below menu", id.0));

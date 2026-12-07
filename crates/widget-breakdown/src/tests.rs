@@ -545,6 +545,40 @@ fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_
 }
 
 #[test]
+fn an_export_draws_the_drill_it_was_opened_with_and_holds_it_through_every_reading() {
+    let kit = Kit::new();
+    let mut source = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    click(&mut source, &kit, &row("land"));
+    click(&mut source, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
+    let (drill, _) = source.drilled_root().expect("drilled");
+    let shown = |withheld: &[&str], model: Valid<BreakdownModel>| {
+        let cx = kit.cx().withholding(withheld);
+        let content = FrameContent { title: "Military Factory Spending".into(), exported: Some(widget_core::Exported { title: true, country: true }), ..FrameContent::default() };
+        let mut q = Panel::<Breakdown>::new(content, widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
+        q.set_body(widget_core::Body::Picture);
+        q.hold_drill(&drill);
+        q.set_model(spending(10, 500, 300, 500), None);
+        q.rebuild(&cx, Fades::NONE);
+        q.set_model(model, None);
+        q.rebuild(&cx, Fades::NONE);
+        let foot_path = q.layout().unwrap().picture.iter().any(|m| matches!(m, crate::Mark::Said { name, .. } if name.starts_with("Military Factory Spending \u{203a} Land \u{203a} Heavy Tank")));
+        let total = q.semantics().into_iter().find(|n| n.name == "Total").and_then(|n| n.value).map(|v| v.printed);
+        (q.drill().map(|d| d.title("Military Factory Spending")), foot_path, total, q.state().path.len())
+    };
+    let (title, path, total, _) = shown(&[], spending(11, 500, 300, 500));
+    assert_eq!((title.as_deref(), path, total.as_deref()), (Some("Heavy Tank Spending"), true, Some("Total 300 IC")), "the exported widget shows the drilled level, its title, its path and its total");
+    let (title, path, total, _) = shown(&[widget_core::frame::FOOT_PATH, widget_core::frame::FOOT_TOTAL], spending(11, 500, 300, 500));
+    assert_eq!((title.as_deref(), path, total), (Some("Heavy Tank Spending"), false, None), "the Header toggles leave the path and total out");
+    let mut b = BreakdownBuilder::new(12, Form::Parts, "Used", Format::Integer);
+    b.title("Military Factory Spending").unit("IC").whole(known(900)).basis("all");
+    b.part("land", plain("Land"), known(500)).title("Land Spending");
+    b.child("land", "medium", plain("Medium Tank"), known(500));
+    b.part("air", plain("Air"), known(400));
+    let (title, _, _, depth) = shown(&[], b.build().unwrap());
+    assert_eq!((title.as_deref(), depth), (Some("Land Spending"), 2), "a reading without the drilled part shows the deepest level that has it, and the drill is held for the readings that do");
+}
+
+#[test]
 fn a_level_never_shows_more_palette_colours_than_the_palette_holds_nor_repeats_one() {
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
     b.whole(known(3_600));
