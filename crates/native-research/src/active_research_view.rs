@@ -83,13 +83,13 @@ fn saved_note(banked: &Value) -> Option<TextValue> {
     }
     let fmt = Format::Number(NumberFormat::new(2));
     let drawn = format_value(banked, &fmt, &FormatOptions::default()).ok()?.drawn;
-    Some(known(&format!("{drawn} days saved")))
+    Some(known(&format!("{drawn} Days Saved")))
 }
 
 fn days_note(days: &Value) -> TextValue {
     match days.measured().and_then(|f| i64::try_from(f.trunc()).ok()) {
-        Some(1) => known("1 day left"),
-        Some(n) => known(&format!("{n} days left")),
+        Some(1) => known("1 Day Left"),
+        Some(n) => known(&format!("{n} Days Left")),
         None => TextValue::NotRecorded(days.reason().cloned().unwrap_or_else(|| reason(DAYS_LEFT_NOT_RECORDED))),
     }
 }
@@ -150,7 +150,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         }
     }
     let total = slot_rows.len();
-    let slots_text = format!("{researching} of {total} {}", if total == 1 { "slot" } else { "slots" });
+    let slots_text = format!("{researching} Of {total} {}", if total == 1 { "Slot" } else { "Slots" });
     let mut section = b.section("researching", known("Researching")).count(known(&slots_text));
     let mut caption_parts: Vec<String> = Vec::new();
     if let Some(oldest) = oldest_read
@@ -273,14 +273,14 @@ mod tests {
         let action_col = m0.rows.column(col::ACTION).unwrap();
         let caption_col = m0.rows.column(col::CAPTION).unwrap();
         let count_col = m0.rows.column(col::COUNT).unwrap();
-        assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 of 2 slots"));
+        assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Of 2 Slots"));
         assert_eq!(m0.rows.cell(0, caption_col), &Cell::Empty);
         assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
         assert_eq!(m0.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 \u{00b7} Optics"));
-        assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 days left"));
+        assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"));
         assert_eq!(m0.rows.cell(1, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::detail::slot::DETAIL));
         assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
-        assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 days saved"));
+        assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 Days Saved"));
         assert_eq!(m0.rows.cell(2, action_col), &Cell::Empty);
 
         let filtered = project_with(Some("KQA"), vec!["zz_optics_folder"], start).unwrap();
@@ -292,7 +292,7 @@ mod tests {
 
         let m24 = project_at(Some("KQA"), start + 24).unwrap();
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();
-        assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 day left"));
+        assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Day Left"));
         assert!(m24.rows.cell(0, caption_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("As of ")));
     }
 }
