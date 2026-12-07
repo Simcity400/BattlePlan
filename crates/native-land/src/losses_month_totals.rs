@@ -255,7 +255,7 @@ impl Armies {
     pub fn active(&self, held: &Holding) -> HashMap<(u32, u32), (u32, u64)> {
         let mut active = HashMap::new();
         for &(country, handle) in self.groups.rows.keys() {
-            if self.orders.rows.get(&handle).is_none_or(|order| order.group) {
+            if self.orders.rows.get(&handle).is_some_and(|order| order.group) {
                 continue;
             }
             if let Some(&slot) = self.links.rows.get(&country).filter(|&&slot| held.held(slot)) {
