@@ -366,13 +366,53 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
         light: None,
         cost: dataset::log_read::Cost::default(),
     };
-    let win_reads = [views::Read { dataset: &native_politics::government_changes::GOVERNMENT_CHANGES, params: &[] }];
-    let win_sides = [views::WindowSide::Read(Slice { window: Window::new(views::Base::Log(Box::new(page)), 0, 10, Vec::new()), through: 10 })];
+    let win_reads = [views::Read { dataset: &native_politics::government_changes::GOVERNMENT_CHANGES, params: &[] }, views::Read { dataset: &native_politics::ruling_parties::RULING_PARTIES, params: &[] }];
+    let ruled = |hour: i32| views::series::part_key(0, ordered_part(if hour < 4 { 1 } else { 0 }).unwrap());
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let ruling_gains: Vec<(i32, views::Gain)> = (0..=10)
+        .map(|hour| {
+            out.begin(hour);
+            let lit = out.lit();
+            if hour == 4 {
+                out.absent(ruled(3));
+            }
+            out.present(ruled(hour), 0, 0, !lit && hour == 4);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, views::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let win_sides = [
+        views::WindowSide::Read(Slice { window: Window::new(views::Base::Log(Box::new(page)), 0, 10, Vec::new()), through: 10 }),
+        views::WindowSide::Read(Slice { window: Window::new(views::Base::History { from: 0 }, 0, 10, ruling_gains), through: 10 }),
+    ];
     let marked = Beside::with_windows(view.beside(), &sides, &win_reads, &win_sides);
     let model = (stepping.project)(&chosen, &slice_full, &marked, 10).unwrap();
     let marker_col = |name: &str| model.markers.column(name).unwrap();
-    assert_eq!(model.markers.len(), 2, "only the chosen country's changes are marked");
-    let titles: Vec<Option<&str>> = (0..model.markers.len()).map(|row| model.markers.get(row, marker_col("title")).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str())).collect();
-    assert_eq!(titles, [Some("Kral Front"), Some("zz_unlisted")], "a change reads the new party's name, or its token when the parties table lists none");
-    assert_eq!(model.markers.get(0, marker_col("paint")), Some(&Cell::Paint(kral_paint)), "in the new party's colour");
+    assert_eq!(model.markers.len(), 3, "only the chosen country's changes are marked, with the party ruling where the chart begins");
+    let text = |row: usize, col: &str| model.markers.get(row, marker_col(col)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let titles: Vec<Option<String>> = (0..model.markers.len()).map(|row| text(row, "title")).collect();
+    assert_eq!(titles[1..], [Some("Kral Front".to_owned()), Some("zz_unlisted".to_owned())], "a change reads the new party's name, or its token when the parties table lists none");
+    assert_eq!((titles[0].as_deref(), text(0, "detail").as_deref()), (Some("Velor Coalition"), Some(ruling_party_view::RULING)), "the party ruling from the chart's first hour is named; its change to Kral Front is the government change's own marker");
+    assert_eq!(model.markers.get(1, marker_col("paint")), Some(&Cell::Paint(kral_paint)), "in the new party's colour");
+}
+
+#[test]
+fn politics_ruling_party_runs_the_party_each_country_marks_ruling_from_where_it_began() {
+    use native_politics::ruling_parties::{DATASET as RULING, RULING_PARTIES};
+    let campaign = synthetic_campaign();
+    let baked = dataset_fixtures::history(&campaign, Registration::Stream(&RULING), &RULING_PARTIES.instance(RULING_PARTIES.defaults()));
+    let runs = |slot: u64, part: u32| baked.runs().iter().filter(|run| run.key == views::series::part_key(slot, part)).map(|run| (run.start, run.end, run.held_before)).collect::<Vec<_>>();
+    let (velor, sorn) = (ordered_part(1).unwrap(), ordered_part(2).unwrap());
+    assert_eq!(runs(0, velor).first(), Some(&(0, Some(15), true)), "the ruling party is held from the first hour read, through the hour before the parties went unread");
+    assert_eq!(runs(0, sorn).first().map(|run| (run.0, run.2)), Some((28, false)), "a new ruling party begins where it was first marked ruling");
+    assert!(runs(0, ordered_part(0).unwrap()).is_empty(), "a party not marked ruling has no run");
+    let modded = runs(1, fallback_part(b"tuv_mod_party"));
+    assert!(modded.iter().any(|run| run.1 == Some(24)) && modded.iter().any(|run| run.0 == 28), "hours without the country's parties end the run: {modded:?}");
 }

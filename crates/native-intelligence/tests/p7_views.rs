@@ -356,7 +356,8 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(fully_decrypted(-1, 7, None), Some(true));
     assert_eq!(fully_decrypted(0, 0, None), None);
     assert_eq!(progress_percent(270_000, 0, 540_000), Some(50));
-    assert_eq!(progress_percent(1, 0, 540_000), Some(1));
+    assert_eq!([progress_percent(1, 0, 540_000), progress_percent(2_699, 0, 540_000), progress_percent(2_700, 0, 540_000)], [Some(0), Some(0), Some(1)], "near-zero points read 0%; the game's floor of 1 picks its meter's first frame, not a percentage");
+    assert_eq!(progress_percent(-5_400, 0, 540_000), Some(0));
     assert_eq!(progress_percent(0, 1, 540_000), Some(100));
 
     let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));

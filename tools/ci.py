@@ -805,6 +805,14 @@ def not_run_here(log_text):
     return [line.strip() for line in log_text.splitlines() if line.startswith("not run here: ")]
 
 
+def scheduled_command(command):
+    if not os.environ.get("GITHUB_ACTIONS") and "cargo" in command:
+        index = command.index("cargo")
+        if len(command) > index + 1 and command[index + 1] in {"build", "test", "clippy", "run", "rustc", "nextest"}:
+            return [*command[:index], sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[index + 1:]]
+    return command
+
+
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder."""
 
@@ -819,7 +827,7 @@ class Runner:
             out.write(f"$ {' '.join(command)}\n".encode())
             out.flush()
             try:
-                return subprocess.run(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
+                return subprocess.run(scheduled_command(command), cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
             except OSError as error:
                 out.write(f"could not start: {error}\n".encode())
                 return 127
@@ -1255,7 +1263,7 @@ def warm(name, target, github_output=None):
             names = sorted(platform_crates(crates, pipeline.platforms[job.platform]) if job.platform else crates)
             command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             with tempfile.TemporaryFile() as messages:
-                code = subprocess.run([*command, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+                code = subprocess.run([*scheduled_command(command), "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
                                       stdin=subprocess.DEVNULL).returncode
                 messages.seek(0)
                 live |= live_units(messages.read().decode("utf-8", errors="replace"))
