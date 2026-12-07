@@ -460,7 +460,7 @@ fn long_text_in_any_script_is_cut_at_its_column_and_never_overflows_the_card() {
         }
     }
     let d = draw(&kit, &m, 480.0, 600.0);
-    assert_eq!(d.layout.geo.meter, None, "a card without item meters reserves no meter column");
+    assert_eq!(d.layout.geo.meter_w, 0.0, "a card without item meters reserves no meter column");
     let list = placed(&d.layout, "l");
     let shown: Vec<String> = list.marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
     assert!(shown.iter().any(|s| s.contains("more")), "a long list names how many it leaves out: {shown:?}");
@@ -500,20 +500,25 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
 }
 
 #[test]
-fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
+fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_to_the_hover_card() {
     let kit = Kit::new();
     let m = goals(true);
     let wide = draw(&kit, &m, 900.0, 400.0);
-    assert!(!wide.layout.geo.compact && wide.layout.geo.place.is_some() && wide.layout.geo.figure.is_some());
-    let narrow = draw(&kit, &m, 400.0, 400.0);
-    assert!(narrow.layout.geo.compact);
-    assert_eq!(narrow.layout.geo.place, None);
-    assert_eq!(narrow.layout.geo.figure, None);
-    assert!(narrow.layout.geo.state.is_some_and(|(_, w)| w > 0.0), "the state keeps its word at the minimum size");
-    assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
-    assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
-    let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
+    assert!(wide.layout.geo.size == crate::layout::Size::Wide && !wide.layout.geo.stacked && wide.layout.geo.place && wide.layout.geo.figure_w > 0.0);
+    assert_eq!(shown_as(&m, &wide.layout, "goal:1", "place"), Some(Shown::Exact), "the place is the row's data line");
+    let medium = draw(&kit, &m, 400.0, 400.0);
+    assert!(medium.layout.geo.size == crate::layout::Size::Medium && medium.layout.geo.stacked, "a medium card moves a meter's bar under its name");
+    assert!(placed(&medium.layout, "justify:11").slot.height > placed(&medium.layout, "goal:1").slot.height, "and the row grows to hold it");
+    let compressed = draw(&kit, &m, 260.0, 400.0);
+    assert_eq!(compressed.layout.geo.size, crate::layout::Size::Compressed);
+    assert!(!compressed.layout.geo.place && compressed.layout.geo.figure_w == 0.0, "data lines and rates go to the hover card");
+    assert!(compressed.layout.geo.state_w > 0.0, "the state keeps its word");
+    assert_eq!(shown_as(&m, &compressed.layout, "goal:1", "place"), None, "a place the compressed card does not draw is not claimed");
+    assert_eq!(shown_as(&m, &compressed.layout, "goal:2", "row figure"), None);
+    let tip = crate::tooltip(&m, &compressed.layout, &CardTarget::Row(RowKey::from("goal:1"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
+    let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {
@@ -1012,7 +1017,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
 
 fn summary(l: &CardLayout) -> String {
     let heroes = l.head.heroes.iter().map(|h| format!("{} {:?} {:?}", h.key, h.rect, h.drawn)).collect::<Vec<_>>().join("\n");
-    let rows = l.visible.iter().map(|p| format!("{:?} {} {} {} {:?}", p.key, p.index, p.top, p.height, p.marks)).collect::<Vec<_>>().join("\n");
+    let rows = l.visible.iter().map(|p| format!("{:?} {} {} {} {:?}", p.key, p.index, p.slot.top, p.slot.height, p.marks)).collect::<Vec<_>>().join("\n");
     format!("{:?}\n{heroes}\n{rows}", l.head.flag_marks)
 }
 
@@ -1110,7 +1115,7 @@ proptest! {
         let d = draw(&kit, &m, w, 600.0);
         let top = d.layout.content_top();
         for p in d.layout.visible.iter() {
-            let y = top + p.top + p.height * 0.5;
+            let y = top + p.slot.top + p.slot.height * 0.5;
             if y >= d.layout.body.y1 || y <= d.layout.body.y0 {
                 continue;
             }
@@ -1242,7 +1247,7 @@ fn outside_target(l: &CardLayout) -> Vec<String> {
         }
     }
     for p in l.visible.iter().filter(|p| p.kind != RowKind::Section) {
-        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.slot.height);
         for (n, m) in p.marks.iter().enumerate() {
             for r in mark_bounds(m).iter().filter(|r| !inside(r, &band)) {
                 out.push(format!("row {:?} mark {n} at {r:?} outside {band:?}", p.key));
@@ -1550,9 +1555,11 @@ fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis
         .state(StateMark::Done, text("Completed"));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 390.0, 260.0);
-    assert!(d.layout.geo.title.1 >= 100.0, "title column should reclaim slack from short columns, got {}", d.layout.geo.title.1);
+    let cx = kit.cx();
+    let title_w = crate::draw::title_width(&d.layout.geo, (false, true), &cx);
+    assert!(title_w >= 100.0, "title column should reclaim slack from short columns, got {title_w}");
     let row = placed(&d.layout, "sp:1");
-    let title_x = d.layout.geo.title.0;
+    let title_x = d.layout.geo.title_x(&cx);
     let title_texts: Vec<String> = row
         .marks
         .iter()
@@ -1595,7 +1602,7 @@ fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_na
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 340.0, 260.0);
     let row = placed(&d.layout, "spirit:wto");
-    let title_x = d.layout.geo.title.0;
+    let title_x = d.layout.geo.title_x(&kit.cx());
     let title_lines: Vec<String> = row
         .marks
         .iter()
@@ -1607,7 +1614,7 @@ fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_na
         })
         .collect();
     assert_eq!(title_lines.len(), 2, "long national spirit should wrap onto two lines: {title_lines:?}");
-    assert!(row.height > kit.styles.card.item_short_height, "wrapped spirit row must grow vertically: {}", row.height);
+    assert!(row.slot.height > kit.styles.card.item_short_height, "wrapped spirit row must grow vertically: {}", row.slot.height);
     assert_eq!(row.spoken.name, full);
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("spirit:wto"))).unwrap();
     assert_eq!(tip.title, full);

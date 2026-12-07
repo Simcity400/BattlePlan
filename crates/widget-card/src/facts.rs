@@ -10,7 +10,7 @@ use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fact, Format, Formatted, Look, TextValue, Value};
 use widget_meter::MeterModel;
 
-use crate::model::{CardSpec, FLAG_KEY, Hero, RowKind, StateMark, col, then_key};
+use crate::model::{CardSpec, FLAG_KEY, Hero, HeroLook, ItemLook, RowKind, StateMark, aside_key, col, profile, then_key};
 
 pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
 pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
@@ -19,6 +19,8 @@ pub const EARLIER: &str = "Earlier reading";
 pub const CHANGE: &str = "Change";
 pub const MORE: &str = "more";
 const PICTURE: &str = "Picture";
+pub const SUB_JOIN: &str = " \u{00b7} ";
+pub const LEAD_PROBE: &str = "100%";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -51,6 +53,8 @@ pub struct Cols {
     pub gutter: Option<usize>,
     pub none: Option<usize>,
     pub detail: Option<usize>,
+    pub look: Option<usize>,
+    pub tip: Option<usize>,
     pub items: Vec<usize>,
 }
 
@@ -77,6 +81,8 @@ impl Cols {
             gutter: c(col::GUTTER),
             none: c(col::NONE),
             detail: c(col::DETAIL),
+            look: c(col::LOOK),
+            tip: c(col::TIP),
             items: items.into_iter().map(|(_, i)| i).collect(),
         }
     }
@@ -89,6 +95,10 @@ pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
 
 pub fn kind(t: &Table, cols: &Cols, row: usize) -> RowKind {
     cell(t, row, cols.kind).int().and_then(RowKind::of).unwrap_or(RowKind::Section)
+}
+
+pub fn look(t: &Table, cols: &Cols, row: usize) -> ItemLook {
+    cell(t, row, cols.look).int().and_then(ItemLook::of).unwrap_or_default()
 }
 
 fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue> {
@@ -147,9 +157,37 @@ pub fn change_of(now: &Value, then: &Value) -> Value {
 pub struct HeroFacts<'a> {
     pub key: &'a str,
     pub label: &'a str,
+    pub look: HeroLook,
+    pub art: Option<&'a Art>,
     pub value: Fact<'a>,
     pub then: Option<Fact<'a>>,
     pub change: Option<Change>,
+    pub asides: Vec<(&'a str, &'a TextValue)>,
+}
+
+pub struct ProfileFacts<'a> {
+    pub art: Option<&'a Art>,
+    pub name: &'a TextValue,
+    pub sub: Option<&'a TextValue>,
+    pub sub_art: Option<&'a Art>,
+    pub state: Option<(StateMark, &'a TextValue)>,
+    pub line: Option<&'a TextValue>,
+}
+
+pub fn profile_of(head: &Scalars) -> Option<ProfileFacts<'_>> {
+    let name = head.get(profile::NAME).text()?;
+    let state = head.get(profile::STATE_MARK).int().and_then(StateMark::of).zip(head.get(profile::STATE).text());
+    Some(ProfileFacts { art: head.get(profile::ART).art(), name, sub: head.get(profile::SUB).text(), sub_art: head.get(profile::SUB_ART).art(), state, line: head.get(profile::LINE).text() })
+}
+
+impl ProfileFacts<'_> {
+    pub fn speech(&self) -> String {
+        let mut said = vec![text_of(self.name, "Name").spoken];
+        said.extend(self.sub.map(|s| text_of(s, "Detail").spoken));
+        said.extend(self.state.map(|(_, s)| text_of(s, "State").spoken));
+        said.extend(self.line.map(|l| text_of(l, "Detail").spoken));
+        join(said)
+    }
 }
 
 fn reading(head: &Scalars, key: &str) -> Cow<'static, Value> {
@@ -170,7 +208,8 @@ pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts
         }
         _ => None,
     };
-    HeroFacts { key: &h.key, label: &h.label, value, then, change }
+    let asides = h.asides.iter().enumerate().filter_map(|(n, label)| head.get(&aside_key(&h.key, n)).text().map(|t| (&**label, t))).collect();
+    HeroFacts { key: &h.key, label: &h.label, look: h.look, art: h.art.as_ref(), value, then, change, asides }
 }
 
 fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {
@@ -194,7 +233,22 @@ impl HeroFacts<'_> {
         said
     }
 
+    pub fn title(&self) -> String {
+        match self.look {
+            HeroLook::Figure => self.label.to_owned(),
+            HeroLook::Skill | HeroLook::Badge => format!("{} {}", self.label, self.value.text().drawn),
+        }
+    }
+
     pub fn tip_rows(&self) -> Vec<TipRow> {
+        if self.look != HeroLook::Figure {
+            let mut rows = Vec::new();
+            if self.value.text().look.is_missing() {
+                rows.push(TipRow::of(self.label, self.value.text()));
+            }
+            rows.extend(self.asides.iter().map(|(label, t)| TipRow::new(*label, shown_text(t, label))));
+            return rows;
+        }
         let mut rows = vec![TipRow::of(self.label, self.value.text())];
         if let Some(t) = &self.then {
             rows.push(TipRow::of(t.label, t.text()));
@@ -243,6 +297,8 @@ pub struct ItemFacts<'a> {
     pub figure: Option<(&'a TextValue, &'a TextValue)>,
     pub state: Option<(StateMark, &'a TextValue)>,
     pub detail: Option<&'a Text>,
+    pub look: ItemLook,
+    pub tip: Option<&'a TextValue>,
     pub unshown: Vec<(&'static str, Arc<str>)>,
 }
 
@@ -307,6 +363,8 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
                 figure,
                 state,
                 detail: text_at(t, i, cols.detail).and_then(TextValue::text),
+                look: look(t, cols, i),
+                tip: text_at(t, i, cols.tip),
                 unshown: Vec::new(),
             }))
         }
@@ -379,9 +437,6 @@ impl ItemFacts<'_> {
         }
         if let Some(d) = self.date {
             rows.push(TipRow::of("Date", &d.text()));
-        }
-        if let Some(s) = self.sub {
-            rows.push(TipRow::new("Detail", shown_text(s, "Detail")));
         }
         if let Some(p) = self.place {
             rows.push(TipRow::new("Place", shown_text(p, "Place")));

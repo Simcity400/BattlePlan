@@ -1178,7 +1178,7 @@ fn scripted_edits_obey_the_same_checks() {
     let id = app.pages().placements()[0].id;
     let mut reading = app.pages().placements()[0].clone();
     reading.reads = Reads::Role(Role(9));
-    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(Box::new(reading))))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
     let mut next = app.settings().value().clone();
     next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), ..crate::look::built_in_theme(crate::look::reference()) });
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
@@ -1255,7 +1255,7 @@ fn a_whole_placement_is_checked_like_each_of_its_fields() {
     let refused = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(0))));
     assert!(matches!(refused, Outcome::Refused(_)), "{refused:?}");
     let whole = crate::layout::Placement { zoom: 0, ..app.pages().placements()[0].clone() };
-    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(whole)))), refused, "the same zoom through the whole placement is refused the same way");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(Box::new(whole))))), refused, "the same zoom through the whole placement is refused the same way");
     assert_ne!(app.pages().placements()[0].zoom, 0);
     let mut document = app.pages().document().clone();
     document.pages[0].layouts[0].placements[0].zoom = 0;
