@@ -493,6 +493,7 @@ fn map_entry() -> ViewEntry {
         size: Size { w: 7, h: 11 },
         options: Vec::new(),
         times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+        totals: None,
         map: true,
     }
 }
@@ -510,6 +511,7 @@ pub fn build() -> Catalogue {
             size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
             options: view.options.iter().map(option).collect(),
             times: time_kinds(view),
+            totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
             map: false,
         }))
         .collect();
@@ -568,7 +570,7 @@ fn spans_time(program: views::Program) -> bool {
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
-    if view.ranked() || view.family == views::Family::Breakdown {
+    if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
         return vec![TimeKind::Follow, TimeKind::Pin];
     }
     let kind = old_kind(view);
@@ -610,6 +612,31 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
 }
 
 pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    let given = periods(given, time);
+    match given {
+        std::borrow::Cow::Borrowed(given) => followed(given, time),
+        std::borrow::Cow::Owned(owned) => std::borrow::Cow::Owned(followed(&owned, time).into_owned()),
+    }
+}
+
+fn periods(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    use app_state::layout::TimeMode;
+    let (period, since) = match time {
+        TimeMode::Campaign => (views::flow::TOTAL, None),
+        TimeMode::Range { from, .. } => (views::flow::TOTAL, Some(i64::from(from))),
+        TimeMode::Follow | TimeMode::Pin(_) => (views::flow::RATE, None),
+    };
+    let held = matches!(given.get(views::flow::PERIOD.name), Some(OptionValue::Choice(chosen)) if chosen == period) && given.get(views::flow::SINCE.name) == Some(&OptionValue::Number(since));
+    if held || (period == views::flow::RATE && !given.contains_key(views::flow::PERIOD.name)) {
+        return std::borrow::Cow::Borrowed(given);
+    }
+    let mut owned = given.clone();
+    owned.insert(views::flow::PERIOD.name.to_owned(), OptionValue::Choice(period.to_owned()));
+    owned.insert(views::flow::SINCE.name.to_owned(), OptionValue::Number(since));
+    std::borrow::Cow::Owned(owned)
+}
+
+fn followed(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
     let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
     let windowed = matches!(given.get(views::chart::WINDOW.name), Some(OptionValue::Choice(window)) if window != views::chart::START);
     if !(recent || windowed) || time == app_state::layout::TimeMode::Follow {

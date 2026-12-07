@@ -1113,7 +1113,7 @@ fn split_preserves_unattributed_amount() {
     assert_eq!(shown_as(&d.layout, "A>B", "rest"), Some(Shown::Exact));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("20".into())), "{:?}", tip.rows);
-    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not accounted for")), "the neutral rest is keyed with a kept word");
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not Accounted For")), "the neutral rest is keyed with a kept word");
 }
 
 #[test]
@@ -1364,7 +1364,7 @@ fn hatched_sources(a_total: i64, a_flow: i64, b_flow: i64) -> Valid<FlowModel> {
 #[test]
 fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
     let kit = Kit::new();
-    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);
+    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 15), 0.75);
     let l = p.layout().unwrap();
     let off = l.offset();
     let hatch = hatches(placed(l, &node("A")));
@@ -1374,6 +1374,33 @@ fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
     let y = f32::midpoint(drawn.y0, drawn.y1.min(b.y0));
     assert!(y > drawn.y0 && y < drawn.y1 && y < b.y0, "the probe is on A's drawn hatch and above B's drawn bar: {drawn:?} {b:?}");
     assert_eq!(p.over(Point::new(drawn.centre().x, y)), Some(Target::Body(node("A"))), "the hatch drawn under the pointer is A's");
+}
+
+#[test]
+fn a_node_that_changes_rank_slides_to_its_new_place_on_the_lifted_plate_and_a_leaving_ribbon_thins_to_nothing() {
+    let kit = Kit::new();
+    let sources = |a: i64, b: i64, c: Option<i64>| {
+        let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+        x.node("A", Side::Left, Who::named("A"));
+        x.node("B", Side::Left, Who::named("B"));
+        x.node("D", Side::Right, Who::named("D"));
+        x.edge("A", "D", known(a));
+        x.edge("B", "D", known(b));
+        if let Some(c) = c {
+            x.node("C", Side::Left, Who::named("C"));
+            x.edge("C", "D", known(c));
+        }
+        x.build().unwrap().into_model()
+    };
+    let (now, next) = (sources(60, 30, Some(20)), sources(20, 70, None));
+    let d = draw_with(&kit, &now, Some(&next), &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let bar = |k: &str| bar_of(&d.layout, &node(k));
+    assert!(bar("A").from.y0 < bar("B").from.y0, "A leads at this reading");
+    assert!(bar("A").to.y0 > bar("B").to.y0, "and slides below B, which overtakes it by the next");
+    let plated = |k: &str| placed(&d.layout, &node(k)).marks.iter().any(|m| matches!(m, Mark::Plate { .. }));
+    assert!(plated("A") && plated("B"), "a label whose rank changes rides the lifted plate");
+    let leaving = band(placed(&d.layout, &ribbon("C", "D"))).1;
+    assert!(leaving.from.a1 - leaving.from.a0 > 1.0 && (leaving.to.a1 - leaving.to.a0).abs() < 1e-3, "a pair gone by the next reading thins to nothing: {leaving:?}");
 }
 
 #[test]

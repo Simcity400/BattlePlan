@@ -1,7 +1,7 @@
 use crate::layout::{Catalogue, Change, OptionEntry, OptionKind, OptionValue, PagesDocument, PlacementId, RowChoice, Size, TimeKind, Unset, ViewEntry, ViewRef, COUNTRY_OPTION, UNOFFERED};
 
 fn entry(view: &ViewRef, options: Vec<OptionEntry>) -> ViewEntry {
-    ViewEntry { view: view.clone(), title: view.kind.clone(), category: "Diplomacy".into(), min: Size { w: 2, h: 4 }, size: Size { w: 4, h: 8 }, options, times: vec![TimeKind::Follow], map: false }
+    ViewEntry { totals: None, view: view.clone(), title: view.kind.clone(), category: "Diplomacy".into(), min: Size { w: 2, h: 4 }, size: Size { w: 4, h: 8 }, options, times: vec![TimeKind::Follow], map: false }
 }
 
 fn option(name: &str, kind: OptionKind) -> OptionEntry {

@@ -378,7 +378,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         Popover::View => base.min_width(c.widget_menu_min_width),
         Popover::Countries => base.min_width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
-            (TimeMode::Range { .. }, Some(entry)) if entry.times.contains(&TimeKind::Range) => base.width(c.time_popover_width),
+            (TimeMode::Range { .. }, Some(entry)) if entry.times_for(&placement.options).contains(&TimeKind::Range) => base.width(c.time_popover_width),
             _ => base.min_width(c.widget_menu_min_width),
         },
         Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).min_width(c.widget_countries_width),
@@ -659,7 +659,7 @@ pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != views::matrix::ORDER.name && option.name != widget_core::legend_toggle::OPTION && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != views::matrix::ORDER.name && option.name != widget_core::legend_toggle::OPTION && option.name != views::flow::PERIOD.name && option.name != views::flow::SINCE.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
@@ -1676,7 +1676,8 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
     if window.is_none() {
         m.caption(popover_name(Popover::Time));
     }
-    time_menu(m, current_kind, &entry.times, has_campaign, window, &mut chosen_kind, &mut chosen_window);
+    let times = entry.times_for(&placement.options);
+    time_menu(m, current_kind, &times, has_campaign, window, &mut chosen_kind, &mut chosen_window);
 
     if let Some(chosen) = chosen_window {
         refused = None;
@@ -1733,8 +1734,8 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
         }
     }
 
-    let needs_pin = !has_campaign && entry.times.contains(&TimeKind::Pin);
-    let needs_range = !has_campaign && entry.times.contains(&TimeKind::Range);
+    let needs_pin = !has_campaign && times.contains(&TimeKind::Pin);
+    let needs_range = !has_campaign && times.contains(&TimeKind::Range);
     let campaign_note = match (needs_pin, needs_range) {
         (true, true) => Some("Load a campaign to pin a moment or choose a date range."),
         (true, false) => Some("Load a campaign to pin a moment."),
@@ -1784,7 +1785,7 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
                 }
             }
         }
-        TimeMode::Range { from, to } if entry.times.contains(&TimeKind::Range) => {
+        TimeMode::Range { from, to } if times.contains(&TimeKind::Range) => {
             if let Some(b) = &bounds {
                 let calendar_id = Id::new(("time range", placement.id.0));
                 let open = calendar::is_open(&ctx, calendar_id);

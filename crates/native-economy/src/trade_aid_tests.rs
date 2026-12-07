@@ -5,20 +5,18 @@ use dataset::level::Held;
 use dataset::stream::{Dark, Reading};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Facts, Names, Registration, State, art};
-use replay_data::rows::{CountryLinkRow, CountryResourceRow, LexicalTokenRow, ProductionLicenseRecordRow, ResourceDefinitionRow, TableId, WarLendLeaseHistoryRow, WarOwnedRelationRow};
+use replay_data::rows::{CountryLinkRow, CountryResourceRow, LexicalTokenRow, ResourceDefinitionRow, TableId, WarLendLeaseHistoryRow, WarOwnedRelationRow};
 use timeline::Span;
 use views::series::part_key;
 use views::{Beside, OptionValue, Program, Side, View};
 use widget_bars::col as bars_col;
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, TextValue, Value};
-use widget_flow::col as flow_col;
 
 use crate::tests::{HANDOVER, KRR, MNN, PQQ, UNLINKED, at, cell, facts, holders, known, links, says, tag_names, value};
 
 const MOVED: u32 = 5;
 const HISTORIES_GONE: u32 = 10;
-const LICENCES_GONE: u32 = 11;
 const ROSTERS_GONE: u32 = 12;
 const RESOURCES_GONE: u32 = 13;
 const DEFINITIONS_GONE: u32 = 14;
@@ -113,10 +111,6 @@ fn history(country: u32, target: u32, figures: [i64; 4]) -> WarLendLeaseHistoryR
     WarLendLeaseHistoryRow { country, target, industry_sent, fuel_sent, industry_received, fuel_received }
 }
 
-fn licence(owner: u32, ordinal: u32, giver: u32) -> ProductionLicenseRecordRow {
-    ProductionLicenseRecordRow { owner, ordinal, giver, ..Default::default() }
-}
-
 fn resource(country: u32, resource: u32, special_total: i64, production_demand: i64) -> CountryResourceRow {
     CountryResourceRow { country, resource, special_total, production_demand, ..Default::default() }
 }
@@ -143,13 +137,6 @@ fn campaign() -> Campaign {
                 WarOwnedRelationRow { owner: KRR, ordinal: 0, first_country: KRR, second_country: MNN, ..Default::default() },
                 WarOwnedRelationRow { owner: KRR, ordinal: 1, first_country: KRR, second_country: UNLINKED, ..Default::default() },
             ]);
-        }
-        if hour != LICENCES_GONE {
-            let mut records = vec![licence(MNN, 0, KRR), licence(MNN, 1, KRR), licence(PQQ, 0, KRR), licence(KRR, 0, KRR), licence(PQQ, 1, UNLINKED)];
-            if hour >= MOVED {
-                records.push(licence(PQQ, 2, MNN));
-            }
-            snapshot(synthetic, TableId::ProductionLicenseRecords, &records);
         }
         if hour != DEFINITIONS_GONE {
             snapshot(synthetic, TableId::ResourceDefinitions, &[ResourceDefinitionRow { id: 1, token: 10, active: 1, factory_cost: 0 }, ResourceDefinitionRow { id: 2, token: 11, active: 1, factory_cost: 0 }, ResourceDefinitionRow { id: 3, token: 12, active: 1, factory_cost: 0 }]);
@@ -233,51 +220,6 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
     let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
     assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
-}
-
-#[test]
-fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
-    use crate::licences::{COL_LICENCES, DATASET, LICENCES};
-    use crate::licences_view::LICENCES_VIEW;
-    let campaign = campaign();
-    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
-
-    let h0 = at(&states, 0);
-    let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["0>1", "0>2"], "a country licensing itself is left out");
-    assert_eq!(cell(h0, "0>1", COL_LICENCES), &Cell::Value(Value::known(Fixed::from(2_i64))));
-    assert_eq!(h0.population.unplaced, 1);
-    assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 licences name a country the recording cannot link")));
-    assert_eq!(cell(at(&states, MOVED), "1>2", COL_LICENCES), &Cell::Value(Value::known(Fixed::from(1_i64))));
-    assert!(at(&states, LICENCES_GONE).missing.as_ref().is_some_and(|why| why.contains("Licences are not recorded")));
-
-    let countries = baked_countries(&campaign);
-    let Program::Stamped(views::Stamped::Flow(program)) = LICENCES_VIEW.program else { panic!("production-licences is a flow view") };
-    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
-    let beside = Beside::new(LICENCES_VIEW.beside(), &sides);
-    let options = LICENCES_VIEW.options(Vec::new()).unwrap();
-    let model = program(&options, h0, &h0.population, &beside, 0).unwrap();
-    let edge = |from: &str, to: &str| {
-        let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
-        model.edges.cell(r, model.edges.column(flow_col::AMOUNT).unwrap()).value().cloned().unwrap()
-    };
-    assert_eq!(edge("l:0", "r:1"), Value::known(Fixed::from(2_i64)));
-    assert_eq!(edge("l:0", "r:2"), Value::known(Fixed::from(1_i64)));
-    let node = model.nodes.position(&RowKey::from("l:0")).unwrap();
-    assert_eq!(model.nodes.cell(node, model.nodes.column(flow_col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
-    let edges_with = |pairs: Vec<(String, OptionValue)>| {
-        let chosen = program(&LICENCES_VIEW.options(pairs).unwrap(), h0, &h0.population, &beside, 0).unwrap();
-        chosen.edges.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
-    };
-    let countries = |tags: &[&str]| ("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()));
-    let between = ("between".to_owned(), OptionValue::Choice(Arc::from("between")));
-    assert_eq!(edges_with(vec![countries(&["MNN"])]), [widget_flow::edge_key("l:0", "r:1").as_str().to_owned()], "a chosen country shows its licences with anyone");
-    assert_eq!(edges_with(vec![countries(&["KRR", "PQQ"]), between.clone()]), [widget_flow::edge_key("l:0", "r:2").as_str().to_owned()], "only licences between the chosen countries");
-    assert!(edges_with(vec![countries(&["MNN"]), between]).is_empty(), "one chosen country has no licences between chosen countries");
-    assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 2, "Countries shown folds the rest into others but reads every licence");
-    let refused = at(&states, LICENCES_GONE);
-    assert!(program(&options, refused, &refused.population, &beside, hour(LICENCES_GONE)).is_err());
-    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production Licences", "Flow"));
 }
 
 #[test]

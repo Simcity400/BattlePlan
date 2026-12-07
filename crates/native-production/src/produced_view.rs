@@ -272,7 +272,7 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
 }
 
 fn total(r: &Read2<'_>) -> Total {
-    Total { value: r.world.clone(), format: Format::Integer, unit: Some(Arc::clone(&r.unit)) }
+    Total { value: r.world.clone(), format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
 }
 
 const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);

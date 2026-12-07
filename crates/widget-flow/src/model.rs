@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::value::Reason;
+use widget_core::drill::Drillable;
+use widget_core::frame::Total;
+use widget_core::legend_at::LegendAt;
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
 pub mod col {
@@ -20,6 +23,8 @@ pub mod col {
     pub const PART: &str = "part:";
     pub const PART_NAME: &str = "part.name";
     pub const PART_PAINT: &str = "part.paint";
+    pub const PART_ART: &str = "part.art";
+    pub const WHY: &str = "why";
 
     pub fn part(key: &str) -> String {
         format!("{PART}{key}")
@@ -54,6 +59,15 @@ impl Side {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tint {
+    #[default]
+    Own,
+    Sender,
+}
+
+const TINTS: &[Tint] = &[Tint::Own, Tint::Sender];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
     Bipartite,
@@ -73,6 +87,12 @@ pub struct FlowSpec {
     pub joiner: Arc<str>,
     pub none: Arc<str>,
     pub top: Option<u32>,
+    pub verbs: (Arc<str>, Arc<str>),
+    pub tint: Tint,
+    pub hidden: Vec<Arc<str>>,
+    pub legend: Option<LegendAt>,
+    pub drill: Option<Drillable>,
+    pub foot: Option<Total>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,7 +196,7 @@ enum Kind {
 fn kind_of(of: Of, key: &str) -> Kind {
     match (of, key) {
         (Of::Nodes, col::SIDE | col::HELD) => Kind::Int,
-        (Of::Nodes, col::ART) => Kind::Art,
+        (Of::Nodes, col::ART) | (Of::Parts, col::PART_ART) => Kind::Art,
         (Of::Nodes, col::PAINT) | (Of::Parts, col::PART_PAINT) => Kind::Paint,
         (Of::Nodes, col::TOTAL) | (Of::Edges, col::AMOUNT) => Kind::Value,
         (Of::Edges, col::FROM | col::TO) => Kind::Key,
@@ -420,6 +440,7 @@ struct PendingNode {
     total: Option<Value>,
     held: bool,
     country: Option<TextValue>,
+    why: Option<Arc<str>>,
 }
 
 struct PendingEdge {
@@ -448,6 +469,11 @@ impl NodeMut<'_> {
         self.node.country = Some(tag);
         self
     }
+
+    pub fn unaccounted(self, label: &str) -> Self {
+        self.node.why = Some(Arc::from(label));
+        self
+    }
 }
 
 pub struct EdgeMut<'a> {
@@ -466,7 +492,7 @@ pub struct FlowBuilder {
     spec: FlowSpec,
     amount: (Arc<str>, Format),
     total_label: Arc<str>,
-    parts: Vec<(RowKey, TextValue, Option<Paint>)>,
+    parts: Vec<(RowKey, TextValue, Option<Paint>, Option<Art>)>,
     nodes: Vec<PendingNode>,
     edges: Vec<PendingEdge>,
 }
@@ -506,11 +532,17 @@ impl FlowBuilder {
                 left: Arc::from(""),
                 right: Arc::from(""),
                 unit: None,
-                other: Arc::from("other"),
-                others: Arc::from("others"),
+                other: Arc::from("Other"),
+                others: Arc::from("Others"),
                 joiner: Arc::from(" \u{2192} "),
                 none: Arc::from("Nothing flows at this date."),
                 top: None,
+                verbs: (Arc::from("Sent"), Arc::from("Received")),
+                tint: Tint::Own,
+                hidden: Vec::new(),
+                legend: None,
+                drill: None,
+                foot: None,
             },
             amount: (Arc::from(label), format),
             total_label: Arc::from("Total"),
@@ -560,18 +592,55 @@ impl FlowBuilder {
         self
     }
 
+    pub fn verbs(&mut self, out: &str, into: &str) -> &mut Self {
+        self.spec.verbs = (Arc::from(out), Arc::from(into));
+        self
+    }
+
+    pub fn tint(&mut self, tint: Tint) -> &mut Self {
+        self.spec.tint = tint;
+        self
+    }
+
+    pub fn hidden(&mut self, hidden: Vec<Arc<str>>) -> &mut Self {
+        self.spec.hidden = hidden;
+        self
+    }
+
+    pub fn legend(&mut self, at: LegendAt, shown: bool) -> &mut Self {
+        self.spec.legend = shown.then_some(at);
+        self
+    }
+
+    pub fn drill(&mut self, drill: Drillable) -> &mut Self {
+        self.spec.drill = Some(drill);
+        self
+    }
+
+    pub fn foot(&mut self, into: Value, out: Value, format: Format) -> &mut Self {
+        self.spec.foot = Some(Total { value: into, format, unit: self.spec.unit.clone(), out: Some(out) });
+        self
+    }
+
+    pub fn part_art(&mut self, key: &str, art: Art) -> &mut Self {
+        if let Some(part) = self.parts.iter_mut().find(|p| p.0.as_str() == key) {
+            part.3 = Some(art);
+        }
+        self
+    }
+
     pub fn total_label(&mut self, label: &str) -> &mut Self {
         self.total_label = Arc::from(label);
         self
     }
 
     pub fn part(&mut self, key: &str, name: TextValue, paint: Option<Paint>) -> &mut Self {
-        self.parts.push((RowKey::from(key), name, paint));
+        self.parts.push((RowKey::from(key), name, paint, None));
         self
     }
 
     pub fn node(&mut self, key: &str, side: Side, who: Who) -> NodeMut<'_> {
-        self.nodes.push(PendingNode { key: RowKey::from(key), side, who, total: None, held: false, country: None });
+        self.nodes.push(PendingNode { key: RowKey::from(key), side, who, total: None, held: false, country: None, why: None });
         NodeMut { node: self.nodes.last_mut().expect("just pushed") }
     }
 
@@ -582,14 +651,15 @@ impl FlowBuilder {
 
     pub fn build(self) -> Result<Valid<FlowModel>, Refusal> {
         let format = self.amount.1.clone();
-        let mut parts = Table::new(PART_COLUMNS.iter().map(|k| Column::new(*k, *k)).collect());
-        for (key, name, paint) in &self.parts {
-            if parts.push(key.clone(), vec![Cell::Text(name.clone()), paint.map_or(Cell::Empty, Cell::Paint)]).is_err() {
+        let mut parts = Table::new(PART_COLUMNS.iter().chain(&[col::PART_ART]).map(|k| Column::new(*k, *k)).collect());
+        for (key, name, paint, art) in &self.parts {
+            if parts.push(key.clone(), vec![Cell::Text(name.clone()), paint.map_or(Cell::Empty, Cell::Paint), art.clone().map_or(Cell::Empty, Cell::Art)]).is_err() {
                 return Err(BuildError::DuplicateKey(Of::Parts, key.clone()).into());
             }
         }
         let node_columns: Vec<Column> = NODE_COLUMNS
             .iter()
+            .chain(&[col::WHY])
             .map(|k| if *k == col::TOTAL { Column::new(*k, self.total_label.clone()).format(format.clone()) } else { Column::new(*k, *k) })
             .collect();
         let mut nodes = Table::new(node_columns);
@@ -602,13 +672,14 @@ impl FlowBuilder {
                 n.total.map_or(Cell::Empty, Cell::Value),
                 if n.held { Cell::Int(1) } else { Cell::Empty },
                 n.country.map_or(Cell::Empty, Cell::Text),
+                n.why.and_then(|w| widget_core::Text::new(w.as_ref()).ok()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
             ];
             if nodes.push(n.key.clone(), cells).is_err() {
                 return Err(BuildError::DuplicateKey(Of::Nodes, n.key).into());
             }
         }
         let mut edge_columns: Vec<Column> = vec![Column::new(col::FROM, col::FROM), Column::new(col::TO, col::TO), Column::new(col::AMOUNT, self.amount.0.clone()).format(format.clone())];
-        for (key, name, paint) in &self.parts {
+        for (key, name, paint, _) in &self.parts {
             let label = name.text().map_or_else(|| key.as_str().to_owned(), |t| t.as_str().to_owned());
             let c = Column::new(col::part(key.as_str()), label).format(format.clone());
             edge_columns.push(match paint {
@@ -658,6 +729,13 @@ impl Codec for FlowSpec {
             w.str(s);
         }
         w.opt(&self.top, |w, t| w.i64(i64::from(*t)));
+        w.str(&self.verbs.0);
+        w.str(&self.verbs.1);
+        w.u8(tag(TINTS, &self.tint));
+        w.list(&self.hidden, |w, h| w.str(h));
+        w.opt(&self.legend, |w, l| l.encode(w));
+        w.opt(&self.drill, |w, d| d.encode(w));
+        w.opt(&self.foot, |w, f| f.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -670,7 +748,13 @@ impl Codec for FlowSpec {
         let joiner = r.str()?;
         let none = r.str()?;
         let top = r.opt(|r| u32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-        Ok(FlowSpec { form, left, right, unit, other, others, joiner, none, top })
+        let verbs = (r.str()?, r.str()?);
+        let tint = pick(TINTS, r)?;
+        let hidden = r.list(Reader::str)?;
+        let legend = r.opt(LegendAt::decode)?;
+        let drill = r.opt(Drillable::decode)?;
+        let foot = r.opt(Total::decode)?;
+        Ok(FlowSpec { form, left, right, unit, other, others, joiner, none, top, verbs, tint, hidden, legend, drill, foot })
     }
 }
 

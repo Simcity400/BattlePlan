@@ -231,6 +231,17 @@ fn side_bind(time: TimeBind) -> TimeBind {
     }
 }
 
+fn start_bind(time: TimeBind) -> TimeBind {
+    match time {
+        TimeBind::Range { from, .. } => TimeBind::Pin(from),
+        other => side_bind(other),
+    }
+}
+
+fn sides_bound(time: TimeBind, starts: &[bool]) -> impl Fn(usize) -> TimeBind + '_ {
+    move |at| if starts.get(at).copied().unwrap_or(false) { start_bind(time) } else { side_bind(time) }
+}
+
 fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
@@ -346,12 +357,14 @@ impl Page {
                     (widget, time)
                 }
             };
-            let s_bind = side_bind(time);
+            let starts = widget.placement().view.starts();
+            let bind = sides_bound(time, &starts);
             let sides: Vec<SourceId> = beside
                 .into_iter()
-                .map(|instance| {
+                .enumerate()
+                .map(|(at, instance)| {
                     let scope = side_scope(&instance);
-                    self.engine.source_bound(instance, scope, s_bind)
+                    self.engine.source_bound(instance, scope, bind(at))
                 })
                 .collect();
             widget.set_sides(sides);
@@ -417,12 +430,14 @@ impl Page {
         let scope = scope(placement.view, &placement.options, &instance, rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(old_source)));
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
-        let s_bind = side_bind(time);
+        let starts = self.widgets[widget].placement().view.starts();
+        let bind = sides_bound(time, &starts);
         let next_sides: Vec<SourceId> = side_instances
             .into_iter()
-            .map(|inst| {
+            .enumerate()
+            .map(|(at, inst)| {
                 let scope = side_scope(&inst);
-                self.engine.source_bound(inst, scope, s_bind)
+                self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();
         self.widgets[widget].reset_source(next_source);

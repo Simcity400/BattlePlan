@@ -102,30 +102,60 @@ pub struct Total {
     pub value: crate::Value,
     pub format: crate::Format,
     pub unit: Option<std::sync::Arc<str>>,
+    pub out: Option<crate::Value>,
 }
+
+pub const IN: &str = "In";
+pub const OUT: &str = "Out";
 
 impl crate::model::Codec for Total {
     fn encode(&self, w: &mut crate::model::Writer) {
         self.value.encode(w);
         self.format.encode(w);
         w.opt(&self.unit, |w, u| w.str(u));
+        w.opt(&self.out, |w, v| v.encode(w));
     }
 
     fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
-        Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)? })
+        Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)?, out: r.opt(crate::Value::decode)? })
+    }
+}
+
+fn lower_of(v: &crate::Value) -> Option<&str> {
+    match v {
+        crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) => Some(reason.as_str()),
+        _ => None,
     }
 }
 
 impl Total {
     pub fn words(&self, compact: bool, tiny: bool) -> Vec<(String, bool)> {
-        let v = &self.value;
         let mut out = Vec::new();
         if !tiny {
             out.push((TOTAL.to_owned(), false));
         }
+        match &self.out {
+            None => {
+                if !self.figure(&self.value, compact, &mut out) {
+                    return out;
+                }
+            }
+            Some(sent) => {
+                out.push((IN.to_owned(), false));
+                self.figure(&self.value, compact, &mut out);
+                out.push(("\u{b7}".to_owned(), false));
+                out.push((OUT.to_owned(), false));
+                self.figure(sent, compact, &mut out);
+            }
+        }
+        out.extend(self.unit.as_deref().map(|u| (u.to_owned(), false)));
+        out
+    }
+
+    fn figure(&self, v: &crate::Value, compact: bool, out: &mut Vec<(String, bool)>) -> bool {
         if v.measured().is_none() {
             out.push((TOTAL_NOT_RECORDED.to_owned(), false));
-            return out;
+            return false;
         }
         let full = crate::fact::printed(v, &self.format);
         let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &self.format).ok()) {
@@ -134,15 +164,11 @@ impl Total {
         };
         let at_least = matches!(v, crate::Value::Partial { bound: crate::Bound::AtLeast, .. });
         out.push((if at_least { format!("\u{2265} {drawn}") } else { drawn }, true));
-        out.extend(self.unit.as_deref().map(|u| (u.to_owned(), false)));
-        out
+        true
     }
 
     pub fn lower(&self) -> Option<&str> {
-        match &self.value {
-            crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) => Some(reason.as_str()),
-            _ => None,
-        }
+        lower_of(&self.value).or_else(|| self.out.as_ref().and_then(lower_of))
     }
 }
 

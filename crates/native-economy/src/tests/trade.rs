@@ -21,11 +21,11 @@ const DEFS_GONE: u32 = 12;
 const TOKENS_GONE: u32 = 13;
 const AMOUNT_MOVED: u32 = 4;
 
-const CIVILIAN_SPEED: i64 = 300_000;
-const POWERED_CIVILIAN_SPEED: i64 = 700_000;
+pub(super) const CIVILIAN_SPEED: i64 = 300_000;
+pub(super) const POWERED_CIVILIAN_SPEED: i64 = 700_000;
 const POWER_SHIFTED: u32 = 6;
 
-struct FactoryDefines;
+pub(super) struct FactoryDefines;
 
 impl DefinitionSource for FactoryDefines {
     fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
@@ -87,7 +87,7 @@ fn deal(seller_slot: u32, seller: u32, buyer_slot: u32, buyer: u32, resource: u3
     TradeFlowRow { seller_slot, seller, buyer_slot, buyer, resource, delivered, factories, ..Default::default() }
 }
 
-fn production_modifiers(country: u32, power_raw: i64, power_impact: i64) -> CountryProductionModifiersRow {
+pub(super) fn production_modifiers(country: u32, power_raw: i64, power_impact: i64) -> CountryProductionModifiersRow {
     let order = [
         keys::LINE_CHANGE_PRODUCTION_EFFICIENCY_FACTOR,
         keys::OUT_OF_POWER_IMPACT_FACTOR,
@@ -292,11 +292,11 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
         let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
         model.edges.cell(r, model.edges.column(col).unwrap()).value().cloned().unwrap()
     };
-    assert_eq!(edge("l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::from_i64(850_000, 5).unwrap()));
-    assert_eq!(edge("l:0", "r:1", &flow_col::part("part:zq_amber")), Value::known(Fixed::from_i64(600_000, 5).unwrap()));
+    assert_eq!(edge("l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::integer(9)), "units are whole, each resource rounded on its own as the game's trade screen rounds them (6 and 2.5 make 6 and 3)");
+    assert_eq!(edge("l:0", "r:1", &flow_col::part("part:zq_amber")), Value::known(Fixed::integer(6)));
     assert!(matches!(edge("l:2", "r:0", flow_col::AMOUNT), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
     assert!(matches!(edge("l:2", "r:0", &flow_col::part("part:resource:4")), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
-    assert_eq!(edge("l:2", "r:0", &flow_col::part("part:resource:5")), Value::known(Fixed::from_i64(400_000, 5).unwrap()));
+    assert_eq!(edge("l:2", "r:0", &flow_col::part("part:resource:5")), Value::known(Fixed::integer(4)));
     assert_eq!(edge("l:1", "r:2", flow_col::AMOUNT), Value::Zero);
     assert_eq!(model.spec.0.unit.as_deref(), Some("Units Per Day"), "resource units are the default measure");
 
@@ -318,6 +318,28 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     };
     assert_eq!(held("PQQ"), ["l:2", "r:2"], "the country always shown is held on both sides");
     assert_eq!(held("MNN"), ["l:1", "r:1"], "and follows the selection");
+
+    let drill = model.spec.0.drill.as_ref().expect("each country drills into its own trade");
+    let into = drill.part("l:0").expect("an exporter drills");
+    assert_eq!((into.ids.as_slice(), &*into.title), (&[Arc::from("KRR")][..], "Korr Republic Trade"));
+    let drilled = program(&options.drilled(Some(views::Drilled { path: vec![Arc::from("KRR")], root: 0, label: None })), h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(drilled.spec.0.form, widget_flow::Form::Centred, "a drilled country sits in the centre");
+    let keys: Vec<&str> = drilled.nodes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert!(keys.contains(&"c:0") && keys.contains(&"l:1") && keys.contains(&"r:1"), "its suppliers on the left, its customers on the right: {keys:?}");
+    let foot = drilled.spec.0.foot.as_ref().expect("the drilled foot totals what came in and went out");
+    let words: Vec<String> = foot.words(false, false).into_iter().map(|(w, _)| w).collect();
+    assert_eq!(words.first().map(String::as_str), Some("Total"));
+    assert!(words.iter().any(|w| w == "In") && words.iter().any(|w| w == "Out") && words.last().map(String::as_str) == Some("Units Per Day"), "Total In n, Out n and the unit: {words:?}");
+
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&crate::trade::TOTALS_DATASET), &crate::trade::TRADE_TOTALS.instance(crate::trade::TRADE_TOTALS.defaults()));
+    let ranged = FLOW_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("flow-period".to_owned(), OptionValue::Choice(Arc::from("total"))), ("flow-since".to_owned(), OptionValue::Number(Some(6)))]).unwrap();
+    let h9 = at(&states, 9);
+    let sides = [Side::Read(Arc::new(at(&countries, 9).clone())), Side::Read(Arc::new(at(&totals, 9).clone())), Side::Read(Arc::new(at(&totals, 6).clone()))];
+    let totalled = Beside::new(FLOW_VIEW.beside(), &sides);
+    let total = program(&ranged, h9, &h9.population, &totalled, 9).unwrap();
+    let r = total.edges.position(&widget_flow::edge_key("l:0", "r:1")).unwrap();
+    assert_eq!(total.edges.cell(r, total.edges.column(flow_col::AMOUNT).unwrap()).value(), Some(&Value::known(Fixed::from_i64(35, 1).unwrap())), "a date range totals the IC paid between its dates, three hours at 28 IC per day");
+    assert_eq!(total.spec.0.unit.as_deref(), Some("IC"), "a total says IC, not IC Per Day");
 
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
@@ -454,4 +476,25 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&all, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
     assert_eq!((MATRIX_VIEW.kind, MATRIX_VIEW.view, MATRIX_VIEW.group, MATRIX_VIEW.label), ("trade-flows", "matrix", "Economy", "Matrix"));
+}
+
+#[test]
+fn trade_totals_count_each_hours_paid_ic_across_the_branch_and_a_range_subtracts_its_start() {
+    use crate::totals::{ic_at, ic_between};
+    let states = states(&trade_campaign(), &crate::trade::TOTALS_DATASET);
+    let total = |hour: u32| {
+        let state = at(&states, hour);
+        ic_at(state, row(state, "0>1"), COL_IC, i32::try_from(hour).unwrap())
+    };
+    let ic = |raw: i64| Value::known(Fixed::from_i64(raw, 1).unwrap());
+    assert_eq!(total(0), Value::Zero, "nothing has moved before the first hour ends");
+    assert_eq!(total(6), ic(50), "six hours at 20 IC per day");
+    assert_eq!(total(9), ic(85), "then three hours at 28 IC per day, once the importer's power share rose");
+    assert_eq!(ic_between(&total(9), Some(&total(6))), ic(35), "a range is its end's total less its start's");
+    let after_refusal = total(13);
+    assert!(matches!(&after_refusal, Value::Partial { value, bound: widget_core::Bound::AtLeast, .. } if *value == Fixed::from(12_i64)), "an hour economy.trade refused counts nothing and leaves the total at least what was counted: {after_refusal:?}");
+    let state = at(&states, 13);
+    assert!(cell(state, "0>1", crate::totals::SINCE) != &Cell::Empty, "the form keeps the hour the rate last changed");
+    assert!(matches!(total(29), Value::Partial { .. }), "a gap leaves the total at least what was counted");
+    assert!(total(29).measured().unwrap() > total(13).measured().unwrap(), "the pair keeps counting after the gap");
 }
