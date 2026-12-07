@@ -57,6 +57,7 @@ impl DevStyles {
         }
         let worker = move || {
             let mut pending = Dirty { design: design.is_some(), theme: theme.is_some() };
+            let mut first = true;
             loop {
                 if !pending.design && !pending.theme {
                     let Ok(marked) = dirtied.recv() else { return };
@@ -70,13 +71,14 @@ impl DevStyles {
                     }
                 }
                 if let (true, Some(folder)) = (pending.design, &design) {
-                    let saved = saved(&[folder.join(TOKENS), folder.join(STYLES)]);
+                    let saved = saved(&[folder.join(TOKENS), folder.join(STYLES)]).filter(|_| !first);
                     let _ = told.send(News::Design { result: read_design(folder), saved });
                 }
                 if let (true, Some(path)) = (pending.theme, &theme) {
-                    let _ = told.send(News::Theme { result: crate::theme_file::read(path), saved: saved(std::slice::from_ref(path)) });
+                    let _ = told.send(News::Theme { result: crate::theme_file::read(path), saved: saved(std::slice::from_ref(path)).filter(|_| !first) });
                 }
                 pending = Dirty::default();
+                first = false;
                 wake();
             }
         };
@@ -90,5 +92,5 @@ impl DevStyles {
 }
 
 pub fn since(saved: Option<SystemTime>) -> String {
-    saved.and_then(|saved| saved.elapsed().ok()).map_or_else(|| "at an unknown time after the save".to_owned(), |elapsed| format!("{} ms after the save", elapsed.as_millis()))
+    saved.and_then(|saved| saved.elapsed().ok()).map_or_else(|| "as the run starts".to_owned(), |elapsed| format!("{} ms after the save", elapsed.as_millis()))
 }
