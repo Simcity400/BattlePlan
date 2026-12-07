@@ -95,10 +95,6 @@
    "list": "step",
    "length": 6
   },
-  "heatLanes.monthSteps": {
-   "list": "step",
-   "length": 6
-  },
   "timeChart.yearStepRatios": {
    "list": "step",
    "length": 6
@@ -945,11 +941,20 @@
   "heatLanes": [
    "nameWidth",
    "nameWidthCompact",
-   "compactBelow",
-   "readoutWidth",
-   "readoutWidthCompact",
-   "readoutCompactBelow",
-   "readoutValueWidth",
+   "wideMin",
+   "mediumMin",
+   "compressedMin",
+   "labelHeight",
+   "removeSize",
+   "addHeight",
+   "legendSideWidth",
+   "legendLines",
+   "leadFloorOpacity",
+   "statusWarnRatio",
+   "quarterMonthsCount",
+   "weekDaysCount",
+   "yearlyAboveYearsCount",
+   "quarterlyAboveDaysCount",
    "rowHeight",
    "rowGap",
    "tileRadius",
@@ -967,12 +972,8 @@
    "flagH",
    "flagGap",
    "flagRadius",
-   "swatch",
-   "swatchGap",
    "sectionHeight",
    "tickGap",
-   "tickMinSpacing",
-   "monthSteps",
    "playheadWidth",
    "hoverStroke",
    "partialTabGap",
@@ -998,7 +999,8 @@
    "hoverMark",
    "trackGround",
    "axisRule",
-   "legendRule"
+   "legendRule",
+   "gridRule"
   ],
   "meter": [
    "padX",
