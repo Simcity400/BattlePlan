@@ -7,8 +7,29 @@ use crate::facts;
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::level::{self, Piece, Shown, Step, Tree};
 use crate::model::{BreakdownDelta, BreakdownModel, col};
+use widget_core::model::RowKey;
 
 pub struct Breakdown;
+
+const ROW: &str = "r:";
+const OTHER: &str = "o:";
+const LABEL: &str = "n:";
+
+fn token(step: &Step) -> String {
+    match step {
+        Step::Row(k) => format!("{ROW}{}", k.as_str()),
+        Step::Other { parent, from } => format!("{OTHER}{from}:{}", parent.as_ref().map_or("", |k| k.as_str())),
+    }
+}
+
+fn step(token: &str) -> Option<Step> {
+    if let Some(k) = token.strip_prefix(ROW) {
+        return Some(Step::Row(RowKey::from(k)));
+    }
+    let rest = token.strip_prefix(OTHER)?;
+    let (from, parent) = rest.split_once(':')?;
+    Some(Step::Other { parent: (!parent.is_empty()).then(|| RowKey::from(parent)), from: from.parse().ok()? })
+}
 
 pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, piece: &Piece) -> Option<Vec<Step>> {
     let tree = Tree::of(&model.rows);
@@ -52,7 +73,9 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
 
 pub fn back(state: &BreakdownState) -> BreakdownState {
     let mut s = state.clone();
-    s.path.pop();
+    if s.path.len() > s.root {
+        s.path.pop();
+    }
     s.list.hover = None;
     s.list.pinned = None;
     s.list.focus = None;
@@ -87,7 +110,7 @@ impl Family for Breakdown {
 
     fn reduce(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, input: &Input<Piece>, cx: &Ctx<'_>) -> (BreakdownState, Vec<Intent>) {
         if let Input::Key { nav: Nav::Escape, .. } = input
-            && !state.path.is_empty()
+            && state.path.len() > state.root
             && state.list.pinned.is_none()
         {
             return (back(state), Vec::new());
@@ -98,7 +121,7 @@ impl Family for Breakdown {
         for e in events {
             match e {
                 ListEvent::Activate(Piece::Crumb(depth)) => {
-                    next.path.truncate(usize::from(depth));
+                    next.path.truncate(usize::from(depth).max(state.root));
                     next.list = widget_core::ListState::default();
                 }
                 ListEvent::Activate(piece) => {
@@ -142,11 +165,11 @@ impl Family for Breakdown {
         let spec = &model.spec.0;
         let mut s = state.clone();
         if s.seen.as_ref().is_some_and(|seen| seen.hierarchy != spec.hierarchy) {
-            s.path.clear();
+            s.path.truncate(s.root);
         }
         let tree = Tree::of(&model.rows);
         let resolved = level::resolve(model, &tree, &s.path);
-        s.path.truncate(resolved.depth);
+        s.path.truncate(resolved.depth.max(s.root));
         if s.path != state.path {
             s.list = widget_core::ListState::default();
             return s;
@@ -189,6 +212,30 @@ impl Family for Breakdown {
         back(state)
     }
 
+    fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {
+        let mut out: Vec<String> = state.path.iter().map(token).collect();
+        let label = model.and_then(|m| {
+            let tree = Tree::of(&m.rows);
+            level::crumbs(m, &tree, &state.path).last().map(|(name, _, _)| name.clone())
+        });
+        out.extend(label.map(|l| format!("{LABEL}{l}")));
+        out
+    }
+
+    fn rooted(state: &BreakdownState, root: &[String]) -> BreakdownState {
+        let steps: Vec<Step> = root.iter().filter_map(|t| step(t)).collect();
+        let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(str::to_owned);
+        let mut s = state.clone();
+        if s.root == steps.len() && s.path.starts_with(&steps) && s.root_label == label {
+            return s;
+        }
+        let kept: Vec<Step> = if s.path.starts_with(&steps) { s.path[steps.len()..].to_vec() } else { Vec::new() };
+        s.path = steps.iter().cloned().chain(kept).collect();
+        s.root = steps.len();
+        s.root_label = label;
+        s
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         layout
             .picture
@@ -203,7 +250,7 @@ impl Family for Breakdown {
 
 fn verb_label(model: &BreakdownModel) -> String {
     let spec = &model.spec.0;
-    facts::total_words(spec.unit.as_deref(), &spec.label, true)
+    facts::measure_words(spec.unit.as_deref(), &spec.label)
 }
 
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
@@ -252,8 +299,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     let hour = Some(model.hour);
     match target {
         Piece::Whole => {
-            let mut rows = vec![figure_row(model, &spec.whole)];
-            let note = facts::missing_reason(&spec.whole).or_else(|| facts::lower(&spec.whole)).map(str::to_owned);
+            let whole = layout::shown_whole(model, &layout.level);
+            let mut rows = vec![figure_row(model, whole)];
+            let note = facts::missing_reason(whole).or_else(|| facts::lower(whole)).map(str::to_owned);
             if let Some(n) = note {
                 rows.push(TipRow::new("", TipValue::Text(n)));
             }
@@ -309,10 +357,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 row.indent = true;
                 rows.push(row);
             }
-            let mut said = notes(model, s);
-            if s.drills {
-                said.push(facts::CLICK.to_owned());
-            }
+            let said = notes(model, s);
             let art = layout::art_of_row(model, s).filter(|(_, country)| *country).map(|(a, _)| a);
             let note = (!said.is_empty()).then(|| said.join("\n"));
             Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))

@@ -891,6 +891,10 @@ impl Dashboard {
         self.hosted(at)?.panel().downcast_ref::<Panel<widget_table::TableFamily>>()
     }
 
+    pub fn drilled(&self, at: usize) -> Option<(Vec<String>, String)> {
+        self.hosted(at)?.drilled()
+    }
+
     pub fn table_menu(&self, at: usize) -> Option<widget_table::Menu> {
         let panel = self.table_panel(at)?;
         Some(widget_table::Menu::of(panel.model()?, panel.state()))

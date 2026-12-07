@@ -90,6 +90,16 @@ pub trait Family {
         state.clone()
     }
 
+    fn root_of(model: Option<&Self::Model>, state: &Self::State) -> Vec<String> {
+        let _ = (model, state);
+        Vec::new()
+    }
+
+    fn rooted(state: &Self::State, root: &[String]) -> Self::State {
+        let _ = root;
+        state.clone()
+    }
+
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
         let _ = (model, layout, hour);
         None

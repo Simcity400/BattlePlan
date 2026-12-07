@@ -163,6 +163,8 @@ pub struct Placement {
     pub map: crate::map::MapToggles,
     #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
     pub table: Box<crate::table::TableChoices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,6 +409,7 @@ impl Catalogue {
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
+            root: Vec::new(),
             cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
             title: None,
             zoom: 100,
