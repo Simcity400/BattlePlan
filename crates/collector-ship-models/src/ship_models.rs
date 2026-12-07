@@ -1135,8 +1135,6 @@ impl Captured {
         for part in 1..parts {
             let target = ships * part / parts;
             let mut cut = target.max(bounds[part - 1]);
-            // Keep task forces whole across parts so read_terms / task_force_at aren't
-            // duplicated and partition shifts stay localized to task-force boundaries.
             if cut > bounds[part - 1] && cut < ships {
                 let tf = self.seeds[cut].row.task_force;
                 let mut forward = cut;

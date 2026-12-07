@@ -37,8 +37,6 @@ impl Drop for EquipmentGuard {
     }
 }
 
-/// Quiet certificate covering only global `CEquipmentType` content reloads (site 5),
-/// unaffected by per-country `CSubUnitDefinition` mutations.
 pub fn equipment_content_quiet() -> Option<(u64, u64)> {
     if !EQUIPMENT_ENABLED.load(Ordering::Acquire) {
         return None;

@@ -103,13 +103,9 @@ fn cached_frame(
     let has_naval_combats = store.view(replay_data::rows::TableId::NavalCombats.index()).rows().next().is_some();
     let has_land_combats = store.view(replay_data::rows::TableId::LandCombats.index()).rows().next().is_some();
     for (slot, &id) in tables.iter().enumerate() {
-        // engagement-fold never reads Countries or Campaign; skipping avoids full
-        // row materialization of ~40+ columns x 250 countries every single hour.
         if matches!(id, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign) {
             continue;
         }
-        // Naval sides return immediately when NavalCombats is empty; skip materializing
-        // TaskForces (hundreds of rows changing every hour) and NavalCombatDetails until needed.
         if !has_naval_combats
             && matches!(id, replay_data::rows::TableId::TaskForces | replay_data::rows::TableId::NavalCombatDetails)
         {

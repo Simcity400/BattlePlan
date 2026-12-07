@@ -125,6 +125,31 @@ impl RecordedIndex {
         });
     }
 
+    fn reserve_for(&mut self, span_count: usize) -> std::io::Result<()> {
+        if span_count >= EMPTY as usize {
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        if span_count == 0 {
+            return Ok(());
+        }
+        if self.next.capacity() < span_count {
+            crate::allocation::reserve_raw(&mut self.next, span_count, "raw index next")?;
+        }
+        if self.shape.capacity() < span_count {
+            crate::allocation::reserve_raw(&mut self.shape, span_count, "raw index shape")?;
+        }
+        let target = span_count
+            .saturating_mul(2)
+            .checked_next_power_of_two()
+            .unwrap_or(self.slots.len())
+            .max(8);
+        if self.slots.capacity() < target {
+            crate::allocation::reserve_raw(&mut self.slots, target, "raw index buckets")?;
+        }
+        self.update_capacity_charge();
+        Ok(())
+    }
+
     pub(super) fn prepare(&mut self, spans: &[Span], has_bulk: bool) -> std::io::Result<bool> {
         if spans.len() >= EMPTY as usize {
             return Err(std::io::ErrorKind::OutOfMemory.into());
@@ -233,20 +258,21 @@ impl RecordedIndex {
                 maximum_end = maximum_end.max(span.1);
                 span.3 = maximum_end;
             }
-            self.bulk_disjoint = spans.iter().all(|span| {
-                if span.bulk || span.len == 0 {
-                    return true;
-                }
-                let Some(end) = span.addr.checked_add(span.len as usize) else {
-                    return false;
-                };
-                let idx = self.bulk.partition_point(|b| b.0 < end);
-                !self.bulk[..idx]
-                    .iter()
-                    .rev()
-                    .take_while(|b| b.3 > span.addr)
-                    .any(|b| b.1 > span.addr)
-            });
+            self.bulk_disjoint = self.bulk.windows(2).all(|w| w[0].1 <= w[1].0)
+                && spans.iter().all(|span| {
+                    if (span.bulk && span.ok) || span.len == 0 {
+                        return true;
+                    }
+                    let Some(end) = span.addr.checked_add(span.len as usize) else {
+                        return false;
+                    };
+                    let idx = self.bulk.partition_point(|b| b.0 < end);
+                    !self.bulk[..idx]
+                        .iter()
+                        .rev()
+                        .take_while(|b| b.3 > span.addr)
+                        .any(|b| b.1 > span.addr)
+                });
         } else {
             self.bulk_disjoint = false;
         }
@@ -282,10 +308,31 @@ impl<'a> Recorded<'a> {
     ) -> Result<Self, &'static str> {
         let full_range = range.start == 0 && range.end == log.spans.len();
         let source_spans = log.spans.get(range).ok_or("recorded span range invalid")?;
-        let index = recycle.borrow_mut().take().unwrap_or_else(|| RecordedIndex {
+        let mut index = recycle.borrow_mut().take().unwrap_or_else(|| RecordedIndex {
             capacity_charge: crate::raw_memory::Charge::empty_on(log.capacity_charge.tracker()),
             ..Default::default()
         });
+        let prepared = if source_spans.is_empty() {
+            let _phase = crate::allocation::enter(crate::allocation::Phase::Raw);
+            if index.prepare(source_spans, false).is_err() {
+                let mut recycled = recycle.borrow_mut();
+                if recycled.is_none() {
+                    *recycled = Some(index);
+                }
+                return Err("recorded span index allocation failed");
+            }
+            true
+        } else {
+            let _phase = crate::allocation::enter(crate::allocation::Phase::Raw);
+            if index.reserve_for(source_spans.len()).is_err() {
+                let mut recycled = recycle.borrow_mut();
+                if recycled.is_none() {
+                    *recycled = Some(index);
+                }
+                return Err("recorded span index allocation failed");
+            }
+            false
+        };
         let has_bulk = log.has_bulk && (full_range || source_spans.iter().any(|span| span.bulk));
         Ok(Self {
             index: RefCell::new(index),
@@ -293,7 +340,7 @@ impl<'a> Recorded<'a> {
             spans: source_spans,
             bytes: &log.bytes,
             has_bulk,
-            prepared: std::cell::Cell::new(false),
+            prepared: std::cell::Cell::new(prepared),
             next_exact: std::cell::Cell::new(0),
             last_bulk: std::cell::Cell::new(usize::MAX),
         })
@@ -323,6 +370,12 @@ impl<'a> Recorded<'a> {
         }
         self.prepared.set(true);
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn index(&self) -> std::cell::Ref<'_, RecordedIndex> {
+        assert!(self.ensure_prepared());
+        self.index.borrow()
     }
 
     pub fn unique_observation(&self, address: usize, len: usize) -> Option<(&Span, Option<&Span>)> {
@@ -380,6 +433,7 @@ impl<'a> Recorded<'a> {
                 if let Some(&(start, span_end, source_index, _)) = index_ref.bulk.get(cached)
                     && start <= address
                     && end <= span_end
+                    && (address != start || end != span_end)
                     && index_ref
                         .bulk
                         .get(cached + 1)

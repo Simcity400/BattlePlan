@@ -659,7 +659,7 @@ mod tests {
             drop(writer);
         }
         assert_eq!(
-            log.statuses[(index % LEN as u64) as usize].load(Ordering::SeqCst),
+            log.slots[(index % LEN as u64) as usize].0.load(Ordering::SeqCst),
             0x1000 + LEN - 1
         );
         assert_eq!(
@@ -858,10 +858,10 @@ mod tests {
         offer(2 * LEN);
         OFFERING.with_borrow_mut(|between| *between = Some(Box::new(drain_once)));
         offer(8 * LEN);
-        assert_eq!(installed().unwrap().statuses.len(), 32);
+        assert_eq!(installed().unwrap().slots.len(), 32);
         assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32, "the drain reports the ring it took");
         drain_once();
-        assert_eq!(installed().unwrap().statuses.len(), 128);
+        assert_eq!(installed().unwrap().slots.len(), 128);
         assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 128, "the larger ring is reported once installed");
         let installs = INSTALLS.load(Ordering::SeqCst);
         offer(8 * LEN);

@@ -198,14 +198,13 @@ impl Capacities {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 struct SharedVariantDailyCache {
+    base: usize,
     stats: Vec<cequipment_variant::StatsRow>,
     organisation_holds: Vec<DesignHeld>,
     part_pool: Vec<variant_parts::VariantPart>,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 static SHARED_VARIANT_DAILY: std::sync::Mutex<Option<SharedVariantDailyCache>> =
     std::sync::Mutex::new(None);
 
@@ -229,6 +228,7 @@ pub struct Variants {
     fog: design_fog::Observation,
     liveness: design_changes::liveness::Observation,
     daily_released: bool,
+    last_base: usize,
     last_capacity: Capacities,
     part_pool: Vec<variant_parts::VariantPart>,
     carried_scratch: Vec<Option<std::sync::Arc<rows::VariantDesignState>>>,
@@ -255,6 +255,7 @@ impl Variants {
             unique_ids: Vec::new(),
             organisation_bytes: 0,
             daily_released: false,
+            last_base: 0,
             last_capacity: *capacities,
             part_pool: Vec::new(),
             carried_scratch: Vec::new(),
@@ -281,6 +282,7 @@ impl Variants {
             unique_ids: Vec::new(),
             organisation_bytes: 0,
             daily_released: false,
+            last_base: 0,
             last_capacity: Capacities::default(),
             part_pool: Vec::new(),
             carried_scratch: Vec::new(),
@@ -343,10 +345,10 @@ impl Variants {
             .max(self.definition_bytes.first.len());
         self.definitions.release();
         self.modules.release();
-        #[cfg(not(any(test, feature = "test-support")))]
-        if self.organisations_complete && !self.stats.rows.is_empty() {
+        if self.organisations_complete && !self.stats.rows.is_empty() && self.last_base != 0 {
             if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
                 *slot = Some(SharedVariantDailyCache {
+                    base: self.last_base,
                     stats: std::mem::take(&mut self.stats.rows),
                     organisation_holds: std::mem::take(&mut self.organisation_holds),
                     part_pool: std::mem::take(&mut self.part_pool),
@@ -372,14 +374,15 @@ impl Variants {
         self.daily_released = true;
     }
 
-    pub(super) fn rehydrate_daily_holds(&mut self, full: bool) {
-        #[cfg(not(any(test, feature = "test-support")))]
+    pub(super) fn rehydrate_daily_holds(&mut self, full: bool, base: usize) {
+        self.last_base = base;
         if full {
             if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
                 *slot = None;
             }
         } else if !self.organisations_complete
             && let Ok(mut slot) = SHARED_VARIANT_DAILY.lock()
+            && slot.as_ref().is_some_and(|cached| cached.base == base)
             && let Some(cached) = slot.take()
         {
             self.stats.rows = cached.stats;
@@ -387,16 +390,14 @@ impl Variants {
             self.part_pool = cached.part_pool;
             self.organisations_complete = true;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let _ = full;
     }
 
-    fn rehydrate_daily(&mut self) {
+    fn rehydrate_daily(&mut self, full: bool, base: usize) {
         if !self.daily_released {
             return;
         }
         self.daily_released = false;
-        self.rehydrate_daily_holds(false);
+        self.rehydrate_daily_holds(full, base);
         crate::table_capture::grow_vec(&mut self.definitions.rows, self.last_capacity.rows[3]);
         crate::table_capture::grow_vec(&mut self.modules.rows, self.last_capacity.rows[4]);
         crate::table_capture::grow_vec(&mut self.stats.rows, self.last_capacity.rows[5]);
@@ -671,7 +672,8 @@ impl Variants {
         force_full: bool,
         recovery_carry: bool,
     ) -> [u64; N] {
-        self.rehydrate_daily();
+        self.rehydrate_daily(force_full, base);
+        self.last_base = base;
         let mut ticks = [0; N];
         let mut reads = read_accounting::table(TABLES[3]);
         let begin = qpc();
@@ -857,7 +859,6 @@ pub(super) fn release_stat_cache() {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             std::collections::HashMap::new();
     }
-    #[cfg(not(any(test, feature = "test-support")))]
     if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
         *slot = None;
     }
