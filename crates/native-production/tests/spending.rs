@@ -208,7 +208,7 @@ fn campaign_with(extra: &[ProductionTotalRow]) -> Campaign {
                     spend(0, false, false, 11, Some(300_000 + i64::from(h) * 10_000), 0),
                     spend(0, true, false, 11, Some(50_000), 0),
                     spend(0, false, true, 0, Some(120_000), 0),
-                    spend(0, false, false, 12, Some(80_000), 1),
+                    spend(0, false, false, 13, Some(80_000), 1),
                     spend(1, false, false, 11, None, 0),
                     spend(TagHolderRow::NONE, false, false, 11, Some(9_000), 0),
                 ],
@@ -395,10 +395,10 @@ fn construction_splits_new_buildings_and_repairs_by_building_type() {
     assert_eq!(value(h2, "KRR#0/repair/b11"), &ic(50_000));
     assert_eq!(value(h2, "KRR#0/new/railway"), &ic(120_000));
     assert_eq!(name(h2, "KRR#0/new/railway"), TextValue::Known(Text::new("Zeqq Iron Way").unwrap()));
-    assert!(matches!(value(h2, "KRR#0/new/b12"), Value::Partial { bound: Bound::AtLeast, .. }), "a type with output not known is a lower bound");
+    assert!(matches!(value(h2, "KRR#0/new/b13"), Value::Partial { bound: Bound::AtLeast, .. }), "a type with output not known is a lower bound");
     assert!(matches!(value(h2, "KRR#0"), Value::Partial { bound: Bound::AtLeast, .. }));
     assert_eq!(name(h2, "KRR#0/new/b11"), TextValue::Known(Text::new("Zeqq civil works").unwrap()));
-    assert!(matches!(name(h2, "KRR#0/new/b12"), TextValue::NotRecorded(_)), "a token the recording does not spell is not named");
+    assert!(matches!(name(h2, "KRR#0/new/b13"), TextValue::NotRecorded(_)), "a token the recording does not spell is not named");
     assert!(says(value(h2, "MNN#1/new/b11"), "not recorded"));
     assert_eq!(h2.population.unplaced, 1);
     assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Construction spend")), "{:?}", by_hour[&REFUSED_HOUR].missing);
