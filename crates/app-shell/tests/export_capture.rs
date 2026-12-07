@@ -234,6 +234,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         text: &text,
         brand: None,
         maximised: false,
+        full_screen: false,
     };
     let _ = chrome.run(&shown, Vec::new(), size, pixels_per_point, 1.0, 0.0, true);
     chrome

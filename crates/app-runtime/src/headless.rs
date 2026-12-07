@@ -67,6 +67,35 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_capture::Shot, Str
     }
 }
 
+pub fn read_premultiplied(gpu: &Gpu, texture: &wgpu::Texture, clip: crate::headless::draw::PixelClip) -> Result<Vec<u8>, String> {
+    let (width, height) = (clip.width, clip.height);
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor { label: Some("full-screen controls readback"), size: u64::from(stride * height), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("full-screen controls readback") });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: clip.x, y: clip.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    gpu.queue().submit([encoder.finish()]);
+    let (sent, mapped) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
+    gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+    mapped.recv().map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+    let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    {
+        let data = buffer.slice(..).get_mapped_range().map_err(|error| error.to_string())?;
+        for row in data.chunks(stride as usize).take(height as usize) {
+            for texel in row[..(width * 4) as usize].chunks_exact(4) {
+                out.extend_from_slice(&if bgra { [texel[0], texel[1], texel[2], texel[3]] } else { [texel[2], texel[1], texel[0], texel[3]] });
+            }
+        }
+    }
+    buffer.unmap();
+    Ok(out)
+}
+
 pub const PRESS_FRAMES: u32 = 8;
 
 pub struct Run<'a> {
@@ -150,7 +179,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
             }
             if let Some((_, held)) = popout.borrow().as_ref() {
-                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: run.pixels_per_point, focused: false, visible: drawing.get(), events: Vec::new() };
+                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: run.pixels_per_point, focused: false, visible: drawing.get(), maximised: false, events: Vec::new() };
                 if shell.popout_turn(frame, Some(&held.texture)).drawn {
                     shell.popout_drawn += 1;
                 }

@@ -287,6 +287,7 @@ pub struct Model {
     pub bar: Bar,
     pub timeline: Option<Timeline>,
     pub maximised: bool,
+    pub full_screen: bool,
     pub brand: Option<scene_marks::ArtId>,
 }
 

@@ -113,6 +113,7 @@ pub fn sidebar_widths() -> (f32, f32) {
 pub use app_base::ui_types::Out;
 
 pub struct Chrome {
+    overlay: crate::overlay::Overlay,
     ctx: egui::Context,
     renderer: egui_wgpu::Renderer,
     time: f64,
@@ -160,6 +161,7 @@ impl Chrome {
         ctx.enable_accesskit();
         let renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
         let mut chrome = Self {
+            overlay: Default::default(),
             ctx,
             renderer,
             time: 0.0,
@@ -447,6 +449,7 @@ impl Chrome {
         let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { peeking: false, width: f32::from(sidebar_setting.width), search: "" }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
+        let overlay = &mut self.overlay;
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if let Some(header) = shown.header {
@@ -456,7 +459,12 @@ impl Chrome {
             if !typing && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
                 acts.push(sidebar_shown(app, !sidebar_setting.shown));
             }
-            crate::frame::input::interact(ui, shell_frame, crate::frame::input::Wiring { kit: &kit, shown, model: &model, search, acts: &mut acts });
+            if app.page() == Location::Map && !typing && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+                acts.push(Act::Window(WindowAsk::FullScreen(!model.full_screen)));
+            }
+            if !model.full_screen {
+                crate::frame::input::interact(ui, shell_frame, crate::frame::input::Wiring { kit: &kit, shown, model: &model, search, acts: &mut acts });
+            }
             let analytics = app.page() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let mut view = main;
@@ -530,6 +538,10 @@ impl Chrome {
             }
             crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts, shown.inks), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
+            if model.full_screen {
+                let overlay_shown = crate::overlay::Shown { app, transport: model.bar.transport.as_ref(), timeline: model.timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: false, map_inputs: &shown.map_inputs };
+                overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
+            }
             crate::menu::host::cover(&ctx);
         });
         self.model = Some(model);
@@ -644,8 +656,21 @@ impl Chrome {
         viewport.focused = Some(focused);
         let kit = self.kit.clone();
         let mut acts = Vec::new();
+        if let Some(text) = &self.measure {
+            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+        }
+        let overlay = &mut self.overlay;
+        let mut central = screen;
         let output = self.ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
+            let ctx = ui.ctx().clone();
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+                acts.push(Act::Window(WindowAsk::FullScreen(!shown.full_screen)));
+            }
+            if !shown.full_screen {
+                let bar = popout_bar(&ctx, &kit, shown, screen, &mut acts);
+                central = egui::Rect::from_min_max(egui::pos2(screen.left(), bar.bottom()), screen.max);
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(central).id_salt("pop-out map"), |ui| egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
                 Some(app_state::map::MapView::Failed { why, .. }) => {
                     if kit_ui::empty_state(
                         ui,
@@ -670,15 +695,25 @@ impl Chrome {
                         kit.busy(ui, ui.max_rect());
                     }
                 }
-            });
+            }));
+            if shown.full_screen {
+                let sample = shown.app.sample();
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_open: false });
+                let timeline = shown_timeline(shown.app);
+                let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
+                overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
+            }
+            crate::menu::host::cover(&ctx);
         });
+        self.menus = crate::menu::sheets(&self.ctx);
+        self.outlines = crate::menu::host::outlines(&self.ctx);
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
         self.fresh = true;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
-        Out { acts, scroll: 0.0, central: screen, typing: None, repaint, platform: output.platform_output }
+        Out { acts, scroll: 0.0, central, typing: None, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -869,6 +904,15 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn has_menus(&self) -> bool {
         !self.menus.is_empty() || !self.outlines.is_empty()
+    }
+
+    fn campaign_flag(&self) -> Option<widget_core::art::Art> {
+        self.model.as_ref().and_then(|model| model.side.as_ref()).and_then(|side| side.campaign.as_ref()).and_then(|campaign| campaign.flag.clone())
+    }
+
+    fn drawn_bounds(&self) -> Option<scene_marks::Rect> {
+        let reach = self.kit.c.popover_edge + self.kit.c.popover_edge + self.kit.c.popover_edge;
+        self.menus.iter().map(|sheet| sheet.rect()).chain(self.outlines.iter().copied()).map(|rect| scene_marks::Rect::new(rect.x0 - reach, rect.y0 - reach, rect.x1 + reach, rect.y1 + reach)).reduce(|a, b| scene_marks::Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
     }
 
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>) {
@@ -1336,7 +1380,10 @@ fn timeline_key(role: Role, branch: u64) -> u64 {
 }
 
 fn frame_timeline(shown: &Shown<'_>) -> Option<crate::frame::Timeline> {
-    let app = shown.app;
+    shown_timeline(shown.app)
+}
+
+fn shown_timeline(app: &App) -> Option<crate::frame::Timeline> {
     let role = app.campaigns().shown_role()?;
     let (_, branch) = app.campaigns().shown()?;
     let extent = app.playback().extent()?;
@@ -1461,6 +1508,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         bar,
         timeline: (!settings_page).then(|| frame_timeline(shown)).flatten(),
         maximised: shown.maximised,
+        full_screen: shown.full_screen,
         brand: shown.brand,
     }
 }
@@ -2044,6 +2092,7 @@ mod tests {
             text: &MONO,
             brand: None,
             maximised: false,
+        full_screen: false,
         }
     }
 
@@ -2398,3 +2447,62 @@ mod tests {
     }
 }
 
+pub const POPOUT_BAR: &str = "Pop-Out Map Bar";
+
+fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: egui::Rect, acts: &mut Vec<Act>) -> egui::Rect {
+    use crate::menu::{Look, build};
+    use app_state::map::PopOutEvent;
+    let floating = kit.floating().compact();
+    let c = floating.c;
+    let surface = crate::menu::Surface {
+        id: egui::Id::new("pop-out bar"),
+        label: POPOUT_BAR,
+        order: egui::Order::Middle,
+        padding: egui::Vec2::new(c.bar_pad_left, c.widget_menu_pad),
+        width: Some(screen.width()),
+        min_width: screen.width(),
+        max_height: None,
+        interactable: true,
+        scrim: false,
+        radius: None,
+        elevation: None,
+    };
+    let scope = kit_ui::PopoverScope::opened(false, kit_ui::keyboard_led(ctx));
+    let hosted = crate::menu::surface(ctx, &floating, &surface, scope, 1.0, |_| screen.min, |m| {
+        let (grab, ()) = m.hit(egui::Id::new("pop-out bar caption"), Look::Bare, egui::Sense::click_and_drag(), build::grow(build::row(c.button_gap)), |m, _| {
+            if let Some(flag) = &shown.flag {
+                m.art(flag.clone(), c.campaign_flag_width, c.campaign_flag_height, c.side_flag_radius);
+            }
+            m.said(crate::map::POPOUT_TITLE, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Label);
+            m.filler();
+            let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.ghost(egui::Id::new(("pop-out bar", key)), icon, label, false, c.button_small_height, c.menu_icon_size).clicked();
+            if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
+                acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));
+            }
+            if button(m, "full", crate::icons::Icon::Expand, crate::frame::input::FULL_SCREEN) {
+                acts.push(Act::Window(WindowAsk::FullScreen(true)));
+            }
+            if button(m, "back", crate::icons::Icon::External, crate::map::BRING_BACK) {
+                acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
+            }
+            m.space_x(c.button_gap);
+            if button(m, "minimise", crate::icons::Icon::WindowMinimise, crate::frame::input::MINIMISE) {
+                acts.push(Act::Window(WindowAsk::Minimise));
+            }
+            let (icon, label, ask) = if shown.maximised { (crate::icons::Icon::WindowRestore, crate::frame::input::RESTORE, WindowAsk::Restore) } else { (crate::icons::Icon::WindowMaximise, crate::frame::input::MAXIMISE, WindowAsk::Maximise) };
+            if button(m, "maximise", icon, label) {
+                acts.push(Act::Window(ask));
+            }
+            if m.ghost(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, c.button_small_height, c.menu_icon_size).clicked() {
+                acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
+            }
+        });
+        if grab.drag_started() {
+            acts.push(Act::Window(WindowAsk::Drag));
+        }
+        if grab.double_clicked() {
+            acts.push(Act::Window(if shown.maximised { WindowAsk::Restore } else { WindowAsk::Maximise }));
+        }
+    });
+    hosted.rect
+}

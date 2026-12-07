@@ -157,6 +157,7 @@ pub struct Shown<'a> {
     pub text: &'a dyn scene_marks::TextMeasure,
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,
+    pub full_screen: bool,
 }
 
 pub trait ChromeHost: PreparedPass {
@@ -185,6 +186,8 @@ pub trait ChromeHost: PreparedPass {
     fn main_rect(&self) -> Option<scene_marks::Rect>;
     fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
+    fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
+    fn campaign_flag(&self) -> Option<widget_data::art::Art>;
     fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer>;
     fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView);
