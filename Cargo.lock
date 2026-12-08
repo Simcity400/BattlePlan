@@ -220,6 +220,7 @@ dependencies = [
  "app-state",
  "blake3",
  "catalogue",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gfx",
@@ -796,6 +797,7 @@ version = "0.1.0"
 dependencies = [
  "app-base",
  "app-state",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gui",
