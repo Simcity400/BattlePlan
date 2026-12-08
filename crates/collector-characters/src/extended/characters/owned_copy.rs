@@ -2504,9 +2504,11 @@ const FRESH_PART0_LAYOUT: RecordLayout<'static> =
     };
 
 const ROLE_UNIT_OFFSET: usize = ccharacter::UNIT_LEADER - ccharacter::LEADER_MAP_HEAD;
-const _: () = assert!(ROLE_UNIT_OFFSET + 8 <= census::ROLE_SPAN);
+const ROLE_TAIL_OFFSET: usize = ROLE_UNIT_OFFSET + 8;
+const ROLE_TAIL_LEN: usize = census::ROLE_SPAN - ROLE_TAIL_OFFSET;
+const _: () = assert!(ROLE_TAIL_OFFSET <= census::ROLE_SPAN);
 
-const CARRIED_FUSED_FIELDS: [RecordField; 3] = [
+const CARRIED_FUSED_FIELDS: [RecordField; 5] = [
     RecordField {
         source_offset: 0,
         destination_offset: 0,
@@ -2518,9 +2520,19 @@ const CARRIED_FUSED_FIELDS: [RecordField; 3] = [
         len: 4,
     },
     RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: 20 + ROLE_UNIT_OFFSET,
+        len: 8,
+    },
+    RecordField {
         source_offset: ccharacter::LEADER_MAP_HEAD,
         destination_offset: 20,
-        len: census::ROLE_SPAN,
+        len: ROLE_UNIT_OFFSET,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER + 8,
+        destination_offset: 20 + ROLE_TAIL_OFFSET,
+        len: ROLE_TAIL_LEN,
     },
 ];
 const CARRIED_FUSED_STRIDE: usize = 20 + census::ROLE_SPAN;
@@ -2533,7 +2545,7 @@ const CARRIED_FUSED_LAYOUT: RecordLayout<'static> =
 const FRESH_FUSED_GENDER_OFF: usize = FRESH_PART0_NAME_OFF + 64;
 const FRESH_FUSED_ROLE_OFF: usize = FRESH_FUSED_GENDER_OFF + 4;
 const FRESH_FUSED_STRIDE: usize = FRESH_FUSED_ROLE_OFF + census::ROLE_SPAN;
-const FRESH_FUSED_FIELDS: [RecordField; 6] = [
+const FRESH_FUSED_FIELDS: [RecordField; 8] = [
     RecordField {
         source_offset: 0,
         destination_offset: 0,
@@ -2555,6 +2567,11 @@ const FRESH_FUSED_FIELDS: [RecordField; 6] = [
         len: 64,
     },
     RecordField {
+        source_offset: ccharacter::UNIT_LEADER,
+        destination_offset: FRESH_FUSED_ROLE_OFF + ROLE_UNIT_OFFSET,
+        len: 8,
+    },
+    RecordField {
         source_offset: ccharacter::GENDER,
         destination_offset: FRESH_FUSED_GENDER_OFF,
         len: 4,
@@ -2562,7 +2579,12 @@ const FRESH_FUSED_FIELDS: [RecordField; 6] = [
     RecordField {
         source_offset: ccharacter::LEADER_MAP_HEAD,
         destination_offset: FRESH_FUSED_ROLE_OFF,
-        len: census::ROLE_SPAN,
+        len: ROLE_UNIT_OFFSET,
+    },
+    RecordField {
+        source_offset: ccharacter::UNIT_LEADER + 8,
+        destination_offset: FRESH_FUSED_ROLE_OFF + ROLE_TAIL_OFFSET,
+        len: ROLE_TAIL_LEN,
     },
 ];
 const FRESH_FUSED_LAYOUT: RecordLayout<'static> =
@@ -2808,72 +2830,153 @@ pub(super) fn copy_roster_entries(
                     }
                     if valid < run_len {
                         fused_ok = false;
+                        let (commit_layout, masks, view_slots): (
+                            &RecordLayout<'static>,
+                            &[u32],
+                            &[usize],
+                        ) = if carried {
+                            (&CARRIED_PART0_LAYOUT, &carried_masks, &[0, 1, 5])
+                        } else {
+                            (&FRESH_PART0_LAYOUT, &fresh_masks, &[0, 1, 2, 3, 5, 7])
+                        };
                         let pointer = run_ptrs[valid];
+                        let entry = carry_entries[pos + valid];
                         let rec = &raw_buf[valid * read_stride..(valid + 1) * read_stride];
                         if valid < full_rows {
                             let _ = job.log.commit_precopied_span(pointer, &rec[..16], source_mask);
-                        } else {
-                            let read_fields = read_layout.fields();
-                            let fresh_fused_masks = [
-                                source_mask,
-                                MASK_CHARACTERS,
-                                MASK_CHARACTERS,
-                                MASK_CHARACTERS,
-                                MASK_CHARACTERS,
-                                unit_mask,
-                            ];
-                            let read_masks: &[u32] = match (carried, use_fused) {
-                                (true, _) => &carried_masks,
-                                (false, true) => &fresh_fused_masks,
-                                (false, false) => &fresh_masks,
+                            terminal = true;
+                            break;
+                        }
+                        let fail_field = completed % width;
+                        if fail_field == 0 {
+                            job.log.record_failed_span(pointer, 16, source_mask);
+                            terminal = true;
+                            break;
+                        }
+                        let read_fields = read_layout.fields();
+                        let part0_fields = commit_layout.fields();
+                        if job.carry.active {
+                            job.carry.visit_entry(
+                                pointer,
+                                (entry != u32::MAX).then_some(entry as usize),
+                            );
+                        }
+                        let mut view = ViewCopy {
+                            carried,
+                            carry_entry: entry,
+                            ..ViewCopy::default()
+                        };
+                        let ident_slice = &rec[..16];
+                        let Some(ident_start) =
+                            job.log.commit_precopied_span(pointer, ident_slice, source_mask)
+                        else {
+                            return;
+                        };
+                        view.starts[0] = ident_start as u32;
+                        if u64::from_le_bytes(ident_slice[..8].try_into().unwrap()) != expected
+                            || u32::from_le_bytes(
+                                ident_slice[ccharacter::TYPE..ccharacter::TYPE + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            ) != ccharacter::REFERENCE_TYPE
+                        {
+                            terminal = true;
+                            break;
+                        }
+                        let copied_part0 = fail_field.min(part0_fields.len());
+                        for f in 1..copied_part0 {
+                            let field = &read_fields[f];
+                            let slice =
+                                &rec[field.destination_offset..field.destination_offset + field.len];
+                            let Some(start) = job.log.commit_precopied_span(
+                                pointer.wrapping_add(field.source_offset),
+                                slice,
+                                masks[f],
+                            ) else {
+                                return;
                             };
-                            let fail_field = completed % width;
-                            let mut ident_mismatch = false;
-                            for f in 0..fail_field {
-                                let field = &read_fields[f];
-                                let slice = &rec[field.destination_offset
-                                    ..field.destination_offset + field.len];
-                                if job
-                                    .log
-                                    .commit_precopied_span(
-                                        pointer.wrapping_add(field.source_offset),
-                                        slice,
-                                        read_masks[f],
-                                    )
-                                    .is_none()
+                            view.starts[view_slots[f]] = start as u32;
+                        }
+                        if fail_field < part0_fields.len() {
+                            let fail = &part0_fields[fail_field];
+                            job.log.record_failed_span(
+                                pointer.wrapping_add(fail.source_offset),
+                                fail.len as u32,
+                                masks[fail_field],
+                            );
+                            if job.log.overflowed {
+                                return;
+                            }
+                            for f in (fail_field + 1)..part0_fields.len() {
+                                let field = &part0_fields[f];
+                                let addr = pointer.checked_add(field.source_offset).unwrap_or(0);
+                                if let Some(start) =
+                                    job.log.take(memory, addr, field.len, masks[f])
                                 {
+                                    view.starts[view_slots[f]] = start as u32;
+                                }
+                                if job.log.overflowed {
                                     return;
                                 }
-                                if f == 0
-                                    && (u64::from_le_bytes(slice[..8].try_into().unwrap())
-                                        != expected
-                                        || u32::from_le_bytes(
-                                            slice[ccharacter::TYPE..ccharacter::TYPE + 4]
-                                                .try_into()
-                                                .unwrap(),
-                                        ) != ccharacter::REFERENCE_TYPE)
-                                {
-                                    ident_mismatch = true;
-                                    break;
-                                }
-                            }
-                            if !ident_mismatch {
-                                let fail = &read_fields[fail_field];
-                                let (fail_off, fail_len) =
-                                    if use_fused && fail.source_offset == ccharacter::LEADER_MAP_HEAD
-                                    {
-                                        (ccharacter::UNIT_LEADER, 8u32)
-                                    } else {
-                                        (fail.source_offset, fail.len as u32)
-                                    };
-                                job.log.record_failed_span(
-                                    pointer.wrapping_add(fail_off),
-                                    fail_len,
-                                    read_masks[fail_field],
-                                );
                             }
                         }
-                        terminal = true;
+                        if view.starts[1] != u32::MAX
+                            && let Some(census) = census.as_mut()
+                        {
+                            let id = u32::from_le_bytes(
+                                ident_slice[ccharacter::ID..ccharacter::ID + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            );
+                            census.push(ccharacter_manager::PortraitIdentity {
+                                pointer,
+                                character: id,
+                            });
+                        }
+                        hint_character_targets(job, &view, dead, |address, len| {
+                            job.log.prefetch(address, len)
+                        });
+                        views[staged] = Some(view);
+                        staged += 1;
+                        for index in (pos + valid + 1)..ptr_count {
+                            let pointer = ptrs[index];
+                            let entry = carry_entries[index];
+                            let row_carried = entry != u32::MAX;
+                            if job.carry.active {
+                                job.carry.visit_entry(
+                                    pointer,
+                                    row_carried.then_some(entry as usize),
+                                );
+                            }
+                            let Some(mut view) =
+                                copy_view_carrying(job, memory, base, pointer, row_carried)
+                            else {
+                                terminal = true;
+                                break;
+                            };
+                            view.carry_entry = entry;
+                            if job.log.overflowed {
+                                return;
+                            }
+                            if view.starts[1] != u32::MAX
+                                && let Some(census) = census.as_mut()
+                            {
+                                let identity = view.field(job, 0);
+                                census.push(ccharacter_manager::PortraitIdentity {
+                                    pointer,
+                                    character: u32::from_le_bytes(
+                                        identity[ccharacter::ID..ccharacter::ID + 4]
+                                            .try_into()
+                                            .unwrap(),
+                                    ),
+                                });
+                            }
+                            hint_character_targets(job, &view, dead, |address, len| {
+                                job.log.prefetch(address, len)
+                            });
+                            views[staged] = Some(view);
+                            staged += 1;
+                        }
                         break;
                     }
                     pos = end;

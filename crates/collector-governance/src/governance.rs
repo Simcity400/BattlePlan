@@ -2818,6 +2818,7 @@ fn acquire_partitioned(
         }
     }
     if let Some(context) = delayed_census {
+        let mut delayed_complete = census;
         if !delayed_pending.is_empty() {
             let mut dispatched = false;
             if delayed_pending.len() >= 4
@@ -2884,7 +2885,7 @@ fn acquire_partitioned(
                                 }
                             }
                             Err(_) => {
-                                census = false;
+                                delayed_complete = false;
                             }
                         }
                     }
@@ -2901,7 +2902,7 @@ fn acquire_partitioned(
                 }
             }
         }
-        collector_observers::event_feed_observer::finish_delayed_census(context, census);
+        collector_observers::event_feed_observer::finish_delayed_census(context, delayed_complete);
     }
     if let Some(reason) = demand_failure {
         o.outcomes[9] = Outcome::Unavailable { reason };

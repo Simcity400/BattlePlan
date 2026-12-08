@@ -1751,19 +1751,27 @@ fn run_with_memory(
                     &mut request.payload,
                     &request.roles,
                     lanes,
-                    &mut |shards, local| {
-                        let mut parts =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
-                        let mut out = engine_allocation::advisory(|| {
-                            engine_allocation::vec(shards.len().saturating_add(1))
-                        })
-                        .ok()?;
-                        for part in shards {
-                            let boxed =
-                                engine_allocation::advisory(|| engine_allocation::boxed(part))
-                                    .ok()?;
-                            parts.push(variant_workers::Work::AdvisorDefShard(boxed));
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len().saturating_add(1))?;
+                            let mut slots = engine_allocation::vec(shards.len())?;
+                            for _ in 0..shards.len() {
+                                slots.push(engine_allocation::boxed_uninit()?);
+                            }
+                            Ok::<_, std::io::Error>((parts, out, slots))
+                        });
+                        let Ok((mut parts, mut out, slots)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
+                        for (part, slot) in shards.into_iter().zip(slots) {
+                            parts.push(variant_workers::Work::AdvisorDefShard(Box::write(
+                                slot, part,
+                            )));
                         }
                         let completed = workers.beside_many(
                             parts,
@@ -1779,19 +1787,27 @@ fn run_with_memory(
                         }
                         Some(out)
                     },
-                    &mut |shards, local| {
-                        let mut parts =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
-                        let mut out = engine_allocation::advisory(|| {
-                            engine_allocation::vec(shards.len().saturating_add(1))
-                        })
-                        .ok()?;
-                        for part in shards {
-                            let boxed =
-                                engine_allocation::advisory(|| engine_allocation::boxed(part))
-                                    .ok()?;
-                            parts.push(variant_workers::Work::AdvisorModShard(boxed));
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len().saturating_add(1))?;
+                            let mut slots = engine_allocation::vec(shards.len())?;
+                            for _ in 0..shards.len() {
+                                slots.push(engine_allocation::boxed_uninit()?);
+                            }
+                            Ok::<_, std::io::Error>((parts, out, slots))
+                        });
+                        let Ok((mut parts, mut out, slots)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
+                        for (part, slot) in shards.into_iter().zip(slots) {
+                            parts.push(variant_workers::Work::AdvisorModShard(Box::write(
+                                slot, part,
+                            )));
                         }
                         let completed = workers.beside_many(
                             parts,
@@ -1818,13 +1834,19 @@ fn run_with_memory(
                     &mut request.payload,
                     request.roles.as_deref(),
                     lanes,
-                    &mut |shards, local| {
-                        let mut parts =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
-                        let mut out =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
+                    &mut |mut shards, local| {
+                        let prepared = engine_allocation::advisory(|| {
+                            let parts = engine_allocation::vec(shards.len())?;
+                            let out = engine_allocation::vec(shards.len())?;
+                            Ok::<_, std::io::Error>((parts, out))
+                        });
+                        let Ok((mut parts, mut out)) = prepared else {
+                            local();
+                            for shard in &mut shards {
+                                shard.capture(memory);
+                            }
+                            return Some(shards);
+                        };
                         for part in shards {
                             parts.push(variant_workers::Work::RoleCensusShard(part));
                         }
@@ -1863,13 +1885,19 @@ fn run_with_memory(
                 request.context,
                 &mut request.payload,
                 lanes,
-                |shards, local| {
-                    let mut parts =
-                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                            .ok()?;
-                    let mut out =
-                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                            .ok()?;
+                |mut shards, local| {
+                    let prepared = engine_allocation::advisory(|| {
+                        let parts = engine_allocation::vec(shards.len())?;
+                        let out = engine_allocation::vec(shards.len())?;
+                        Ok::<_, std::io::Error>((parts, out))
+                    });
+                    let Ok((mut parts, mut out)) = prepared else {
+                        local();
+                        for shard in &mut shards {
+                            shard.capture(&cached);
+                        }
+                        return Some(shards);
+                    };
                     for part in shards {
                         parts.push(variant_workers::Work::RelationsShard {
                             part,
