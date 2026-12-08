@@ -549,6 +549,7 @@ pub struct Lend {
     pub body: Rect,
     pub sample: playback_clock::Sample,
     pub province: u32,
+    pub naval: bool,
 }
 
 pub fn request(selection: &BattleSelection, clock: &Local, ending: Option<&Ending>) -> Result<surface::Request, String> {
@@ -1187,7 +1188,7 @@ impl Battles {
         let clock = held.clock.as_ref()?;
         let body = held.pane()?;
         let body = self.viewport.map_or(Some(body), |view| meet(body, view))?;
-        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province })
+        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, naval: held.kind == BattleKind::Naval })
     }
 
     #[expect(clippy::too_many_arguments, reason = "one pass over every battle window: its state, size, style, art and the shared renderer")]

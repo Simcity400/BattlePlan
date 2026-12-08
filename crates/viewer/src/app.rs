@@ -1988,6 +1988,10 @@ impl Viewer {
         self.picker.find.focus(province);
     }
 
+    pub(crate) fn focus_battle(&mut self, battle: Option<(u32, bool)>) {
+        self.picker.find.focus_battle(battle);
+    }
+
     pub(crate) fn host_diagnostics(&mut self, shown: bool) {
         self.host_diagnostics = shown;
     }
