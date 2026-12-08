@@ -135,12 +135,20 @@ pub fn launch(first: Option<&std::ffi::OsStr>) -> Launch {
 #[derive(Debug, Default)]
 pub struct Alerts {
     raised: Option<(Option<u64>, String)>,
+    held: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Alert {
+    Panel,
+    Notification(crate::fault::Notice),
 }
 
 impl Alerts {
-    pub fn raise<'a>(&mut self, snapshot: &'a crate::snapshot::Snapshot) -> Option<&'a crate::fault::Notice> {
+    pub fn raise(&mut self, snapshot: &crate::snapshot::Snapshot, exclusive_fullscreen: bool) -> Option<Alert> {
         let Some(problem) = snapshot.problem.as_ref() else {
             self.raised = None;
+            self.held = false;
             return None;
         };
         if problem.tone != crate::fault::Tone::Error && problem.title != crate::words::HOURS_NOT_RECORDED {
@@ -151,8 +159,27 @@ impl Alerts {
             return None;
         }
         self.raised = Some(alert);
-        Some(problem)
+        self.held = exclusive_fullscreen;
+        Some(if exclusive_fullscreen { Alert::Notification(problem.clone()) } else { Alert::Panel })
     }
+
+    pub fn waiting(&self) -> bool {
+        self.held
+    }
+
+    pub fn released(&mut self, exclusive_fullscreen: bool) -> bool {
+        let released = self.held && !exclusive_fullscreen;
+        self.held &= exclusive_fullscreen;
+        released
+    }
+}
+
+pub fn exclusive_fullscreen() -> bool {
+    use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    let mut state = 0;
+    // SAFETY: the shell writes one state value into the local.
+    let read = unsafe { SHQueryUserNotificationState(&raw mut state) };
+    read == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -416,16 +443,34 @@ mod tests {
         use crate::{fault::Notice, snapshot::Snapshot, words};
         let at = |session: u64, problem: Option<Notice>| Snapshot { session_key: Some(session), problem, ..Snapshot::default() };
         let mut alerts = Alerts::default();
-        assert!(alerts.raise(&at(1, None)).is_none());
-        assert!(alerts.raise(&at(1, Some(Notice::warning("Saved, Not Renamed")))).is_none(), "a warning never opens it");
+        assert!(alerts.raise(&at(1, None), false).is_none());
+        assert!(alerts.raise(&at(1, Some(Notice::warning("Saved, Not Renamed"))), false).is_none(), "a warning never opens it");
         let stopped = words::trouble(recorder::controller::Trouble::Stopped, "collector detached");
-        assert_eq!(alerts.raise(&at(1, Some(stopped.clone()))), Some(&stopped));
-        assert!(alerts.raise(&at(1, Some(stopped.clone()))).is_none(), "the same ongoing error opens it once, so closing the panel keeps it closed");
-        assert!(alerts.raise(&at(1, Some(words::dropped_hours(2, 0, "")))).is_some(), "a different error opens it again");
-        assert!(alerts.raise(&at(1, Some(words::dropped_hours(3, 1, "")))).is_none(), "more of the same loss is the same error");
-        assert!(alerts.raise(&at(2, Some(words::dropped_hours(1, 0, "")))).is_some(), "the same loss in a new session is new");
-        assert!(alerts.raise(&at(2, None)).is_none());
-        assert!(alerts.raise(&at(2, Some(stopped))).is_some(), "an error that cleared and came back opens it again");
+        assert_eq!(alerts.raise(&at(1, Some(stopped.clone())), false), Some(Alert::Panel));
+        assert!(alerts.raise(&at(1, Some(stopped.clone())), false).is_none(), "the same ongoing error opens it once, so closing the panel keeps it closed");
+        assert!(alerts.raise(&at(1, Some(words::dropped_hours(2, 0, ""))), false).is_some(), "a different error opens it again");
+        assert!(alerts.raise(&at(1, Some(words::dropped_hours(3, 1, ""))), false).is_none(), "more of the same loss is the same error");
+        assert!(alerts.raise(&at(2, Some(words::dropped_hours(1, 0, ""))), false).is_some(), "the same loss in a new session is new");
+        assert!(alerts.raise(&at(2, None), false).is_none());
+        assert!(alerts.raise(&at(2, Some(stopped.clone())), false).is_some(), "an error that cleared and came back opens it again");
+    }
+
+    #[test]
+    fn over_an_exclusive_fullscreen_game_an_error_is_a_notification_and_the_panel_waits_for_the_game_to_leave_fullscreen() {
+        use crate::{fault::Notice, snapshot::Snapshot, words};
+        let at = |problem: Option<Notice>| Snapshot { session_key: Some(1), problem, ..Snapshot::default() };
+        let stopped = words::trouble(recorder::controller::Trouble::Stopped, "collector detached");
+        let mut alerts = Alerts::default();
+        assert_eq!(alerts.raise(&at(Some(stopped.clone())), true), Some(Alert::Notification(stopped.clone())), "nothing can draw over the game, so Windows is told instead");
+        assert!(alerts.waiting());
+        assert!(!alerts.released(true), "the panel waits while the game stays in exclusive fullscreen");
+        assert!(alerts.released(false), "and opens once it leaves");
+        assert!(!alerts.released(false), "once");
+        assert!(alerts.raise(&at(Some(stopped.clone())), false).is_none(), "the same error raises nothing more");
+        let mut cleared = Alerts::default();
+        cleared.raise(&at(Some(stopped)), true);
+        assert!(cleared.raise(&at(None), true).is_none());
+        assert!(!cleared.released(false), "an error that cleared while the game was fullscreen opens nothing afterwards");
     }
 
     #[test]
