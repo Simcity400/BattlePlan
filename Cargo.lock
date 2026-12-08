@@ -344,6 +344,7 @@ dependencies = [
  "app-state",
  "blake3",
  "catalogue",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gfx",
@@ -417,6 +418,7 @@ dependencies = [
  "viewer-scene-base",
  "views",
  "wgpu",
+ "widget-core",
  "widget-data",
  "widget-models",
  "windows",
@@ -1416,11 +1418,13 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot",
+ "scene-marks",
  "scene-style",
  "smallvec",
  "test-unify",
  "thiserror 2.0.20",
  "uuid",
+ "widget-core",
  "zerocopy",
 ]
 
@@ -4380,6 +4384,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "combine"
 version = "4.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6998,6 +7008,15 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "rand_core",
+]
+
+[[package]]
+name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "weezl",
 ]
 
 [[package]]
@@ -14278,6 +14297,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "video-export"
 version = "0.1.0"
 dependencies = [
+ "color_quant",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-regions",
@@ -14285,6 +14305,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "gif",
  "libc",
  "playback-clock",
  "recorder-derive-framework",

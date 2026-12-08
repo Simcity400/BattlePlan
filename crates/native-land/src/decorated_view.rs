@@ -91,6 +91,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
     }
 
     let mut b = TableBuilder::new(hour);
+    b.noun("Division", "Divisions");
     let who = b.who("division", "Division").pinned().id();
     let flags = b.flags("country", "Country").id();
     let medals_spec = &t.columns()[medals_col];
@@ -157,7 +158,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             r.country(&owner);
         }
     }
-    b.empty("No decorated divisions at this date.", None);
+    b.empty("No Decorated Divisions", None);
     b.build().map_err(|e| e.to_string())
 }
 

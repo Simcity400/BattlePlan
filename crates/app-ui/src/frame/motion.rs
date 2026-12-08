@@ -1,4 +1,9 @@
+use app_state::layout::PlacementId;
 use scene_style::{Motion as Curve, Motions};
+
+pub use app_base::ui_types::Expansion;
+
+const RETURN_DELAY: f32 = 0.020;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tween {
@@ -39,6 +44,14 @@ impl Tween {
         *self = Tween { from: self.value(), to, elapsed: 0.0, curve: Some(curve) };
     }
 
+    pub fn aim_after(&mut self, to: f32, curve: Curve, delay: f32, reduced: bool) {
+        let started = (to - self.to).abs() > f32::EPSILON;
+        self.aim(to, curve, reduced);
+        if started && self.moving() {
+            self.elapsed = -delay;
+        }
+    }
+
     fn step(&mut self, dt: f32) {
         let Some(curve) = self.curve else { return };
         self.elapsed += dt;
@@ -60,6 +73,8 @@ pub struct Goals {
     pub editing: bool,
     pub level: f32,
     pub surface: u8,
+    pub actions: super::PageActions,
+    pub expanded: Option<PlacementId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,7 +86,11 @@ pub struct Motion {
     pub speed: Option<(String, Tween)>,
     pub edit: Tween,
     pub level: Tween,
-    pub page: Tween,
+    pub grow: Tween,
+    pub others: Tween,
+    expanded: Option<PlacementId>,
+    pub actions_was: Option<super::PageActions>,
+    actions: Option<super::PageActions>,
     surface: Option<u8>,
     seek: Option<(f64, f64, Tween)>,
     shown_speed: Option<String>,
@@ -80,6 +99,11 @@ pub struct Motion {
 }
 
 impl Motion {
+    pub fn frame(&mut self, goals: &Goals, m: &Motions, reduced: bool, dt: f32) {
+        self.step(dt);
+        self.aim(goals, m, reduced);
+    }
+
     pub fn aim(&mut self, goals: &Goals, m: &Motions, reduced: bool) {
         let snap = reduced || !self.started;
         self.started = true;
@@ -87,12 +111,6 @@ impl Motion {
         let over = if goals.over > self.over.goal() { m.enter } else { m.exit };
         self.over.aim(goals.over, over, snap);
         let turned = matches!((goals.page, self.tint.as_ref()), (Some(page), Some(tint)) if (tint.goal() - page as f32).abs() > f32::EPSILON);
-        if turned && !snap {
-            self.page = Tween::at(1.0);
-            self.page.aim(0.0, m.page, false);
-        } else if snap {
-            self.page = Tween::at(0.0);
-        }
         match (goals.page, self.tint.as_mut()) {
             (Some(page), Some(tint)) => tint.aim(page as f32, m.page, snap),
             (Some(page), None) => self.tint = Some(Tween::at(page as f32)),
@@ -110,6 +128,13 @@ impl Motion {
             self.speed = None;
         }
         self.edit.aim(if goals.editing { 1.0 } else { 0.0 }, m.settle, snap);
+        let was = self.actions.replace(goals.actions).filter(|was| was.arranging() != goals.actions.arranging() && *was != super::PageActions::None && goals.actions != super::PageActions::None);
+        if snap {
+            self.actions_was = None;
+        } else if was.is_some() {
+            self.actions_was = was;
+        }
+        self.aim_expanded(goals.expanded, m, snap || turned);
         let switched = self.surface.replace(goals.surface).is_some_and(|was| was != goals.surface);
         self.level.aim(goals.level, if switched { m.page } else { m.hover }, snap);
         let was = std::mem::replace(&mut self.position, goals.position);
@@ -124,6 +149,35 @@ impl Motion {
         }
     }
 
+    fn aim_expanded(&mut self, goal: Option<PlacementId>, m: &Motions, quick: bool) {
+        match (goal, self.expanded) {
+            (Some(id), Some(held)) if id == held => {}
+            (Some(id), held) => {
+                if held.is_some() {
+                    self.grow = Tween::at(0.0);
+                }
+                self.expanded = Some(id);
+            }
+            (None, Some(_)) => {
+                self.grow.aim(0.0, m.layout, quick);
+                self.others.aim_after(1.0, m.enter, RETURN_DELAY, quick);
+                return;
+            }
+            (None, None) => {
+                if !self.others.moving() {
+                    self.others = Tween::at(1.0);
+                }
+                return;
+            }
+        }
+        self.grow.aim(1.0, m.layout, quick);
+        self.others.aim(0.0, m.exit, quick);
+    }
+
+    pub fn expansion(&self) -> Option<Expansion> {
+        self.expanded.map(|placement| Expansion { placement, grow: self.grow.value().clamp(0.0, 1.0), others: self.others.value().clamp(0.0, 1.0) })
+    }
+
     pub fn drawn(&self, position: f64) -> f64 {
         match self.seek {
             Some((from, to, glide)) if (to - position).abs() < f64::EPSILON => from + (to - from) * f64::from(glide.value()),
@@ -132,11 +186,17 @@ impl Motion {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit, &mut self.level, &mut self.page] {
+        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit, &mut self.level, &mut self.grow, &mut self.others] {
             tween.step(dt);
+        }
+        if self.grow.goal() <= 0.0 && !self.grow.moving() {
+            self.expanded = None;
         }
         if let Some(tint) = self.tint.as_mut() {
             tint.step(dt);
+        }
+        if !self.edit.moving() {
+            self.actions_was = None;
         }
         if let Some((_, fade)) = self.speed.as_mut() {
             fade.step(dt);
@@ -154,7 +214,7 @@ impl Motion {
     }
 
     pub fn moving(&self) -> bool {
-        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.page.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
+        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.grow.moving() || self.others.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
     }
 }
 
@@ -167,7 +227,7 @@ mod tests {
     }
 
     fn goals() -> Goals {
-        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0 }
+        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View { narrow: false }, expanded: None }
     }
 
     fn changes() -> Vec<(&'static str, Goals)> {
@@ -181,10 +241,12 @@ mod tests {
             ("seek", Goals { page: Some(3), position: Some(900.0), ..base.clone() }),
             ("play", Goals { page: Some(3), position: Some(900.0), playing: true, ..base.clone() }),
             ("speed change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
-            ("edit enter", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), editing: true, ..base.clone() }),
+            ("edit enter", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), editing: true, actions: crate::frame::PageActions::Arranging { reset: false, dirty: false }, ..base.clone() }),
             ("edit leave", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
             ("speed level change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 4.0, ..base.clone() }),
-            ("map to page switch", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, ..base }),
+            ("map to page switch", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, ..base.clone() }),
+            ("widget expand", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, expanded: Some(PlacementId(4)), ..base.clone() }),
+            ("widget restore", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, expanded: None, ..base }),
         ]
     }
 
@@ -210,9 +272,60 @@ mod tests {
     fn every_shell_motion_finishes_in_one_frame_under_reduced_motion_and_eases_without_it() {
         assert!(moving_after_one_frame(true).is_empty(), "sidebar, overlay, page switch, seek, play, speed and edit all snap under reduced motion");
         let eased = moving_after_one_frame(false);
-        for name in ["sidebar hide", "sidebar show", "sidebar over the page opens", "sidebar over the page closes", "page switch", "seek", "play", "speed change", "edit enter", "edit leave", "speed level change", "map to page switch"] {
+        for name in ["sidebar hide", "sidebar show", "sidebar over the page opens", "sidebar over the page closes", "page switch", "seek", "play", "speed change", "edit enter", "edit leave", "speed level change", "map to page switch", "widget expand", "widget restore"] {
             assert!(eased.contains(&name), "{name} eases without reduced motion: {eased:?}");
         }
+    }
+
+    #[test]
+    fn a_widget_grows_from_its_tile_while_the_others_fade_out_and_lies_back_with_the_others_returning_a_beat_later() {
+        let motions = motions();
+        let mut motion = Motion::default();
+        motion.aim(&goals(), &motions, false);
+        assert_eq!(motion.expansion(), None, "nothing is expanded at rest");
+        let expanded = Goals { expanded: Some(PlacementId(4)), ..goals() };
+        motion.aim(&expanded, &motions, false);
+        motion.step(0.08);
+        let mid = motion.expansion().expect("the widget is growing");
+        assert!(mid.placement == PlacementId(4) && mid.grow > 0.0 && mid.grow < 1.0 && mid.others > 0.0 && mid.others < 1.0, "a third of the way in, the widget grows and the others fade: {mid:?}");
+        for _ in 0..30 {
+            motion.aim(&expanded, &motions, false);
+            motion.step(1.0 / 60.0);
+        }
+        assert_eq!(motion.expansion(), Some(Expansion { placement: PlacementId(4), grow: 1.0, others: 0.0 }), "at rest it fills the area and the others are gone");
+        motion.aim(&goals(), &motions, false);
+        motion.step(0.010);
+        let back = motion.expansion().expect("the widget is lying back");
+        assert!(back.grow < 1.0 && back.others == 0.0, "the others wait a beat before they return: {back:?}");
+        for _ in 0..6 {
+            motion.aim(&goals(), &motions, false);
+            motion.step(1.0 / 60.0);
+        }
+        let returning = motion.expansion().expect("the widget is still lying back");
+        assert!(returning.others > 0.0, "a beat later the others are fading back in, however often the goal is aimed again: {returning:?}");
+        for _ in 0..30 {
+            motion.aim(&goals(), &motions, false);
+            motion.step(1.0 / 60.0);
+        }
+        assert_eq!((motion.expansion(), motion.others.value(), motion.moving()), (None, 1.0, false), "on its tile again the expansion is over and every widget is shown");
+        motion.aim(&expanded, &motions, true);
+        assert_eq!(motion.expansion(), Some(Expansion { placement: PlacementId(4), grow: 1.0, others: 0.0 }), "reduced motion expands at once");
+        motion.aim(&goals(), &motions, true);
+        motion.step(0.0);
+        assert_eq!(motion.expansion(), None, "and restores at once");
+    }
+
+    #[test]
+    fn a_motion_asked_for_on_the_first_frame_after_a_long_rest_starts_there_rather_than_finishing_in_the_gap() {
+        let motions = motions();
+        let mut motion = Motion::default();
+        motion.frame(&goals(), &motions, false, 1.0 / 60.0);
+        motion.frame(&Goals { expanded: Some(PlacementId(4)), side: 0.0, ..goals() }, &motions, false, 5.0);
+        assert_eq!(motion.expansion().map(|e| e.grow), Some(0.0), "five idle seconds do not count towards a motion asked for after them");
+        assert!(motion.side.moving());
+        motion.frame(&Goals { expanded: Some(PlacementId(4)), side: 0.0, ..goals() }, &motions, false, 1.0 / 60.0);
+        let grow = motion.expansion().map_or(0.0, |e| e.grow);
+        assert!(grow > 0.0 && grow < 1.0 && motion.side.moving(), "the widget grows and the sidebar hides over the frames that follow: {grow}");
     }
 
     #[test]
@@ -226,5 +339,29 @@ mod tests {
         assert!(drawn > 100.0 && drawn < 500.0, "the playhead is on its way: {drawn}");
         motion.aim(&Goals { position: Some(501.0), follow: true, ..goals() }, &motions, false);
         assert_eq!(motion.drawn(501.0), 501.0, "while playing the playhead is the data");
+    }
+
+    #[test]
+    fn the_page_actions_left_behind_by_an_edit_switch_are_held_only_while_the_edit_tween_runs() {
+        let motions = motions();
+        let arranging = Goals { editing: true, actions: crate::frame::PageActions::Arranging { reset: false, dirty: true }, ..goals() };
+        for reduced in [false, true] {
+            let mut motion = Motion::default();
+            motion.aim(&goals(), &motions, reduced);
+            motion.aim(&arranging, &motions, reduced);
+            motion.step(1.0 / 60.0);
+            let held = if reduced { None } else { Some(goals().actions) };
+            assert_eq!(motion.actions_was, held, "entering edit fades the view set out over the arranging set, and reduced motion swaps them");
+            motion.aim(&Goals { actions: crate::frame::PageActions::Arranging { reset: true, dirty: true }, ..arranging.clone() }, &motions, reduced);
+            assert_eq!(motion.actions_was, held, "a change within the arranging set starts no new fade");
+            for _ in 0..60 {
+                motion.step(1.0 / 60.0);
+            }
+            assert_eq!(motion.actions_was, None, "the old set is let go once the switch settles");
+            motion.aim(&goals(), &motions, reduced);
+            motion.step(1.0 / 60.0);
+            let left = if reduced { None } else { Some(crate::frame::PageActions::Arranging { reset: true, dirty: true }) };
+            assert_eq!(motion.actions_was, left, "leaving edit fades the arranging set out as it was");
+        }
     }
 }

@@ -77,6 +77,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let mut rows = chosen::rows(t, country, tag)?;
     rows.sort_by_key(|&row| (chosen::number(t, row, ordinal).is_none(), chosen::number(t, row, ordinal), t.rows()[row].key.as_str().parse::<u64>().ok()));
     let mut b = TableBuilder::new(hour);
+    b.noun("Template", "Templates");
     let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
     let fielded_col = b.figure("fielded", "Fielded", Format::Integer).absent(chosen::absent()).id();
     let battalions_col = b.text("battalions", "Battalions").id();
@@ -87,7 +88,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty("No division templates at this date.", None);
+        b.empty("No Division Templates", None);
     }
     let status = |row: usize| match t.cell(row, obsolete).value() {
         Some(Value::Known(_)) => Status::Obsolete,

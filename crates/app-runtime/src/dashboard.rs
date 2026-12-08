@@ -143,6 +143,7 @@ pub struct Widget {
     pub patches: u64,
     seen: u64,
     pub hidden: bool,
+    pub excluded: bool,
     pub map: bool,
 }
 
@@ -189,6 +190,7 @@ struct Inputs {
     player: Option<String>,
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
+    expanded: Option<PlacementId>,
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
@@ -206,6 +208,7 @@ pub struct Shown<'a> {
     pub player: Option<&'a str>,
     pub countries: Option<&'a Arc<[crate::header::Country]>>,
     pub editing: bool,
+    pub expanded: Option<PlacementId>,
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
@@ -255,6 +258,60 @@ pub struct Dashboard {
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
+    turn: Turn,
+    solo: Option<(PlacementId, f32)>,
+}
+
+#[derive(Default)]
+struct Turn {
+    leaving: Vec<(WidgetId, f32)>,
+    entering: Vec<(WidgetId, f32)>,
+}
+
+impl Turn {
+    fn is_empty(&self) -> bool {
+        self.leaving.is_empty() && self.entering.is_empty()
+    }
+
+    fn retire(&mut self, id: WidgetId, renderer: &mut Renderer) {
+        let shown = self.entering.iter().position(|(entering, _)| *entering == id).map_or(1.0, |at| self.entering.swap_remove(at).1);
+        if shown > 0.0 {
+            self.leaving.push((id, shown));
+        } else {
+            let _ = renderer.remove_widget(id);
+        }
+    }
+
+    fn enter(&mut self, id: WidgetId) {
+        self.entering.push((id, 0.0));
+    }
+
+    fn shown(&self, id: WidgetId) -> f32 {
+        self.entering.iter().find(|(entering, _)| *entering == id).map_or(1.0, |(_, shown)| *shown)
+    }
+
+    fn step(&mut self, by: f32, renderer: &mut Renderer) {
+        self.leaving.retain_mut(|(id, shown)| {
+            *shown = (*shown - by).max(0.0);
+            if *shown > 0.0 {
+                let _ = renderer.set_fade(*id, *shown);
+                true
+            } else {
+                let _ = renderer.remove_widget(*id);
+                false
+            }
+        });
+        for (_, shown) in &mut self.entering {
+            *shown = (*shown + by).min(1.0);
+        }
+    }
+
+    fn clear(&mut self, renderer: &mut Renderer) {
+        for (id, _) in self.leaving.drain(..) {
+            let _ = renderer.remove_widget(id);
+        }
+        self.entering.clear();
+    }
 }
 
 fn undrawn(title: &str, error: &scene_render::RenderError) -> String {
@@ -282,7 +339,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -441,6 +498,7 @@ impl Dashboard {
     }
 
     pub fn clear(&mut self, renderer: &mut Renderer) {
+        self.turn.clear(renderer);
         for widget in self.widgets.drain(..) {
             let _ = renderer.remove_widget(widget.id);
         }
@@ -452,6 +510,7 @@ impl Dashboard {
     }
 
     pub fn forget(&mut self) {
+        self.turn = Turn::default();
         self.widgets.clear();
         self.page = None;
         self.parts.clear();
@@ -501,13 +560,15 @@ impl Dashboard {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
     }
 
-    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, turning: bool, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
+        let mut gone: Vec<(PlacementId, WidgetId)> = Vec::new();
+        let unchanged: std::collections::BTreeSet<PlacementId> = self.content.iter().filter(|_| turning).flat_map(|held| &held.placements).filter(|old| content.placements.iter().any(|new| new.id == old.id && new.view == old.view && new.options == old.options)).map(|old| old.id).collect();
         for widget in self.widgets.drain(..) {
             if !matches!(widget.drawn, Drawn::Alone(_)) {
                 kept.insert(widget.placement, widget.id);
             } else {
-                let _ = renderer.remove_widget(widget.id);
+                gone.push((widget.placement, widget.id));
             }
         }
         let (mut engine, mut presentations, mut times) = (Vec::new(), Vec::new(), Vec::new());
@@ -532,20 +593,30 @@ impl Dashboard {
                 }
                 (title, Resolved::Alone(panel)) => (title, Drawn::Alone(panel)),
             };
-            let reuse = (!matches!(drawn, Drawn::Alone(_))).then(|| kept.remove(&placement.id)).flatten();
+            let reuse = (!matches!(drawn, Drawn::Alone(_)) && (!turning || unchanged.contains(&placement.id))).then(|| kept.remove(&placement.id)).flatten();
             let id = match reuse {
                 Some(id) => {
                     let _ = renderer.set_placement(id, self.laid(placement.id, rect));
                     id
                 }
-                None => renderer.add_widget(self.laid(placement.id, rect)).map_err(|error| error.to_string())?,
+                None => {
+                    let id = renderer.add_widget(self.laid(placement.id, rect)).map_err(|error| error.to_string())?;
+                    if turning && !is_preview(placement.id) {
+                        self.turn.enter(id);
+                    }
+                    id
+                }
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
-            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, map });
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, excluded: false, map });
         }
-        for id in kept.into_values() {
-            let _ = renderer.remove_widget(id);
+        for (placement, id) in gone.into_iter().chain(kept) {
+            if turning && !is_preview(placement) {
+                self.turn.retire(id, renderer);
+            } else {
+                let _ = renderer.remove_widget(id);
+            }
         }
         Ok(((engine, presentations, times), parts))
     }
@@ -563,6 +634,7 @@ impl Dashboard {
             && (content.role, content.branch, content.extent, content.revision) == (shown.role, shown.branch, shown.extent, shown.revision)
             && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
+            && inputs.expanded == shown.expanded
             && countries
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
@@ -582,6 +654,7 @@ impl Dashboard {
             player: shown.player.map(str::to_owned),
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,
+            expanded: shown.expanded,
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
@@ -593,6 +666,25 @@ impl Dashboard {
         self.bottom = height;
         self.area = area;
         self.place(rects, renderer);
+        self.apply_solo(renderer);
+    }
+
+    pub fn set_solo(&mut self, solo: Option<(PlacementId, f32)>, renderer: &mut Renderer) {
+        if self.solo != solo {
+            self.solo = solo;
+            self.apply_solo(renderer);
+        }
+    }
+
+    fn apply_solo(&mut self, renderer: &mut Renderer) {
+        for widget in &mut self.widgets {
+            let solo = match self.solo {
+                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) => others,
+                _ => 1.0,
+            };
+            widget.excluded = solo <= 0.0;
+            let _ = renderer.set_fade(widget.id, solo * self.turn.shown(widget.id));
+        }
         self.reveal();
     }
 
@@ -601,7 +693,7 @@ impl Dashboard {
         self.area = area;
         if self.content.as_ref() == Some(&content) {
             self.place(rects, renderer);
-            self.reveal();
+            self.apply_solo(renderer);
             return Ok(());
         }
         if self.same_base(&content) && self.presentations_only(&content) {
@@ -614,15 +706,16 @@ impl Dashboard {
             }
             self.content = Some(content);
             self.place(rects, renderer);
-            self.reveal();
+            self.apply_solo(renderer);
             return Ok(());
         }
         let fresh = !self.same_base(&content);
+        let turning = !fresh && self.content.as_ref().is_some_and(|held| held.page != content.page);
         if fresh {
             self.clear(renderer);
             self.generation += 1;
         }
-        let ((placements, presentations, times), lists) = self.build(&content, rects, renderer)?;
+        let ((placements, presentations, times), lists) = self.build(&content, rects, turning, renderer)?;
         match self.page.as_mut() {
             Some(page) if !fresh => {
                 if let Some(span) = timeline::Span::new(content.extent.first, content.extent.last) {
@@ -664,7 +757,7 @@ impl Dashboard {
             self.parts.push(part);
         }
         self.content = Some(content);
-        self.reveal();
+        self.apply_solo(renderer);
         Ok(())
     }
 
@@ -692,7 +785,7 @@ impl Dashboard {
         let offset = self.offset;
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
-            widget.hidden = !is_preview(widget.placement) && !rect.intersects(&area);
+            widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
             if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
                 page.show(index, !widget.hidden);
             }
@@ -820,8 +913,21 @@ impl Dashboard {
         page.lookahead(index)
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn turning(&self) -> bool {
+        !self.turn.is_empty()
+    }
+
+    pub fn turn_counts(&self) -> (usize, usize) {
+        (self.turn.leaving.len(), self.turn.entering.len())
+    }
+
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, turn: f32, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
+        if !self.turn.is_empty() {
+            self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
+            self.apply_solo(renderer);
+            self.turn.entering.retain(|(_, shown)| *shown < 1.0);
+        }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
         let mut failed = None;
@@ -1074,6 +1180,9 @@ impl Dashboard {
 
     pub fn map_body(&self, placement: PlacementId) -> Option<Rect> {
         let widget = self.widgets.iter().find(|widget| widget.map && widget.placement == placement)?;
+        if self.solo.is_some_and(|(expanded, _)| expanded != placement) {
+            return None;
+        }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
         let shown = self.scrolled(widget.rect);
         let body = panel.body_rect()?;
@@ -1116,6 +1225,9 @@ impl Dashboard {
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
         self.widgets().iter().position(|widget| {
             let rect = self.shown_rect(widget);
+            if widget.excluded {
+                return false;
+            }
             at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
         })
     }

@@ -71,7 +71,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
     assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
-    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "\u{2014}");
+    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "Not applicable", "an inapplicable reading speaks its own state, never a bare dash or the missing-data words");
     assert_eq!(
         spoken(
             &Value::partial(f(15.0), reason("Gaps"), Bound::Partial),

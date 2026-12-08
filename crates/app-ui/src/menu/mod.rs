@@ -1,4 +1,5 @@
 pub mod build;
+pub mod controls;
 pub mod host;
 pub mod layout;
 pub mod modal;
@@ -40,6 +41,7 @@ pub enum Look {
     Tile { selected: bool, filled: bool },
     Search { holding: bool },
     Nav { current: bool },
+    Swatch { colour: Option<scene_marks::Color> },
     Bare,
 }
 
@@ -50,6 +52,12 @@ pub struct Live {
     pub focused: bool,
     pub lit: bool,
     pub dim: bool,
+}
+
+impl Live {
+    pub fn scene(self) -> chrome_controls::scene::Live {
+        chrome_controls::scene::Live { hovered: self.hovered || self.lit, pressed: self.pressed, ring: self.focused && !self.dim, held: self.dim }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,17 +89,18 @@ pub enum Kind {
     Shape { fill: Option<ColourRole>, line: Option<ColourRole>, radius: f32, corners: scene_marks::Corners },
     Hatch { radius: f32 },
     Rule,
-    Switch { on: bool, live: Live },
+    Switch { value: chrome_controls::Toggle, live: Live },
     Field { placeholder: String, empty: bool },
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
+    Samples { colours: Vec<scene_marks::Color> },
     Wire(Wire),
     Orb(Orb),
     Mono { text: String, ink: ColourRole, wrap: bool },
     Fade { role: ColourRole, radius: f32 },
     Spectrum { hue: Option<f32> },
     Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
-    Thumb { at: f32 },
+    Thumb { at: f32, held: bool },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
 }
 

@@ -12,7 +12,7 @@ use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 use crate::focus::{ART_AT, COMPLETED, COMPLETED_AT, CONTINUOUS, DURATION_AT, FOCUS, GAIN_AT, LISTED_AT, NAME_AT, NO_ROW, PAUSED_AT, PROGRESS_AT, ROLE_AT};
 
 pub const CHOOSE: &str = "Choose a country to see its national focus.";
-pub const NONE: &str = "No national focus at this date.";
+pub const NONE: &str = "No National Focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
 const NOT_A_ROW: &str = "The dataset holds no reading here";

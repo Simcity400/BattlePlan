@@ -18,7 +18,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::organisations::spell_token;
-use crate::spending::{DEFINITIONS_INPUT, stirred};
+use crate::spending::DEFINITIONS_INPUT;
 
 pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "Recorded equipment type name for a produced model row").label("Type");
 pub const REWORKS: ColumnSpec = ColumnSpec::new(
@@ -289,11 +289,16 @@ pub struct ProducedModels {
     recorded_countries: HashSet<u32>,
     now_designs: BTreeMap<DesignKey, (DesignRow, u32)>,
     now_rockets: BTreeMap<RocketKey, RocketRow>,
-    emitted: HashMap<u32, Vec<((u8, u32, u8, u64), RowKey)>>,
+    emitted: HashMap<u32, HashMap<(u8, u32, u8, u64), RowKey>>,
+    look_cache: HashMap<LookKey, (Option<u32>, NameKey, [Cell; NAMED], bool)>,
     unplaced: BTreeSet<u32>,
     last_lines_unknown: (bool, bool, u8),
     last_rocket_unknown: (bool, bool),
     last_world_rockets: bool,
+    last_lines_cov: Option<ProductionCoverage>,
+    last_rocket_run_cov: Option<ProductionCoverage>,
+    arch_tokens: HashSet<u32>,
+    aux_complete: [bool; 3],
 }
 
 fn merged(banked: Option<&[i64; 4]>, reason: u8, now: Option<DesignRow>, purpose: u8) -> DesignRow {
@@ -333,10 +338,15 @@ impl ProducedModels {
             now_designs: BTreeMap::new(),
             now_rockets: BTreeMap::new(),
             emitted: HashMap::new(),
+            look_cache: HashMap::new(),
             unplaced: BTreeSet::new(),
             last_lines_unknown: (false, false, 0),
             last_rocket_unknown: (false, false),
             last_world_rockets: false,
+            last_lines_cov: None,
+            last_rocket_run_cov: None,
+            arch_tokens: HashSet::new(),
+            aux_complete: [false; 3],
         }
     }
 
@@ -346,6 +356,8 @@ impl ProducedModels {
         self.shown.refuse(Some(Arc::from(why)));
         self.keyed.clear();
         self.emitted.clear();
+        self.look_cache.clear();
+        self.arch_tokens.clear();
         self.unplaced.clear();
         self.recorded_countries.clear();
         self.now_designs.clear();
@@ -384,12 +396,20 @@ impl ProducedModels {
     }
 
     fn look(&mut self, at: &Hour<'_>, (id, kind, variant): LookKey, fresh: Option<u32>) -> (NameKey, [Cell; NAMED], bool) {
+        if let Some((cached_fresh, key, cells, recorded)) = self.look_cache.get(&(id, kind, variant))
+            && *cached_fresh == fresh
+        {
+            return (key.clone(), cells.clone(), *recorded);
+        }
         let (design, equipment) = match (fresh, self.looks.get(&(id, kind, variant)).map(NameKey::list)) {
             (None, Some([design, equipment, ..])) => (design.clone(), equipment.clone()),
             (token, _) => {
                 let holders = at.holders();
                 let (_, design) = self.designs.design_keyed(at, holders, variant);
                 let token = token.unwrap_or_else(|| self.archetype_of(&at.input(DEFINITIONS), 0, variant));
+                if token != 0 {
+                    self.arch_tokens.insert(token);
+                }
                 (design, type_key(token, &at.input(LEXICAL), self.fields.literal))
             }
         };
@@ -400,6 +420,7 @@ impl ProducedModels {
         }
         let cells = model_cells(&self.names, &self.definitions, &key).unwrap_or(UNNAMED);
         let recorded = matches!(key.list().get(1).and_then(NameKey::spelled), Some(Spelled::Spelling(_)));
+        self.look_cache.insert((id, kind, variant), (fresh, key.clone(), cells.clone(), recorded));
         (key, cells, recorded)
     }
 
@@ -445,11 +466,11 @@ impl ProducedModels {
         c_cells.extend(UNNAMED.into_iter().skip(1));
         c_cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
 
-        let mut new_emitted: Vec<((u8, u32, u8, u64), RowKey)> = Vec::new();
+        let mut new_emitted: HashMap<(u8, u32, u8, u64), RowKey> = HashMap::new();
         let c_id = (0, slot, 0, 0);
         self.keyed.set(&c_key, NameKey::Code(COUNTRY_ROW));
         self.shown.set(c_id, c_key.clone(), c_cells);
-        new_emitted.push((c_id, c_key));
+        new_emitted.insert(c_id, c_key);
 
         let mut models: Vec<(u8, u64, u32, String, i64, Option<u32>)> = Vec::new();
         for &id in &ids {
@@ -499,14 +520,13 @@ impl ProducedModels {
             let m_id = (1, slot, kind, variant);
             self.keyed.set(&m_key, name_key);
             self.shown.set(m_id, m_key.clone(), cells);
-            new_emitted.push((m_id, m_key));
+            new_emitted.insert(m_id, m_key);
         }
 
         if let Some(old) = old {
-            let keep_ids: HashSet<(u8, u32, u8, u64)> = new_emitted.iter().map(|(id, _)| *id).collect();
-            let keep_keys: HashSet<RowKey> = new_emitted.iter().map(|(_, k)| k.clone()).collect();
+            let keep_keys: HashSet<&RowKey> = new_emitted.values().collect();
             for (id, key) in old {
-                if !keep_ids.contains(&id) {
+                if !new_emitted.contains_key(&id) {
                     self.shown.remove(id);
                 }
                 if !keep_keys.contains(&key) {
@@ -515,6 +535,75 @@ impl ProducedModels {
             }
         }
         self.emitted.insert(slot, new_emitted);
+    }
+
+    fn emit_model(&mut self, at: &Hour<'_>, slot: u32, id: u32, kind: u8, variant: u64) {
+        let Some(country_key) = at.holders().country(slot).map(|c| c.key.as_str().to_owned()) else {
+            return;
+        };
+        let definitions = at.input(DEFINITIONS);
+        let m_id = (1, slot, kind, variant);
+        let built: Option<(String, i64, Option<u32>)> = if kind == DESIGN {
+            let mut purposes: BTreeSet<u8> = self.now_designs.range((id, variant, 0)..=(id, variant, u8::MAX)).map(|(&(_, _, p), _)| p).collect();
+            purposes.extend(self.designs_bank.banked_range((id, variant, 0)..=(id, variant, u8::MAX)).map(|(&(_, _, p), _)| p));
+            if purposes.is_empty() {
+                None
+            } else {
+                let mut rows = Vec::with_capacity(purposes.len());
+                let mut arch: Option<u32> = None;
+                for purpose in purposes {
+                    let key = (id, variant, purpose);
+                    let reason = self.reasons.get(&key).copied().unwrap_or(0);
+                    let now = self.now_designs.get(&key).copied();
+                    rows.push(merged(self.designs_bank.banked(&key), reason, now.map(|(r, _)| r), purpose));
+                    if let Some((_, a)) = now {
+                        arch = Some(arch.unwrap_or(0).max(a));
+                    }
+                }
+                let fresh = arch.map(|a| self.archetype_of(&definitions, a, variant));
+                Some((encode_design_rows(&rows), 0, fresh))
+            }
+        } else {
+            let key = (id, variant);
+            let now = self.now_rockets.get(&key).copied();
+            match (self.rockets_bank.banked(&key), now) {
+                (None, Some(now)) => {
+                    let fresh = Some(self.archetype_of(&definitions, 0, variant));
+                    Some((encode_rocket_row(now), 2, fresh))
+                }
+                (Some(&[units, inexact, spent]), now) => {
+                    let now_row = now.unwrap_or(RocketRow { units: 0, units_exact: true, spent: 0 });
+                    let row = RocketRow { units: units.saturating_add(now_row.units), units_exact: inexact == 0 && now_row.units_exact, spent: spent.saturating_add(now_row.spent) };
+                    let fresh = now.map(|_| self.archetype_of(&definitions, 0, variant));
+                    Some((encode_rocket_row(row), 2, fresh))
+                }
+                (None, None) => None,
+            }
+        };
+
+        if let Some((payload, flag, fresh)) = built {
+            let (name_key, named, recorded) = self.look(at, (id, kind, variant), fresh);
+            let payload = Text::new(payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+            let letter = if kind == DESIGN { 'd' } else { 'r' };
+            let m_key = RowKey::new(format!("M/{country_key}/{letter}:{variant}"));
+            let mut cells = named.to_vec();
+            cells.extend([Cell::Value(Value::known(Fixed::from(i64::from(recorded) | flag))), payload]);
+            self.keyed.set(&m_key, name_key);
+            self.shown.set(m_id, m_key.clone(), cells);
+            if let Some(slot_map) = self.emitted.get_mut(&slot)
+                && let Some(prev_key) = slot_map.insert(m_id, m_key.clone())
+                && prev_key != m_key
+            {
+                self.keyed.forget(&prev_key);
+            }
+        } else {
+            self.shown.remove(m_id);
+            if let Some(slot_map) = self.emitted.get_mut(&slot)
+                && let Some(prev_key) = slot_map.remove(&m_id)
+            {
+                self.keyed.forget(&prev_key);
+            }
+        }
     }
 
     fn populate_unplaced(&mut self, at: &Hour<'_>) {
@@ -536,6 +625,9 @@ impl ProducedModels {
         self.last_lines_unknown = (lines_units, lines_spending, lines_reason);
         self.last_rocket_unknown = (run_units, run_spending);
         self.last_world_rockets = world_rockets;
+        self.last_lines_cov = lines_cov;
+        self.last_rocket_run_cov = rocket_run_cov;
+        self.aux_complete = [at.input(DEFINITIONS).complete(), coverage.complete(), at.input(LEXICAL).complete()];
 
         self.recorded_countries.clear();
         if countries.complete() {
@@ -614,6 +706,8 @@ impl ProducedModels {
         all_ids.extend(self.rockets_bank.banked_keys().map(|&(id, _)| id));
 
         self.emitted.clear();
+        self.look_cache.clear();
+        self.arch_tokens.clear();
         self.unplaced.clear();
         let before: Vec<(u8, u32, u8, u64)> = self.shown.ids().collect();
         let mut slots: BTreeSet<u32> = BTreeSet::new();
@@ -632,11 +726,11 @@ impl ProducedModels {
         for slot in slots {
             self.emit_slot(at, slot, lines_cov, rocket_run_cov, world_rockets);
         }
-        let shown_ids: HashSet<(u8, u32, u8, u64)> = self.emitted.values().flatten().map(|(id, _)| *id).collect();
+        let shown_ids: HashSet<(u8, u32, u8, u64)> = self.emitted.values().flat_map(|m| m.keys().copied()).collect();
         for id in before.into_iter().filter(|id| !shown_ids.contains(id)) {
             self.shown.remove(id);
         }
-        let shown_keys: HashSet<String> = self.emitted.values().flatten().map(|(_, k)| k.as_str().to_owned()).collect();
+        let shown_keys: HashSet<String> = self.emitted.values().flat_map(|m| m.values()).map(|k| k.as_str().to_owned()).collect();
         self.keyed.retain(|row| shown_keys.contains(row));
         self.populate_unplaced(at);
     }
@@ -687,6 +781,13 @@ impl Fold for ProducedModels {
         let (run_units, run_spending, _) = unknown(rocket_run_cov);
         let rocket_unknown = (run_units, run_spending);
 
+        let definitions = at.input(DEFINITIONS);
+        let lexical = at.input(LEXICAL);
+        let aux_now = [definitions.complete(), coverage.complete(), lexical.complete()];
+        let lex_hit = !lexical.quiet()
+            && (lexical.deleted().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32)))
+                || lexical.touched().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32))));
+
         let rebuild_all = self.refused
             || at.fresh
             || holders.whole()
@@ -697,12 +798,23 @@ impl Fold for ProducedModels {
             || !countries.complete()
             || totals.whole
             || totals.moved
+            || countries.whole
+            || countries.moved
             || rockets.whole
             || rockets.moved
             || world_rockets != self.last_world_rockets
             || lines_unknown != self.last_lines_unknown
             || rocket_unknown != self.last_rocket_unknown
-            || [DEFINITIONS, COUNTRIES, COVERAGE, LEXICAL].iter().any(|&i| stirred(&at.input(i)));
+            || lines_cov != self.last_lines_cov
+            || rocket_run_cov != self.last_rocket_run_cov
+            || aux_now != self.aux_complete
+            || definitions.whole
+            || definitions.moved
+            || coverage.whole
+            || coverage.moved
+            || lexical.whole
+            || lexical.moved
+            || lex_hit;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -712,14 +824,33 @@ impl Fold for ProducedModels {
             return;
         }
         let (lines_units, lines_spending, lines_reason) = lines_unknown;
+        let mut dirty_models: BTreeSet<(u32, u8, u64)> = BTreeSet::new();
         let mut dirty_ids: BTreeSet<u32> = BTreeSet::new();
         let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
+        let mut country_row_dirty_ids: BTreeSet<u32> = BTreeSet::new();
+        if !countries.quiet() {
+            for &(_, key) in countries.deleted() {
+                let id = key as u32;
+                if self.recorded_countries.remove(&id) {
+                    country_row_dirty_ids.insert(id);
+                    dirty_ids.insert(id);
+                }
+            }
+            for (_, key) in countries.touched() {
+                let id = key as u32;
+                if self.recorded_countries.insert(id) {
+                    country_row_dirty_ids.insert(id);
+                    dirty_ids.insert(id);
+                }
+            }
+        }
         if !totals.quiet() {
             for &(_, key) in totals.deleted() {
                 let dkey = ((key >> 72) as u32, (key >> 8) as u64, key as u8);
                 if self.now_designs.remove(&dkey).is_some() {
                     self.designs_bank.release(&dkey);
                     self.held_reasons.remove(&dkey);
+                    dirty_models.insert((dkey.0, DESIGN, dkey.1));
                     dirty_ids.insert(dkey.0);
                 }
             }
@@ -745,6 +876,7 @@ impl Fold for ProducedModels {
                     self.held_reasons.remove(&dkey);
                 }
                 if self.now_designs.insert(dkey, (row, arch)) != Some((row, arch)) {
+                    dirty_models.insert((id, DESIGN, variant));
                     dirty_ids.insert(id);
                 }
             }
@@ -757,6 +889,7 @@ impl Fold for ProducedModels {
                 let rkey = ((key >> 64) as u32, key as u64);
                 if self.now_rockets.remove(&rkey).is_some() {
                     self.rockets_bank.release(&rkey);
+                    dirty_models.insert((rkey.0, ROCKET, rkey.1));
                     dirty_ids.insert(rkey.0);
                 }
             }
@@ -777,19 +910,49 @@ impl Fold for ProducedModels {
                 let inexact = !rocket.units_exact || run_units || own_units || run_spending || own_spending;
                 self.rockets_bank.hold((id, variant), [rocket.units, i64::from(inexact), rocket.spent]);
                 if self.now_rockets.insert((id, variant), rocket) != Some(rocket) {
+                    dirty_models.insert((id, ROCKET, variant));
                     dirty_ids.insert(id);
                 }
             }
         }
-        if !changed.variants.is_empty() {
-            let vset: HashSet<u64> = changed.variants.iter().copied().collect();
+        let mut dirty_variants: HashSet<u64> = changed.variants.iter().copied().collect();
+        if !definitions.quiet() {
+            for &(_, key) in definitions.deleted() {
+                dirty_variants.insert(key as u64);
+            }
+            for (_, key) in definitions.touched() {
+                dirty_variants.insert(key as u64);
+            }
+        }
+        if !coverage.quiet() {
+            for (_, key) in coverage.deleted().iter().copied().chain(coverage.touched()) {
+                let id = (key >> 8) as u32;
+                if id != ProductionCoverageRow::RUN {
+                    country_row_dirty_ids.insert(id);
+                    dirty_ids.insert(id);
+                    if world_rockets {
+                        for (&(rid, variant), &rocket) in self.now_rockets.range((id, 0)..=(id, u64::MAX)) {
+                            let own_cov = self.read_cov(&coverage, u128::from(rid) << 8 | u128::from(ProductionCoverageRow::ROCKET));
+                            let (own_units, own_spending, _) = unknown(own_cov);
+                            let inexact = !rocket.units_exact || run_units || own_units || run_spending || own_spending;
+                            self.rockets_bank.hold((rid, variant), [rocket.units, i64::from(inexact), rocket.spent]);
+                            dirty_models.insert((rid, ROCKET, variant));
+                        }
+                    }
+                }
+            }
+        }
+        if !dirty_variants.is_empty() {
+            self.look_cache.retain(|&(_, _, v), _| !dirty_variants.contains(&v));
             for &(id, variant, _) in self.now_designs.keys().chain(self.designs_bank.banked_keys()) {
-                if vset.contains(&variant) {
+                if dirty_variants.contains(&variant) {
+                    dirty_models.insert((id, DESIGN, variant));
                     dirty_ids.insert(id);
                 }
             }
             for &(id, variant) in self.now_rockets.keys().chain(self.rockets_bank.banked_keys()) {
-                if vset.contains(&variant) {
+                if dirty_variants.contains(&variant) {
+                    dirty_models.insert((id, ROCKET, variant));
                     dirty_ids.insert(id);
                 }
             }
@@ -808,13 +971,25 @@ impl Fold for ProducedModels {
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
         }
+        let mut incremental: Vec<(u32, u32, u8, u64)> = Vec::new();
         for id in dirty_ids {
             let active = self.id_active(id);
             let mut placed = false;
             for slot in holders.holding().slots_of_id(id) {
                 if holders.country(slot).is_some() {
-                    dirty_slots.insert(slot);
                     placed = true;
+                    let can_incremental = active
+                        && !country_row_dirty_ids.contains(&id)
+                        && !dirty_slots.contains(&slot)
+                        && self.emitted.contains_key(&slot)
+                        && holders.holding().ids_of_slot(slot).filter(|&other| self.id_active(other)).count() == 1;
+                    if can_incremental {
+                        for &(_, kind, variant) in dirty_models.range((id, 0, 0)..=(id, u8::MAX, u64::MAX)) {
+                            incremental.push((slot, id, kind, variant));
+                        }
+                    } else {
+                        dirty_slots.insert(slot);
+                    }
                 }
             }
             if active && !placed {
@@ -823,8 +998,13 @@ impl Fold for ProducedModels {
                 self.unplaced.remove(&id);
             }
         }
-        for slot in dirty_slots {
-            self.emit_slot(at, slot, lines_cov, rocket_run_cov, world_rockets);
+        for slot in &dirty_slots {
+            self.emit_slot(at, *slot, lines_cov, rocket_run_cov, world_rockets);
+        }
+        for (slot, id, kind, variant) in incremental {
+            if !dirty_slots.contains(&slot) {
+                self.emit_model(at, slot, id, kind, variant);
+            }
         }
         self.populate_unplaced(at);
     }
@@ -906,6 +1086,7 @@ impl Fold for ProducedModels {
         self.reasons.import(REASONS, records, reason_of)?;
         self.held_reasons.import(HELD_REASONS, records, reason_of)?;
         self.looks.import(LOOKS, records, look_of)?;
+        self.look_cache.clear();
         self.designs_bank.import(DESIGNS_BANK, records)?;
         self.rockets_bank.import(ROCKETS_BANK, records)
     }
@@ -940,6 +1121,7 @@ impl Fold for ProducedModels {
         self.reasons.import_packed(REASONS, records, reason_of)?;
         self.held_reasons.import_packed(HELD_REASONS, records, reason_of)?;
         self.looks.import_by_key(LOOKS, records, look_of)?;
+        self.look_cache.clear();
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
         self.rockets_bank.import_kept(ROCKETS_BANK, records)?;
         self.kept_held_reasons = self.designs_bank.holds_unread();

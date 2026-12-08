@@ -6,8 +6,7 @@ pub const NOT_RECORDED_HOUR: &str = "Not recorded at this hour.";
 pub const DETAILS: &str = "Details";
 pub const TOTAL: &str = "Total";
 pub const UNSUMMED: &str = "The figures left after hiding parts could not be summed.";
-pub const MORE: &str = "More";
-pub const FEWER: &str = "Fewer";
+pub use widget_data::legend_toggle::{FEWER, MORE};
 pub const SHARE_OF_TOTAL: &str = "Share Of Total";
 pub const SHARE_OF: &str = "Share Of";
 

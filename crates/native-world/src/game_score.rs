@@ -16,7 +16,7 @@ use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_N
 use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
-pub const NO_SCORE: &str = "No current score.";
+pub const NO_SCORE: &str = "No Current Score";
 
 fn zeroed(beside: &Beside<'_>, by: &str) -> Option<String> {
     let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
@@ -369,7 +369,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     if let Some(why) = zeroed(beside, sort_key) {
         b.empty(&why, None);
     } else if found.rows.is_empty() && found.missing.is_empty() {
-        b.empty("No countries scored at this date.", None);
+        b.empty("No Countries Scored", None);
     }
     b.build().map_err(|e| e.to_string())
 }

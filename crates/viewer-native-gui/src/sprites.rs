@@ -2,6 +2,7 @@
 use viewer_foundation::mode_visibility::priority;
 use viewer_gpu::ui_scale::device_corners;
 use shader_pipeline::gpu::stats::CountedPasses as _;
+use shader_pipeline::stream::Alpha;
 #[cfg(test)]
 use viewer_runtime::test_support::test_tga_rgba8;
 use std::collections::BTreeMap;
@@ -1182,7 +1183,7 @@ impl SpritePass {
         effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
     ) {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let (format, layer) = (self.native_format, self.layer);
+        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
         for effect in effects {
             effect.warm();
             for index in 0..effect.source.techniques.len() {
@@ -1197,13 +1198,13 @@ impl SpritePass {
                     self.native.warm(
                         device,
                         &selection,
-                        (default_blend, layer),
+                        (default_blend, alpha),
                         (format, 1, topology),
                     );
                     self.fade_stream.warm(
                         device,
                         &selection,
-                        (default_blend, true),
+                        (default_blend, Alpha::Accumulate),
                         (format, 1, topology),
                     );
                 }
@@ -1211,7 +1212,7 @@ impl SpritePass {
                     self.bake_stream.warm(
                         device,
                         &selection,
-                        (default_blend, false),
+                        (default_blend, Alpha::Authored),
                         (BAKE_FORMAT, 1, TriangleList),
                     );
                 }
@@ -2359,7 +2360,7 @@ impl SpritePass {
                     viewport,
                     format: self.native_format,
                     clip,
-                    premultiply: self.layer,
+                    alpha: frame_alpha(self.layer),
                     layer: self.layer,
                 },
             ),
@@ -2374,7 +2375,7 @@ impl SpritePass {
                     viewport,
                     format,
                     clip,
-                    premultiply: true,
+                    alpha: Alpha::Accumulate,
                     layer: false,
                 },
             ),
@@ -2503,7 +2504,7 @@ impl SpritePass {
                     viewport: bake.size,
                     format,
                     clip: None,
-                    premultiply: false,
+                    alpha: Alpha::Authored,
                     layer: false,
                 },
             );
@@ -2686,11 +2687,15 @@ fn self_contained(draw: &super::native_shader::draw::Quad) -> bool {
 
 type View = Result<Option<shader_pipeline::gpu::TextureBinding>, String>;
 
+fn frame_alpha(layer: bool) -> Alpha {
+    if layer { Alpha::Accumulate } else { Alpha::Cover }
+}
+
 struct Output {
     viewport: [u32; 2],
     format: wgpu::TextureFormat,
     clip: Option<fade::ClipAffine>,
-    premultiply: bool,
+    alpha: Alpha,
     layer: bool,
 }
 
@@ -2725,7 +2730,7 @@ fn bind_draw(
     &Output {
         viewport,
         clip,
-        premultiply,
+        alpha,
         layer,
         ..
     }: &Output,
@@ -2764,9 +2769,7 @@ fn bind_draw(
             ));
         }
     }
-    if premultiply {
-        native.accumulate_alpha();
-    }
+    native.apply_alpha(alpha);
     let constants = buffer_zero(draw, viewport, clip);
     let known = [std::ops::Range {
         start: 0,

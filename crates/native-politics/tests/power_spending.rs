@@ -716,7 +716,7 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
 
     let empty = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
     assert_eq!(empty.rows().len(), 0);
-    assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing spent yet at this date."));
+    assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing Spent Yet"));
 
     let unread = program(&with(Some("KRR")), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap_err();
     assert!(unread.contains("first hour"), "spending the recording did not read is not recorded with why, never shown as not applicable: {unread}");

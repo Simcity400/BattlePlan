@@ -4,7 +4,7 @@ use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, Optio
 use app_state::session::{Campaign, Slot};
 use app_state::pages::{PageTask, PagesEvent, Panel, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
-use egui::{Id, Vec2, WidgetInfo, WidgetType};
+use egui::{Id, Vec2};
 use scene_style::TypeRole;
 
 use crate::arrange::{
@@ -13,10 +13,11 @@ use crate::arrange::{
     TITLE, UNDO, ZOOM, editing, own_views,
 };
 use crate::components::{
-    self as kit_ui, AnchorRect, ConfirmChoice, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size,
+    self as kit_ui, AnchorRect, Availability, ConfirmChoice, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size,
 };
 use crate::chrome::Act;
 use crate::icons::Icon;
+use crate::menu::build::{Height, Segments, Steps};
 use crate::menu::{Menu, build};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
@@ -124,10 +125,10 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
 
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
 
-pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::Centre).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, &kit, config, |m| {
         let c = m.kit.c;
@@ -331,10 +332,8 @@ fn confirm_menu(ctx: &egui::Context, kit: &Kit, asked: crate::frame::Ctl, confir
 }
 
 fn control_anchor(c: &scene_style::ChromeStyle, spot: &Spot, popover: Popover, bar: f32) -> AnchorRect {
-    let fallback = egui::Rect::from_min_size(
-        egui::pos2(spot.rect.right() - c.popover_action_size - c.popover_gap, spot.rect.top() + f32::midpoint(bar - c.popover_action_size, 0.0)),
-        Vec2::splat(c.popover_action_size),
-    );
+    let action = chrome_controls::metrics::icon_button(c, chrome_controls::Density::Regular).hit;
+    let fallback = egui::Rect::from_min_size(egui::pos2(spot.rect.right() - action - c.popover_gap, spot.rect.top() + f32::midpoint(bar - action, 0.0)), Vec2::splat(action));
     let rect = match popover {
         Popover::Settings => spot.controls.menu,
         Popover::Countries => spot.controls.country.or(spot.controls.menu),
@@ -383,7 +382,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref()), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some())), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -659,25 +658,6 @@ fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
-pub(crate) fn setting_row<R>(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    labelled_row(m, label, false, add)
-}
-
-fn labelled_row<R>(m: &mut Menu<'_>, label: &str, held: bool, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    let c = m.kit.c;
-    let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_row_gap) };
-    m.boxed(style, |m| {
-        m.label(label, TypeRole::Body, c.overlay_ink, held);
-        add(m)
-    })
-}
-
-fn held_toggle(m: &mut Menu<'_>, label: &str, why: &str) {
-    let response = labelled_row(m, label, true, |m| m.switch_held(Id::new(("toggle option", label)), label));
-    m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-    kit_ui::on_hover_tooltip(response, &m.kit, why, false);
-}
-
 fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
     let (ctx, kit) = (m.ctx(), m.kit.clone());
     let id = config.id;
@@ -705,7 +685,12 @@ fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
         .collect()
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured): (&[Popover], Option<&str>), acts: &mut Vec<Act>) {
+fn folded_expand(spot: &Spot, expanded: Option<PlacementId>, editing: bool) -> Option<widget_core::Expand> {
+    let folded = spot.controls.menu.is_some() && spot.controls.expand.is_none() && !editing;
+    folded.then_some(if expanded == Some(spot.placement) { widget_core::Expand::Restore } else { widget_core::Expand::Expand })
+}
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
@@ -722,13 +707,19 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured): (&[P
             acts.push(frames(FramesEvent::Open(placement.id, popover)));
         }
     }
-    if !folded.is_empty() {
+    if let Some(expand) = expand
+        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).hint(expand.key())).clicked()
+    {
+        acts.push(Act::app(AppEvent::Expand(app_state::frame::Expand::Toggle(placement.id))));
+        m.scope.close();
+    }
+    if !folded.is_empty() || expand.is_some() {
         m.separator();
     }
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -796,7 +787,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
-    let field = setting_row(m, TITLE, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
+    let field = m.setting_row(TITLE, Height::Row, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {
@@ -845,16 +836,16 @@ fn greyed(view: &ViewRef, option: &str, choice: Option<&str>, lookup: &dyn Fn(&s
     [native_production::losses_view::greyed, native_wars::casualty_breakdown::greyed, native_production::produced_view::greyed].into_iter().find_map(|rule| rule(&view.kind, option, choice, lookup))
 }
 
+pub fn zoom_text(value: f64) -> String {
+    format!("{}{PERCENT}", value.round())
+}
+
 fn zoom_row(m: &mut Menu<'_>, placement: &Placement) -> Option<u16> {
-    let c = m.kit.c;
     let zoom = placement.zoom;
     let range = app_state::layout::ZOOMS;
     let mut value = f64::from(zoom);
-    let slider = setting_row(m, ZOOM, |m| {
-        let slider = m.slider(Id::new(("zoom", placement.id.0)), &mut value, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.widget_slider_width, ZOOM);
-        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(c.widget_readout_width), height: taffy::prelude::auto() }, justify_content: taffy::JustifyContent::FLEX_END, ..build::row(0.0) }, |m| m.text(&format!("{zoom}{PERCENT}"), TypeRole::Ui, c.overlay_quiet_ink));
-        slider
-    });
+    let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text: &zoom_text };
+    let slider = m.setting_row(ZOOM, Height::Row, |m| m.range(Id::new(("zoom", placement.id.0)), &mut value, &steps, ZOOM, Availability::Open));
     let next = value.round() as u16;
     (slider.changed() && next != zoom).then_some(next)
 }
@@ -899,9 +890,9 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
         many => format!("{} {CHOSEN}", many.len()),
     };
     let menu_id = Id::new(("rows menu", placement.id.0, option.name.as_str()));
-    let button = setting_row(m, &option.label, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, &summary, true));
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {summary}", option.label)));
     let ctx = m.ctx();
+    let open = kit_ui::popover_is_open(&ctx, menu_id);
+    let button = m.setting_row(&option.label, Height::Row, |m| m.select_trigger(menu_id.with("button"), &option.label, &summary, None, open));
     if button.clicked() {
         kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
@@ -973,13 +964,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 Some(OptionValue::Toggle(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
                 _ => None,
             };
-            match held.or_else(|| greyed(view, &option.name, None, &lookup)) {
-                Some(why) => {
-                    held_toggle(m, &option.label, why);
-                    None
-                }
-                None => toggle_option(m, &option.label, *default, value),
-            }
+            toggle_option(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)))
         }
         OptionKind::Count { min, max, default } => {
             m.caption(&option.label);
@@ -1027,13 +1012,13 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         let at = choices.iter().position(|(name, _)| *name == current);
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
         let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
-        let picked = padded(m, |m| m.named(menu_id, egui::accesskit::Role::Group, label, |m| m.segments_held(menu_id, &labels, &tips, at, true, &held)));
+        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().tips(&tips).held(&held)));
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
-    let button = setting_row(m, label, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, shown, true));
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label}: {shown}")));
     let ctx = m.ctx();
+    let open = kit_ui::popover_is_open(&ctx, menu_id);
+    let button = m.setting_row(label, Height::Row, |m| m.select_trigger(menu_id.with("button"), label, shown, None, open));
     if button.clicked() {
         kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
@@ -1079,13 +1064,18 @@ fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
     labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
 
-fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>) -> Option<OptionValue> {
-    let mut on = match value {
+fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>) -> Option<OptionValue> {
+    let on = match value {
         Some(OptionValue::Toggle(on)) => *on,
         _ => default,
     };
     let id = Id::new(("toggle option", label));
-    setting_row(m, label, |m| m.switch(id, &mut on, label)).changed().then_some(OptionValue::Toggle(on))
+    let availability = held.map_or(Availability::Open, Availability::Held);
+    m.setting_row(label, Height::Row, |m| m.switch(id, on, label, availability)).to.map(OptionValue::Toggle)
+}
+
+fn count_text(value: f64) -> String {
+    (value.round() as u32).to_string()
 }
 
 
@@ -1096,13 +1086,8 @@ fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Opti
         _ => default,
     };
     let mut shown = f64::from(current.unwrap_or(min));
-    let response = padded(m, |m| {
-        m.row(c.menu_row_gap, |m| {
-            let slider = m.slider(Id::new(("count option", label)), &mut shown, f64::from(min)..=f64::from(max), 1.0, c.widget_slider_width, label);
-            m.text(&(shown.round() as u32).to_string(), TypeRole::Ui, c.overlay_quiet_ink);
-            slider
-        })
-    });
+    let steps = Steps { low: f64::from(min), high: f64::from(max), step: 1.0, text: &count_text };
+    let response = padded(m, |m| m.row(c.menu_row_gap, |m| m.range(Id::new(("count option", label)), &mut shown, &steps, label, Availability::Open)));
     let next = Some(shown.round() as u32);
     (response.changed() && next != current).then_some(OptionValue::Count(next))
 }
@@ -1198,7 +1183,7 @@ fn multi_mode_bar(m: &mut Menu<'_>, placement: &Placement, mode: MultiMode) -> O
     let labels: Vec<&str> = MULTI_MODES.iter().map(|(_, label)| *label).collect();
     let at = MULTI_MODES.iter().position(|(each, _)| *each == mode);
     let id = Id::new(("multi mode", placement.id.0));
-    padded(m, |m| m.named(id, egui::accesskit::Role::Group, CHOOSE_BY, |m| m.segments(id, &labels, &[], at, true))).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
+    padded(m, |m| m.segments(id, &Segments::new(CHOOSE_BY, &labels, at).full())).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
 }
 
 fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool, error: Option<&'a str>, gone: &'a [String], autofocus: bool, retry: bool) -> crate::components::picker::PickerConfig<'a> {
@@ -1238,7 +1223,7 @@ fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, cho
                 None => Some(counts.len()),
             };
             let id = Id::new(("top countries", placement.id.0));
-            if let Some(chosen) = padded(m, |m| m.named(id, egui::accesskit::Role::Group, &option.label, |m| m.segments(id, &shown, &[], at, true))) {
+            if let Some(chosen) = padded(m, |m| m.segments(id, &Segments::new(&option.label, &shown, at).full())) {
                 let next = counts.get(chosen).copied();
                 if next != current {
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
@@ -1422,7 +1407,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
         let tips: Vec<&str> = tabs.iter().map(|(_, _, tip)| *tip).collect();
         let picked = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_row_gap) }, |m| {
             m.label(MEMBERS, c.group_font, c.group_ink, false);
-            m.named(id, egui::accesskit::Role::Group, MEMBERS, |m| m.segments(id, &labels, &tips, Some(usize::from(ever)), false))
+            m.segments(id, &Segments::new(MEMBERS, &labels, Some(usize::from(ever))).tips(&tips))
         });
         if let Some(at) = picked {
             let counts_ever = tabs[at].0;
@@ -1938,7 +1923,7 @@ pub(crate) mod tests {
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 10.0), egui::vec2(60.0, 20.0)));
-                speed_popover(ui.ctx(), &kit, current, id, anchor, &mut acts);
+                speed_popover(ui.ctx(), &kit, current, id, anchor, PopoverAlign::Centre, &mut acts);
             });
             out.textures_delta.clear();
             (acts, out.platform_output.accesskit_update)
@@ -1989,7 +1974,7 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                     let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
-                        held_toggle(m, "Count Refits", why);
+                        toggle_option(m, "Count Refits", true, None, Some(why));
                         choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)]);
                         m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
                     });
@@ -2052,6 +2037,7 @@ pub(crate) mod tests {
                 time: Some(time),
                 view_menu: Some(view),
                 measure: Some(measure),
+                expand: Some(egui::Rect::from_min_size(egui::pos2(426.0, 105.0), Vec2::splat(28.0))),
                 icon: None,
                 country_label: None,
                 time_label: None,
@@ -2074,8 +2060,17 @@ pub(crate) mod tests {
         let narrow = Spot { controls: SpotControls { measure: None, view_menu: None, ..spot.controls.clone() }, ..spot.clone() };
         assert_eq!(super::folded(&narrow, &placement), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
         assert_eq!(control_anchor(c, &narrow, Popover::Measure, 38.0).rect, menu, "and its menu opens from the gear");
-        let unseen = Spot { controls: SpotControls::default(), ..spot };
+        let unseen = Spot { controls: SpotControls::default(), ..spot.clone() };
         assert!(super::folded(&unseen, &placement).is_empty(), "a header not drawn yet folds nothing");
+
+        use widget_core::Expand;
+        assert_eq!(super::folded_expand(&spot, None, false), None, "with Expand in the header the gear does not offer it");
+        let tiny = Spot { controls: SpotControls { expand: None, time: None, view_menu: None, ..spot.controls.clone() }, ..spot };
+        assert_eq!(super::folded_expand(&tiny, None, false), Some(Expand::Expand), "a header too narrow for it folds Expand into the gear");
+        assert_eq!(super::folded_expand(&tiny, Some(PlacementId(1)), false), Some(Expand::Restore), "and Restore while this widget is expanded");
+        assert_eq!(super::folded_expand(&tiny, Some(PlacementId(2)), false), Some(Expand::Expand), "another widget's expansion is not this one's");
+        assert_eq!(super::folded_expand(&tiny, None, true), None, "edit mode offers no Expand");
+        assert_eq!(super::folded_expand(&unseen, None, false), None, "a header not drawn yet folds nothing");
     }
 
     #[test]
@@ -2091,10 +2086,9 @@ fn campaign_field(m: &mut Menu<'_>, app: &App, placement: &Placement, acts: &mut
     let id = placement.id;
     let label = campaign_label(app, placement.reads);
     let menu_id = Id::new(("campaign menu", id.0));
-    let button = setting_row(m, CAMPAIGN, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, &label, true));
-    let named = campaign_control(&label);
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &named));
     let ctx = m.ctx();
+    let open = kit_ui::popover_is_open(&ctx, menu_id);
+    let button = m.setting_row(CAMPAIGN, Height::Row, |m| m.select_trigger(menu_id.with("button"), &campaign_control(&label), &label, None, open));
     if button.clicked() {
         kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }

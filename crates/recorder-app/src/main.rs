@@ -199,13 +199,14 @@ impl App {
             Reopen::Build => {}
         }
         let instance = self.state.opened(anchor.or_else(|| self.tray.as_ref().and_then(tray::NotifyIcon::anchor)), prompted);
-        let model = match self.kept.take() {
+        let mut model = match self.kept.take() {
             Some(mut model) if model.compact == prompted => {
                 model.reopened();
                 model
             }
             _ => Model::new(model::panel_name(instance), self.snapshot.clone(), prompted, self.update.clone().map(Ok)),
         };
+        model.updating = self.host.updating();
         self.host.library().register_panel(&model.panel);
         self.panel = Some(Shown { model, drawn_revision: 0, first: true });
         self.place(event_loop);
@@ -501,6 +502,12 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
+            AppEvent::Updating(updating) => {
+                if let Some(model) = self.model() {
+                    model.updating = updating;
+                }
+                self.redraw();
+            }
             AppEvent::Reply(owner, reply) => {
                 let saved = matches!(*reply, model::Reply::Saved { .. });
                 let picked = matches!(&*reply, model::Reply::Saved { save, .. } if save.picks());
@@ -527,7 +534,10 @@ impl ApplicationHandler<AppEvent> for App {
                     window.access(event.window_event);
                 }
             }
-            AppEvent::Exit => event_loop.exit(),
+            AppEvent::Exit => {
+                self.host.cancel_updates();
+                event_loop.exit();
+            }
         }
     }
 

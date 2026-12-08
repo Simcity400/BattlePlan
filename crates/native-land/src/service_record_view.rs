@@ -16,7 +16,7 @@ use crate::division_choices::{
 use crate::service_record::{self, KIND_REMOVED, SERVICE_RECORD};
 use crate::template;
 
-pub const CHOOSE: &str = "Choose a division to see its service record.";
+pub const CHOOSE: &str = "Choose Division";
 const MISSING_CELL: &str = "The service record holds no reading here";
 const MISSING_SUMMARY: &str = "land.division-choices is missing a required column";
 
@@ -259,7 +259,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     t.counted(page.total, "Service Record Entry", "Service Record Entries");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty("No service record entries yet at this date.", None);
+        t.empty("No Service Record Entries", None);
     }
     t.build().map_err(|e| e.to_string())
 }

@@ -115,7 +115,7 @@ impl Sink for Vec<u8> {
     }
 }
 
-const SINK_BUF_CAP: usize = 256 << 10;
+const SINK_BUF_CAP: usize = 4 << 20;
 
 pub struct FileSink {
     file: Option<std::fs::File>,
@@ -143,6 +143,10 @@ impl FileSink {
         self.disk_length += self.buf.len() as u64;
         self.buf.clear();
         Ok(())
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.flush_buf()
     }
 
     pub fn into_inner(mut self) -> io::Result<std::fs::File> {

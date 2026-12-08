@@ -50,8 +50,6 @@ pub enum Piece {
     Other { parent: Option<RowKey>, from: u16 },
     Unaccounted(Option<RowKey>),
     Whole,
-    Foot,
-    Crumb(u16),
     Legend(RowKey),
 }
 

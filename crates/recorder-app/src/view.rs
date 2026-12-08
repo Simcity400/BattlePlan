@@ -2,7 +2,7 @@ use crate::{
     commands::SettingsPatch,
     fault::{Fix, Notice, Tone},
     flags::FlagImage,
-    kit::{self, Glyph, Kind, Kit},
+    kit::{self, Icon, Kind, Kit},
     model::{Act, AskKind, Focus, Model, View},
     recordings::{Saved, Status as Row, Unsaved},
     snapshot::{Light, Phase},
@@ -23,7 +23,6 @@ const BODY_PAD: i8 = 12;
 const BODY_GAP: f32 = 10.0;
 const CARD_RADIUS: u8 = 10;
 const ROW_HEIGHT: f32 = 36.0;
-const ICON_BUTTON: f32 = 28.0;
 const DIMMED: f32 = 0.45;
 const STRONG_FIT: f32 = 0.9;
 
@@ -216,6 +215,21 @@ impl Draw<'_> {
         }
     }
 
+    fn updating(&mut self, ui: &mut Ui) {
+        let Some(updating) = &self.model.updating else { return };
+        let shown = Status {
+            tone: Tone::Busy,
+            title: replay::campaign::recorded::UPDATING_RECORDING,
+            quantity: Some(&updating.quantity),
+            action: None,
+            reason: updating.hover.as_deref(),
+            details: None,
+        };
+        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let id = ui.id().with(("status", "updating recording"));
+        let _ = status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks);
+    }
+
     fn prompt_failure(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.model.prompt_failure.clone() {
             self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy);
@@ -223,6 +237,7 @@ impl Draw<'_> {
     }
 
     fn status_stack(&mut self, ui: &mut Ui) {
+        self.updating(ui);
         for (key, notice, again) in rows(&self.model.snapshot) {
             self.status(ui, key, &notice, again, true);
         }
@@ -244,10 +259,10 @@ impl Draw<'_> {
         ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
         let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
         let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
-        if kit::caption(ui, self.kit, minimise, Glyph::Minimise, "Minimise", false).clicked() {
+        if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, "Minimise", false).clicked() {
             self.act(Act::Minimise);
         }
-        if kit::caption(ui, self.kit, close, Glyph::Close, "Close", true).clicked() {
+        if kit::caption(ui, self.kit, close, Icon::Close, "Close", true).clicked() {
             self.act(Act::Close);
         }
         let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
@@ -289,7 +304,7 @@ impl Draw<'_> {
     }
 
     fn switch_row(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, on: bool) -> Option<bool> {
-        self.row(ui, label, hover, |draw, ui| kit::switch(ui, draw.kit, label, on, true))
+        kit::switch_row(ui, self.kit, label, on, hover)
     }
 
     fn group<R>(&mut self, ui: &mut Ui, heading: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
@@ -481,7 +496,7 @@ impl Draw<'_> {
             }
             draw.rule(ui);
             draw.row(ui, "Next Time It Loads", None, |draw, ui| {
-                if let Some(next) = kit::tabs(ui, draw.kit, "Next Time It Loads", words::next_load(&view.settings, campaign), &[(NextLoad::NewFile, "New File"), (NextLoad::Continue, "Continue")], true) {
+                if let Some(next) = kit::tabs(ui, draw.kit, "Next Time It Loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
                     draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
                 }
             });
@@ -568,18 +583,18 @@ impl Draw<'_> {
         self.rule(ui);
         let model = self.model;
         ui.horizontal(|ui| {
-            if kit::icon_label_button(ui, self.kit, Glyph::App, "Open BattlePlan").clicked() {
+            if kit::icon_label_button(ui, self.kit, Icon::Monitor, "Open BattlePlan").clicked() {
                 self.act(Act::Open(None));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let settings = kit::icon_button(ui, self.kit, Glyph::Settings, "Settings", ICON_BUTTON, model.settings.is_some(), None);
+                let settings = kit::icon_button(ui, self.kit, Icon::Settings, "Settings", model.settings.is_some(), None);
                 self.focus(&settings, Focus::Opens(View::Settings));
                 if settings.clicked() {
                     self.act(Act::View(View::Settings));
                 }
                 let waiting = model.recordings.as_ref().map_or(0, |recordings| words::waiting_count(&recordings.unsaved));
                 let label = if waiting > 0 { format!("Recordings, {waiting} Waiting To Save") } else { "Recordings".to_owned() };
-                let recordings = kit::icon_button(ui, self.kit, Glyph::Recordings, &label, ICON_BUTTON, true, (waiting > 0).then_some(waiting));
+                let recordings = kit::icon_button(ui, self.kit, Icon::List, &label, true, (waiting > 0).then_some(waiting));
                 self.focus(&recordings, Focus::Opens(View::Recordings));
                 if recordings.clicked() {
                     self.act(Act::View(View::Recordings));
@@ -618,7 +633,7 @@ impl Draw<'_> {
 
     fn top(&mut self, ui: &mut Ui, title: &str, trailing: impl FnOnce(&mut Self, &mut Ui)) {
         ui.horizontal(|ui| {
-            let back = kit::icon_button(ui, self.kit, Glyph::Back, "Back", ICON_BUTTON, true, None);
+            let back = kit::icon_button(ui, self.kit, Icon::ChevronLeft, "Back", true, None);
             self.focus(&back, Focus::Opens(View::Main));
             if back.clicked() {
                 self.act(Act::View(View::Main));
@@ -632,7 +647,7 @@ impl Draw<'_> {
         self.header(ui);
         self.body(ui, |draw, ui| {
             draw.top(ui, "Recordings", |draw, ui| {
-                if kit::icon_button(ui, draw.kit, Glyph::Folder, "Show Folder", ICON_BUTTON, true, None).clicked() {
+                if kit::icon_button(ui, draw.kit, Icon::Folder, "Show Folder", true, None).clicked() {
                     draw.act(Act::Folder);
                 }
             });
@@ -741,7 +756,7 @@ impl Draw<'_> {
         self.flag(&mut inner, row.flag.as_ref(), &name, words::name_parts(&name).0, ROW_FLAG);
         inner.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let room = (ui.available_width() - ICON_BUTTON - 8.0).max(60.0);
+            let room = (ui.available_width() - kit::icon_side(self.kit) - 8.0).max(60.0);
             let font = self.kit.font(TypeRole::Body);
             ui.label(self.kit.text(words::fitted_name(&name, |text| text_width(ui, &font, text) <= room), TypeRole::Body, self.kit.c.overlay_ink));
             let meta = match folder {
@@ -750,15 +765,16 @@ impl Draw<'_> {
             };
             ui.label(self.kit.text(meta, TypeRole::Label, ColourRole::TextSecondary));
         });
-        let more_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - ICON_BUTTON / 2.0, rect.center().y), Vec2::splat(ICON_BUTTON));
-        let more = kit::icon_button_at(&mut inner, self.kit, more_rect, Glyph::More, "More");
+        let side = kit::icon_side(self.kit);
+        let more_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), Vec2::splat(side));
+        let more = kit::icon_button_at(&mut inner, self.kit, more_rect, Icon::More, "More");
         if more.clicked() {
             self.act(Act::RowMenu(if menu_open { None } else { Some(row.path.clone()) }));
         } else if response.on_hover_text(format!("{full}\nOpen In BattlePlan")).clicked() {
             self.act(Act::Open(Some(row.path.clone())));
         }
         if menu_open {
-            match kit::menu(ui, self.kit, egui::Id::new(("row menu", &row.path)), more.rect, &["Open In BattlePlan", "Show In Folder"]) {
+            match kit::menu(ui, self.kit, egui::Id::new(("row menu", &row.path)), more_rect, &["Open In BattlePlan", "Show In Folder"]) {
                 Some(0) => {
                     self.act(Act::RowMenu(None));
                     self.act(Act::Open(Some(row.path.clone())));

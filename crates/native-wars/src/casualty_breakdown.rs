@@ -96,6 +96,19 @@ pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not rec
 pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 pub const TOO_LARGE: &str = "These casualties pass the largest figure the breakdown holds";
 const UNNAMED_ENEMY: &str = "Country not named at this hour";
+pub const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
+pub const UNNAMED_WAR: &str = "Unnamed War";
+
+fn unnamed_opponent() -> TextValue {
+    opponent(TextValue::NotRecorded(reason(UNNAMED_ENEMY)))
+}
+
+fn opponent(name: TextValue) -> TextValue {
+    match name {
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => TextValue::Partial { text: Text::new(UNNAMED_OPPONENT).expect("a fixed name"), reason: why, bound: Bound::Partial },
+        named => named,
+    }
+}
 const NO_WAR_LABEL: &str = "The war's name was not recorded at this hour";
 const NO_NAME: &str = "The recording holds no name for this part.";
 pub const CHOOSE: &str = "Choose a country to see the casualties it took.";
@@ -366,12 +379,12 @@ fn enemy_named(identities: &Identities, key: &NameKey) -> Option<[Cell; 3]> {
         [NameKey::Recorded(tag), NameKey::Hour(hour)] => {
             let [name, paint, art] = identities.at(tag, *hour).cells();
             let name = match name {
-                Cell::Text(text) => text,
-                _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+                Cell::Text(text) => opponent(text),
+                _ => unnamed_opponent(),
             };
             Some([Cell::Text(name), paint, art])
         }
-        [NameKey::Code(UNNAMED)] => Some([Cell::Text(TextValue::NotRecorded(reason(UNNAMED_ENEMY))), Cell::Empty, Cell::Empty]),
+        [NameKey::Code(UNNAMED)] => Some([Cell::Text(unnamed_opponent()), Cell::Empty, Cell::Empty]),
         _ => None,
     }
 }
@@ -421,6 +434,9 @@ pub struct CasualtyBreakdownFold {
     totals_refusal: Option<String>,
     truncated: Option<String>,
     emitted: BTreeSet<RowId>,
+    owners_ready: bool,
+    owner_lives: HashMap<Identity, BTreeSet<u128>>,
+    owner_emitted: HashMap<Identity, (BTreeSet<RowId>, HashSet<RowKey>)>,
     refused: Option<String>,
     seen: u64,
     told: Scalars,
@@ -447,6 +463,9 @@ impl CasualtyBreakdownFold {
             totals_refusal: None,
             truncated: None,
             emitted: BTreeSet::new(),
+            owners_ready: false,
+            owner_lives: HashMap::new(),
+            owner_emitted: HashMap::new(),
             refused: None,
             seen: u64::MAX,
             told: Scalars::default(),
@@ -481,6 +500,9 @@ impl CasualtyBreakdownFold {
         self.totals_refusal = None;
         self.truncated = None;
         self.seen = u64::MAX;
+        self.owners_ready = false;
+        self.owner_lives.clear();
+        self.owner_emitted.clear();
     }
 
     fn refuse(&mut self, why: String) {
@@ -490,31 +512,38 @@ impl CasualtyBreakdownFold {
         }
         self.shown.clear();
         self.emitted.clear();
+        self.owners_ready = false;
+        self.owner_lives.clear();
+        self.owner_emitted.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.refused = Some(why);
     }
 
-    fn update_totals(&mut self, at: &Hour<'_>, reload: bool) -> bool {
+    fn update_totals(&mut self, at: &Hour<'_>, reload: bool) -> (bool, BTreeSet<Identity>) {
         let totals = at.input(TOTALS_INPUT);
+        let mut dirty_ids = BTreeSet::new();
         if !totals.complete() {
             let why = totals.refusal(TableId::CasualtyTotals);
             let changed = self.totals_refusal.as_deref() != Some(why.as_str());
             self.totals_refusal = Some(why);
-            return changed;
+            return (changed, dirty_ids);
         }
-        let mut changed = self.totals_refusal.take().is_some();
-        let whole = reload || totals.whole || totals.moved || changed;
+        let refusal_changed = self.totals_refusal.take().is_some();
+        let whole = reload || totals.whole || totals.moved || refusal_changed;
         if !whole && totals.quiet() {
-            return changed;
+            return (refusal_changed, dirty_ids);
         }
         let listed = if whole { totals.rows() } else { totals.touched() };
         for (slot, key) in listed {
             if totals.number(self.partial_col, slot).is_some_and(|p| p != 0) {
-                changed |= self.partial_ids.insert(total_identity(key), ()).is_none();
+                let id = total_identity(key);
+                if self.partial_ids.insert(id, ()).is_none() {
+                    dirty_ids.insert(id);
+                }
             }
         }
-        changed
+        (refusal_changed, dirty_ids)
     }
 
     fn client_wars(&mut self, at: &Hour<'_>, relabelled: &mut bool) -> Option<HashMap<u128, Candidates>> {
@@ -641,9 +670,10 @@ impl CasualtyBreakdownFold {
         [0, 1].map(|side| place(previous[side], client, self.own.as_ref().map(|wars| wars.get(&(key, side)).map_or(&[][..], Vec::as_slice))))
     }
 
-    fn update_lives(&mut self, at: &Hour<'_>, client: Option<&HashMap<u128, Candidates>>, is_truncated: bool, reload: bool) -> bool {
+    fn update_lives(&mut self, at: &Hour<'_>, client: Option<&HashMap<u128, Candidates>>, is_truncated: bool, reload: bool) -> (bool, BTreeSet<Identity>) {
         let input = at.input(LIFETIMES_INPUT);
         let mut changed = reload;
+        let mut dirty_owners = BTreeSet::new();
         let before = self.lives_hour;
         let living: Vec<(u128, LifeState)> = self.lives.iter().filter(|(_, state)| state.living).map(|(&key, &state)| (key, state.at(before))).collect();
         if is_truncated || reload || !input.quiet() {
@@ -679,8 +709,14 @@ impl CasualtyBreakdownFold {
                 };
                 changed = true;
                 let kept = next.kept();
+                let ends = Lifetime::of(key);
+                dirty_owners.extend([ends.a, ends.b]);
                 if self.lives.get(&key) != Some(&kept) {
                     self.lives.insert(key, kept);
+                    if self.owners_ready {
+                        self.owner_lives.entry(ends.a).or_default().insert(key);
+                        self.owner_lives.entry(ends.b).or_default().insert(key);
+                    }
                 }
             }
             for (key, (taken_a, taken_b)) in present {
@@ -688,6 +724,12 @@ impl CasualtyBreakdownFold {
                     let placed = self.placed(key, [WarBucket::NotRead; 2], client);
                     let state = LifeState { living: true, taken_a, taken_b, first_hour: at.hour, last_hour: at.hour, placed, unwitnessed_now: false };
                     self.lives.insert(key, state.kept());
+                    let ends = Lifetime::of(key);
+                    dirty_owners.extend([ends.a, ends.b]);
+                    if self.owners_ready {
+                        self.owner_lives.entry(ends.a).or_default().insert(key);
+                        self.owner_lives.entry(ends.b).or_default().insert(key);
+                    }
                     changed = true;
                 }
             }
@@ -696,6 +738,8 @@ impl CasualtyBreakdownFold {
                 let placed = self.placed(key, state.placed, client);
                 if state.placed != placed || state.unwitnessed_now {
                     self.lives.insert(key, LifeState { placed, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
+                    let ends = Lifetime::of(key);
+                    dirty_owners.extend([ends.a, ends.b]);
                     changed = true;
                 }
             }
@@ -704,66 +748,39 @@ impl CasualtyBreakdownFold {
         if !is_truncated {
             self.dark = false;
         }
-        changed
+        (changed, dirty_owners)
     }
 
-    fn rebuild(&mut self, held: &Holders, hour: i32) {
-        let mut next: BTreeSet<RowId> = BTreeSet::new();
-        let mut keyed_rows: HashSet<RowKey> = HashSet::new();
-        if let Some(why) = self.truncated.as_deref().or(self.totals_refusal.as_deref()) {
-            let cells = parts_cells(
-                STATUS_OWNER,
-                None,
-                None,
-                known_text(STATUS_NAME),
-                None,
-                None,
-                Value::NotRecorded(reason(why)),
-                Some(known_text(why)),
-                None,
-            );
-            self.shown.set(RowId::Status, RowKey::new(STATUS_OWNER), cells);
-            next.insert(RowId::Status);
-        }
+    fn emit_owner(
+        &mut self,
+        owner_id: Identity,
+        held: &Holders,
+        hour: i32,
+        next: &mut BTreeSet<RowId>,
+        keyed_rows: &mut HashSet<RowKey>,
+    ) {
+        let Some(owner_rec) = self.book.get(owner_id).cloned() else { return };
+        let (Some(owner_key), Some(owner_cells)) = (self.book.row_key(owner_id, held), self.book.cells(owner_id, held, &self.identities, hour)) else {
+            return;
+        };
+        let owner_str = owner_key.as_str().to_owned();
+        let owner_name = match &owner_cells[0] {
+            Cell::Text(t) => t.clone(),
+            _ => TextValue::NotRecorded(reason(NO_NAME)),
+        };
+        let owner_paint = owner_cells[1].paint();
+        let owner_art = owner_cells[2].art().cloned();
+        let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
+        let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(READ_IN_PART));
 
-        let mut by_owner: HashMap<Identity, Vec<(u128, Identity, bool, LifeState)>> = HashMap::new();
-        for (&key, &state) in self.lives.iter() {
-            let life = Lifetime::of(key);
-            if self.book.get(life.a).is_some() {
-                by_owner.entry(life.a).or_default().push((key, life.b, true, state));
-            }
-            if self.book.get(life.b).is_some() {
-                by_owner.entry(life.b).or_default().push((key, life.a, false, state));
-            }
-        }
-        for &id in self.partial_ids.keys() {
-            if self.book.get(id).is_some() {
-                by_owner.entry(id).or_default();
-            }
-        }
-
-        let mut owners: Vec<Identity> = by_owner.keys().copied().collect();
-        owners.sort_unstable();
-
-        for owner_id in owners {
-            let Some(owner_rec) = self.book.get(owner_id).cloned() else { continue };
-            let (Some(owner_key), Some(owner_cells)) = (self.book.row_key(owner_id, held), self.book.cells(owner_id, held, &self.identities, hour)) else {
-                continue;
-            };
-            let owner_str = owner_key.as_str().to_owned();
-            let owner_name = match &owner_cells[0] {
-                Cell::Text(t) => t.clone(),
-                _ => TextValue::NotRecorded(reason(NO_NAME)),
-            };
-            let owner_paint = owner_cells[1].paint();
-            let owner_art = owner_cells[2].art().cloned();
-            let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
-            let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(READ_IN_PART));
-
-            type PairAcc = (Result<i128, String>, Option<i32>, bool);
-            let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
-            let mut fought: HashMap<WarBucket, (i32, Option<i32>)> = HashMap::new();
-            for &(_, enemy_id, is_a, state) in &by_owner[&owner_id] {
+        type PairAcc = (Result<i128, String>, Option<i32>, bool);
+        let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
+        let mut fought: HashMap<WarBucket, (i32, Option<i32>)> = HashMap::new();
+        if let Some(life_keys) = self.owner_lives.get(&owner_id) {
+            for &key in life_keys {
+                let Some(&state) = self.lives.get(&key) else { continue };
+                let life = Lifetime::of(key);
+                let (enemy_id, is_a) = if life.a == owner_id { (life.b, true) } else { (life.a, false) };
                 let raw = if state.unwitnessed_now {
                     Err(self.truncated.clone().unwrap_or_else(|| COUNTER_NOT_RECORDED.to_owned()))
                 } else if state.living {
@@ -797,151 +814,225 @@ impl CasualtyBreakdownFold {
                     entry.1 = Some(entry.1.map_or(state.last_hour, |prev| prev.max(state.last_hour)));
                 }
             }
+        }
 
-            if wars.is_empty() && totals_issue.is_none() && self.truncated.is_none() {
-                continue;
-            }
+        if wars.is_empty() && totals_issue.is_none() && self.truncated.is_none() {
+            return;
+        }
 
-            let mut whole_sum: Result<i128, String> = Ok(0);
-            let mut named_wars: Vec<(RowId, RowKey, Vec<Cell>, WarNaming)> = Vec::with_capacity(wars.len());
-            for (bucket, enemies) in &wars {
-                let mut naming = WarNaming { key: bucket.key(), name: war_name(&bucket.key()), enemies: Vec::with_capacity(enemies.len()) };
-                let war_key = bucket.key();
-                let mut war_sum: Result<i128, String> = Ok(0);
-                for (&enemy_id, (amount, ended_last, _)) in enemies {
-                    match (&mut war_sum, amount) {
-                        (Ok(sum), Ok(more)) => match sum.checked_add(*more) {
-                            Some(added) => *sum = added,
-                            None => war_sum = Err(TOO_LARGE.to_owned()),
-                        },
-                        (Ok(_), Err(why)) => war_sum = Err(why.clone()),
-                        (Err(_), _) => {}
-                    }
-                    let enemy_val = match amount {
-                        Ok(v) => match totals_issue {
-                            Some(why) => Value::partial(Fixed::integer(*v), reason(why), Bound::Partial),
-                            None => Value::known(Fixed::integer(*v)),
-                        },
-                        Err(why) => Value::NotRecorded(reason(why)),
-                    };
-                    let (enemy_row_id, enemy_part, name_key, [name_cell, paint_cell, art_cell], enemy_last_hour) = match self.book.get(enemy_id) {
-                        Some(enemy_rec) => {
-                            let enemy_key = self.book.row_key(enemy_id, held).map_or_else(|| format!("#{}", enemy_id.0), |k| k.as_str().to_owned());
-                            let at_hour = ended_last.unwrap_or(hour);
-                            let (name_key, cells) = if enemy_rec.live && ended_last.is_none() {
-                                let cells = match self.book.cells(enemy_id, held, &self.identities, hour) {
-                                    Some([n, p, a, _]) => [n, p, a],
-                                    None => self.identities.at(&enemy_rec.tag, at_hour).cells(),
-                                };
-                                (NameKey::Code(LIVE_ENEMY), cells)
-                            } else {
-                                let at = at_hour.min(if enemy_rec.live { hour } else { enemy_rec.last_hour });
-                                let name_key = NameKey::List(vec![NameKey::Recorded(Arc::from(&*enemy_rec.tag)), NameKey::Hour(at)]);
-                                let cells = enemy_named(&self.identities, &name_key).unwrap_or_else(|| self.identities.at(&enemy_rec.tag, at).cells());
-                                (name_key, cells)
-                            };
-                            let departed_hour = (!enemy_rec.live).then_some(enemy_rec.last_hour);
-                            (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name_key, cells, departed_hour)
-                        }
-                        None => {
-                            let name_key = NameKey::Code(UNNAMED);
-                            let cells = enemy_named(&self.identities, &name_key).unwrap_or([Cell::Empty, Cell::Empty, Cell::Empty]);
-                            (EnemyId::Unnamed(enemy_id.0), format!("#{}", enemy_id.0), name_key, cells, *ended_last)
-                        }
-                    };
-                    let enemy_name = match name_cell {
-                        Cell::Text(t) => t,
-                        _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
-                    };
-                    let (enemy_paint, enemy_art) = (paint_cell.paint(), art_cell.art().cloned());
-                    let comp = ended_last.map(|h| known_text(&format!("Last fought {}", format_day(h))));
-                    let rid = RowId::Enemy(owner_rec.slot, owner_rec.ordinal, *bucket, enemy_row_id);
-                    next.insert(rid);
-                    naming.enemies.push((enemy_part.clone(), enemy_name.clone(), enemy_val.clone()));
-                    let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_name, enemy_paint, enemy_art, enemy_val, comp, enemy_last_hour);
-                    let row_key = parts_key(&owner_str, Some(&enemy_part), Some(&war_key));
-                    self.keyed.set(&row_key, name_key);
-                    keyed_rows.insert(row_key.clone());
-                    self.shown.set(rid, row_key, cells);
-                }
-
-                match (&mut whole_sum, &war_sum) {
+        let mut whole_sum: Result<i128, String> = Ok(0);
+        let mut named_wars: Vec<(RowId, RowKey, Vec<Cell>, WarNaming)> = Vec::with_capacity(wars.len());
+        for (bucket, enemies) in &wars {
+            let mut naming = WarNaming { key: bucket.key(), name: war_name(&bucket.key()), enemies: Vec::with_capacity(enemies.len()) };
+            let war_key = bucket.key();
+            let mut war_sum: Result<i128, String> = Ok(0);
+            for (&enemy_id, (amount, ended_last, _)) in enemies {
+                match (&mut war_sum, amount) {
                     (Ok(sum), Ok(more)) => match sum.checked_add(*more) {
                         Some(added) => *sum = added,
-                        None => whole_sum = Err(TOO_LARGE.to_owned()),
+                        None => war_sum = Err(TOO_LARGE.to_owned()),
                     },
-                    (Ok(_), Err(why)) => whole_sum = Err(why.clone()),
+                    (Ok(_), Err(why)) => war_sum = Err(why.clone()),
                     (Err(_), _) => {}
                 }
-
-                let war_val = match &war_sum {
+                let enemy_val = match amount {
                     Ok(v) => match totals_issue {
                         Some(why) => Value::partial(Fixed::integer(*v), reason(why), Bound::Partial),
                         None => Value::known(Fixed::integer(*v)),
                     },
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
-                let war_comp = match bucket {
-                    WarBucket::Client(_) | WarBucket::Unread => None,
-                    WarBucket::Own(_) => Some(known_text(OWN_WAR)),
-                    WarBucket::NotRead => fought.get(bucket).map(|&(first, last)| known_text(&not_read(first, last))),
+                let (enemy_row_id, enemy_part, name_key, [name_cell, paint_cell, art_cell], enemy_last_hour) = match self.book.get(enemy_id) {
+                    Some(enemy_rec) => {
+                        let enemy_key = self.book.row_key(enemy_id, held).map_or_else(|| format!("#{}", enemy_id.0), |k| k.as_str().to_owned());
+                        let at_hour = ended_last.unwrap_or(hour);
+                        let (name_key, cells) = if enemy_rec.live && ended_last.is_none() {
+                            let cells = match self.book.cells(enemy_id, held, &self.identities, hour) {
+                                Some([n, p, a, _]) => [n, p, a],
+                                None => self.identities.at(&enemy_rec.tag, at_hour).cells(),
+                            };
+                            (NameKey::Code(LIVE_ENEMY), cells)
+                        } else {
+                            let at = at_hour.min(if enemy_rec.live { hour } else { enemy_rec.last_hour });
+                            let name_key = NameKey::List(vec![NameKey::Recorded(Arc::from(&*enemy_rec.tag)), NameKey::Hour(at)]);
+                            let cells = enemy_named(&self.identities, &name_key).unwrap_or_else(|| self.identities.at(&enemy_rec.tag, at).cells());
+                            (name_key, cells)
+                        };
+                        let departed_hour = (!enemy_rec.live).then_some(enemy_rec.last_hour);
+                        (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name_key, cells, departed_hour)
+                    }
+                    None => {
+                        let name_key = NameKey::Code(UNNAMED);
+                        let cells = enemy_named(&self.identities, &name_key).unwrap_or([Cell::Empty, Cell::Empty, Cell::Empty]);
+                        (EnemyId::Unnamed(enemy_id.0), format!("#{}", enemy_id.0), name_key, cells, *ended_last)
+                    }
                 };
-                let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, *bucket);
+                let enemy_name = match name_cell {
+                    Cell::Text(t) => opponent(t),
+                    _ => unnamed_opponent(),
+                };
+                let (enemy_paint, enemy_art) = (paint_cell.paint(), art_cell.art().cloned());
+                let comp = ended_last.map(|h| known_text(&format!("Last fought {}", format_day(h))));
+                let rid = RowId::Enemy(owner_rec.slot, owner_rec.ordinal, *bucket, enemy_row_id);
                 next.insert(rid);
-                let row_key = parts_key(&owner_str, Some(&war_key), None);
-                if let WarBucket::Client(id) = bucket
-                    && let Some((label, key)) = self.labels.get(id)
-                {
-                    naming.name = label.clone();
-                    self.keyed.set(&row_key, key.clone());
-                    keyed_rows.insert(row_key.clone());
-                }
-                let cells = parts_cells(&owner_str, Some(&war_key), None, naming.name.clone(), None, None, war_val, war_comp, None);
-                named_wars.push((rid, row_key, cells, naming));
-            }
-            let (placed, namings): (Vec<_>, Vec<_>) = named_wars.into_iter().map(|(rid, row_key, cells, naming)| ((rid, row_key, cells), naming)).unzip();
-            for ((rid, row_key, mut cells), name) in placed.into_iter().zip(war_names(namings)) {
-                cells[3] = Cell::Text(name);
+                naming.enemies.push((enemy_part.clone(), enemy_name.clone(), enemy_val.clone()));
+                let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_name, enemy_paint, enemy_art, enemy_val, comp, enemy_last_hour);
+                let row_key = parts_key(&owner_str, Some(&enemy_part), Some(&war_key));
+                self.keyed.set(&row_key, name_key);
+                keyed_rows.insert(row_key.clone());
                 self.shown.set(rid, row_key, cells);
             }
 
-            if let Some(why) = &self.truncated {
-                let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, WarBucket::Unread);
-                next.insert(rid);
-                let cells = parts_cells(
-                    &owner_str,
-                    Some(WAR_UNREAD),
-                    None,
-                    war_name(WAR_UNREAD),
-                    None,
-                    None,
-                    Value::NotRecorded(reason(why)),
-                    Some(known_text(why)),
-                    None,
-                );
-                self.shown.set(rid, parts_key(&owner_str, Some(WAR_UNREAD), None), cells);
+            match (&mut whole_sum, &war_sum) {
+                (Ok(sum), Ok(more)) => match sum.checked_add(*more) {
+                    Some(added) => *sum = added,
+                    None => whole_sum = Err(TOO_LARGE.to_owned()),
+                },
+                (Ok(_), Err(why)) => whole_sum = Err(why.clone()),
+                (Err(_), _) => {}
             }
 
-            let (whole_val, whole_comp) = if let Some(why) = &self.truncated {
-                (Value::NotRecorded(reason(why)), Some(known_text(why)))
-            } else {
-                match whole_sum {
-                    Err(why) => (Value::NotRecorded(reason(&why)), Some(known_text(&why))),
-                    Ok(_) if wars.is_empty() => match totals_issue {
-                        Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
-                        None => (Value::Zero, None),
-                    },
-                    Ok(sum) => match totals_issue {
-                        Some(why) => (Value::partial(Fixed::integer(sum), reason(why), Bound::Partial), Some(known_text(why))),
-                        None if sum == 0 => (Value::Zero, None),
-                        None => (Value::known(Fixed::integer(sum)), None),
-                    },
-                }
+            let war_val = match &war_sum {
+                Ok(v) => match totals_issue {
+                    Some(why) => Value::partial(Fixed::integer(*v), reason(why), Bound::Partial),
+                    None => Value::known(Fixed::integer(*v)),
+                },
+                Err(why) => Value::NotRecorded(reason(why)),
             };
-            let rid = RowId::Whole(owner_rec.slot, owner_rec.ordinal);
+            let war_comp = match bucket {
+                WarBucket::Client(_) | WarBucket::Unread => None,
+                WarBucket::Own(_) => Some(known_text(OWN_WAR)),
+                WarBucket::NotRead => fought.get(bucket).map(|&(first, last)| known_text(&not_read(first, last))),
+            };
+            let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, *bucket);
             next.insert(rid);
-            let cells = parts_cells(&owner_str, None, None, owner_name, owner_paint, owner_art, whole_val, whole_comp, owner_last);
-            self.shown.set(rid, parts_key(&owner_str, None, None), cells);
+            let row_key = parts_key(&owner_str, Some(&war_key), None);
+            if let WarBucket::Client(id) = bucket
+                && let Some((label, key)) = self.labels.get(id)
+            {
+                naming.name = label.clone();
+                self.keyed.set(&row_key, key.clone());
+                keyed_rows.insert(row_key.clone());
+            }
+            let cells = parts_cells(&owner_str, Some(&war_key), None, naming.name.clone(), None, None, war_val, war_comp, None);
+            named_wars.push((rid, row_key, cells, naming));
+        }
+        let (placed, namings): (Vec<_>, Vec<_>) = named_wars.into_iter().map(|(rid, row_key, cells, naming)| ((rid, row_key, cells), naming)).unzip();
+        for ((rid, row_key, mut cells), name) in placed.into_iter().zip(war_names(namings)) {
+            cells[3] = Cell::Text(name);
+            self.shown.set(rid, row_key, cells);
+        }
+
+        if let Some(why) = &self.truncated {
+            let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, WarBucket::Unread);
+            next.insert(rid);
+            let cells = parts_cells(
+                &owner_str,
+                Some(WAR_UNREAD),
+                None,
+                war_name(WAR_UNREAD),
+                None,
+                None,
+                Value::NotRecorded(reason(why)),
+                Some(known_text(why)),
+                None,
+            );
+            self.shown.set(rid, parts_key(&owner_str, Some(WAR_UNREAD), None), cells);
+        }
+
+        let (whole_val, whole_comp) = if let Some(why) = &self.truncated {
+            (Value::NotRecorded(reason(why)), Some(known_text(why)))
+        } else {
+            match whole_sum {
+                Err(why) => (Value::NotRecorded(reason(&why)), Some(known_text(&why))),
+                Ok(_) if wars.is_empty() => match totals_issue {
+                    Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
+                    None => (Value::Zero, None),
+                },
+                Ok(sum) => match totals_issue {
+                    Some(why) => (Value::partial(Fixed::integer(sum), reason(why), Bound::Partial), Some(known_text(why))),
+                    None if sum == 0 => (Value::Zero, None),
+                    None => (Value::known(Fixed::integer(sum)), None),
+                },
+            }
+        };
+        let rid = RowId::Whole(owner_rec.slot, owner_rec.ordinal);
+        next.insert(rid);
+        let cells = parts_cells(&owner_str, None, None, owner_name, owner_paint, owner_art, whole_val, whole_comp, owner_last);
+        self.shown.set(rid, parts_key(&owner_str, None, None), cells);
+    }
+
+    fn rebuild_owner(&mut self, owner_id: Identity, held: &Holders, hour: i32) {
+        let mut next_rows = BTreeSet::new();
+        let mut next_keys = HashSet::new();
+        if self.book.get(owner_id).is_some() {
+            self.emit_owner(owner_id, held, hour, &mut next_rows, &mut next_keys);
+        }
+        if let Some((old_rows, old_keys)) = self.owner_emitted.remove(&owner_id) {
+            for rid in old_rows.difference(&next_rows) {
+                self.shown.remove(*rid);
+                self.emitted.remove(rid);
+            }
+            for rk in old_keys.difference(&next_keys) {
+                self.keyed.forget(rk);
+            }
+        }
+        for &rid in &next_rows {
+            self.emitted.insert(rid);
+        }
+        if !next_rows.is_empty() || !next_keys.is_empty() {
+            self.owner_emitted.insert(owner_id, (next_rows, next_keys));
+        }
+    }
+
+    fn rebuild(&mut self, held: &Holders, hour: i32) {
+        let mut next: BTreeSet<RowId> = BTreeSet::new();
+        let mut keyed_rows: HashSet<RowKey> = HashSet::new();
+        if let Some(why) = self.truncated.as_deref().or(self.totals_refusal.as_deref()) {
+            let cells = parts_cells(
+                STATUS_OWNER,
+                None,
+                None,
+                known_text(STATUS_NAME),
+                None,
+                None,
+                Value::NotRecorded(reason(why)),
+                Some(known_text(why)),
+                None,
+            );
+            self.shown.set(RowId::Status, RowKey::new(STATUS_OWNER), cells);
+            next.insert(RowId::Status);
+        }
+
+        self.owner_lives.clear();
+        let mut owner_set: BTreeSet<Identity> = BTreeSet::new();
+        for (&key, _) in self.lives.iter() {
+            let life = Lifetime::of(key);
+            self.owner_lives.entry(life.a).or_default().insert(key);
+            self.owner_lives.entry(life.b).or_default().insert(key);
+            if self.book.get(life.a).is_some() {
+                owner_set.insert(life.a);
+            }
+            if self.book.get(life.b).is_some() {
+                owner_set.insert(life.b);
+            }
+        }
+        for &id in self.partial_ids.keys() {
+            if self.book.get(id).is_some() {
+                owner_set.insert(id);
+            }
+        }
+
+        self.owner_emitted.clear();
+        for owner_id in owner_set {
+            let mut own_rows = BTreeSet::new();
+            let mut own_keys = HashSet::new();
+            self.emit_owner(owner_id, held, hour, &mut own_rows, &mut own_keys);
+            next.extend(own_rows.iter().copied());
+            keyed_rows.extend(own_keys.iter().cloned());
+            if !own_rows.is_empty() || !own_keys.is_empty() {
+                self.owner_emitted.insert(owner_id, (own_rows, own_keys));
+            }
         }
 
         for &gone in self.emitted.difference(&next) {
@@ -949,6 +1040,7 @@ impl CasualtyBreakdownFold {
         }
         self.emitted = next;
         self.keyed.retain(|row| keyed_rows.contains(&RowKey::new(row)));
+        self.owners_ready = true;
     }
 }
 
@@ -989,18 +1081,23 @@ impl Fold for CasualtyBreakdownFold {
         });
         let new_lives = lifetimes.touched().iter().any(|&(_, key)| self.lives.get(&key).is_none_or(|state| !state.living));
         self.update_own(at, at.fresh || reload || holders_moved || tables_moved || new_lives);
-        let mut changed = !book_dirty.is_empty() || truncated_changed || recovering || relabelled;
         let is_truncated = self.truncated.is_some();
-        changed |= self.update_lives(at, client.as_ref(), is_truncated, reload);
-        changed |= self.update_totals(at, reload);
-        changed |= holders_moved;
+        let (lives_changed, mut dirty_owners) = self.update_lives(at, client.as_ref(), is_truncated, reload);
+        let (refusal_changed, dirty_partial) = self.update_totals(at, reload);
+        dirty_owners.extend(dirty_partial);
         self.seen = holding.version();
         if recovering {
             self.shown.refuse(None);
             self.refused = None;
         }
-        if changed {
+        let full = !self.owners_ready || !book_dirty.is_empty() || truncated_changed || recovering || relabelled || holders_moved || refusal_changed || reload;
+        if full && (lives_changed || !dirty_owners.is_empty() || !book_dirty.is_empty() || truncated_changed || recovering || relabelled || holders_moved || refusal_changed) {
             self.rebuild(held, at.hour);
+            self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
+        } else if !dirty_owners.is_empty() {
+            for owner_id in dirty_owners {
+                self.rebuild_owner(owner_id, held, at.hour);
+            }
             self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
         }
     }
@@ -1087,6 +1184,9 @@ impl Fold for CasualtyBreakdownFold {
         self.book.import(BOOK_PART, records)?;
         self.partial_ids.import(PARTIAL_PART, records, |_| Ok(()))?;
         self.keyed.import(records)?;
+        self.owners_ready = false;
+        self.owner_lives.clear();
+        self.owner_emitted.clear();
         self.emitted = self.shown.ids().collect();
         Ok(())
     }
@@ -1254,7 +1354,7 @@ pub fn war_names(mut wars: Vec<WarNaming>) -> Vec<TextValue> {
             };
             enemies_name(&war.enemies, &why)
         };
-        let first = war.enemies.first().map(|(key, name, _)| named_text(name, key));
+        let first = war.enemies.first().map(|(_, name, _)| named_text(name, UNNAMED_OPPONENT));
         quals.push(if key.starts_with('~') { Vec::new() } else { [war_year(key), first].into_iter().flatten().collect() });
         names.push(name);
     }
@@ -1296,7 +1396,7 @@ pub fn finish_names(columns: &[Column], rows: &mut [(RowKey, Vec<Cell>)]) {
     for (_, cells) in rows.iter() {
         let (Some(who), Some(enemy), Some(war)) = (text(cells, owner), text(cells, part), text(cells, parent)) else { continue };
         let Some((who, index)) = wars_at.get(&(who, war)) else { continue };
-        let enemy_name = cells[name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+        let enemy_name = cells[name].text().cloned().map_or_else(unnamed_opponent, opponent);
         let enemy_value = cells[value].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         if let Some(wars) = by_owner.get_mut(who) {
             wars[*index].1.enemies.push((enemy, enemy_name, enemy_value));
@@ -1312,7 +1412,7 @@ pub fn finish_names(columns: &[Column], rows: &mut [(RowKey, Vec<Cell>)]) {
 
 fn enemies_name(children: &[(String, TextValue, Value)], unnamed: &str) -> TextValue {
     let named: Vec<&(String, TextValue, Value)> = children.iter().take(2).collect();
-    let label = |child: &(String, TextValue, Value)| child.1.text().map_or_else(|| child.0.clone(), |text| text.as_str().to_owned());
+    let label = |child: &(String, TextValue, Value)| child.1.text().map_or_else(|| UNNAMED_OPPONENT.to_owned(), |text| text.as_str().to_owned());
     let text = match (named.as_slice(), children.len()) {
         ([], _) => return TextValue::NotRecorded(reason(unnamed)),
         ([one], _) => format!("War With {}", label(one)),
@@ -1372,7 +1472,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
                 wars.insert((owner.to_owned(), part.to_owned()), row);
             }
             Some(war) => {
-                let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+                let name = t.cell(row, name_col).text().cloned().map_or_else(unnamed_opponent, opponent);
                 children.entry((owner.to_owned(), war.to_owned())).or_default().push(ChildEntry { key: part.to_owned(), name, paint: None, art: None, value, note: None, last_hour: None });
             }
         }
@@ -1382,7 +1482,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
         let Some(&row) = wars.get(&(owner.clone(), war.clone())) else { continue };
         kids.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
         let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
-        let name = named_text(&name, &war);
+        let name = named_text(&name, UNNAMED_WAR);
         for kid in kids {
             out.entry((kid.key, owner.clone())).or_default().push((war.clone(), name.clone(), kid.value));
         }
@@ -1390,7 +1490,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
     out.into_iter()
         .map(|(pair, mut list)| {
             list.sort_by(|a, b| sort_key(&a.2).cmp(&sort_key(&b.2)).then_with(|| a.0.cmp(&b.0)));
-            let starts: Vec<String> = list.iter().map(|(k, _, _)| war_start(k).unwrap_or_else(|| k.clone())).collect();
+            let starts: Vec<String> = list.iter().enumerate().map(|(at, (k, _, _))| war_start(k).unwrap_or_else(|| (at + 1).to_string())).collect();
             let entries: Vec<LabelEntry<'_>> = list.iter().zip(&starts).map(|((_, name, _), from)| LabelEntry { label: name.as_str(), departed_date: None, fallback_suffix: from.as_str() }).collect();
             let named = disambiguate_labels(&entries);
             let wars = list.iter().zip(named).map(|((key, _, value), name)| PairWar { key: key.clone(), name, value: value.clone() }).collect();
@@ -1465,7 +1565,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
         match cell_text(t, row, parent_col) {
             None => war_rows.push((part_key.to_owned(), row)),
             Some(parent_key) => {
-                let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+                let name = t.cell(row, name_col).text().cloned().map_or_else(unnamed_opponent, opponent);
                 let paint = paint_col.and_then(|c| t.cell(row, c).paint());
                 let art = art_col.and_then(|c| t.cell(row, c).art().cloned());
                 let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
@@ -1489,12 +1589,13 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
     let mut out = Parts::new(Format::Integer, whole);
     out.unsplit = unsplit;
     for war in wars {
-        let war_name = named_text(&war.name, &war.key);
+        let war_name = named_text(&war.name, UNNAMED_WAR);
         let mut part = Part::new(war.key.clone(), Who::unpainted(war.name.clone()), war.value).title(titled(&war_name));
         part.note = war.note;
-        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, &c.key)).collect();
+        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, UNNAMED_OPPONENT)).collect();
         let dates: Vec<Option<String>> = war.children.iter().map(|c| c.last_hour.map(format_day)).collect();
-        let entries: Vec<LabelEntry<'_>> = war.children.iter().enumerate().map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() }).collect();
+        let ordinals: Vec<String> = (1..=war.children.len()).map(|n| n.to_string()).collect();
+        let entries: Vec<LabelEntry<'_>> = (0..war.children.len()).map(|i| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
         let labels = disambiguate_labels(&entries);
         for (child, label) in war.children.into_iter().zip(labels) {
             let name = with_label(&child.name, label.clone());
@@ -1529,7 +1630,7 @@ fn by_enemy(tag: &str, dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Resu
             _ => continue,
         };
         let Some(owner) = read.owners.get(&enemy) else { continue };
-        let name = named_text(&owner.name, &owner.tag);
+        let name = named_text(&owner.name, UNNAMED_OPPONENT);
         let who = match owner.paint {
             Some(Paint::Role(_)) | None => Who::unpainted(owner.name.clone()),
             Some(p) => Who::new(owner.name.clone(), p),

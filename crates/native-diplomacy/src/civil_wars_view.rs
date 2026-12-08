@@ -189,11 +189,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut b = TimelineBuilder::new(hour, first);
     if episodes.is_empty() {
         let empty = if filter_countries.is_some() && matched_total == 0 {
-            "No civil wars for these countries."
+            "No Civil Wars For These Countries"
         } else if matched_total > 0 {
-            "No ongoing civil wars."
+            "No Ongoing Civil Wars"
         } else {
-            "No civil wars yet."
+            "No Civil Wars Yet"
         };
         b.empty(Text::new(empty).expect("a fixed sentence"));
     }
