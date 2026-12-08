@@ -1819,9 +1819,19 @@ fn a_trait_row_overlaps_entries_beyond_its_shown_slots() {
     );
     assert_eq!(
         row("right", 8, 5),
-        (0..8).map(|i| [12 * i - 12, -5]).collect::<Vec<_>>(),
-        "a right-formatted row steps from the left, one slot less one step to the left"
+        (0..8).map(|i| [150 - 12 * (i + 1), -5]).collect::<Vec<_>>(),
+        "a right-formatted row steps leftward from the grid's right edge"
     );
+    let bar = 227..578;
+    for count in [3, 5, 6, 9] {
+        let left = row("left", count, 5);
+        let right = row("right", count, 5);
+        let left_end = left.iter().map(|item| 100 + item[0] + 24).max().unwrap();
+        let right_start = right.iter().map(|item| 555 + item[0]).min().unwrap();
+        assert!(left_end <= bar.start, "{count} attacker traits end at {left_end}, clear of the bar from {}", bar.start);
+        assert!(right_start >= bar.end, "{count} defender traits start at {right_start}, clear of the bar to {}", bar.end);
+        assert!(right_start >= 555 + 150 - 5 * 24, "{count} defender traits keep within five slots of the right edge");
+    }
     assert_eq!(
         row("capped", 8, 5),
         [[0, -5], [24, -5], [48, -5], [72, -5], [0, 27], [24, 27], [48, 27], [72, 27]],
