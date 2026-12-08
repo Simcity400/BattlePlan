@@ -246,7 +246,8 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
 
     let needle = state.query.trim().to_lowercase();
     let filtered: Vec<&PickerEntry<'_>> = if needle.is_empty() { entries.iter().collect() } else { entries.iter().filter(|entry| !entry.is_unset && entry.search.contains(&needle)).collect() };
-    let lead = if config.head.is_some() { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
+    let ruled = filtered.iter().take_while(|entry| entry.is_unset).any(|entry| entry.ruled);
+    let lead = if config.head.is_some() || ruled { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
     let listed = filtered.len() - lead;
 
     if state.reveal_selected && needle.is_empty() && !filtered.is_empty() {
@@ -353,6 +354,9 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
                 if entry.ruled {
                     m.separator();
                 }
+            }
+            if ruled && config.head.is_none() && lead < filtered.len() {
+                m.separator();
             }
             if let Some(head) = config.head {
                 m.space(c.menu_separator_pad_y);
