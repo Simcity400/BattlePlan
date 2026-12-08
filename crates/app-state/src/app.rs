@@ -620,6 +620,10 @@ impl App {
         crate::map::resolve(&self.settings.value().map, campaign, widget)
     }
 
+    pub fn timeline_span(&self) -> Option<playback_clock::Extent> {
+        self.timeline_span
+    }
+
     pub fn map_options(&self, surface: MapSurface) -> ViewerOptions {
         let kept = self.map.kept().options.clone().unwrap_or_default();
         let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {

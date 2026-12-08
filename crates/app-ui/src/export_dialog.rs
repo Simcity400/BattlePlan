@@ -25,6 +25,7 @@ pub const EXPORT_WIDGET: &str = "Export Widget…";
 pub use app_base::export_meta::{TITLE_PICTURE, TITLE_VIDEO};
 pub const VIDEO: &str = "Video";
 pub const PICTURE: &str = "Picture";
+pub const LOOP: &str = "Loop";
 pub const PREVIEW: &str = "Preview";
 pub const START: &str = "Export…";
 pub const CLOSE: &str = "Close";
@@ -313,10 +314,19 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
         }
     };
     m.boxed(build::column(c.export_group_gap), |m| {
-        let outputs = [VIDEO, PICTURE];
-        let selected = if config.output == Output::Video { 0 } else { 1 };
+        let outputs = [VIDEO, LOOP, PICTURE];
+        let selected = match config.output {
+            Output::Video => 0,
+            Output::Loop(_) => 1,
+            Output::Picture => 2,
+        };
         if let Some(at) = m.segments(Id::new("export output"), &outputs, &[], Some(selected), true) {
-            edit(ExportConfig { output: if at == 0 { Output::Video } else { Output::Picture }, ..config });
+            let output = match at {
+                0 => Output::Video,
+                1 => Output::Loop(app_state::export::LoopFormat::Gif),
+                _ => Output::Picture,
+            };
+            edit(ExportConfig { output, ..config });
         }
         let page = matches!(job.target, Target::Page(_));
         let small = page_scale(f.app, job).filter(|scale| *scale < SMALL_SCALE);
@@ -367,7 +377,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                     edit(ExportConfig { at: f64::from(hour), ..config });
                 }
             }),
-            Output::Video => {
+            Output::Video | Output::Loop(_) => {
                 group(m, TIME, |m| {
                     for (end, name, hour) in [(End::From, FROM, config.from), (End::To, TO, config.to)] {
                         let anchor = range_id.with(name);
@@ -680,9 +690,9 @@ fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
 
 fn summary(job: &Job, shown: &Shown<'_>) -> String {
     match (job.config.output, shown.summary) {
-        (Output::Video, Some(summary)) => format!("{} frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
+        (Output::Video | Output::Loop(_), Some(summary)) => format!("{} frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
         (Output::Picture, _) => format!("{PICTURE} · {} × {}", job.config.width, job.config.height),
-        (Output::Video, None) => match shown.counts {
+        (Output::Video | Output::Loop(_), None) => match shown.counts {
             Some((frames, seconds)) => format!("{} frames · {}", grouped(frames), clock(seconds)),
             None => MISSING.to_owned(),
         },

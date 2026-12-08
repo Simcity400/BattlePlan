@@ -19,6 +19,45 @@ use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, Dr
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
+pub const CLOSING_SECONDS: f64 = 1.0;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CameraPath {
+    framings: Vec<video_export::camera::Framing>,
+    closing: Option<f64>,
+}
+
+impl CameraPath {
+    pub fn of(job: &app_state::export::Job, output_seconds: f64) -> Self {
+        use app_state::export::{CameraMode, Output, Seam};
+        let framings = match job.framed.camera.mode {
+            CameraMode::Scripted => video_export::camera::sorted(
+                job.framed.camera.framings.iter().map(|framing| video_export::camera::Framing { hour: framing.hour, view: video_export::camera::View { x: framing.place.x, z: framing.place.z, height: framing.place.height } }).collect(),
+            ),
+            CameraMode::Fixed | CameraMode::Follow => Vec::new(),
+        };
+        let closes = matches!(job.config.output, Output::Loop(_)) && job.config.seam == Seam::StartEqualsEnd && framings.len() > 1;
+        CameraPath { framings, closing: closes.then_some(output_seconds) }
+    }
+
+    pub fn at(&self, position: f64, presentation: f64) -> Option<video_export::camera::View> {
+        let view = video_export::camera::scripted(&self.framings, position)?;
+        match self.closing {
+            Some(total) if presentation > total - CLOSING_SECONDS => {
+                let first = self.framings.first()?.view;
+                Some(video_export::camera::closing(view, first, (presentation - (total - CLOSING_SECONDS)) / CLOSING_SECONDS))
+            }
+            _ => Some(view),
+        }
+    }
+}
+
+fn position(frame: &PlannedFrame) -> Option<f64> {
+    match frame.scheduled.kind {
+        video_export::schedule::FrameKind::Recorded { hour, fraction, .. } => Some(f64::from(hour) + fraction),
+        _ => None,
+    }
+}
 pub const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
 pub const QUIET_TURNS: u32 = 1200;
 
@@ -73,6 +112,7 @@ pub(super) struct Map {
     pub(super) target: RenderTarget,
     layout: DrawLayout,
     shown: Option<Shown>,
+    path: CameraPath,
 }
 
 fn named(failed: &[video_export::readiness::Failed]) -> String {
@@ -100,6 +140,7 @@ impl Map {
         let kept = Kept { place: job.framed.place, options: None };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
         map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
+        map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
         let crop = job.config.crop;
         if !crop.is_full() {
             map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
@@ -113,12 +154,20 @@ impl Map {
         let widget = card.add_widget(Placement { rect: Rect::new(0.0, 0.0, width as f32, height as f32), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None })
+        let output_seconds = match &run.recipe.media {
+            super::Media::Loop { schedule, .. } | super::Media::Video { schedule, .. } => f64::from(schedule.to_hour - schedule.from_hour) / schedule.hours_per_second.max(f64::MIN_POSITIVE),
+            super::Media::Picture { .. } => 0.0,
+        };
+        let path = CameraPath::of(job, output_seconds);
+        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         watch.at(Stage::Read, frame.key.frame_index);
         self.shown = None;
+        if let Some(view) = position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time)) {
+            self.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
+        }
         let mut quiet = Quiet::default();
         loop {
             control.check()?;
@@ -186,6 +235,34 @@ impl Map {
 mod tests {
     use super::*;
     use video_export::readiness::Wait;
+
+    #[test]
+    fn a_scripted_loop_that_starts_where_it_ends_brings_the_camera_back_over_its_last_second_and_a_video_does_not() {
+        use app_state::export::{CameraMode, CameraSpec, ExportConfig, Framed, Job, KeyFraming, LoopFormat, Output, Target};
+        use app_state::map::Place;
+        let extent = playback_clock::Extent { first: 0, last: 100 };
+        let camera = CameraSpec {
+            mode: CameraMode::Scripted,
+            framings: vec![KeyFraming { hour: 0, place: Place { x: 100.0, z: 100.0, height: 200.0 } }, KeyFraming { hour: 100, place: Place { x: 900.0, z: 500.0, height: 800.0 } }],
+            ..CameraSpec::default()
+        };
+        let job = |output| Job {
+            recording: app_state::session::RecordingId("r".into()),
+            branch: 0,
+            extent,
+            target: Target::Map,
+            config: ExportConfig { output, ..ExportConfig::new(extent) },
+            destination: None,
+            framed: Framed { camera: Box::new(camera.clone()), ..Framed::default() },
+        };
+        let looped = CameraPath::of(&job(Output::Loop(LoopFormat::Gif)), 6.0);
+        let first = video_export::camera::View { x: 100.0, z: 100.0, height: 200.0 };
+        assert_eq!(looped.at(100.0, 6.0), Some(first), "the loop's last frame is its first framing again");
+        assert_eq!(looped.at(60.0, 3.6), video_export::camera::scripted(&looped.framings, 60.0), "before the last second it follows the path");
+        let video = CameraPath::of(&job(Output::Video), 6.0);
+        assert_eq!(video.at(100.0, 6.0).map(|view| view.x), Some(900.0), "a video ends where its path ends");
+        assert_eq!(CameraPath::of(&Job { framed: Framed::default(), ..job(Output::Video) }, 6.0).at(10.0, 0.1), None, "Fixed keeps the camera it opened with");
+    }
 
     #[test]
     fn a_map_that_neither_wakes_nor_changes_its_waits_stalls_by_name_after_its_quiet_turns_and_any_progress_restarts_the_count() {

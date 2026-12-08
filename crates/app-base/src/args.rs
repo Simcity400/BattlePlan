@@ -128,15 +128,16 @@ pub const EXPORT_VIDEO: &str = "export-video";
 pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
-OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 2560x1440), --branch N, --join CHILD=PARENT,
+OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
          --overwrite, --framing full|viewport, --date-stamp on|off, --follow-pinned, --audio,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
-         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
+         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
+         or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
     Picture { hour: f64 },
-    Video { from: i32, to: i32, fps: u32, speed: Option<f64>, linear: bool, cut_seconds: f64 },
+    Video { from: i32, to: i32, fps: u32, speed: Option<f64>, linear: bool, cut_seconds: f64, looped: Option<(app_state::export::LoopFormat, app_state::export::Seam)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,6 +201,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::FullPage, app_state::export::Quality::High);
     let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
     let video = command == EXPORT_VIDEO;
+    let (mut format, mut seam) = (None, None);
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value\n{EXPORT_USAGE}"));
@@ -246,7 +248,21 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
             "--hour" if !video => hour = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|hour| hour.is_finite()).ok_or("--hour takes an hour such as 120 or 120.5")?),
             "--from-hour" if video => from = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--from-hour takes a whole hour")?),
             "--to-hour" if video => to = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--to-hour takes a whole hour")?),
-            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().ok().filter(|fps| app_state::export::Fps::of(*fps).is_some()).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?),
+            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().map_err(|_| "--fps takes a whole number of frames a second")?),
+            "--format" if video => {
+                format = Some(match text(&flag, value()?)?.as_str() {
+                    "gif" => app_state::export::LoopFormat::Gif,
+                    "webp" => app_state::export::LoopFormat::Webp,
+                    other => return Err(format!("--format takes gif or webp, not {other}")),
+                });
+            }
+            "--seam" if video => {
+                seam = Some(match text(&flag, value()?)?.as_str() {
+                    "end" => app_state::export::Seam::StartEqualsEnd,
+                    "pingpong" => app_state::export::Seam::PingPong,
+                    other => return Err(format!("--seam takes end or pingpong, not {other}")),
+                });
+            }
             "--speed" if video => speed = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|speed| speed.is_finite() && *speed > 0.0).ok_or("--speed takes hours a second above zero")?),
             "--linear" if video => linear = true,
             "--cut-seconds" if video => cut = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|cut| cut.is_finite() && *cut >= 0.0).ok_or("--cut-seconds takes zero or more seconds")?),
@@ -263,8 +279,19 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         }
     }
     let needs = |what: &str| format!("battleplan {command} needs {what}\n{EXPORT_USAGE}");
+    if seam.is_some() && format.is_none() {
+        return Err(needs("--format with --seam"));
+    }
+    let looped = format.map(|format| (format, seam.unwrap_or_default()));
+    let fps = match (fps, looped) {
+        (Some(fps), Some(_)) if !app_state::export::LOOP_FPS.contains(&fps) => return Err(format!("--fps takes {}", app_state::export::LOOP_FPS_CHOICES)),
+        (Some(fps), None) if app_state::export::Fps::of(fps).is_none() => return Err(format!("--fps takes {}", app_state::export::FPS_CHOICES)),
+        (Some(fps), _) => fps,
+        (None, Some(_)) => 15,
+        (None, None) => 60,
+    };
     let media = if video {
-        Media::Video { from: from.ok_or_else(|| needs("--from-hour"))?, to: to.ok_or_else(|| needs("--to-hour"))?, fps: fps.unwrap_or(60), speed, linear, cut_seconds: cut.unwrap_or(1.0) }
+        Media::Video { from: from.ok_or_else(|| needs("--from-hour"))?, to: to.ok_or_else(|| needs("--to-hour"))?, fps, speed, linear, cut_seconds: cut.unwrap_or(1.0), looped }
     } else {
         Media::Picture { hour: hour.ok_or_else(|| needs("--hour"))? }
     };
@@ -274,7 +301,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         target: target(&target_text.ok_or_else(|| needs("--target"))?)?,
         out: resolved(&out.ok_or_else(|| needs("--out"))?)?,
         data,
-        size: chosen_size.unwrap_or([1920, 1080]),
+        size: chosen_size.unwrap_or(if looped.is_some() { app_state::export::DEFAULT_LOOP_SIZE } else { app_state::export::DEFAULT_SIZE }),
         branch,
         joins,
         overwrite,

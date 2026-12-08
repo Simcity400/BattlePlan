@@ -2657,6 +2657,17 @@ impl Viewer {
         self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
+    pub(crate) fn place_camera(&mut self, placement: Placement) {
+        if self.camera != Some(placement) || !self.camera_manual {
+            self.camera = Some(placement);
+            self.camera_manual = true;
+        }
+    }
+
+    pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
+        self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
+    }
+
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
         let document = self.document.as_ref()?;
         let on = document.playback.recording();
