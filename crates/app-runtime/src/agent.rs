@@ -1,0 +1,1127 @@
+pub mod host;
+pub mod ops;
+pub mod window;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use app_agent::registry::{self, Effect, Runs};
+use app_agent::request::{self, Asked, Request};
+use app_agent::sessions::{self, Standing};
+use app_agent::{Failure, Reply, Warning};
+use serde_json::{Value, json};
+
+use crate::data;
+
+pub const STARTUP: Duration = Duration::from_secs(120);
+pub const WAIT: Duration = Duration::from_secs(30);
+pub const CLI_NAME: &str = "battleplan-cli";
+
+pub struct Ctx<'a> {
+    pub progress: &'a (dyn Fn(Value) + Sync),
+    pub cancel: &'a AtomicBool,
+    pub local: Option<&'a mut dyn ops::App>,
+    pub started: Option<&'a Mutex<Vec<String>>>,
+}
+
+pub fn build_id() -> String {
+    let stamp = std::env::current_exe().ok().and_then(|exe| std::fs::metadata(exe).ok()).and_then(|meta| meta.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs());
+    format!("{}+{stamp}", app_update::current_version())
+}
+
+#[cfg(test)]
+fn quiet() -> impl Fn(Value) + Sync {
+    |_| {}
+}
+
+pub fn user_folders(data: Option<&Path>) -> platform::Folders {
+    match data {
+        Some(data) => platform::Folders::under(data, data),
+        None => platform::Folders::from_env(),
+    }
+}
+
+pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
+    let command = request.command;
+    let window = matches!(request.session(), Some(sessions::WINDOW));
+    if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
+        return Reply::failed(confirm_refusal(command, request));
+    }
+    let routed = match (command.runs, request.session(), ctx.local.is_some()) {
+        (Runs::App, _, true) => None,
+        (Runs::App, _, false) => Some(app_route(request, ctx)),
+        (Runs::SessionOptional, Some(id), false) if id != sessions::WINDOW => Some(remote(request, id, false)),
+        _ => None,
+    };
+    if let Some(reply) = routed {
+        return reply;
+    }
+    let result = match command.name {
+        "schema" => schema(request),
+        "library list" => library_list(request),
+        "recording info" => recording_info(request),
+        "recording branches" => recording_branches(request),
+        "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
+        "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
+        "data read" | "data export" => return data_command(request, ctx),
+        "render" | "export" => return export_command(request, ctx),
+        "session start" => session_start(request, ctx),
+        "session list" => session_list(request),
+        "session stop" => session_stop(request),
+        "record status" | "record start" | "record stop" => return record(request),
+        name if name.starts_with("dev ") => return dev_child(request),
+        name if name.starts_with("app ") => match ctx.local.as_deref_mut() {
+            Some(app) => return app.run(request, ctx.progress),
+            None => Err(Failure::internal("an app command reached a process without an app")),
+        },
+        other => Err(Failure::internal(format!("{other} has no executor"))),
+    };
+    match result {
+        Ok(value) => Reply::ok(value),
+        Err(failure) => Reply::failed(failure),
+    }
+}
+
+pub fn confirm_refusal(command: &registry::Command, request: &Request) -> Failure {
+    let what = match command.effect {
+        Effect::WritesFile => format!("This writes {}.", request.str("out").unwrap_or("a file")),
+        Effect::Records => "This starts or stops recording the game.".to_owned(),
+        Effect::DrivesApp => "This changes the user's visible BattlePlan window.".to_owned(),
+        Effect::Read | Effect::Sessions => "This changes something the user owns.".to_owned(),
+    };
+    let hint = if command.effect == Effect::DrivesApp { "Ask the user, then add --confirm; or pass --session default to drive a headless session instead." } else { "Ask the user, then add --confirm." };
+    Failure::refused("confirm.required", format!("{what} Ask the user, then add --confirm.")).hint(hint).details(json!({ "effect": command.effect.name() }))
+}
+
+fn schema(request: &Request) -> Result<Value, Failure> {
+    let names = request.list("command");
+    let only = request::resolve_schema_names(&names)?;
+    Ok(request::document(&build_id(), &only))
+}
+
+fn modified(path: &Path) -> Option<String> {
+    std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|at| sessions::iso(at.as_secs()))
+}
+
+fn settings_of(data: Option<&Path>) -> app_state::settings::Settings {
+    user_folders(data).config().ok().and_then(|config| crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten()).unwrap_or_default()
+}
+
+fn library_folder(request: &Request) -> Result<PathBuf, Failure> {
+    if let Some(folder) = request.path("folder") {
+        return Ok(folder);
+    }
+    if let Some(folder) = settings_of(request.data.as_deref()).folders.recordings {
+        return Ok(folder);
+    }
+    dashboard_core::config::Config::recording_library().map_err(|error| Failure::unavailable("library.noFolder", format!("No library folder is set and none was given: {error}")).hint("Pass --folder."))
+}
+
+fn limit(request: &Request, default: usize) -> usize {
+    request.int("limit").map_or(default, |limit| usize::try_from(limit.max(0)).unwrap_or(default))
+}
+
+fn library_list(request: &Request) -> Result<Value, Failure> {
+    let folder = library_folder(request)?;
+    let entries = crate::io::list(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
+    let after = data::cursor(request.str("after"))?;
+    let take = limit(request, 100);
+    let end = if take == 0 { entries.len() } else { (after + take).min(entries.len()) };
+    let listed: Vec<Value> = entries
+        .iter()
+        .skip(after)
+        .take(end.saturating_sub(after))
+        .map(|entry| {
+            let mut out = json!({ "path": entry.path, "name": entry.name, "id": entry.id.0, "bytes": std::fs::metadata(&entry.path).map_or(0, |meta| meta.len()), "modified": modified(&entry.path) });
+            if let Some(why) = &entry.unread {
+                out["unread"] = json!(why);
+            }
+            out
+        })
+        .collect();
+    let mut out = json!({ "folder": folder, "recordings": listed, "truncated": end < entries.len() });
+    if end < entries.len() {
+        out["next"] = json!(format!("r{end}"));
+    }
+    Ok(out)
+}
+
+fn joins(request: &Request) -> Result<BTreeMap<u64, u64>, Failure> {
+    data::joins(&request.list("join"))
+}
+
+fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
+    data::recording_path(request.path("recording").ok_or_else(|| Failure::usage("args.missing", "A recording is needed."))?)
+}
+
+fn recording_info(request: &Request) -> Result<Value, Failure> {
+    use replay::campaign::recorded::Recorded;
+    let path = recording_of(request)?;
+    let recorded = Recorded::open_path(&path).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let reader = recorded.reader();
+    let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(&path, &why))?;
+    let main = data::reader::main_of(&reader.branches().runs, &lines);
+    let span = lines.iter().find(|(id, _)| Some(*id) == main).and_then(|(_, line)| Some((line.stretches.first()?.first, line.stretches.last()?.last)));
+    let identity = &recorded.identity;
+    let mut out = json!({
+        "path": path,
+        "bytes": std::fs::metadata(&path).map_or(0, |meta| meta.len()),
+        "format": recorded.format.version(),
+        "revision": recorded.revision().number,
+        "campaign": { "id": String::from_utf8_lossy(&recorded.campaign_id) },
+        "game": { "build": identity.game_version, "language": identity.language },
+        "modStack": identity.mods.iter().map(|m| json!({ "id": m.id, "name": m.display_name, "version": m.declared_version })).collect::<Vec<_>>(),
+        "dlc": identity.dlc.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+        "captureMode": format!("{:?}", recorded.capture_mode).to_lowercase(),
+        "sessions": recorded.sessions.iter().map(|session| json!({ "id": session.id, "build": session.identity.game_version })).collect::<Vec<_>>(),
+        "span": span.map(|(first, last)| json!({ "first": data::time(first), "last": data::time(last) })),
+        "branches": lines.len(),
+        "mainBranch": main,
+        "contentVerified": recorded.content_verified(),
+    });
+    let fields = request.list("fields");
+    if !fields.is_empty()
+        && let Some(object) = out.as_object_mut()
+    {
+        object.retain(|key, _| fields.iter().any(|field| field == key));
+    }
+    Ok(out)
+}
+
+const LOAD_GAP: &str = "The game wasn't recorded between these hours (a load, a new session or a jump in time).";
+
+fn recording_branches(request: &Request) -> Result<Value, Failure> {
+    use replay::campaign::recorded::Recorded;
+    let path = recording_of(request)?;
+    let recorded = Recorded::open_path(&path).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let reader = recorded.reader();
+    let runs = &reader.branches().runs;
+    let choices = data::reader::chosen(runs, &joins(request)?).map_err(|why| Failure::usage("join.invalid", why).hint("Use the child and parent run ids listed under joins."))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(&path, &why))?;
+    let main = data::reader::main_of(runs, &lines);
+    let span_of = |run: recording::RunId| runs.iter().find(|held| held.id == run).map(|held| json!({ "first": data::time(held.first), "last": data::time(held.last) }));
+    let mut reasons = app_agent::envelope::Reasons::default();
+    let branches: Vec<Value> = lines
+        .iter()
+        .map(|(id, line)| {
+            let stretches = &line.stretches;
+            let gaps: Vec<Value> = stretches.windows(2).filter(|pair| pair[0].last + 1 <= pair[1].first - 1).map(|pair| json!({ "first": data::time(pair[0].last + 1), "last": data::time(pair[1].first - 1), "reason": reasons.index(LOAD_GAP) })).collect();
+            let joins: Vec<Value> = line
+                .joins
+                .iter()
+                .map(|join| {
+                    let run = runs.iter().find(|run| run.id == join.child);
+                    let evidence = match choices.parents.get(&join.child) {
+                        Some(_) => "chosen".to_owned(),
+                        None => run.and_then(|run| run.parent).map_or("unrecorded".to_owned(), |parent| format!("{:?}", parent.evidence).to_lowercase()),
+                    };
+                    let candidates: Vec<Value> = run.map(|run| run.candidates.iter().filter_map(|candidate| span_of(candidate.run).map(|span| json!({ "run": candidate.run.0, "span": span }))).collect()).unwrap_or_default();
+                    json!({ "child": join.child.0, "parent": join.parent.0, "at": data::time(join.hour), "evidence": evidence, "candidates": candidates })
+                })
+                .collect();
+            json!({
+                "number": id,
+                "main": Some(*id) == main,
+                "start": data::time(stretches[0].first),
+                "end": data::time(stretches[stretches.len() - 1].last),
+                "recordedHours": stretches.iter().map(|stretch| i64::from(stretch.last - stretch.first + 1)).sum::<i64>(),
+                "joins": joins,
+                "gaps": gaps,
+            })
+        })
+        .collect();
+    Ok(json!({ "main": main, "branches": branches, "reasons": reasons.into_json() }))
+}
+
+pub struct Readers {
+    held: Vec<((PathBuf, Option<std::time::SystemTime>, Option<u64>, BTreeMap<u64, u64>, bool), data::reader::Opened)>,
+}
+
+pub static READERS: LazyLock<Mutex<Readers>> = LazyLock::new(|| Mutex::new(Readers { held: Vec::new() }));
+const KEPT_READERS: usize = 4;
+
+fn when_of(request: &Request, key: &str) -> Result<Option<i32>, Failure> {
+    request.str(key).map(data::when).transpose()
+}
+
+fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
+    match data_run(request, ctx) {
+        Ok(reply) => reply,
+        Err(failure) => Reply::failed(failure),
+    }
+}
+
+fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
+    let path = recording_of(request)?;
+    let params = request.pairs("param");
+    let instance = data::instance(request.str("dataset").unwrap_or_default(), &params)?;
+    let (from, to) = match (when_of(request, "hour")?, when_of(request, "from")?, when_of(request, "to")?) {
+        (Some(hour), None, None) => (hour, hour),
+        (None, Some(from), Some(to)) if from <= to => (from, to),
+        (None, Some(from), Some(to)) => return Err(Failure::usage("args.invalid", format!("--from {from} comes after --to {to}."))),
+        _ => return Err(Failure::usage("args.missing", "Give either --hour, or both --from and --to.").hint(format!("Example: {CLI_NAME} {}", request.command.example))),
+    };
+    let export = request.command.name == "data export";
+    let out = if export { Some(check_out(request, &["json", "csv"], Some(&path))?) } else { None };
+    let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
+    let joins = joins(request)?;
+    let show_hidden = request.flag("show-hidden");
+    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins.clone(), show_hidden);
+    let held = {
+        let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
+    };
+    let mut opened = match held {
+        Some(opened) => opened,
+        None => data::reader::open(&path, branch, &joins, show_hidden).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
+    };
+    let checked = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span));
+    let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
+    let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
+    let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
+    let read = match checked {
+        Some(outside) => Err(outside),
+        None => data::read(&mut opened.reading, &instance, &ask, &head, &progress),
+    };
+    {
+        let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.held.insert(0, (key, opened));
+        readers.held.truncate(KEPT_READERS);
+    }
+    let mut value = read?;
+    if let Some(out) = out {
+        let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
+        let rows = data::rows(&value);
+        let readings = value["readings"].as_array().map_or(0, Vec::len);
+        let bytes = publish_file(&out, Some(&path), |file| if csv { data::csv(&value, file) } else { serde_json::to_writer(&mut *file, &value).map_err(std::io::Error::other) })?;
+        return Ok(Reply::ok(json!({ "path": out, "bytes": bytes, "readings": readings, "rows": rows, "format": if csv { "csv" } else { "json" } })));
+    }
+    if request.str("format") == Some("csv") {
+        let mut text = Vec::new();
+        data::csv(&value, &mut text).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
+        return Ok(Reply::ok(json!({ "format": "csv", "csv": String::from_utf8_lossy(&text) })));
+    }
+    data::page(&mut value, limit(request, 200), data::cursor(request.str("after"))?);
+    Ok(Reply::ok(value))
+}
+
+fn protected_roots(data: Option<&Path>) -> (crate::publish::Protection, Vec<PathBuf>) {
+    let folders = user_folders(data);
+    let config = folders.config().ok();
+    let saved = settings_of(data).folders;
+    let detected = crate::detect::detect_folders(config.as_deref());
+    let session = app_state::settings::Folders { game: detected.game, user: detected.user, recordings: None };
+    let protection = crate::publish::Protection::of(Vec::new(), &saved, &session);
+    let defaults = platform::Folders::from_env();
+    let mut extra: Vec<PathBuf> = [defaults.config(), defaults.data(), defaults.cache(), folders.config()].into_iter().flatten().collect();
+    if let Ok(agent) = sessions::agent_dir() {
+        extra.push(agent.join("sessions"));
+    }
+    (protection, extra)
+}
+
+pub fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path>) -> Result<PathBuf, Failure> {
+    let out = request.path("out").ok_or_else(|| Failure::usage("args.missing", "--out names the file to write."))?;
+    let refuse = |code: &str, why: String| Failure::refused(code, why);
+    if out.as_os_str().to_string_lossy().starts_with(r"\\.\") || ["con", "nul", "prn", "aux"].contains(&out.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default().as_str()) {
+        return Err(refuse("path.protected", format!("{} is a device, not a file.", out.display())));
+    }
+    let extension = out.extension().map(|extension| extension.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if crate::publish::is_recording_name(&out) {
+        return Err(refuse("path.isRecording", format!("{} is a recording name; BattlePlan never writes into a recording.", out.display())));
+    }
+    if !extensions.contains(&extension.as_str()) {
+        return Err(refuse("path.extension", format!("--out must end in .{}, not {}.", extensions.join(" or ."), out.display())));
+    }
+    if out.is_dir() {
+        return Err(refuse("path.protected", format!("{} is a folder.", out.display())));
+    }
+    if !out.parent().is_some_and(Path::is_dir) {
+        return Err(Failure::usage("args.invalid", format!("{} is in a folder that doesn't exist.", out.display())));
+    }
+    if let Some(recording) = recording
+        && let (Ok(a), Ok(b)) = (std::fs::canonicalize(&out), std::fs::canonicalize(recording))
+        && a == b
+    {
+        return Err(refuse("path.isRecording", format!("{} is the recording read; BattlePlan never writes into a recording.", out.display())));
+    }
+    let (protection, extra) = protected_roots(request.data.as_deref());
+    if let Err(why) = crate::publish::judge(&protection, &out) {
+        return Err(refuse("path.protected", format!("{why} (it is inside the game install or the Paradox folder, which BattlePlan never writes).")));
+    }
+    if let Some(parent) = crate::publish::nearest_existing(&out)
+        && crate::publish::within(&parent, &extra)
+    {
+        return Err(refuse("path.protected", format!("{} is inside the user's BattlePlan data or the agent's session folders, which agents never write.", out.display())));
+    }
+    if out.exists() && !request.flag("overwrite") {
+        return Err(refuse("path.exists", format!("{} exists, so nothing was written.", out.display())).hint("Add --overwrite to replace it."));
+    }
+    Ok(out)
+}
+
+fn publish_file(out: &Path, recording: Option<&Path>, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<u64, Failure> {
+    let published = crate::publish::Published::default();
+    published.set(crate::publish::Protection::of(recording.into_iter().map(Path::to_owned).collect(), &Default::default(), &Default::default()));
+    crate::publish::publish(&published, out, None, &crate::publish::never(), write).map_err(|why| Failure::failed("write.failed", why))?;
+    Ok(std::fs::metadata(out).map_or(0, |meta| meta.len()))
+}
+
+struct Forward<'a>(&'a (dyn Fn(Value) + Sync));
+
+impl crate::export::Watch for Forward<'_> {
+    fn progress(&mut self, progress: app_state::export::Progress) {
+        (self.0)(json!({ "done": progress.frame, "of": progress.frames, "what": "frames", "hour": progress.hour }));
+    }
+}
+
+fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> {
+    let mut argv: Vec<OsString> = Vec::new();
+    let mut push = |flag: &str, value: String| {
+        argv.push(flag.into());
+        argv.push(value.into());
+    };
+    push("--recording", request.str("recording").unwrap_or_default().to_owned());
+    push("--target", request.str("target").unwrap_or_default().to_owned());
+    push("--out", out.display().to_string());
+    if let Some(data) = &request.data {
+        push("--data", data.display().to_string());
+    }
+    if request.command.name == "render" {
+        let hour = request.str("hour").unwrap_or_default();
+        let fraction = hour.matches('.').count() == 1 && hour.parse::<f64>().is_ok();
+        push("--hour", if fraction { hour.to_owned() } else { data::when(hour)?.to_string() });
+    } else {
+        push("--from-hour", data::when(request.str("from").unwrap_or_default())?.to_string());
+        push("--to-hour", data::when(request.str("to").unwrap_or_default())?.to_string());
+        match out.extension().map(|extension| extension.to_string_lossy().to_lowercase()).as_deref() {
+            Some("gif") => push("--format", "gif".into()),
+            Some("webp") => push("--format", "webp".into()),
+            _ => {}
+        }
+    }
+    for key in ["size", "date-stamp", "preset", "interface-scale", "camera", "viewport", "crop", "quality", "seam", "follow", "country"] {
+        if let Some(value) = request.str(&registry::camel(key)) {
+            push(&format!("--{key}"), value.to_owned());
+        }
+    }
+    for key in ["fps", "branch"] {
+        if let Some(value) = request.int(key) {
+            push(&format!("--{key}"), value.to_string());
+        }
+    }
+    for key in ["speed", "cut-seconds", "size-limit", "follow-zoom"] {
+        if let Some(value) = request.number(&registry::camel(key)) {
+            push(&format!("--{key}"), value.to_string());
+        }
+    }
+    for framing in request.list("framing") {
+        push("--framing", framing);
+    }
+    for join in request.list("join") {
+        let (child, parent) = join.split_once(':').ok_or_else(|| Failure::usage("join.invalid", format!("--join takes CHILD:PARENT, not {join:?}.")))?;
+        push("--join", format!("{child}={parent}"));
+    }
+    for key in ["follow-pinned", "linear", "audio", "overwrite"] {
+        if request.flag(&registry::camel(key)) {
+            argv.push(format!("--{key}").into());
+        }
+    }
+    Ok(argv)
+}
+
+fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
+    let render = request.command.name == "render";
+    let run = || -> Result<Value, Failure> {
+        let recording = recording_of(request)?;
+        let out = check_out(request, if render { &["png"] } else { &["mp4", "gif", "webp"] }, Some(&recording))?;
+        let argv = export_argv(request, &out)?;
+        let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
+        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
+        let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
+        (parsed.game, parsed.user) = (detected.game, detected.user);
+        let progress = ctx.progress;
+        let (size, fps) = (parsed.size, match parsed.media {
+            crate::args::Media::Video { fps, .. } => Some(fps),
+            crate::args::Media::Picture { .. } => None,
+        });
+        let finished = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("battleplan export".into())
+                .stack_size(crate::window::FRAME_STACK)
+                .spawn_scoped(scope, move || crate::export::command(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress)))
+                .map_err(|error| error.to_string())
+                .and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned()))
+                .and_then(|done| done)
+        })
+        .map_err(|why| {
+            let code = if why.contains("adapter") { "gpu.unavailable" } else if why.contains("encoder") || why.contains("Media Foundation") { "encoder.unavailable" } else if why.contains("outside") { "hour.outside" } else { "export.failed" };
+            Failure::failed(code, why)
+        })?;
+        let bytes = std::fs::metadata(&finished.path).map_or(0, |meta| meta.len());
+        let mut out = if render {
+            let hour = request.str("hour").map(|hour| data::when(hour).unwrap_or_else(|_| hour.parse::<f64>().map_or(0, |h| h.floor() as i32))).unwrap_or(0);
+            json!({ "path": finished.path, "bytes": bytes, "size": image_size(&finished.path), "at": data::time(hour), "target": request.str("target") })
+        } else {
+            let format = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            json!({ "path": finished.path, "bytes": bytes, "format": format, "frames": finished.frames, "fps": fps, "size": size, "from": data::time(data::when(request.str("from").unwrap_or_default())?), "to": data::time(data::when(request.str("to").unwrap_or_default())?) })
+        };
+        if let Some(backend) = finished.backend {
+            out["backend"] = json!(backend);
+        }
+        out["warnings"] = json!(finished.warnings);
+        Ok(out)
+    };
+    match run() {
+        Ok(mut value) => {
+            let warnings: Vec<String> = value.as_object_mut().and_then(|object| object.remove("warnings")).and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default();
+            let mut reply = Reply::ok(value);
+            for warning in warnings {
+                reply = reply.warn(Warning::new("export.warning", warning));
+            }
+            reply
+        }
+        Err(failure) => Reply::failed(failure),
+    }
+}
+
+fn image_size(path: &Path) -> Value {
+    let Ok(bytes) = std::fs::read(path) else { return Value::Null };
+    if bytes.len() >= 24 && &bytes[1..4] == b"PNG" {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return json!([width, height]);
+    }
+    Value::Null
+}
+
+fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
+    let config = user_folders(data).config().map_err(|error| Failure::failed("window.folder", error.to_string()))?;
+    crate::instance::control_name(&config).map_err(|why| Failure::failed("window.pipe", why))
+}
+
+pub fn window_open(data: Option<&Path>) -> bool {
+    window_endpoint(data).ok().is_some_and(|name| app_agent::channel::connect(&name, Duration::ZERO).is_ok())
+}
+
+fn from_wire(reply: &Value, session: &str) -> Reply {
+    let mut reply = Reply::from_envelope(reply).unwrap_or_else(|| Reply::failed(Failure::internal("the session answered with something that isn't an envelope")));
+    reply.session = Some(session.to_owned());
+    reply
+}
+
+pub const REPLY_GRACE: Duration = Duration::from_secs(120);
+
+fn reply_within(request: &Request) -> Option<Duration> {
+    if request.command.runs != Runs::App {
+        return None;
+    }
+    let own = match request.command.name {
+        "app open" => request.number("timeout").unwrap_or(60.0),
+        "app wait" => request.number("timeout").unwrap_or(30.0).max(request.number("seconds").unwrap_or(0.0)),
+        _ => request.number("timeout").unwrap_or(10.0),
+    };
+    Some(Duration::from_secs_f64(own.clamp(0.0, 3600.0)) + WAIT + REPLY_GRACE)
+}
+
+fn ask(endpoint: &str, request: &Request, extra: Value) -> Result<Value, std::io::Error> {
+    let mut wire = request.wire();
+    if let (Some(wire), Some(extra)) = (wire.as_object_mut(), extra.as_object()) {
+        wire.extend(extra.clone());
+    }
+    let Some(within) = reply_within(request) else { return app_agent::channel::ask(endpoint, &wire, WAIT) };
+    let (sent, answer) = std::sync::mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    std::thread::spawn(move || drop(sent.send(app_agent::channel::ask(&endpoint, &wire, WAIT))));
+    answer.recv_timeout(within).unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds; the session may be stuck (`session stop` ends it)", within.as_secs()))))
+}
+
+fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
+    let data = request.data.as_deref();
+    let id = match request.session() {
+        Some(id) => id.to_owned(),
+        None if window_open(data) => sessions::WINDOW.to_owned(),
+        None => sessions::DEFAULT.to_owned(),
+    };
+    if id == sessions::WINDOW {
+        if request.command.needs_confirm(true, &request.args) && !request.flag("confirm") {
+            return Reply::failed(confirm_refusal(request.command, request));
+        }
+        return window(request, ctx);
+    }
+    let started = !matches!(sessions::agent_dir().map(|agent| sessions::standing(&sessions::folder(&agent, &id))), Ok(Standing::Live(_)));
+    let reply = remote(request, &id, true);
+    if started
+        && reply.session.is_some()
+        && let Some(record) = ctx.started
+    {
+        record.lock().unwrap_or_else(PoisonError::into_inner).push(id);
+    }
+    reply
+}
+
+fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
+    let data = request.data.as_deref();
+    let endpoint = match window_endpoint(data) {
+        Ok(endpoint) => endpoint,
+        Err(failure) => return Reply::failed(failure),
+    };
+    let extra = json!({ "agent": sessions::agent_name() });
+    match ask(&endpoint, request, extra.clone()) {
+        Ok(reply) => from_wire(&reply, sessions::WINDOW),
+        Err(_) if request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint) {
+            Ok(()) => ask(&endpoint, request, extra).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
+            Err(failure) => Reply::failed(failure),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let _ = ctx;
+            Reply::failed(Failure::unavailable("window.notOpen", "No BattlePlan window is open on this data folder.").hint("Pass --session default for a headless session, or `app open FILE --session window --launch --confirm`."))
+        }
+        Err(error) => Reply::failed(Failure::unavailable("window.notOpen", format!("The BattlePlan window didn't answer: {error}"))),
+    }
+}
+
+fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
+    let exe = std::env::current_exe().map_err(|error| Failure::failed("window.launch", error.to_string()))?;
+    let app = exe.with_file_name(if cfg!(windows) { "battleplan.exe" } else { "battleplan" });
+    let mut command = std::process::Command::new(&app);
+    if let Some(data) = data {
+        command.arg("--data").arg(data);
+    }
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    private_std_handles();
+    command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if app_agent::channel::connect(endpoint, Duration::ZERO).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(Failure::timeout("The BattlePlan window didn't open its control pipe within 30 seconds."))
+}
+
+fn remote(request: &Request, id: &str, start: bool) -> Reply {
+    let agent = match sessions::agent_dir() {
+        Ok(agent) => agent,
+        Err(failure) => return Reply::failed(failure),
+    };
+    let folder = sessions::folder(&agent, id);
+    let mut warnings = Vec::new();
+    let record = match sessions::standing(&folder) {
+        Standing::Live(record) if record.build == build_id() => record,
+        Standing::Live(record) if id == sessions::DEFAULT => {
+            let _ = stop_one(&agent, id, &record, false);
+            warnings.push(Warning::new("session.restarted", "The default session ran another BattlePlan build, so it was restarted."));
+            match start_session(&agent, id, &Request::new(registry::find("session start").expect("registered"), Default::default())) {
+                Ok(record) => record,
+                Err(failure) => return Reply::failed(failure),
+            }
+        }
+        Standing::Live(record) => return Reply::failed(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("`{CLI_NAME} session stop {id}`, then start it again."))),
+        Standing::Starting => match wait_ready(&folder, Duration::from_secs(60), None) {
+            Ok(record) => record,
+            Err(failure) => return Reply::failed(failure),
+        },
+        Standing::Gone(_) if start && id == sessions::DEFAULT => match start_session(&agent, id, &Request::new(registry::find("session start").expect("registered"), Default::default())) {
+            Ok(record) => record,
+            Err(failure) => return Reply::failed(failure),
+        },
+        Standing::Gone(_) => {
+            let running: Vec<String> = sessions::list(&agent).into_iter().filter(|(_, standing)| matches!(standing, Standing::Live(_))).map(|(id, _)| id).collect();
+            return Reply::failed(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
+        }
+    };
+    match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() })) {
+        Ok(reply) => {
+            let mut reply = from_wire(&reply, id);
+            reply.warnings.splice(0..0, warnings);
+            reply
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("Session {id} didn't answer: {error}")).hint(format!("`{CLI_NAME} session stop {id}` ends a stuck session."))),
+        Err(error) => Reply::failed(Failure::unavailable("session.unknown", format!("Session {id} didn't answer: {error}"))),
+    }
+}
+
+fn failed_to_start(folder: &Path) -> Failure {
+    let log = folder.join(sessions::LOG);
+    let tail = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    let code = if tail.contains("adapter") || tail.contains("graphics") { "gpu.unavailable" } else { "session.failedToStart" };
+    Failure::failed(code, format!("The session stopped before it was ready: {tail}")).details(json!({ "log": log }))
+}
+
+fn wait_ready(folder: &Path, within: Duration, mut child: Option<&mut std::process::Child>) -> Result<sessions::Record, Failure> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(record) = sessions::read(folder)
+            && app_agent::channel::connect(&record.pipe, Duration::ZERO).is_ok()
+        {
+            return Ok(record);
+        }
+        let ended = match child.as_deref_mut() {
+            Some(child) => child.try_wait().ok().flatten().is_some(),
+            None => matches!(sessions::standing(folder), Standing::Gone(_)),
+        };
+        if ended {
+            return Err(failed_to_start(folder));
+        }
+        if Instant::now() > deadline {
+            return Err(Failure::timeout("The session didn't become ready in time."));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn start_session(agent: &Path, id: &str, request: &Request) -> Result<sessions::Record, Failure> {
+    let folder = sessions::folder(agent, id);
+    if let Standing::Live(record) = sessions::standing(&folder) {
+        return Err(Failure::usage("session.exists", format!("Session {id} is already running.")).details(serde_json::to_value(record).unwrap_or_default()));
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display())))?;
+    let exe = std::env::current_exe().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+    let log = std::fs::File::create(folder.join(sessions::LOG)).map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+    let mut command = std::process::Command::new(exe);
+    command.arg(host::COMMAND).arg("--id").arg(id).arg("--agent-dir").arg(agent);
+    if let Some(size) = request.str("size") {
+        command.arg("--size").arg(size);
+    }
+    if let Some(scale) = request.number("scale") {
+        command.arg("--scale").arg(scale.to_string());
+    }
+    if let Some(scheme) = request.str("scheme") {
+        command.arg("--scheme").arg(scheme);
+    }
+    command.arg("--idle").arg(request.int("idle").unwrap_or(15).max(0).to_string());
+    if request.flag("keep") {
+        command.arg("--keep");
+    }
+    if request.flag("from-profile") {
+        let config = user_folders(request.data.as_deref()).config().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+        command.arg("--from-profile").arg(config);
+    }
+    command.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?).stderr(log);
+    detach(&mut command);
+    private_std_handles();
+    let mut child = command.spawn().map_err(|error| Failure::failed("session.failedToStart", format!("The session process couldn't be started: {error}")))?;
+    wait_ready(&folder, STARTUP, Some(&mut child))
+}
+
+#[cfg(windows)]
+fn private_std_handles() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle only reads this process's standard handles, and clearing the inherit flag changes nothing but what a child receives.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn private_std_handles() {}
+
+#[cfg(windows)]
+fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+    let breakaway = job_allows_breakaway();
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | if breakaway { CREATE_BREAKAWAY_FROM_JOB } else { 0 });
+}
+
+#[cfg(windows)]
+fn job_allows_breakaway() -> bool {
+    use windows_sys::Win32::System::JobObjects::{IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, QueryInformationJobObject};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut inside = 0;
+    // SAFETY: the pseudo handle of this process is always valid and the call only writes `inside`.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &raw mut inside) } == 0 || inside == 0 {
+        return false;
+    }
+    // SAFETY: a zeroed limit structure is a valid out buffer for the query.
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a null job handle asks about the job holding this process; the buffer is the right size.
+    let queried = unsafe { QueryInformationJobObject(std::ptr::null_mut(), JobObjectExtendedLimitInformation, (&raw mut info).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32, std::ptr::null_mut()) };
+    queried != 0 && info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0
+}
+
+#[cfg(not(windows))]
+fn detach(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
+    let id = request.str("id").unwrap_or(sessions::DEFAULT);
+    if !sessions::valid_id(id) {
+        return Err(Failure::usage("session.idInvalid", format!("{id:?} isn't a session id: use [a-z0-9-], up to 32, and not `window`.")));
+    }
+    let agent = sessions::agent_dir()?;
+    let record = start_session(&agent, id, request)?;
+    if let Some(started) = ctx.started {
+        started.lock().unwrap_or_else(PoisonError::into_inner).push(id.to_owned());
+    }
+    Ok(record_json(&agent, &record))
+}
+
+fn record_json(agent: &Path, record: &sessions::Record) -> Value {
+    let folder = sessions::folder(agent, &record.id);
+    json!({ "id": record.id, "pid": record.pid, "folder": folder, "out": folder.join("out"), "size": record.size, "scale": record.scale, "idleMinutes": record.idle_minutes, "gpu": record.gpu, "build": record.build, "started": record.started })
+}
+
+fn session_list(request: &Request) -> Result<Value, Failure> {
+    let agent = sessions::agent_dir()?;
+    let only = request.str("id");
+    let listed: Vec<Value> = sessions::list(&agent)
+        .into_iter()
+        .filter(|(id, _)| only.is_none_or(|only| only == id))
+        .map(|(id, standing)| {
+            let folder = sessions::folder(&agent, &id);
+            match standing {
+                Standing::Live(record) => json!({ "id": id, "pid": record.pid, "state": "running", "idleMinutes": record.idle_minutes, "build": record.build, "folder": folder, "started": record.started }),
+                Standing::Starting => json!({ "id": id, "pid": 0, "state": "starting", "idleMinutes": 0, "build": "", "folder": folder }),
+                Standing::Gone(record) => json!({ "id": id, "pid": record.as_ref().map_or(0, |r| r.pid), "state": "gone", "idleMinutes": record.as_ref().map_or(0, |r| r.idle_minutes), "build": record.as_ref().map_or(String::new(), |r| r.build.clone()), "folder": folder, "log": folder.join(sessions::LOG) }),
+            }
+        })
+        .collect();
+    let open = window_open(request.data.as_deref());
+    Ok(json!({ "sessions": listed, "window": { "open": open } }))
+}
+
+fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> bool {
+    let _ = app_agent::channel::ask(&record.pipe, &json!({ "control": "stop", "keep": keep }), Duration::from_secs(2));
+    let folder = sessions::folder(agent, id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if matches!(sessions::standing(&folder), Standing::Gone(_)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+        end(record.pid);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if !keep && !record.keep {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    true
+}
+
+fn session_stop(request: &Request) -> Result<Value, Failure> {
+    let agent = sessions::agent_dir()?;
+    let all = sessions::list(&agent);
+    let wanted = request.list("id");
+    if wanted.is_empty() && !request.flag("all") {
+        return Err(Failure::usage("args.missing", "Name the sessions to stop, or pass --all."));
+    }
+    let keep = request.flag("keep");
+    let (mut stopped, mut kept, mut cleaned) = (Vec::new(), Vec::new(), Vec::new());
+    for id in &wanted {
+        if !all.iter().any(|(known, _)| known == id) {
+            return Err(Failure::unavailable("session.unknown", format!("No session {id} exists.")));
+        }
+    }
+    for (id, standing) in all {
+        if !request.flag("all") && !wanted.contains(&id) {
+            continue;
+        }
+        let folder = sessions::folder(&agent, &id);
+        match standing {
+            Standing::Live(record) => {
+                stop_one(&agent, &id, &record, keep);
+                if keep || record.keep {
+                    kept.push(folder.display().to_string());
+                }
+                stopped.push(id);
+            }
+            Standing::Starting => {
+                stopped.push(id);
+            }
+            Standing::Gone(_) => {
+                if !keep {
+                    let _ = std::fs::remove_dir_all(&folder);
+                }
+                cleaned.push(id);
+            }
+        }
+    }
+    Ok(json!({ "stopped": stopped, "kept": kept, "cleaned": cleaned }))
+}
+
+pub fn recorder_endpoint() -> Result<String, Failure> {
+    app_agent::channel::endpoint("recorder", &[]).map_err(|why| Failure::failed("recorder.pipe", why))
+}
+
+fn record(request: &Request) -> Reply {
+    let endpoint = match recorder_endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(failure) => return Reply::failed(failure),
+    };
+    let asked = |request: &Request| ask(&endpoint, request, json!({})).map(|reply| from_wire(&reply, "recorder")).map(|mut reply| {
+        reply.session = None;
+        reply
+    });
+    match asked(request) {
+        Ok(reply) => reply,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match request.command.name {
+            "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
+            "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
+            _ => match start_recorder() {
+                Ok(()) => asked(request).unwrap_or_else(|error| Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder started but didn't answer: {error}")))),
+                Err(failure) => Reply::failed(failure),
+            },
+        },
+        Err(error) => Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder didn't answer: {error}"))),
+    }
+}
+
+fn start_recorder() -> Result<(), Failure> {
+    #[cfg(windows)]
+    {
+        let recorder = std::env::current_exe().map_err(|error| Failure::internal(error.to_string()))?.with_file_name(crate::recorder_launch::RECORDER);
+        private_std_handles();
+        crate::recorder_launch::launch(&mut crate::recorder_launch::command(&recorder)).map_err(|why| Failure::unavailable("recorder.unreachable", why))?;
+        let endpoint = recorder_endpoint()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if app_agent::channel::connect(&endpoint, Duration::ZERO).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(Failure::timeout("BattlePlan Recorder didn't open its control pipe within 20 seconds."))
+    }
+    #[cfg(not(windows))]
+    Err(Failure::unavailable("recorder.unreachable", "Recording runs on Windows, where the game runs."))
+}
+
+pub struct Executor {
+    pub started: Mutex<Vec<String>>,
+}
+
+impl app_agent::mcp::Executor for Executor {
+    fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> Reply {
+        let mut ctx = Ctx { progress, cancel, local: None, started: Some(&self.started) };
+        execute(&request, &mut ctx)
+    }
+
+    fn finish(&self) {
+        let Ok(agent) = sessions::agent_dir() else { return };
+        for id in self.started.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+            if let Standing::Live(record) = sessions::standing(&sessions::folder(&agent, &id)) {
+                stop_one(&agent, &id, &record, false);
+            }
+        }
+    }
+}
+
+fn print(value: &Value, pretty: bool) {
+    let text = if pretty { serde_json::to_string_pretty(value) } else { serde_json::to_string(value) }.unwrap_or_default();
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}");
+    let _ = out.flush();
+}
+
+pub fn cli(argv: Vec<OsString>) -> u8 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if argv.first().is_some_and(|first| first == host::COMMAND) {
+        return host::main(argv[1..].to_vec());
+    }
+    if argv.first().is_some_and(|first| first == "dev") {
+        let reply = Reply::failed(Failure::usage("command.unknown", "Developer commands run in battleplan-cli, not battleplan.").hint("battleplan-cli dev --help"));
+        print(&reply.envelope("dev"), false);
+        return reply.exit();
+    }
+    if argv.first().is_some_and(|first| std::path::Path::new(first).extension().is_some_and(|extension| extension == "battleplan")) {
+        let reply = Reply::failed(Failure::usage("command.unknown", "battleplan-cli runs commands; it doesn't open a window.").hint("Open a window with battleplan.exe FILE, or drive the app with `battleplan-cli app open FILE`."));
+        print(&reply.envelope("battleplan-cli"), false);
+        return reply.exit();
+    }
+    if argv.first().is_some_and(|first| first == "export-video") {
+        let reply = Reply::failed(Failure::usage("command.unknown", "`export-video` is now `export`; the extension of --out picks MP4, GIF or WebP.").hint(format!("{CLI_NAME} export --help")));
+        print(&reply.envelope("export-video"), false);
+        return reply.exit();
+    }
+    let asked = request::parse(argv, &cwd);
+    let request = match asked {
+        Ok(Asked::Help { command: None, json: false }) => {
+            print_text(&request::overview());
+            return 0;
+        }
+        Ok(Asked::Help { command: None, json: true }) => {
+            print(&Reply::ok(request::document(&build_id(), &[])).envelope("schema"), false);
+            return 0;
+        }
+        Ok(Asked::Help { command: Some(command), json: false }) => {
+            print_text(&request::help(command));
+            return 0;
+        }
+        Ok(Asked::Help { command: Some(command), json: true }) => {
+            print(&Reply::ok(request::document(&build_id(), &[command])).envelope("schema"), false);
+            return 0;
+        }
+        Ok(Asked::Run(request)) => request,
+        Err((command, failure)) => {
+            let reply = Reply::failed(failure);
+            print(&reply.envelope(command.map_or("battleplan-cli", |command| command.name)), false);
+            return reply.exit();
+        }
+    };
+    if request.command.name == "mcp" {
+        let executor = Arc::new(Executor { started: Mutex::new(Vec::new()) });
+        return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), cwd) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{CLI_NAME} mcp: {error}");
+                1
+            }
+        };
+    }
+    let progress_on = request.progress;
+    let progress = move |value: Value| {
+        if progress_on {
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "{value}");
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    let mut ctx = Ctx { progress: &progress, cancel: &cancel, local: None, started: None };
+    let reply = execute(&request, &mut ctx);
+    let _ = cancel.load(Ordering::Relaxed);
+    print(&reply.envelope(request.command.name), request.pretty);
+    reply.exit()
+}
+
+fn print_text(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+#[cfg(windows)]
+fn end(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: the handle is opened for this pid only, used once and closed; the session's lock is still held, so the pid is the session's.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn end(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill only signals the process; the session's lock is still held, so the pid is the session's.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+pub fn tray_recording() -> Option<String> {
+    let endpoint = recorder_endpoint().ok()?;
+    let status = registry::find("record status")?;
+    let reply = ask(&endpoint, &Request::new(status, Default::default()), json!({})).ok()?;
+    let state = reply["result"]["recording"]["state"].as_str()?;
+    matches!(state, "recording" | "attaching" | "saving").then(|| reply["result"]["recording"]["campaign"].as_str().unwrap_or("a campaign").to_owned())
+}
+
+fn dev_child(request: &Request) -> Reply {
+    let Ok(exe) = std::env::current_exe() else { return Reply::failed(Failure::internal("this program's own path isn't known")) };
+    let mut command = std::process::Command::new(exe.with_file_name(if cfg!(windows) { "battleplan-cli.exe" } else { "battleplan-cli" }));
+    command.args(request.command.words()).args(request.list("args"));
+    if request.flag("confirm") {
+        command.arg("--confirm");
+    }
+    match command.stdin(std::process::Stdio::null()).output() {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let mut lines: Vec<&str> = text.lines().collect();
+            let last = lines.last().and_then(|line| serde_json::from_str::<Value>(line).ok()).filter(|value| value.get("schemaVersion").is_some());
+            if last.is_some() {
+                lines.pop();
+            }
+            let outcome = last.and_then(|value| Reply::from_envelope(&value));
+            let body = json!({ "output": lines.join("
+"), "stderr": String::from_utf8_lossy(&output.stderr), "exitCode": output.status.code() });
+            match outcome {
+                Some(Reply { result: Err(failure), .. }) => Reply::failed(failure.details(body)),
+                _ => Reply::ok(body),
+            }
+        }
+        Err(error) => Reply::failed(Failure::failed("dev.failed", error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(words: &[&str]) -> Request {
+        match request::parse(words.iter().map(OsString::from), Path::new(if cfg!(windows) { r"C:\" } else { "/" })) {
+            Ok(Asked::Run(request)) => request,
+            _ => panic!("{words:?} parses"),
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_write_needs_confirm_an_existing_file_needs_overwrite_and_the_extension_must_fit() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-out-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let out = root.0.join("picture.png");
+        let words = |extra: &[&str]| {
+            let mut all = vec!["render", "a.battleplan", "--target", "map", "--hour", "1", "--out", out.to_str().unwrap()];
+            all.extend_from_slice(extra);
+            request(&all)
+        };
+        let unconfirmed = execute(&words(&[]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        assert_eq!(unconfirmed.result.as_ref().unwrap_err().code, "confirm.required", "nothing runs before --confirm");
+        assert_eq!(unconfirmed.exit(), 3);
+        assert!(check_out(&words(&["--confirm"]), &["png"], None).is_ok());
+        std::fs::write(&out, b"kept").unwrap();
+        assert_eq!(check_out(&words(&["--confirm"]), &["png"], None).unwrap_err().code, "path.exists");
+        assert!(check_out(&words(&["--confirm", "--overwrite"]), &["png"], None).is_ok());
+        let wrong = root.0.join("picture.docx");
+        let docx = request(&["render", "a.battleplan", "--target", "map", "--hour", "1", "--out", wrong.to_str().unwrap(), "--confirm"]);
+        assert_eq!(check_out(&docx, &["png"], None).unwrap_err().code, "path.extension");
+        let recording = root.0.join("x.battleplan");
+        let into = request(&["data", "export", "a.battleplan", "w", "--hour", "1", "--out", recording.to_str().unwrap(), "--confirm"]);
+        assert_eq!(check_out(&into, &["json", "csv"], None).unwrap_err().code, "path.isRecording");
+        let user = platform::Folders::from_env().data().unwrap().join("x.png");
+        let inside = request(&["render", "a.battleplan", "--target", "map", "--hour", "1", "--out", user.to_str().unwrap(), "--confirm"]);
+        if user.parent().is_some_and(Path::is_dir) {
+            assert_eq!(check_out(&inside, &["png"], None).unwrap_err().code, "path.protected", "the user's BattlePlan data is never an export target");
+        }
+    }
+
+    #[test]
+    fn the_export_options_reach_the_existing_validated_parser() {
+        let out = std::env::temp_dir().join("loop.gif");
+        let request = request(&["export", "a.battleplan", "--target", "map", "--from", "10", "--to", "90", "--out", out.to_str().unwrap(), "--confirm", "--seam", "pingpong", "--join", "4:3", "--fps", "15"]);
+        let argv = export_argv(&request, &out).unwrap();
+        let parsed = crate::args::parse_export(crate::args::EXPORT_VIDEO, argv).unwrap();
+        assert!(matches!(parsed.media, crate::args::Media::Video { from: 10, to: 90, fps: 15, looped: Some((app_state::export::LoopFormat::Gif, app_state::export::Seam::PingPong)), .. }), "{:?}", parsed.media);
+        assert_eq!(parsed.joins.get("4").map(String::as_str), Some("3"), "--join CHILD:PARENT reaches the export as the app names histories");
+    }
+}

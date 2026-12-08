@@ -508,6 +508,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     if let Some(ref key) = followed_key {
         b.follow(key);
     }
+    b.emphasis(options.emphasis());
     for slot in slots {
         let row_key = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
         b.row(&row_key, series::bar_who(&labels, slot), by_slot[&slot].clone());

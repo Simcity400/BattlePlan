@@ -190,6 +190,44 @@ impl MapView {
         }
     }
 
+    pub fn focus(&mut self, province: u32) -> bool {
+        match self.held.as_mut() {
+            Some(held) => {
+                held.map.focus_province(Some(province));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.held.as_ref()?.map.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.reframed(viewer::embed::Place { x: from.x, z: from.z, height: from.height }, frame, drag, notches, at)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.crop_camera(viewer::embed::Place { x: reference.x, z: reference.z, height: reference.height }, view, crop)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
+        let to = |place: Place| viewer::embed::Place { x: place.x, z: place.z, height: place.height };
+        self.held.as_ref()?.map.camera_crop(to(reference), view, to(framing), output)
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.held.as_ref()?.map.camera_limits()
+    }
+
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         if let Some(held) = self.held.as_mut() {
             held.map.interface_scale(scale);
@@ -359,6 +397,10 @@ impl MapView {
 
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
+    }
+
+    pub fn camera(&self) -> Option<Place> {
+        self.held.as_ref().and_then(|held| held.moving.or(held.placed))
     }
 
     pub fn is_open(&self) -> bool {

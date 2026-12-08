@@ -405,6 +405,8 @@ pub struct Settings {
     pub show_hidden: bool,
     #[serde(default)]
     pub windows: WindowViews,
+    #[serde(default, skip_serializing_if = "crate::widget_defaults::WidgetDefaults::is_empty")]
+    pub widgets: crate::widget_defaults::WidgetDefaults,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +480,7 @@ impl Default for Settings {
             catalogue: CatalogueView::default(),
             show_hidden: false,
             windows: WindowViews::default(),
+            widgets: crate::widget_defaults::WidgetDefaults::default(),
         }
     }
 }
@@ -498,7 +501,7 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {

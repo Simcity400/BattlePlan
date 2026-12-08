@@ -4,7 +4,7 @@ use serde_json::json;
 use std::{ffi::OsString, path::Path};
 
 pub(crate) const USAGE: &str =
-    "battleplan-recorder-cli commands <recording.battleplan> [--branch <id>] [--events]";
+    "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]";
 
 pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
     let Some(path) = args.first() else {

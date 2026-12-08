@@ -285,11 +285,11 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
 }
 
 fn row_y(model: &MatrixModel, l: &MatrixLayout, row: &widget_core::model::RowKey) -> Option<f32> {
-    Some(l.model(model).rows.position(row)? as f32 * l.geo.ch)
+    l.row_top(model, row)
 }
 
 fn col_x(model: &MatrixModel, l: &MatrixLayout, column: &str) -> Option<f32> {
-    Some(l.model(model).columns.position(&widget_core::model::RowKey::from(column))? as f32 * l.geo.cw)
+    l.column_left(model, column)
 }
 
 fn lit(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> (Option<f32>, Option<f32>) {

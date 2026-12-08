@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [features]
-alloc-fault-injection = []
 test-support = []
 memory-labels = []
 zstd = ["dep:zstd-sys"]

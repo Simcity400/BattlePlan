@@ -265,8 +265,13 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             b.top(top);
         }
         if let Some(follow) = options.country(FOLLOW.name) {
-            b.follow(follow);
+            let held: Vec<_> = dataset::rows::holders(t, follow).collect();
+            b.follow(match held[..] {
+                [one] => one.as_str(),
+                _ => follow,
+            });
         }
+        b.emphasis(options.emphasis());
         let found = contenders(options, t);
         (found.rows, found.missing)
     } else {

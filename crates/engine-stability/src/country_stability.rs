@@ -2188,7 +2188,7 @@ fn pointer_pages(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "alloc-fault-injection"))]
+#[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: crate::allocation::test_support::DeniedAllocator =
     crate::allocation::test_support::DeniedAllocator;

@@ -24,7 +24,7 @@ use crate::{
     windows::{self, Process, ProcessMemory},
 };
 
-pub const USAGE: &str = "battleplan-recorder-cli ship-name-witness --paused --hour <H> --branch <B> [--user-dir <directory>] [--report <file.json>]\nbattleplan-recorder-cli ship-name-witness --compare <report.json> <campaign.battleplan> --hour <H> --branch <B>";
+pub const USAGE: &str = "battleplan-cli dev ship-name-witness --paused --hour <H> --branch <B> [--user-dir <directory>] [--report <file.json>]\nbattleplan-cli dev ship-name-witness --compare <report.json> <campaign.battleplan> --hour <H> --branch <B>";
 const METHOD: &str = "guarded_retained_ship_display_cache";
 
 struct Options {

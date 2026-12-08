@@ -23,7 +23,7 @@ Measured on the Spain library recording (8 runs, 65,107 hours; initial copy `ce9
 
 Format 19 (`CUTOVER_FORMAT = 19`, `FORMAT = 19`) is the backwards-compatibility cutover:
 
-- Any recording with format `< 19` (including format 18 and `H4RP`) is refused by name (`Refused::OlderFormat`).
+- Any recording with format `< 19` (including format 18 and `H4RP`) is refused by name (`Refused::OlderFormat`). There is no conversion path from an older format.
 - Any recording with format `19..=FORMAT` opens in every later BattlePlan version. Recordings with format `> FORMAT` are refused by name (`Refused::NewerFormat`).
 
 ### 2. Facts separate from derived form cache
@@ -73,10 +73,9 @@ Rebuilding a set of stale form groups `S` uses four complementary techniques:
 4. **Exact carry and branches**: Carried `Seed::BranchStart` forms process runs in parent-before-child order, reading parent carry state from the destination file via `Replayer` and preserving `KEPT_LAW` carry tables, `Fold::reach` replay, `Fold::joined`, `take_changed`, `settle_day`, `#amended` log rows, and `#gone` series tombstones identically to sequential live recording — including mid-run save reloads where a child run joins an earlier hour of its parent.
 5. **Hot-fold algorithmic fixes**: The climbing `O(N^2)` / `O(M^2)` / full-clear defects in `land.equipment-losses-months`, `land.losses-month-totals`, `politics.power-spending`, `production.produced-models`, `production.spending-month-totals`, `production.produced`, `production.lines`, `economy.totals`, `economy.licences`, and `economy.trade` are fixed in the shared fold crates so both offline rebuilds and the live recorder benefit.
 
-### 7. Automatic refresh on open and one-time Spain conversion
+### 7. Automatic refresh on open
 
 - **Automatic refresh on open**: When opening a finished Format 19+ recording (`open.is_empty()`) with stale forms, `Recorded::open_with` refreshes stale form groups automatically. When the recording path is writable, the refreshed file is written to a sibling temporary file and atomically renamed into place so subsequent opens pay zero rebuild cost; when read-only or locked, the rebuilt temporary file backs the open reader (`TempReadFile`, removed on drop) without mutating the source path.
-- **One-time Spain conversion**: Because format 18 precedes the cutover and remains refused by `RecordingFile::open`, `RecordingFile::open_legacy_v18` and `convert_v18_to_v19` (exposed via `replay --example convert_recording convert <src_v18> <dst_v19>`) read format 18 raw sections directly, copy raw facts verbatim, and build all format 19 derived forms into the cutover layout.
 
 ## Measured results on Spain after changes
 
