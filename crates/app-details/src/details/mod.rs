@@ -83,6 +83,21 @@ pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: sce
     b.rect(key, rect, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(radius).stroke(stroke, ink(ColourRole::HairlineStrong)));
 }
 
+pub fn plate(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, tokens: &scene_style::Tokens, radius: f32, elevated: bool) {
+    let styles = tokens.styles();
+    let c = &styles.chrome;
+    let mut material = tokens.material(scene_style::GlassSurface::Overlay);
+    material.tint = tokens.colour(c.overlay_plate);
+    material.flat_tint = material.tint;
+    material.edge = tokens.colour(c.overlay_edge);
+    material.highlight = tokens.colour(c.overlay_highlight);
+    material.radius = radius;
+    if elevated {
+        material.shadow = tokens.elevation.get(c.modal_elevation);
+    }
+    b.glass_surface(key, rect, &material);
+}
+
 pub fn on_page(local: scene_marks::Rect, widget: scene_marks::Rect) -> scene_marks::Rect {
     scene_marks::Rect::new(local.x0 + widget.x0, local.y0 + widget.y0, local.x1 + widget.x0, local.y1 + widget.y0)
 }

@@ -254,7 +254,8 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
     bench.sync();
     bench.sync();
-    assert!(!bench.battles.borrow_map(), "the Details side never borrows the campaign map");
+    assert!(bench.battles.borrow_map(), "the game's window needs the campaign map on either side");
+    assert!(bench.battles.lend(&bench.details).is_none(), "the Details side lends the map nowhere");
 
     let nodes = bench.nodes(id);
     let title = nodes.iter().find(|n| n.name == "River Crossing").expect("header names the recorded place");
@@ -296,7 +297,7 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     assert!(bench.battles.get(id).unwrap().pane().is_none() && narrow.w < wide.w, "the panel button hides the pane and the window narrows");
     let game = bench.battles.get(id).unwrap().arranged.unwrap().game;
     assert!((narrow.x + (game.x0 + game.x1) / 2.0 - (wide.x + game.width() / 2.0)).abs() < 1.0, "the window stays centred on the battle");
-    assert!(!bench.battles.borrow_map(), "a collapsed pane holds no map");
+    assert!(bench.battles.borrow_map() && bench.battles.lend(&bench.details).is_none(), "a collapsed pane lends no map while the game's window keeps it");
     let saved = bench.battles.get(id).unwrap().saved(&BattleView::default());
     assert!(saved.collapsed && saved.land == app_state::settings::BattleSide::Map, "the side and the collapse are saved");
 }

@@ -350,8 +350,8 @@ impl Viewer {
         let point = if battle.naval {
             anchor(battle.province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
         } else {
-            let markers = live_of(&self.playhead_map).and_then(|side| side.products().counters.land_markers.clone())?;
-            let attacker = markers.markers.iter().find(|marker| marker.id == battle.combat).and_then(|marker| marker.attacker);
+            let side = live_of(&self.playhead_map)?;
+            let attacker = side.products().counters.land_markers.as_ref().and_then(|markers| markers.markers.iter().find(|marker| marker.id == battle.combat).and_then(|marker| marker.attacker));
             viewer_counter_kit::combat_markers::combat_anchors(anchor, battle.province, attacker)
                 .ok()
                 .map(|(defender, attacker)| viewer_counter_kit::combat_markers::combat_midpoint(width, defender, attacker).0)
