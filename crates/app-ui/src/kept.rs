@@ -367,6 +367,7 @@ pub struct Inputs {
     map: Option<app_state::map::MapView>,
     map_refused: Option<String>,
     map_loading: Option<String>,
+    updating: Option<app_base::ui_types::UpdatingRecording>,
     map_tile: Option<Rect>,
     grid_height: f32,
     spots: Vec<crate::arrange::Spot>,
@@ -385,6 +386,7 @@ impl Inputs {
             map: _,
             map_refused: _,
             map_loading: _,
+            updating,
             map_tile: _,
             grid_height: _,
             semantics: _,
@@ -416,7 +418,7 @@ impl Inputs {
             maximised: _,
             full_screen: _,
         } = shown;
-        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -427,6 +429,7 @@ impl Inputs {
             map: shown.map.cloned(),
             map_refused: shown.map_refused.map(str::to_owned),
             map_loading: shown.map_loading.clone(),
+            updating: shown.updating.cloned(),
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
             spots: shown.spots.to_vec(),
@@ -446,6 +449,7 @@ impl Inputs {
             && self.map.as_ref() == shown.map
             && self.map_refused.as_deref() == shown.map_refused
             && self.map_loading == shown.map_loading
+            && self.updating.as_ref() == shown.updating
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))

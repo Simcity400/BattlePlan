@@ -8,7 +8,7 @@ use crate::{
     snapshot::Light,
     words::{self, Dot, Head, HeadAction},
 };
-use chrome_controls::status::{self, Hooks, Layout, Press, Status};
+use chrome_controls::status::{self, Hooks, Layout, Press, Status, Tone};
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_data::scope::CaptureMode;
@@ -192,6 +192,21 @@ impl Draw<'_> {
         }
     }
 
+    fn updating(&mut self, ui: &mut Ui) {
+        let Some(updating) = &self.model.updating else { return };
+        let shown = Status {
+            tone: Tone::Busy,
+            title: replay::campaign::recorded::UPDATING_RECORDING,
+            quantity: Some(&updating.quantity),
+            action: None,
+            reason: updating.hover.as_deref(),
+            details: None,
+        };
+        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let id = ui.id().with(("status", "updating recording"));
+        let _ = status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks);
+    }
+
     fn prompt_failure(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.model.prompt_failure.clone() {
             self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy);
@@ -262,6 +277,7 @@ impl Draw<'_> {
     fn compact(&mut self, ui: &mut Ui) {
         let model = self.model;
         self.failure(ui);
+        self.updating(ui);
         if !words::stop_prompt_visible(model.prompting(), &model.snapshot) {
             self.prompt_failure(ui);
             return;
@@ -316,6 +332,7 @@ impl Draw<'_> {
     fn recordings(&mut self, ui: &mut Ui) {
         self.top(ui, View::Main, "Recordings");
         self.failure(ui);
+        self.updating(ui);
         let model = self.model;
         match &model.recordings {
             None => {
@@ -708,6 +725,7 @@ impl Draw<'_> {
         let shown = words::head(snapshot);
         self.head(ui, &shown);
         self.failure(ui);
+        self.updating(ui);
         self.snapshot_notices(ui);
         let prompt = words::stop_prompt_visible(model.prompting(), snapshot);
         if prompt {
