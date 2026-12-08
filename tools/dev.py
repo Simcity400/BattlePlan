@@ -229,8 +229,8 @@ def shot_plan(args, work):
     settings folder given instead, all inside scratch. Each run gets a new folder, so runs from several worktrees or at
     once share nothing."""
     run = record.new_id("shot", f"{ROOT.name}-{os.getpid()}")
-    out = scratch.within(Path(args.out).resolve(), work) if args.out else work / "shot" / run
-    data = scratch.within(Path(args.data).resolve(), work) if args.data else None
+    out = scratch.within(Path(args.out), work) if args.out else work / "shot" / run
+    data = scratch.within(Path(args.data), work) if args.data else None
     schemes = SCHEMES[args.scheme]
     runs = [(name, scheme, out / name if len(schemes) > 1 else out, work / "shot" / "runs" / f"{run}-{name or 'as-saved'}") for name, scheme in schemes]
     return runs, data
