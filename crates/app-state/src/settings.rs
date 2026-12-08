@@ -38,7 +38,6 @@ pub enum FrameRate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub scheme: Scheme,
-    #[serde(alias = "dark_theme")]
     pub theme: String,
     pub motion: Motion,
     pub chart_motion: ChartMotion,
@@ -250,7 +249,6 @@ impl Theme {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Typography {
-    #[serde(alias = "interface_size")]
     pub size: u8,
     pub word_wrap: bool,
 }
@@ -505,7 +503,6 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 impl Document for Settings {
     const NAME: &'static str = "settings";
     const VERSION: u32 = 6;
-    const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
         within(f32::from(self.typography.size), TEXT_SIZE, "The text size")?;

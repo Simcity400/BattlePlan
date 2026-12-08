@@ -14,6 +14,7 @@ use std::io::Read;
 
 const RELEASE_KEY: &str = include_str!("../../app-update/updater.pub");
 const CHUNK: usize = 1 << 20;
+pub const WHOLE_FILE: &str = "signature signs the whole file rather than its BLAKE2b-512 hash, which this updater refuses";
 const RELEASES: Option<&str> = option_env!("BATTLEPLAN_RELEASES");
 const VERSION: &str = match option_env!("BATTLEPLAN_VERSION") {
     Some(version) if !version.is_empty() => version,
@@ -264,12 +265,10 @@ fn minisign_text(encoded: &str, what: &str) -> Result<String, String> {
 pub fn verify(key: &Key, offer: &Offer, mut payload: impl Read) -> Result<(), String> {
     let what = offer.package.named();
     let signature = Signature::decode(&minisign_text(&offer.signature, "signature")?).map_err(|error| format!("the {what}’s signature isn’t valid: {error}"))?;
-    let mut stream = match key.0.verify_stream(&signature) {
-        Ok(stream) => Some(stream),
-        Err(minisign_verify::Error::UnsupportedLegacyMode) => None,
-        Err(error) => return Err(format!("the {what} failed signature verification: {error}")),
-    };
-    let mut legacy = Vec::new();
+    let mut stream = key.0.verify_stream(&signature).map_err(|error| match error {
+        minisign_verify::Error::UnsupportedLegacyMode => format!("the {what}’s {WHOLE_FILE}"),
+        error => format!("the {what} failed signature verification: {error}"),
+    })?;
     let (mut digest, mut count, mut chunk) = (Sha256::new(), 0_u64, vec![0; CHUNK]);
     loop {
         let read = payload.read(&mut chunk).map_err(|error| format!("the downloaded {what} couldn’t be read: {error}"))?;
@@ -281,10 +280,7 @@ pub fn verify(key: &Key, offer: &Offer, mut payload: impl Read) -> Result<(), St
             return Err(format!("the downloaded {what} is larger than the {} bytes its feed declares", offer.bytes));
         }
         digest.update(&chunk[..read]);
-        match stream.as_mut() {
-            Some(stream) => stream.update(&chunk[..read]),
-            None => legacy.extend_from_slice(&chunk[..read]),
-        }
+        stream.update(&chunk[..read]);
     }
     if count != offer.bytes {
         return Err(format!("the downloaded {what} is {count} bytes, not the {} its feed declares", offer.bytes));
@@ -292,11 +288,7 @@ pub fn verify(key: &Key, offer: &Offer, mut payload: impl Read) -> Result<(), St
     if digest.finalize().as_slice() != offer.sha256 {
         return Err(format!("the downloaded {what}’s SHA-256 isn’t the one its feed declares"));
     }
-    match stream.as_mut() {
-        Some(stream) => stream.finalize(),
-        None => key.0.verify(&legacy, &signature, true),
-    }
-    .map_err(|error| format!("the {what} failed signature verification: {error}"))?;
+    stream.finalize().map_err(|error| format!("the {what} failed signature verification: {error}"))?;
     bound(signature.trusted_comment(), &offer.version).map_err(|why| format!("the {what}’s {why}"))
 }
 
@@ -322,13 +314,13 @@ pub(crate) mod test_vectors {
 
 #[cfg(test)]
 mod tests {
-    use super::{Build, Channel, Key, Offer, Package, bound, debian_manual_guidance, offer, test_vectors, verify};
+    use super::{Build, Channel, Key, Offer, Package, WHOLE_FILE, bound, debian_manual_guidance, offer, test_vectors, verify};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
 
     const VECTOR_KEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n";
     const PREHASHED: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==\n";
-    const LEGACY: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==\n";
+    const WHOLE_FILE_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==\n";
 
     fn version(text: &str) -> semver::Version {
         semver::Version::parse(text).unwrap()
@@ -413,15 +405,15 @@ mod tests {
         assert!(verify(&valid_key, &wrong_version_offer, test_vectors::PAYLOAD).unwrap_err().contains("is for version 0.2.1"));
 
         let key = Key::decode(&STANDARD.encode(VECTOR_KEY)).unwrap();
-        for signature in [PREHASHED, LEGACY] {
-            let offer = signed(signature, b"test", "0.2.0");
-            assert_eq!(verify(&key, &offer, &b"test"[..]), Err("the AppImage’s signature names no version, which this updater requires".to_owned()));
-            assert!(verify(&key, &offer, &b"tests"[..]).unwrap_err().contains("larger than the 4 bytes"));
-            assert!(verify(&key, &offer, &b"tes"[..]).unwrap_err().contains("is 3 bytes, not the 4"));
-            assert!(verify(&key, &offer, &b"Test"[..]).unwrap_err().contains("SHA-256 isn’t the one"));
-            let forged = signed(signature, b"Test", "0.2.0");
-            assert!(verify(&key, &forged, &b"Test"[..]).unwrap_err().contains("failed signature verification"));
-        }
+        let offer = signed(PREHASHED, b"test", "0.2.0");
+        assert_eq!(verify(&key, &offer, &b"test"[..]), Err("the AppImage’s signature names no version, which this updater requires".to_owned()));
+        assert!(verify(&key, &offer, &b"tests"[..]).unwrap_err().contains("larger than the 4 bytes"));
+        assert!(verify(&key, &offer, &b"tes"[..]).unwrap_err().contains("is 3 bytes, not the 4"));
+        assert!(verify(&key, &offer, &b"Test"[..]).unwrap_err().contains("SHA-256 isn’t the one"));
+        let forged = signed(PREHASHED, b"Test", "0.2.0");
+        assert!(verify(&key, &forged, &b"Test"[..]).unwrap_err().contains("failed signature verification"));
+        let whole_file = signed(WHOLE_FILE_SIGNATURE, b"test", "0.2.0");
+        assert_eq!(verify(&key, &whole_file, &b"test"[..]), Err(format!("the AppImage’s {WHOLE_FILE}")), "a genuine whole-file signature is refused by name before the download is read");
         let release = Key::release().unwrap();
         assert!(verify(&release, &valid_offer, test_vectors::PAYLOAD).unwrap_err().contains("failed signature verification"));
     }

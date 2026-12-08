@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::document::{Document, Stored};
+use crate::document::Stored;
 use crate::layout::{Catalogue, Cell, Change, Layout, LayoutId, OptionEntry, OptionKind, OptionValue, Page, PageId, PagesDocument, Placement, PlacementId, Size, TimeKind, ViewEntry, ViewRef};
 use crate::machine::Machine;
 use crate::pages::{Pages, PagesEvent};
@@ -90,47 +90,34 @@ fn table_choices_follow_the_global_row_height_bars_and_rank_changes_until_a_widg
 }
 
 #[test]
-fn settings_version_4_reads_as_version_5_with_no_widget_defaults_and_writes_only_the_keys_set() {
+fn settings_write_only_the_widget_defaults_set() {
     let text = serde_json::to_string(&Stored(Settings::default())).unwrap();
     assert!(!text.contains("\"widgets\""), "no global set writes no widgets field: {text}");
-    let older = text.replacen(&format!("\"version\":{}", Settings::VERSION), "\"version\":4", 1);
-    let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
-    assert!(read.widgets.is_empty(), "a version 4 document reads with every widget default following the code");
+    assert!(serde_json::from_str::<Stored<Settings>>(&text).unwrap().0.widgets.is_empty());
     let mut set = Settings::default();
     set.widgets = set.widgets.with(Key::Highlight, Some("off")).with(Key::Top, Some("15"));
     let written = serde_json::to_string(&Stored(set.clone())).unwrap();
     assert!(written.contains("\"widgets\":{\"highlight\":false,\"top\":\"Fifteen\"}"), "{written}");
     assert_eq!(serde_json::from_str::<Stored<Settings>>(&written).unwrap().0, set);
     assert_eq!(set.widgets.with(Key::Top, Some("10")).top, None, "choosing the code default clears the global instead of pinning it");
-    assert!(Settings::VERSION >= 5, "later versions keep the widget defaults");
 }
 
-fn v15_document(catalogue: &Catalogue) -> PagesDocument {
-    let mut race = placed(catalogue, "race", 1);
+fn overridden_document(catalogue: &Catalogue) -> PagesDocument {
+    let race = placed(catalogue, "race", 1);
     let mut chose = placed(catalogue, "race", 2);
     let mut table = placed(catalogue, "table", 3);
     let mut tension = placed(catalogue, "tension", 4);
     let mut pinned = placed(catalogue, "race", 5);
     let mut none = placed(catalogue, "lines", 6);
-    let written = |placement: &mut Placement| {
-        for option in &catalogue.view(&placement.view).unwrap().options {
-            placement.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
-        }
-    };
-    for placement in [&mut race, &mut chose, &mut table, &mut tension, &mut pinned, &mut none] {
-        written(placement);
-    }
     chose.options.insert("top".into(), OptionValue::Count(Some(7)));
     chose.options.insert("highlight".into(), OptionValue::Toggle(false));
-    chose.aside.insert("endLabels".into(), OptionValue::Toggle(true));
     chose.aside.insert("time".into(), OptionValue::Choice("true".into()));
-    table.table = Box::new(TableChoices { height: Some(RowHeight::Normal), bars: Some(Bars::Every), rank: Some(false), ..TableChoices::default() });
+    table.table = Box::new(TableChoices { bars: Some(Bars::Every), ..TableChoices::default() });
     tension.options.insert("top".into(), OptionValue::Count(Some(10)));
     pinned.options.insert("follow".into(), OptionValue::Country(Some("ESP".into())));
     none.options.insert("follow".into(), OptionValue::NoCountry);
     let mut ranked = placed(catalogue, "table", 7);
-    written(&mut ranked);
-    ranked.table = Box::new(TableChoices { rank: Some(true), bars: Some(Bars::Sorted), ..TableChoices::default() });
+    ranked.table = Box::new(TableChoices { rank: Some(true), ..TableChoices::default() });
     let layout = |id: u32, placements: Vec<Placement>| Layout { id: LayoutId(id), name: format!("Layout {id}"), placements, alignment: crate::compare::Alignment::Calendar };
     PagesDocument {
         pages: vec![
@@ -138,13 +125,7 @@ fn v15_document(catalogue: &Catalogue) -> PagesDocument {
             Page { id: PageId("two".into()), label: "Two".into(), layouts: vec![layout(1, vec![ranked])], current: LayoutId(1) },
         ],
         shown: PageId("one".into()),
-        defaults_written: false,
     }
-}
-
-fn read_as_v15(doc: &PagesDocument) -> PagesDocument {
-    let text = serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), "\"version\":15", 1);
-    serde_json::from_str::<Stored<PagesDocument>>(&text).unwrap().0
 }
 
 fn found<'d>(doc: &'d PagesDocument, id: u32) -> &'d Placement {
@@ -152,38 +133,7 @@ fn found<'d>(doc: &'d PagesDocument, id: u32) -> &'d Placement {
 }
 
 #[test]
-fn pages_version_15_drop_the_defaults_they_wrote_and_keep_every_real_choice() {
-    let catalogue = catalogue();
-    let written = v15_document(&catalogue);
-    let read = read_as_v15(&written);
-    assert!(read.defaults_written, "a version 15 document is read marked as holding written defaults");
-    let doc = Pages::new(catalogue.clone(), Some(read)).document().clone();
-    assert!(!doc.defaults_written);
-    let race = found(&doc, 1);
-    for name in ["top", "follow", "highlight", "rankChanges", "legend"] {
-        assert!(!race.options.contains_key(name), "{name} held only its default, so it now follows Settings");
-    }
-    assert_eq!(race.options.get("measure"), Some(&OptionValue::Choice("men".into())), "an unbound option keeps its stored value");
-    assert_eq!(race.options.get("log"), Some(&OptionValue::Toggle(true)), "an unbound switch is untouched");
-    let chose = found(&doc, 2);
-    assert_eq!((chose.options.get("top"), chose.options.get("highlight")), (Some(&OptionValue::Count(Some(7))), Some(&OptionValue::Toggle(false))), "real choices stay as overrides");
-    assert_eq!(chose.aside.get("endLabels"), None, "a value held aside follows the same rule");
-    assert_eq!(chose.aside.get("time"), Some(&OptionValue::Choice("true".into())));
-    assert_eq!(*found(&doc, 3).table, TableChoices { bars: Some(Bars::Every), ..TableChoices::default() }, "Default row height and rank changes off were the defaults; Every Column was chosen");
-    assert_eq!(found(&doc, 4).options.get("top"), Some(&OptionValue::Count(Some(10))), "World Tension's top is unbound, so its 10 stays a choice over its 9");
-    assert_eq!(found(&doc, 5).options.get("follow"), Some(&OptionValue::Country(Some("ESP".into()))), "a fixed Always Show country stays");
-    assert_eq!(found(&doc, 6).options.get("follow"), Some(&OptionValue::NoCountry), "Always Show None stays");
-    assert_eq!(*found(&doc, 7).table, TableChoices { rank: Some(true), ..TableChoices::default() }, "rank changes on in a table is a real choice");
-    let drawn = |doc: &PagesDocument, id: u32| catalogue.resolved(found(doc, id));
-    for id in 1..=7 {
-        assert_eq!(drawn(&doc, id), drawn(&written, id), "placement {id} draws exactly what it drew before");
-    }
-    let current = serde_json::from_str::<Stored<PagesDocument>>(&serde_json::to_string(&Stored(doc.clone())).unwrap()).unwrap().0;
-    assert!(!current.defaults_written, "a version 16 document is read as it is");
-}
-
-#[test]
-fn from_version_16_a_widget_writes_no_bound_default_and_a_change_to_the_default_clears_its_override() {
+fn a_widget_writes_no_bound_default_and_a_change_to_the_default_clears_its_override() {
     let mut catalogue = catalogue();
     let race = placed(&catalogue, "race", 1);
     for name in ["top", "follow", "highlight", "rankChanges", "legend"] {
@@ -222,9 +172,7 @@ fn a_mapped_option_follows_while_it_holds_the_familys_word_for_the_global() {
 #[test]
 fn overrides_are_counted_over_every_page_and_layout_and_reset_one_key_on_those_widgets_only() {
     let catalogue = catalogue();
-    let mut doc = v15_document(&catalogue);
-    catalogue.unwritten(&mut doc);
-    let mut pages = Pages::new(catalogue.clone(), Some(doc));
+    let mut pages = Pages::new(catalogue.clone(), Some(overridden_document(&catalogue)));
     let ids = |key: Key| pages_ids(&pages, key);
     assert_eq!(ids(Key::Highlight), vec![2]);
     assert_eq!(ids(Key::Top), vec![2]);

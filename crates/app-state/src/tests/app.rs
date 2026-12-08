@@ -82,13 +82,13 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
 }
 
 #[test]
-fn a_settings_location_keeps_its_map_page_and_an_older_map_location_opens_graphics() {
+fn a_settings_location_keeps_its_map_page() {
     use crate::app::{MapPage, Section};
     let layers = Location::Settings(Section::Map(MapPage::Layers));
     let written = serde_json::to_value(layers).unwrap();
     assert_eq!(written, serde_json::json!({ "Settings": { "Map": "Layers" } }));
     assert_eq!(serde_json::from_value::<Location>(written).unwrap(), layers);
-    assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Map" })).unwrap(), Location::Settings(Section::Map(MapPage::Graphics)));
+    assert!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Map" })).is_err(), "the Map section always names its page");
     assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Folders" })).unwrap(), Location::Settings(Section::Folders));
     assert!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": { "Map": "Charts" } })).is_err(), "an unknown page is refused, never guessed");
 }

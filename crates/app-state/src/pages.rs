@@ -142,10 +142,7 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
-        let mut document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
-        if document.defaults_written {
-            catalogue.unwritten(&mut document);
-        }
+        let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
         let static_presets = catalogue.presets.len();
         Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }
@@ -178,7 +175,7 @@ impl Pages {
             let current = saved.current;
             out.retain(|held| !(held.page == *page && held.layout == current));
             let layout = Layout { id: current, name: String::new(), placements: draft.clone(), alignment: crate::compare::Alignment::Calendar };
-            let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone(), defaults_written: false };
+            let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone() };
             out.extend(self.catalogue.overriding(&drafted, key));
         }
         out

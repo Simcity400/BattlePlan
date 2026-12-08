@@ -4807,7 +4807,7 @@ fn settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_p
     use app_shell::theme_editor::{ACCENT, INSPECT};
     let run = Run::new("settings-layers-spotlight");
     let recording = run.recording("campaign");
-    let layers = vec![json!({ "press": "Settings" }), frames(2), app(json!({ "Go": { "Settings": "Map" } })), frames(2), json!("settle"), frames(2), json!({ "press": "Layers" }), frames(2), json!("settle"), frames(2)];
+    let layers = vec![json!({ "press": "Settings" }), frames(2), app(json!({ "Go": { "Settings": { "Map": "Graphics" } } })), frames(2), json!("settle"), frames(2), json!({ "press": "Layers" }), frames(2), json!("settle"), frames(2)];
     let first = run.play(script([opened(&recording), layers.clone(), vec![json!({ "snapshot": run.path("layers.json") })]]), &[]);
     assert_eq!(first["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "Map opens Graphics and Layers is its own page");
     let borders = labels(&run.snapshot("layers.json")).into_iter().find(|label| label.starts_with("Borders Ã‚Â· ")).unwrap_or_else(|| panic!("Borders shows its part count: {:?}", labels(&run.snapshot("layers.json"))));

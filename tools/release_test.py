@@ -117,14 +117,15 @@ class Signatures(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "does not verify"):
             release.verify_signature(self.installer, signature, "1.4.3", self.public)
 
-    def test_a_legacy_signature_of_the_whole_file_verifies_as_the_apps_accept_it(self):
+    def test_a_genuine_signature_of_the_whole_file_is_refused_as_the_apps_refuse_it(self):
         trusted = "timestamp:1\tversion:1.4.3"
         signed = self.private.sign(b"installer bytes")
-        lines = ["untrusted comment: legacy", base64.b64encode(b"Ed" + self.key_id + signed).decode(), f"trusted comment: {trusted}",
+        lines = ["untrusted comment: whole file", base64.b64encode(b"Ed" + self.key_id + signed).decode(), f"trusted comment: {trusted}",
                  base64.b64encode(self.private.sign(signed + trusted.encode())).decode()]
-        signature = self.root / "legacy.sig"
+        signature = self.root / "whole.sig"
         signature.write_text(base64.b64encode(("\n".join(lines) + "\n").encode()).decode())
-        self.assertEqual(release.verify_signature(self.installer, signature, "1.4.3", self.public), "0706050403020100")
+        with self.assertRaisesRegex(release.Refused, "signs the whole file rather than its BLAKE2b-512 hash"):
+            release.verify_signature(self.installer, signature, "1.4.3", self.public)
         self.assertEqual(release.key_id(self.public), "0706050403020100")
 
 
@@ -521,11 +522,10 @@ if hashlib.blake2b(box[:2] + key_id + secret, digest_size=32).digest() != checks
     sys.exit("the updater key's password is wrong")
 private = Ed25519PrivateKey.from_private_bytes(secret[:32])
 data = Path(args.file).read_bytes()
-legacy = os.environ.get("FIXTURE_SIGNER_LEGACY") == "1"
-signature = private.sign(data if legacy else hashlib.blake2b(data, digest_size=64).digest())
+signature = private.sign(hashlib.blake2b(data, digest_size=64).digest())
 trusted = f"timestamp:{int(time.time())}\tfile:{Path(args.file).name}\tversion:{args.version}"
 text = "\n".join(["untrusted comment: signature from the fixture signer",
-                  base64.b64encode((b"Ed" if legacy else b"ED") + key_id + signature).decode(),
+                  base64.b64encode(b"ED" + key_id + signature).decode(),
                   f"trusted comment: {trusted}", base64.b64encode(private.sign(signature + trusted.encode())).decode()]) + "\n"
 Path(args.output).write_text(base64.b64encode(text.encode()).decode(), encoding="utf-8")
 '''
