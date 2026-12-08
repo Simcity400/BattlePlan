@@ -66,6 +66,7 @@ LEGACY_CHROME = (
 NON_VISUAL = {
     "crates/widget-data/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",
     "crates/widget-data/src/date.rs": "calendar arithmetic and date text",
+    "crates/widget-core/src/date_axis.rs": "the date tick ladder: which calendar steps label and mark a span, and their text",
     "crates/widget-data/src/fixed.rs": "fixed-point decimal arithmetic",
     "crates/widget-data/src/model/series/mod.rs": "the series reading: its value range, scale and wire encoding",
     "crates/widget-data/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
