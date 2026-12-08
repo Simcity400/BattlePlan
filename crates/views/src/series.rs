@@ -380,6 +380,8 @@ pub fn bar_who(labels: &Labels, slot: u64) -> BarWho {
     }
 }
 
+const PART_NOT_NAMED: &str = "Not Recorded";
+
 fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpec> {
     let part_labels = match look.names {
         Names::Labels(source) => Some(Labels::from(beside, source)),
@@ -396,17 +398,17 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
         .map(|(&part, fallback)| {
             let (label, paint): (Arc<str>, Paint) = match look.names {
                 Names::Columns(descriptor) | Names::Arted(descriptor, _) | Names::Painted(descriptor, _) => {
-                    let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from("Not recorded"), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
+                    let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from(PART_NOT_NAMED), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
                     (label, painted(look.names, part).unwrap_or(fallback))
                 }
                 Names::Labels(_) => {
                     let (name, paint, _) = part_labels.as_ref().expect("part labels").who(u64::from(part));
-                    let label = name.text().map_or_else(|| Arc::from("Not recorded"), |t| Arc::from(t.as_str()));
+                    let label = name.text().map_or_else(|| Arc::from(PART_NOT_NAMED), |t| Arc::from(t.as_str()));
                     (label, data_paint(paint).unwrap_or(fallback))
                 }
                 Names::Family(_) => {
                     let (name, paint) = family.as_ref().expect("part family").look(part);
-                    let label = name.text().map_or_else(|| Arc::from("Not recorded"), |t| Arc::from(t.as_str()));
+                    let label = name.text().map_or_else(|| Arc::from(PART_NOT_NAMED), |t| Arc::from(t.as_str()));
                     (label, data_paint(paint).unwrap_or(fallback))
                 }
             };
