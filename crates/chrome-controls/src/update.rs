@@ -37,8 +37,6 @@ fn arc(c: &ChromeStyle, rect: Rect, start: f32, sweep: f32, ink: Color32) -> Sha
     Shape::line(points, Stroke::new(stroke, ink))
 }
 
-/// The marks a stage adds around the update button's icon at `rect`: the turning arc while checking, the
-/// filling ring while downloading, the dot on an offer and the badge on a ready update.
 pub fn marks(c: &ChromeStyle, frame: &FrameStyle, tokens: &Tokens, rect: Rect, glyph: Glyph, failed: bool, seconds: f64, reduced: bool) -> Marks {
     let top = -std::f32::consts::FRAC_PI_2;
     let flag = colour(tokens, if failed { c.warning_mark } else { c.primary_band });
