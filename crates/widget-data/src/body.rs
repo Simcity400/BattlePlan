@@ -1,14 +1,18 @@
 use std::fmt;
 
 use crate::date::{format_date_time, format_hour_span};
-use crate::missing::{NOT_RECORDED, RECORDING_GAP};
+use crate::missing::RECORDING_GAP;
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 
-pub const OUTSIDE_MESSAGE: &str = "This time is outside the recording.";
-pub const NOTHING_SHOWN: &str = "Nothing to show at this date.";
-pub const NOTHING_RANKED: &str = "No country is above zero at this date.";
+pub const OUTSIDE_MESSAGE: &str = "Outside Recording";
+pub const NOTHING_SHOWN: &str = "No Data At This Date";
+pub const HISTORY_NOT_RECORDED: &str = "History Not Recorded";
+pub const STATE_NOT_RECORDED: &str = "Not Recorded";
+pub const NO_GROUP_MEMBERS: &str = "No Group Members";
+pub const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
+pub const NOTHING_RANKED: &str = "No Country Above Zero";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,11 +72,8 @@ pub enum NoMembers {
 impl NoMembers {
     pub fn message(self) -> &'static str {
         match self {
-            NoMembers::Ever => "This group has no members in this campaign.",
-            NoMembers::Hour => "This group has no members at this moment.",
-            NoMembers::Date => "This group has no members at this date.",
-            NoMembers::Yet => "This group has no members yet.",
-            NoMembers::Span => "This group has no members during this time.",
+            NoMembers::Ever | NoMembers::Hour | NoMembers::Date | NoMembers::Span => NO_GROUP_MEMBERS,
+            NoMembers::Yet => NO_GROUP_MEMBERS_YET,
         }
     }
 }
@@ -631,20 +632,20 @@ pub enum Action {
     Retry(Retry),
     ChooseCountry,
     ChooseCountries,
-    ChooseHolder,
+    ChooseHolder { tag: String },
     Choose(&'static str),
 }
 
 impl Action {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> std::borrow::Cow<'static, str> {
         match self {
-            Action::ChangeTime => "Change Time",
-            Action::Details { .. } => "Details",
-            Action::Retry(_) => "Retry",
-            Action::ChooseCountry => "Choose Country",
-            Action::ChooseCountries => "Choose Countries",
-            Action::ChooseHolder => "Choose Country",
-            Action::Choose(label) => label,
+            Action::ChangeTime => "Change Time".into(),
+            Action::Details { .. } => "Details".into(),
+            Action::Retry(_) => "Retry".into(),
+            Action::ChooseCountry => "Choose Country".into(),
+            Action::ChooseCountries => "Choose Countries".into(),
+            Action::ChooseHolder { tag } => format!("Choose Country For {tag}").into(),
+            Action::Choose(label) => (*label).into(),
         }
     }
 
@@ -674,9 +675,6 @@ impl StateText {
     }
 }
 
-pub fn not_over_time(subject: &str) -> String {
-    format!("This recording doesn’t hold {} over time, so it has no line yet.", titled(subject))
-}
 
 fn titled(subject: &str) -> String {
     const SMALL: [&str; 11] = ["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to"];
@@ -704,7 +702,7 @@ fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) 
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
     StateText {
-        title: Some(NOT_RECORDED.to_owned()),
+        title: Some(STATE_NOT_RECORDED.to_owned()),
         actions: time_actions(subject),
         ..StateText::default()
     }
@@ -754,13 +752,7 @@ impl Body {
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
             Body::OutsideRecording { covers } => StateText {
                 title: Some(OUTSIDE_MESSAGE.to_owned()),
-                detail: covers.map(|span| {
-                    format!(
-                        "The recording covers {} to {}.",
-                        format_date_time(span.first),
-                        format_date_time(span.last)
-                    )
-                }),
+                detail: covers.map(|span| format!("{} \u{2013} {}", format_date_time(span.first), format_date_time(span.last))),
                 actions: time_actions(subject),
                 alert: false,
             },
@@ -774,12 +766,12 @@ impl Body {
                 ..StateText::default()
             },
             Body::NotOverTime { detail } => StateText {
-                title: Some(not_over_time(&subject.subject)),
+                title: Some(HISTORY_NOT_RECORDED.to_owned()),
                 actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
             Body::NotShown { detail } => StateText {
-                title: Some(format!("This recording can’t show {}.", titled(&subject.subject))),
+                title: Some(STATE_NOT_RECORDED.to_owned()),
                 actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
@@ -794,7 +786,7 @@ impl Body {
                     title: Some(
                         message
                             .clone()
-                            .unwrap_or_else(|| format!("No {} yet.", subject.things)),
+                            .unwrap_or_else(|| format!("No {} Yet", titled(&subject.things))),
                     ),
                     ..StateText::default()
                 },
@@ -805,18 +797,12 @@ impl Body {
                 },
             },
             Body::Choose { choice } => match choice {
-                Choice::Country { prompt } => StateText {
-                    title: Some(prompt.clone().unwrap_or_else(|| {
-                        format!("Choose a country to see its {}.", subject.subject)
-                    })),
+                Choice::Country { .. } => StateText {
                     actions: vec![Action::ChooseCountry],
                     ..StateText::default()
                 },
                 Choice::Holder { tag } => StateText {
-                    title: Some(format!(
-                        "{tag} named more than one country in this campaign. Which one?"
-                    )),
-                    actions: vec![Action::ChooseHolder],
+                    actions: vec![Action::ChooseHolder { tag: tag.clone() }],
                     ..StateText::default()
                 },
                 Choice::Row { prompt, action } => StateText {

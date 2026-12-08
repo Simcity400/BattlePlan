@@ -8,6 +8,7 @@ use crate::value::{Reason, TextValue, Value};
 pub const NOT_APPLICABLE_LABEL: &str = DASH;
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
+pub const NOT_APPLICABLE_SPOKEN: &str = "Not applicable";
 pub const MINUS: char = '\u{2212}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -816,7 +817,7 @@ fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, DASH, DASH, reason)
+    missing(Look::NotApplicable, DASH, NOT_APPLICABLE_SPOKEN, reason)
 }
 
 fn pending(reason: &Reason) -> Formatted {

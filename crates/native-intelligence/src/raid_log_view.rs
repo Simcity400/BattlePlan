@@ -18,7 +18,7 @@ use crate::raid_log::{
 
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
-pub const EMPTY: &str = "No raids match these settings.";
+pub const EMPTY: &str = "No Matching Raids";
 const NOT_TEXT: &str = "The raid log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {

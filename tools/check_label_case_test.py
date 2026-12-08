@@ -78,6 +78,11 @@ class Refusals(unittest.TestCase):
         ])
 
     def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):
+        empties = """fn f(b: &mut TableBuilder) { b.empty("No raids match these settings.", None); b.empty(EMPTY, None); b.empty(&why, None); }
+const EMPTY: &str = "No Matching Raids";
+const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this date." };"""
+        found = [(site, label) for _, site, label, _ in lc.refusals(empties)]
+        self.assertEqual(found, [("empty label", "No raids match these settings."), ("TableLook empty", "No contracts at this date.")], "a widget's empty state is a short Title Case label, never a sentence")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))

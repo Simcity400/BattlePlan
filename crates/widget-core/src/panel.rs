@@ -54,7 +54,10 @@ impl<F: Family> Measure<F> {
             Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
             None => *cx,
         };
-        let body = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let foot = F::foot(model, &self.state, &body_cx);
+        let content = frame::FootContent { title: &self.frame.title, path: self.frame.back.as_ref(), share: foot.share.as_deref(), scope: foot.scope.as_ref(), total: foot.total.as_ref() };
+        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - frame::foot_height(&content, cx).min(full.height()));
         let layout = F::layout(model, None, &self.state, body, &body_cx);
         F::marks(model, &layout, &self.state, &body_cx, &mut Out::new());
     }
@@ -135,6 +138,8 @@ pub struct Panel<F: Family> {
     drilling: crate::drill::Drilling,
     kept_moved: bool,
     held_jump: u32,
+    foot: frame::Foot,
+    placed: frame::FootPlaced,
     scroll_due: Option<f32>,
 }
 
@@ -185,6 +190,8 @@ impl<F: Family> Panel<F> {
             drilling: crate::drill::Drilling::default(),
             kept_moved: false,
             held_jump: 0,
+            foot: frame::Foot::default(),
+            placed: frame::FootPlaced::default(),
             scroll_due: None,
         }
     }
@@ -374,7 +381,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: self.frame.clone(), size: self.size, state: self.state.clone(), zoom: self.zoom }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom }
     }
 
     pub fn state(&self) -> &F::State {
@@ -455,25 +462,25 @@ impl<F: Family> Panel<F> {
         let fl = self.frame_layout.as_ref().expect("frame layout");
         let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
         self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
-        let mut body = fl.body;
-        let crumbs = presented.back.clone().filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_PATH)));
-        let total = self.model.as_deref().and_then(|model| F::total(model, &self.state)).filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_TOTAL)));
-        if crumbs.is_some() || total.is_some() {
-            let h = cx.styles.frame.crumb_height.min(body.height());
-            let rect = Rect::new(body.x0, body.y1 - h, body.x1, body.y1);
-            body = Rect::new(body.x0, body.y0, body.x1, rect.y0);
-            let title = presented.title.clone();
-            let share = self.drillable().and_then(|d| d.share.clone());
-            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| {
-                let left = total.as_ref().map_or(rect.x1, |t| frame::total(out, t, rect, cx) - cx.styles.breakdown.foot_gap);
-                if let Some(drill) = &crumbs {
-                    frame::crumbs_with(out, drill, &title, share.as_deref(), Rect::new(rect.x0, rect.y0, left.max(rect.x0), rect.y1), hover, cx);
-                }
-            });
-        }
-        drop(presented);
-        self.out.begin_body(states::opacity(state_body, held, &body_cx));
-        match (&self.model, shows) {
+        let body = fl.body;
+        self.foot = match (&self.model, shows) {
+            (Some(model), true) => F::foot(model, &self.state, &body_cx),
+            _ => frame::Foot::default(),
+        };
+        let exported = |detail: &str| presented.exported.is_none_or(|_| cx.offers(detail));
+        let path = presented.back.as_ref().filter(|_| shows && exported(frame::FOOT_PATH));
+        let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
+        let content = frame::FootContent {
+            title: &presented.title,
+            path,
+            share: share.as_deref(),
+            scope: self.foot.scope.as_ref(),
+            total: self.foot.total.as_ref().filter(|_| exported(frame::FOOT_TOTAL)),
+        };
+        let foot_h = frame::foot_height(&content, cx).min(body.height());
+        let full = body;
+        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let laid = match (&self.model, shows) {
             (Some(model), true) => {
                 let model: &F::Model = model;
                 let layout = match self.laid.take() {
@@ -492,13 +499,30 @@ impl<F: Family> Panel<F> {
                     None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
                 };
                 let settled = F::settle(model, &layout, &self.state);
-                let layout = if settled == self.state {
+                Some(if settled == self.state {
                     layout
                 } else {
                     let before = std::mem::replace(&mut self.state, settled);
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
                     F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
-                };
+                })
+            }
+            _ => None,
+        };
+        let empty = match (&laid, self.model.as_deref()) {
+            (Some(layout), Some(model)) => F::empty(model, layout),
+            _ => false,
+        };
+        self.placed = frame::FootPlaced::default();
+        if foot_h > 0.0 && !empty {
+            let mut placed = frame::FootPlaced::default();
+            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| placed = frame::foot(out, &content, full, hover, cx).1);
+            self.placed = placed;
+        }
+        drop(presented);
+        self.out.begin_body(states::opacity(state_body, held, &body_cx));
+        match (laid, self.model.as_deref()) {
+            (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
@@ -726,11 +750,20 @@ impl<F: Family> Panel<F> {
 
     pub fn tooltip(&self) -> Option<Tooltip> {
         if self.hover == Some(FrameControl::Total)
-            && let Some(total) = self.model.as_deref().and_then(|model| F::total(model, &self.state))
-            && let Some(why) = total.lower()
+            && let (Some(total), Some(anchor)) = (self.foot.total.as_ref(), self.placed.total)
         {
-            let anchor = self.frame_layout.as_ref().map(|l| Rect::new(l.body.x0, l.body.y1 - 1.0, l.body.x1, l.body.y1))?;
-            return Some(Tooltip::new(frame::TOTAL, None, Vec::new(), anchor).note(Some(why.to_owned())));
+            return Some(frame::total_tooltip(total, anchor));
+        }
+        if self.hover == Some(FrameControl::Scope)
+            && let (Some(scope), Some(anchor)) = (self.foot.scope.as_ref(), self.placed.scope)
+        {
+            return Some(Tooltip::new(scope.text.clone(), None, Vec::new(), anchor).note(scope.note.clone()));
+        }
+        if let Some(FrameControl::Crumb(n)) = self.hover
+            && self.placed.collapsed == Some(n)
+            && let (Some(d), Some(anchor)) = (self.drill(), self.placed.band)
+        {
+            return Some(Tooltip::new(d.path(&self.frame.title), None, Vec::new(), anchor));
         }
         if self.hover == Some(FrameControl::Expand)
             && let Some(expand) = self.frame.expand

@@ -175,8 +175,12 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let expand = expand_of(content).is_some();
     if width < cx.styles.frame.fold_time_width && (content.time.is_some() || expand) {
         let timed = content.time.is_some();
-        let folded = FrameContent { time: None, icon: if timed { None } else { content.icon.clone() }, expand: None, ..content.clone() };
+        let folded = FrameContent { time: None, expand: None, ..content.clone() };
         let mut l = laid(&folded, width, height, show_summary, cx);
+        let whole = cx.text.width(&shown_title(content), &cx.ty(cx.styles.frame.title_font));
+        if folded.icon.is_some() && l.title.as_ref().is_some_and(|(_, t)| t.width + cx.styles.frame.fit_slack < whole) {
+            l = laid(&FrameContent { icon: None, ..folded }, width, height, show_summary, cx);
+        }
         if timed {
             l.folded.push(FrameControl::Time);
             l.stage = TIME_FOLDED;
@@ -451,7 +455,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
 

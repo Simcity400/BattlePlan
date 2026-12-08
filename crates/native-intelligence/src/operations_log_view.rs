@@ -18,7 +18,7 @@ use crate::operations_log::{
 
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
-pub const EMPTY: &str = "No espionage operations match these settings.";
+pub const EMPTY: &str = "No Matching Espionage Operations";
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
