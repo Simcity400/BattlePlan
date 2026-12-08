@@ -443,7 +443,9 @@ fn export_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
         let out = check_out(request, if render { &["png"] } else { &["mp4", "gif", "webp"] }, Some(&recording))?;
         let argv = export_argv(request, &out)?;
         let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
-        let parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
+        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
+        let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
+        (parsed.game, parsed.user) = (detected.game, detected.user);
         let progress = ctx.progress;
         let (size, fps) = (parsed.size, match parsed.media {
             crate::args::Media::Video { fps, .. } => Some(fps),
