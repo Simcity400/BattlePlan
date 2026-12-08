@@ -483,12 +483,8 @@ impl Page {
         &*self.widgets[widget]
     }
 
-    pub fn repaint(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<(Vec<scene_marks::Painted>, Patch)> {
-        let held = self.widgets.get_mut(widget)?;
-        held.rebuild(probe, Fades::NONE);
-        let painted = held.scene().painted();
-        held.rebuild(live, Fades::NONE);
-        Some((painted, held.patch()))
+    pub fn probe(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<Vec<scene_marks::Painted>> {
+        Some(self.widgets.get_mut(widget)?.probe(probe, live))
     }
 
     pub fn due(&self) -> Option<f32> {

@@ -11,16 +11,14 @@ use taffy::prelude::*;
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Severity, Size};
 use crate::icons::Icon;
+pub use crate::menu::{eased, since};
 use crate::menu::{Kind as Mark, Look, Menu, build};
 
 pub const CHOOSE: &str = "Choose…";
 pub use app_base::chrome_host::{EXPORT_THEME, Encoders, IMPORT_THEME, STORE_IMAGE};
 pub const NEW_THEME: &str = "New Theme";
-pub const EDIT_THEME: &str = "Edit";
-pub const DUPLICATE_THEME: &str = "Duplicate";
 pub const DELETE_THEME: &str = "Delete";
 pub const DELETE_THEME_TITLE: &str = "Delete this theme?";
-pub const THEME_ACTIONS: &str = "Theme Actions";
 pub const BUILT_IN: &str = "BattlePlan";
 pub const WORKING: &str = "Working on the file…";
 pub const CANCEL_FILE: &str = "Stop";
@@ -195,37 +193,8 @@ fn search_flash_key() -> egui::Id {
     egui::Id::new("settings search flash")
 }
 
-fn modal_id() -> egui::Id {
+pub fn modal_id() -> egui::Id {
     egui::Id::new("settings modal")
-}
-
-pub fn eased(ctx: &egui::Context, kit: &Kit, motion: scene_style::Motion, started: f64) -> f32 {
-    let seconds = f64::from(motion.seconds());
-    if kit.reduced || seconds <= 0.0 {
-        return 1.0;
-    }
-    let elapsed = (ctx.input(|input| input.time) - started).max(0.0);
-    if elapsed >= seconds {
-        return 1.0;
-    }
-    ctx.request_repaint();
-    motion.progress(elapsed as f32)
-}
-
-pub fn since<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &egui::Context, key: egui::Id, value: &T) -> (f64, Option<T>) {
-    let now = ctx.input(|input| input.time);
-    let held = ctx.data(|data| data.get_temp::<(T, f64, Option<T>)>(key));
-    match held {
-        Some((was, at, before)) if was == *value => (at, before),
-        Some((was, ..)) => {
-            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), now, Some(was.clone()))));
-            (now, Some(was))
-        }
-        None => {
-            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), f64::NEG_INFINITY, None::<T>)));
-            (f64::NEG_INFINITY, None)
-        }
-    }
 }
 
 fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, child: bool, add: impl FnOnce(&mut Menu<'_>)) -> egui::Response {
@@ -994,9 +963,12 @@ pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
     let pad = m.kit.space(SpaceRole::Sm);
     let at = m.add(Style { padding: build::pad(pad, pad), ..build::column(0.0) }, Mark::Fill { role: c.button_band, radius, opacity: 1.0 });
     m.inside(at, |m| {
-        m.scroll(id, c.settings_report_max_height, |m| {
-            m.mono(text, c.overlay_ink, wrap);
-        });
+        let body = |m: &mut Menu<'_>| m.mono(text, c.overlay_ink, wrap);
+        if wrap {
+            m.scroll(id, c.settings_report_max_height, body);
+        } else {
+            m.scroll_across(id, c.settings_report_max_height, body);
+        }
         let held = m.prev_scroll(id);
         let width = m.prev_rect(id).map_or(0.0, |rect| rect.width());
         if let Some((_, _, view)) = held.filter(|(offset, content, view)| offset + view < content - 1.0) {
@@ -1077,9 +1049,9 @@ mod tests {
             let modal = if fill { window } else { (window - c.settings_modal_margin - c.settings_modal_margin).min(c.settings_modal_max_width) };
             crate::theme_library::columns(&kit, row_room(c, modal - nav_width(c, window) - c.control_stroke), compact(c, window))
         };
-        assert_eq!(shown(1600.0), 4, "a full-width Settings shows four cards a row");
+        assert_eq!(shown(1600.0), 3, "a full-width Settings fits three T3-width cards a row");
         assert_eq!(shown(999.0), 2, "below a 1,000 px window two cards a row");
-        assert_eq!(shown(680.0), 2, "a full-window Settings at 680 px keeps two named columns");
+        assert_eq!(shown(680.0), 1, "a full-window Settings at 680 px gives each card the whole row");
         assert_eq!(shown(360.0), 1);
         assert_eq!((nav_width(c, 1600.0), nav_width(c, 999.0)), (c.settings_nav_width, c.settings_nav_compact_width));
     }

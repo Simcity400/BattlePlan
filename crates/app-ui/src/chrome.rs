@@ -533,6 +533,7 @@ impl Chrome {
                     node.set_label(text);
                 });
             }
+            crate::theme_editor::closing(&ctx, &kit, app);
             match app.location() {
                 Location::Settings(section) => {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
