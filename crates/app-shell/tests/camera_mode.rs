@@ -815,6 +815,12 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     }
     assert!(chrome.tree().iter().any(|node| node.role == "Slider" && node.label.as_deref() == Some(app_shell::overlay::CAMPAIGN_TIMELINE)), "and the compact scrubber, a slider named Campaign Timeline");
     assert!(button_id(&chrome, app_shell::map::BRING_BACK).is_none(), "Bring Map Back is only in the pop-out's overlay");
+    let steps = chrome.tree().into_iter().find(|node| node.role == "Button" && node.label.as_deref() == Some(app_shell::frame::input::SPEED_LEVELS)).and_then(|node| node.bounds).expect("the overlay holds the transport's five speed steps");
+    let last = egui::pos2(steps.right() - steps.width() / 10.0, steps.center().y);
+    let press = |pressed| egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    run_chrome_full(&mut chrome, &app, None, vec![egui::Event::PointerMoved(last), press(true)], true);
+    let acts = run_chrome_full(&mut chrome, &app, None, vec![press(false)], true);
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if matches!(&**event, AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(5))))), "a click on the last step picks the top speed level, as the top bar's steps do: {acts:?}");
     let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: exit, data: None });
     let acts = run_chrome_full(&mut chrome, &app, None, vec![click], true);
     assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "Exit Full Screen leaves: {acts:?}");
@@ -898,4 +904,37 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     let centre = egui::pos2(f64::midpoint(plate.x0, plate.x1) as f32, f64::midpoint(plate.y0, plate.y1) as f32);
     assert!((centre - out.central.center()).length() <= 1.0, "the loading state sits at the centre of the pop-out's map area: {plate:?} in {:?}", out.central);
     assert!(plate.y0 as f32 >= out.central.top(), "and never in its bar");
+}
+
+#[test]
+fn the_pop_out_s_full_screen_plate_brings_the_map_back() {
+    app_shell::install();
+    use app_state::map::PopOutEvent;
+    let (app, _, _) = ready_map_app();
+    let map = app.map().state().clone();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
+    let shown = app_shell::chrome::PopOutShown {
+        app: &app,
+        map: Some(&map),
+        loading: None,
+        access: None,
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
+        flag: None,
+        full_screen: true,
+        maximised: false,
+    };
+    let mut chrome = offscreen_chrome();
+    let find = |out: &app_shell::chrome::Out| {
+        out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(app_shell::map::BRING_BACK)).map(|(id, _)| *id))
+    };
+    chrome.run_popout(&shown, Vec::new(), [1280, 800], 1.0, true);
+    let mut back = None;
+    for events in [vec![egui::Event::PointerMoved(egui::pos2(640.0, 1.0))], Vec::new(), Vec::new(), Vec::new()] {
+        back = find(&chrome.run_popout(&shown, events, [1280, 800], 1.0, true)).or(back);
+    }
+    let back = back.expect("the pop-out's full-screen plate holds Bring Map Back");
+    let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: back, data: None });
+    let acts = chrome.run_popout(&shown, vec![click], [1280, 800], 1.0, true).acts;
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if matches!(&**event, AppEvent::PopOut(PopOutEvent::Close)))), "Bring Map Back on the plate closes the pop-out and brings the map back: {acts:?}");
 }

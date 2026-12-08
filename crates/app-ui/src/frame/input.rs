@@ -797,7 +797,7 @@ fn steps(ui: &mut egui::Ui, kit: &Kit, response: &egui::Response, acts: &mut Vec
     }
 }
 
-fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
+pub(crate) fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
     ((((x - group.left() - c.speed_group_pad_x) / c.speed_step_column).floor() as i32) + 1).clamp(1, i32::from(super::STEPS)) as u8
 }
 
