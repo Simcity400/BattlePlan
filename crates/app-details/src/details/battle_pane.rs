@@ -176,7 +176,8 @@ fn hour_of(hour: i32) -> String {
 }
 
 fn title_words(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let named = raw.split([':', '$']).next().unwrap_or(raw);
+    let trimmed = named.trim();
     let bare = trimmed.strip_prefix("By ").or_else(|| trimmed.strip_prefix("by ")).unwrap_or(trimmed);
     bare.split_whitespace()
         .map(|word| {
@@ -1664,5 +1665,17 @@ trait ControlGap {
 impl ControlGap for ChromeStyle {
     fn battle_control_gap(&self) -> f32 {
         self.battle_dot_size / 2.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_words;
+
+    #[test]
+    fn a_damage_lane_takes_the_game_label_without_its_value_placeholders() {
+        assert_eq!(title_words("  By light guns: $NUM|.0H$ ($RATIO|%.0H$)\n"), "Light Guns");
+        assert_eq!(title_words("By depth charges:  ()"), "Depth Charges", "placeholders the reader already dropped leave no colon or brackets");
+        assert_eq!(title_words("Torpedoes"), "Torpedoes");
     }
 }
