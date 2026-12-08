@@ -486,7 +486,7 @@ mod tests {
         assert!(alerts.raise(&folder(r"C:\First\b.battleplan", unwritable.clone()), false).is_none(), "with no campaign, the recordings folder scopes the error");
         assert!(alerts.raise(&folder(r"D:\Second\a.battleplan", unwritable), false).is_some(), "the same error in another folder is new");
         assert!(alerts.raise(&at(2, None), false).is_none());
-        assert!(alerts.raise(&at(2, Some(stopped.clone())), false).is_some(), "an error that cleared and came back opens it again");
+        assert!(alerts.raise(&at(2, Some(stopped)), false).is_some(), "an error that cleared and came back opens it again");
     }
 
     #[test]
@@ -497,7 +497,7 @@ mod tests {
         let mut alerts = Alerts::default();
         alerts.raise(&at(Some(stopped.clone())), false);
         alerts.opened_by_alert();
-        assert!(!alerts.resolved(&at(Some(stopped.clone()))), "while the error stands the popup stays");
+        assert!(!alerts.resolved(&at(Some(stopped))), "while the error stands the popup stays");
         assert!(!alerts.resolved(&at(Some(Notice::failed("Recording Stopped Early")))), "another error replaces it rather than closing it");
         assert!(alerts.resolved(&at(None)), "it closes once nothing alerting is left");
         assert!(!alerts.resolved(&at(None)), "once");
