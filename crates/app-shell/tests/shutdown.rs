@@ -397,6 +397,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
     assert_eq!(saw_progress, vec![25, 100]);
 
     drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leave(Leave::Restart));
+    drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
     assert!(!shell_exit, "failed launch does not exit");
     assert!(!exit.sealed(), "failed launch leaves exit unsealed");
     assert_eq!(*app.leaving(), Leaving::Staying, "Leaving returns to Staying after RestartFailed");
@@ -404,6 +405,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
     assert!(coordinator.write_preference(&dir.join("probe.json"), b"{}").is_ok(), "writes still admitted after failed restart");
 
     drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leave(Leave::Restart));
+    drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
     assert!(shell_exit, "successful launch commits exit");
     assert!(exit.sealed());
     assert!(coordinator.committed());

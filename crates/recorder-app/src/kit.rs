@@ -216,7 +216,7 @@ pub fn divider(ui: &mut Ui, kit: &Kit) {
 
 pub use chrome_controls::glyph::Icon;
 
-fn icon_size(kit: &Kit) -> chrome_controls::metrics::IconButton {
+pub fn icon_size(kit: &Kit) -> chrome_controls::metrics::IconButton {
     chrome_controls::metrics::icon_button(&kit.c, chrome_controls::Density::Regular)
 }
 

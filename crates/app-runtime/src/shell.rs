@@ -1723,6 +1723,7 @@ impl Shell {
         let shown = crate::chrome::Shown {
             export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref(), summary: export_summary.as_ref() },
             encoders: encoders.as_ref(),
+            version: app_update_linux::current_version(),
             grid_height,
             semantics: self.seen.frames(),
             app: &self.app,
@@ -2022,7 +2023,7 @@ impl Shell {
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();
         let report = serde_json::json!({
-            "versions": { "battleplan": env!("CARGO_PKG_VERSION") },
+            "versions": { "battleplan": app_update_linux::current_version() },
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
             "cache": match &self.cache {

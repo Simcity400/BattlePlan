@@ -1,12 +1,12 @@
 use crate::check::{token, Explore};
 use crate::machine::{Ignored, Machine, Outcome};
-use crate::update::{Found, Offer, Update, UpdateEffect, UpdateEvent, Updating, CHECK_EVERY_SECONDS, FIRST_CHECK_SECONDS, NOTHING_TO_INSTALL};
+use crate::update::{Found, Offer, Told, Update, UpdateEffect, UpdateEvent, Updating, CHECK_EVERY_SECONDS, FIRST_CHECK_SECONDS, NOTHING_TO_INSTALL};
 
 #[test]
 fn the_update_status_follows_only_its_own_replies_and_never_sticks() {
     Explore::<Update> {
         seed: 0x0bda_7e00,
-        cases: 768,
+        cases: 1536,
         start: || Update::new(None),
         decode: |update, choice, pick| {
             let t = token(&update.awaiting(), pick);
@@ -38,6 +38,9 @@ fn the_update_status_follows_only_its_own_replies_and_never_sticks() {
             if let Updating::Downloading { percent, .. } = update.state() {
                 assert!(*percent <= 100);
             }
+            if let Updating::Checking { kept: Some(kept), .. } = update.state() {
+                assert!(matches!(**kept, Updating::Available { .. } | Updating::DownloadFailed { .. }), "only an offer not yet downloaded is kept through a check: {kept:?}");
+            }
         },
     }
     .run();
@@ -57,15 +60,50 @@ fn checks_are_scheduled_from_ticks_and_an_old_check_reply_is_dropped() {
     assert!(matches!(update.step(UpdateEvent::Tick(1.0)).effects()[..], [UpdateEffect::Check { .. }]));
 }
 
-#[test]
-fn an_install_is_refused_until_a_download_lands_and_while_it_is_blocked() {
-    let mut update = Update::new(None);
-    assert_eq!(update.step(UpdateEvent::Install), Outcome::refuse(NOTHING_TO_INSTALL));
+fn offered(update: &mut Update, version: &str) {
     let [UpdateEffect::Check { token }] = update.step(UpdateEvent::Check).effects()[..] else { panic!() };
+    update.step(UpdateEvent::Checked { token, found: Found::Available { version: version.into(), offer: Offer::Update } });
+}
+
+#[test]
+fn a_shown_offer_is_checked_again_on_schedule_so_a_newer_nightly_replaces_it_and_a_failed_recheck_keeps_it() {
+    let mut update = Update::new(None);
+    offered(&mut update, "2.0.0");
+    let [UpdateEffect::Check { token }] = update.step(UpdateEvent::Tick(CHECK_EVERY_SECONDS)).effects()[..] else { panic!("an offer waiting to be downloaded is checked again every few minutes") };
+    assert_eq!(update.step(UpdateEvent::Download), Outcome::Ignored(Ignored::NotNow), "the offer waits for its recheck, as T3 Code's button does");
+    update.step(UpdateEvent::NotChecked { token, why: "No connection.".into() });
+    assert_eq!(update.state(), &Updating::Available { version: "2.0.0".into(), offer: Offer::Update }, "a failed recheck leaves the offer shown");
+    let [UpdateEffect::Check { token }] = update.step(UpdateEvent::Tick(CHECK_EVERY_SECONDS)).effects()[..] else { panic!() };
+    update.step(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.1".into(), offer: Offer::Update } });
+    assert_eq!(update.state(), &Updating::Available { version: "2.0.1".into(), offer: Offer::Update }, "the newer release replaces the older offer");
+    let [UpdateEffect::Download { token }] = update.step(UpdateEvent::Download).effects()[..] else { panic!() };
+    update.step(UpdateEvent::Downloaded { token, blocked: None });
+    assert_eq!(update.step(UpdateEvent::Tick(CHECK_EVERY_SECONDS * 2.0)), Outcome::Ignored(Ignored::NotNow), "a download waiting for its restart is kept; a check would drop the staged package");
+    assert!(update.installable());
+}
+
+#[test]
+fn an_install_is_refused_until_a_download_lands_and_a_blocked_one_names_its_reason() {
+    let mut update = Update::new(None);
+    assert_eq!(update.install_refusal(), Some(NOTHING_TO_INSTALL));
+    assert_eq!(update.step(UpdateEvent::Install), Outcome::refuse(NOTHING_TO_INSTALL));
+    offered(&mut update, "2.0.0");
+    let [UpdateEffect::Download { token }] = update.step(UpdateEvent::Download).effects()[..] else { panic!() };
+    update.step(UpdateEvent::Downloaded { token, blocked: Some("Install it with sudo apt install.".into()) });
+    assert_eq!(update.install_refusal(), Some("Install it with sudo apt install."), "the reason reaches the restart button, not a generic refusal");
+    assert_eq!(update.step(UpdateEvent::Install), Outcome::refuse("Install it with sudo apt install."));
+    assert_eq!(Update::new(Some("Off.".into())).step(UpdateEvent::Check), Outcome::Ignored(Ignored::NotNow));
+}
+
+#[test]
+fn only_a_check_the_user_asked_for_reports_its_failure_and_a_finished_download_says_so() {
+    let mut update = Update::new(None);
+    let [UpdateEffect::Check { token }] = update.step(UpdateEvent::Tick(FIRST_CHECK_SECONDS)).effects()[..] else { panic!() };
+    assert!(update.told(&UpdateEvent::NotChecked { token, why: "No connection.".into() }).is_none(), "a background check fails quietly, as T3 Code's does");
+    let [UpdateEffect::Check { token }] = update.step(UpdateEvent::Check).effects()[..] else { panic!() };
+    assert!(matches!(update.told(&UpdateEvent::NotChecked { token, why: "No connection.".into() }), Some(Told::CheckFailed(why)) if why == "No connection."));
     update.step(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } });
     let [UpdateEffect::Download { token }] = update.step(UpdateEvent::Download).effects()[..] else { panic!() };
-    update.step(UpdateEvent::Downloaded { token, blocked: Some("The recorder is recording.".into()) });
-    assert_eq!(update.step(UpdateEvent::Install), Outcome::refuse("The recorder is recording."));
-    assert!(!update.installable());
-    assert_eq!(Update::new(Some("Off.".into())).step(UpdateEvent::Check), Outcome::Ignored(Ignored::NotNow));
+    assert!(matches!(update.told(&UpdateEvent::Downloaded { token, blocked: None }), Some(Told::Downloaded(version)) if version == "2.0.0"));
+    assert!(matches!(update.told(&UpdateEvent::NotDownloaded { token, why: "Offline.".into() }), Some(Told::DownloadFailed(_))));
 }

@@ -413,6 +413,7 @@ impl Inputs {
             export: _,
             map_inputs: _,
             encoders: _,
+            version: _,
             text: _,
             brand: _,
             maximised: _,
