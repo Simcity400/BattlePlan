@@ -1983,6 +1983,9 @@ mod tests {
                     }
                     let owned = staged.can_settle_owned()
                         && memos.iter().all(Preparation::can_settle_owned);
+                    if pass == 0 {
+                        assert!(!owned, "cold source baseline keeps ordered admission");
+                    }
                     if pass > 0 && seeds.iter().all(|seed| seed.roster_owner.is_none()) {
                         assert!(owned, "warm owned source settlement must be exercised");
                         assert_eq!(
@@ -2395,6 +2398,7 @@ mod tests {
                 .capture(&world, 0, STATE, &seeds, &mut expected_selection)
                 .unwrap();
             staged.capture_boundary();
+            assert!(!staged.can_settle_owned());
             let countries = ccountry::Reader::new(&world, 0, STATE).unwrap();
             let mut memos: Vec<_> = (0..parts).map(|_| Preparation::default()).collect();
             let mut selections = vec![None; seeds.len()];
