@@ -198,8 +198,8 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) ->
         Poke::Key(nav) => p.key(cx, *nav, Mods::default(), time_ms),
         Poke::Move(at) => p.pointer_move(cx, *at),
         Poke::Leave => p.pointer_leave(cx),
-        Poke::Wheel(delta) => p.wheel(cx, Point::new(0.0, 0.0), *delta),
-        Poke::WheelAt(at, delta) => p.wheel(cx, *at, *delta),
+        Poke::Wheel(delta) => p.wheel(cx, Point::new(0.0, 0.0), *delta, crate::family::Step::Free),
+        Poke::WheelAt(at, delta) => p.wheel(cx, *at, *delta, crate::family::Step::Free),
         Poke::Click(at) => {
             let mut i = p.press(cx, *at, Button::Primary);
             i.extend(p.release(cx, *at, Button::Primary));
@@ -687,7 +687,7 @@ mod tests {
             s.push(match input {
                 Input::Press { at, .. } => format!("press {} {}", at.x, at.y),
                 Input::Release { at, .. } => format!("release {} {}", at.x, at.y),
-                Input::Wheel { at, delta } => format!("wheel {} {} by {}", at.x, at.y, delta.y),
+                Input::Wheel { at, delta, .. } => format!("wheel {} {} by {}", at.x, at.y, delta.y),
                 other => format!("{other:?}"),
             });
             (s, Vec::new())

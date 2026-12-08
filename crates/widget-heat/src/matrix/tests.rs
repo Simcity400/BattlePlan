@@ -294,7 +294,7 @@ fn fifteen_hundred_countries_place_only_the_cells_the_viewport_shows() {
     let kit = Kit::new();
     let m = big(1500);
     let mut state = MatrixState::default();
-    state.list.scroll = 26.0 * 700.0;
+    state.list.scroll = widget_core::Scroll::new(26.0 * 700.0);
     state.scroll_x = 26.0 * 700.0;
     let d = draw::<HeatMatrix>(&kit, &m, None, &state, body(640.0, 560.0));
     let placed: usize = d.layout.visible.iter().map(|r| r.cells.len()).sum();
@@ -577,7 +577,7 @@ proptest! {
         let m = model_of(&spec);
         let mut state = MatrixState::default();
         state.scroll_x = sx;
-        state.list.scroll = sy;
+        state.list.scroll = widget_core::Scroll::new(sy);
         let a = draw::<HeatMatrix>(&kit, &m, None, &state, body(w, h));
         let b = draw::<HeatMatrix>(&kit, &m, None, &state, body(w, h));
         prop_assert_eq!(a.patch, b.patch);

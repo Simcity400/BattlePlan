@@ -532,7 +532,7 @@ fn fifteen_hundred_meters_place_only_the_visible_window() {
     }
     let m = b.build().unwrap().into_model();
     let mut state = MeterState::default();
-    state.list.scroll = 1.0e9;
+    state.list.scroll = widget_core::Scroll::new(1.0e9);
     let d = draw_with(&kit, &kit.cx(), &m, None, &state, Rect::new(0.0, 0.0, 480.0, 400.0));
     assert!(d.layout.visible.len() < 20, "{}", d.layout.visible.len());
     assert_eq!(d.layout.visible.last().unwrap().key.as_str(), "m1499");
@@ -796,7 +796,7 @@ proptest! {
     fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
         let kit = Kit::new();
         let mut state = MeterState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
         let a = draw_with(&kit, &kit.cx(), &m, None, &state, body);
         let b = draw_with(&kit, &kit.cx(), &m, None, &state, body);
@@ -1242,7 +1242,7 @@ fn fifteen_hundred_chips_place_only_the_visible_window_and_an_unchanged_step_bui
     };
     let m = model(None);
     let mut state = MeterState::default();
-    state.list.scroll = 1.0e9;
+    state.list.scroll = widget_core::Scroll::new(1.0e9);
     let d = draw_with(&kit, &cx, &m, None, &state, Rect::new(0.0, 0.0, 480.0, 400.0));
     assert!(d.layout.visible.len() < 120, "{}", d.layout.visible.len());
     assert_eq!(d.layout.visible.last().unwrap().key.as_str(), "c1499");

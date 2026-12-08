@@ -26,10 +26,10 @@ pub use widget_data::{
 };
 
 pub use ctx::Ctx;
-pub use family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
+pub use family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
 pub use frame::{CountryChip, Drill, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
 pub use icons::Icon;
-pub use list::{ListEvent, ListRules, ListState, Rows};
+pub use list::{ListEvent, ListRules, ListState, Rows, Scroll, Track};
 pub use out::{Axis, AxisKey, Length, Moving, Out, Picture, Pulse, Ranked, Target, TickLabel, Ticks, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};

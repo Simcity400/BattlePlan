@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::date::format_hour_span;
-use widget_core::list::{ListEvent, ListRules, clamp_scroll};
+use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Direction;
@@ -71,6 +71,10 @@ impl Family for TableFamily {
         rest.over.as_ref().map(|h| h.target.clone())
     }
 
+    fn scroll(state: &mut TableState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
     fn settle(model: &TableModel, layout: &TableLayout, state: &TableState) -> TableState {
         settled(model, layout, state)
     }
@@ -133,33 +137,31 @@ fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
 
 fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
     let mut s = state.clone();
-    s.list = state.list.settled(&l.rows(model));
+    if model.spec().log.is_some() {
+        s.list.scroll.shift(l.scroll - s.list.scroll.at());
+    }
+    s.list = s.list.settled(&l.rows(model));
     if s.cell.as_ref().is_some_and(|k| !l.fit.cols.iter().any(|c| model.columns()[c.column].key == *k)) {
         s.cell = None;
     }
     s.scroll_x = s.scroll_x.clamp(0.0, l.max_scroll_x);
     if model.spec().log.is_some() {
-        s.list.scroll = l.scroll;
-        let top = l.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row && p.top + p.height > l.scroll).min_by(|a, b| a.top.total_cmp(&b.top));
-        s.anchor = match top.filter(|_| l.scroll > 0.0) {
-            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), offset: l.scroll - p.top, scroll: l.scroll, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
+        let at = s.list.scroll.at();
+        let top = l.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row && p.top + p.height > at).min_by(|a, b| a.top.total_cmp(&b.top));
+        s.anchor = match top.filter(|_| at > 0.0) {
+            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), offset: at - p.top, scroll: at, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
             None => None,
         };
     }
-    s.seen = model.spec().paged.and(l.panes.first()).map(|pane| (s.list.scroll.max(0.0) / pane.geo.base.max(1.0)) as u64);
+    s.seen = model.spec().paged.and(l.panes.first()).map(|pane| (s.list.scroll.at().max(0.0) / pane.geo.base.max(1.0)) as u64);
     s
 }
 
 fn reveal_row(model: &TableModel, l: &TableLayout, s: &mut TableState) {
     let rows = l.rows(model);
-    let Some(i) = s.list.focus.as_ref().and_then(|t| rows.position(t)) else { return };
-    let (top, h) = l.span(i);
-    if top < s.list.scroll {
-        s.list.scroll = top;
-    } else if top + h > s.list.scroll + l.viewport {
-        s.list.scroll = top + h - l.viewport;
+    if let Some(i) = s.list.focus.as_ref().and_then(|t| rows.position(t)) {
+        s.list.reveal(i, &rows);
     }
-    s.list.scroll = clamp_scroll(s.list.scroll, &rows);
 }
 
 fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
@@ -204,7 +206,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
         TableTarget::Toggle(k) => toggle(model, s, k),
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
         TableTarget::Fresh => {
-            s.list.scroll = 0.0;
+            s.list.scroll.glide(0.0);
             s.anchor = None;
         }
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
@@ -312,6 +314,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                 if let Some(at) = s.list.focus.as_ref().and_then(|t| rows.position(t)) {
                     s.list.focus = Some(l.target(page(l, at, *nav == Nav::PageDown)));
                     s.list.keyboard = true;
+                    s.list.paged(if *nav == Nav::PageDown { 1 } else { -1 }, &rows);
                     reveal_row(model, l, &mut s);
                     return (s, intents);
                 }

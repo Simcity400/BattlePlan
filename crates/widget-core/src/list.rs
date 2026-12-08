@@ -1,7 +1,16 @@
 use scene_marks::Point;
+use scene_style::Motion;
 
 use crate::ctx::Ctx;
-use crate::family::{Button, Input, Nav};
+use crate::family::{Button, Input, Nav, Step};
+
+fn above(a: f32, b: f32) -> bool {
+    (a - b).round() > 0.0
+}
+
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs().round() == 0.0
+}
 
 pub trait Rows<T> {
     fn len(&self) -> usize;
@@ -19,6 +28,335 @@ pub trait Rows<T> {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn band(&self, y: f32) -> (f32, f32) {
+        band_of(self.len(), |i| self.span(i).0, self.extent(), y)
+    }
+}
+
+pub fn band_of(len: usize, top: impl Fn(usize) -> f32, extent: f32, y: f32) -> (f32, f32) {
+    if !(extent > 0.0) {
+        return (0.0, 0.0);
+    }
+    let y = if y.is_finite() { y.clamp(0.0, extent) } else { 0.0 };
+    if y >= extent {
+        return (extent, 0.0);
+    }
+    let (mut lo, mut hi) = (0usize, len);
+    while lo < hi {
+        let mid = usize::midpoint(lo, hi);
+        if top(mid) <= y {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let from = if lo == 0 { 0.0 } else { top(lo - 1).clamp(0.0, y) };
+    let to = if lo < len { top(lo).min(extent) } else { extent };
+    if to > from { (from, to - from) } else { (from, extent - from) }
+}
+
+pub struct Track<B> {
+    extent: f32,
+    viewport: f32,
+    band: B,
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+impl<B: Fn(f32) -> (f32, f32)> Track<B> {
+    pub fn new(extent: f32, viewport: f32, band: B) -> Self {
+        Self { extent: finite(extent), viewport: finite(viewport), band }
+    }
+
+    pub fn viewport(&self) -> f32 {
+        self.viewport
+    }
+
+    pub fn end(&self) -> f32 {
+        if self.extent <= self.viewport {
+            return 0.0;
+        }
+        let y = self.extent - self.viewport;
+        let (top, h) = (self.band)(y);
+        if above(y, top) && h <= self.viewport { top + h } else { top }
+    }
+
+    pub fn clamp(&self, y: f32) -> f32 {
+        if y.is_finite() { y.clamp(0.0, self.end()) } else { 0.0 }
+    }
+
+    pub fn nearest(&self, y: f32) -> f32 {
+        let y = self.clamp(y);
+        let (top, h) = (self.band)(y);
+        let edge = if y - top < f32::midpoint(h, 0.0) { top } else { top + h };
+        self.clamp(edge)
+    }
+
+    pub fn fit(&self, edge: f32) -> f32 {
+        let whole = self.whole(edge);
+        if whole > 0.0 { whole } else { (self.extent - edge).clamp(0.0, self.viewport) }
+    }
+
+    fn whole(&self, edge: f32) -> f32 {
+        let mut reach = edge;
+        while reach < self.extent {
+            let (top, h) = (self.band)(reach);
+            let next = top + h;
+            if h <= 0.0 || next <= reach || above(next - edge, self.viewport) {
+                break;
+            }
+            reach = next;
+        }
+        reach - edge
+    }
+
+    pub fn window(&self, y: f32) -> f32 {
+        let y = self.clamp(y);
+        let (top, h) = (self.band)(y);
+        let from = self.fit(top);
+        if h <= 0.0 || y <= top {
+            return from;
+        }
+        let k = ((y - top) / h).clamp(0.0, 1.0);
+        from + (self.fit(top + h) - from) * k
+    }
+
+    fn before(&self, edge: f32) -> f32 {
+        if edge <= 0.0 { 0.0 } else { (self.band)(edge.next_down()).0 }
+    }
+
+    pub fn step(&self, from: f32, rows: i32) -> f32 {
+        let end = self.end();
+        let mut at = self.clamp(from);
+        for _ in 0..rows.unsigned_abs() {
+            if rows > 0 {
+                let (top, h) = (self.band)(at);
+                if h <= 0.0 || at >= end {
+                    break;
+                }
+                at = top + h;
+            } else {
+                if at <= 0.0 {
+                    break;
+                }
+                let (top, _) = (self.band)(at);
+                at = if above(at, top) { top } else { self.before(at) };
+            }
+        }
+        self.clamp(at)
+    }
+
+    pub fn page(&self, from: f32, pages: i32) -> f32 {
+        let mut at = self.clamp(from);
+        for _ in 0..pages.unsigned_abs() {
+            let next = if pages > 0 {
+                let edge = (self.band)(at).0;
+                edge + self.whole(edge)
+            } else {
+                let edge = self.ceiling(at);
+                let mut back = edge;
+                while back > 0.0 {
+                    let up = self.before(back);
+                    if above(edge - up, self.viewport) {
+                        break;
+                    }
+                    back = up;
+                }
+                back
+            };
+            let next = self.clamp(next);
+            at = if same(next, at) { self.step(at, pages.signum()) } else { next };
+        }
+        at
+    }
+
+    fn ceiling(&self, y: f32) -> f32 {
+        let (top, h) = (self.band)(y);
+        if above(y, top) { top + h } else { top }
+    }
+
+    pub fn reveal(&self, from: f32, (top, h): (f32, f32)) -> f32 {
+        let from = self.clamp(from);
+        if above(from, top) {
+            return self.clamp((self.band)(top).0);
+        }
+        if !above(top + h, from + self.fit((self.band)(from).0)) {
+            return from;
+        }
+        let y = top + h - self.viewport;
+        let (t, bh) = (self.band)(y);
+        let mut at = if above(y, t) { t + bh } else { t };
+        while at < top && above(top + h, at + self.fit(at)) {
+            let (_, bh) = (self.band)(at);
+            if bh <= 0.0 {
+                break;
+            }
+            at += bh;
+        }
+        self.clamp(at.min(top))
+    }
+}
+
+pub fn spans(tops: &[(f32, f32)], extent: f32, viewport: f32) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
+    Track::new(extent, viewport, move |y| band_of(tops.len(), |i| tops[i].0, extent, y))
+}
+
+pub fn pitch_band(pitch: f32, extent: f32, y: f32) -> (f32, f32) {
+    let extent = finite(extent);
+    if !(pitch > 0.0) || !(extent > 0.0) {
+        return (0.0, extent);
+    }
+    let y = if y.is_finite() { y.clamp(0.0, extent) } else { 0.0 };
+    let top = ((y / pitch).floor() * pitch).min(extent);
+    (top, pitch.min(extent - top))
+}
+
+pub fn pitch(pitch: f32, extent: f32, viewport: f32) -> Track<impl Fn(f32) -> (f32, f32)> {
+    Track::new(extent, viewport, move |y| pitch_band(pitch, extent, y))
+}
+
+pub fn track<T>(rows: &impl Rows<T>) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
+    Track::new(rows.extent(), rows.viewport(), move |y| rows.band(y))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Drift {
+    #[default]
+    Rest,
+    Glide { from: f32, to: f32, age: f32, started: bool },
+    Loose { to: f32, idle: f32, started: bool },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scroll {
+    at: f32,
+    drift: Drift,
+}
+
+impl Scroll {
+    pub fn new(at: f32) -> Self {
+        Self { at, drift: Drift::Rest }
+    }
+
+    pub fn at(&self) -> f32 {
+        self.at
+    }
+
+    pub fn target(&self) -> f32 {
+        match self.drift {
+            Drift::Glide { to, .. } | Drift::Loose { to, .. } => to,
+            Drift::Rest => self.at,
+        }
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.drift == Drift::Rest
+    }
+
+    pub fn glide(&mut self, to: f32) {
+        if matches!(self.drift, Drift::Glide { to: was, .. } if was == to) {
+            return;
+        }
+        self.drift = if same(to, self.at) {
+            self.at = to;
+            Drift::Rest
+        } else {
+            Drift::Glide { from: self.at, to, age: 0.0, started: false }
+        };
+    }
+
+    pub fn free<B: Fn(f32) -> (f32, f32)>(&mut self, by: f32, track: &Track<B>) {
+        let at = track.clamp(self.at + by);
+        if at == self.at && !matches!(self.drift, Drift::Glide { .. }) {
+            return;
+        }
+        self.at = at;
+        self.drift = Drift::Loose { to: track.nearest(self.at), idle: 0.0, started: false };
+    }
+
+    pub fn shift(&mut self, by: f32) {
+        self.at += by;
+        match &mut self.drift {
+            Drift::Glide { from, to, .. } => {
+                *from += by;
+                *to += by;
+            }
+            Drift::Loose { to, .. } => *to += by,
+            Drift::Rest => {}
+        }
+    }
+
+    pub fn snap(&mut self) {
+        if let Drift::Glide { to, .. } = self.drift {
+            self.at = to;
+            self.drift = Drift::Rest;
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32, motion: Motion, rest_after: f32, reduced: bool) -> bool {
+        let before = self.at;
+        match &mut self.drift {
+            Drift::Rest => {}
+            Drift::Glide { from, to, age, started } => {
+                if *started {
+                    *age += dt.max(0.0);
+                }
+                *started = true;
+                let k = if reduced { 1.0 } else { motion.progress(*age) };
+                if k >= 1.0 {
+                    self.at = *to;
+                    self.drift = Drift::Rest;
+                } else {
+                    self.at = *from + (*to - *from) * k;
+                }
+            }
+            Drift::Loose { to, idle, started } => {
+                if *started {
+                    *idle += dt.max(0.0);
+                }
+                *started = true;
+                if *idle >= rest_after {
+                    let to = *to;
+                    self.glide(to);
+                    if reduced {
+                        self.snap();
+                    }
+                }
+            }
+        }
+        self.at != before
+    }
+
+    pub fn due(&self, rest_after: f32) -> Option<f32> {
+        match self.drift {
+            Drift::Rest => None,
+            Drift::Glide { .. } => Some(0.0),
+            Drift::Loose { idle, .. } => Some((rest_after - idle).max(0.0)),
+        }
+    }
+
+    pub fn settled<B: Fn(f32) -> (f32, f32)>(&self, track: &Track<B>) -> Self {
+        let mut s = *self;
+        match &mut s.drift {
+            Drift::Rest => s.at = track.nearest(s.at),
+            Drift::Glide { to, .. } => {
+                *to = track.nearest(*to);
+                s.at = track.clamp(s.at);
+                if same(s.at, *to) {
+                    s.at = *to;
+                    s.drift = Drift::Rest;
+                }
+            }
+            Drift::Loose { to, .. } => {
+                s.at = track.clamp(s.at);
+                *to = track.nearest(s.at);
+            }
+        }
+        s
     }
 }
 
@@ -46,7 +384,7 @@ pub struct ListState<T> {
     pub hover: Option<T>,
     pub focus: Option<T>,
     pub pinned: Option<T>,
-    pub scroll: f32,
+    pub scroll: Scroll,
     pub keyboard: bool,
     pub focused: bool,
     press: Option<(Point, Option<T>)>,
@@ -60,7 +398,7 @@ impl<T> Default for ListState<T> {
             hover: None,
             focus: None,
             pinned: None,
-            scroll: 0.0,
+            scroll: Scroll::default(),
             keyboard: false,
             focused: false,
             press: None,
@@ -68,10 +406,6 @@ impl<T> Default for ListState<T> {
             typed_until: 0,
         }
     }
-}
-
-pub fn clamp_scroll<T>(scroll: f32, rows: &impl Rows<T>) -> f32 {
-    scroll.clamp(0.0, (rows.extent() - rows.viewport()).max(0.0))
 }
 
 impl<T: Clone + PartialEq> ListState<T> {
@@ -94,8 +428,29 @@ impl<T: Clone + PartialEq> ListState<T> {
         if s.press.as_ref().is_some_and(|(_, t)| t.as_ref().is_some_and(|t| rows.position(t).is_none())) {
             s.press = None;
         }
-        s.scroll = clamp_scroll(s.scroll, rows);
+        s.scroll = s.scroll.settled(&track(rows));
         s
+    }
+
+    pub fn same_but_scroll(&self, other: &Self) -> bool {
+        self.hover == other.hover
+            && self.focus == other.focus
+            && self.pinned == other.pinned
+            && self.keyboard == other.keyboard
+            && self.focused == other.focused
+            && self.press == other.press
+            && self.typed == other.typed
+            && self.typed_until == other.typed_until
+    }
+
+    pub fn reveal(&mut self, index: usize, rows: &impl Rows<T>) {
+        let track = track(rows);
+        self.scroll.glide(track.reveal(self.scroll.target(), rows.span(index)));
+    }
+
+    pub fn paged(&mut self, pages: i32, rows: &impl Rows<T>) {
+        let track = track(rows);
+        self.scroll.glide(track.page(self.scroll.target(), pages));
     }
 
     pub fn reduce(&self, input: &Input<T>, rows: &impl Rows<T>, rules: &ListRules) -> (Self, Vec<ListEvent<T>>) {
@@ -140,8 +495,14 @@ impl<T: Clone + PartialEq> ListState<T> {
                 }
             }
             Input::Release { .. } => {}
-            Input::Wheel { delta, .. } => {
-                s.scroll = clamp_scroll(s.scroll + delta.y, rows);
+            Input::Wheel { delta, step, .. } => {
+                let track = track(rows);
+                match *step {
+                    Step::Free if delta.y != 0.0 => s.scroll.free(delta.y, &track),
+                    Step::Free => {}
+                    Step::Notches(n) => s.scroll.glide(track.step(s.scroll.target(), n)),
+                    Step::Pages(n) => s.scroll.glide(track.page(s.scroll.target(), n)),
+                }
             }
             Input::Focus { on } => {
                 s.focused = *on;
@@ -178,15 +539,17 @@ impl<T: Clone + PartialEq> ListState<T> {
         let data = |i: usize| !rows.is_heading(i);
         let first = (0..n).find(|&i| data(i));
         let last = (0..n).rev().find(|&i| data(i));
+        let target = self.scroll.target();
+        let seen = (0..n).find(|&i| data(i) && !above(target, rows.span(i).0)).or(last);
         let at_or_after = |j: usize| (j..n).find(|&i| data(i)).or_else(|| (0..j.min(n)).rev().find(|&i| data(i)));
         let at_or_before = |j: usize| (0..=j.min(n.saturating_sub(1))).rev().find(|&i| data(i)).or_else(|| (j..n).find(|&i| data(i)));
         let moved = match nav {
-            Nav::Down if n > 0 => at.map_or(first, |i| (i + 1..n).find(|&j| data(j)).or(Some(i))),
-            Nav::Up if n > 0 => at.map_or(first, |i| (0..i).rev().find(|&j| data(j)).or(Some(i))),
+            Nav::Down if n > 0 => at.map_or(seen, |i| (i + 1..n).find(|&j| data(j)).or(Some(i))),
+            Nav::Up if n > 0 => at.map_or(seen, |i| (0..i).rev().find(|&j| data(j)).or(Some(i))),
             Nav::Home if n > 0 => first,
             Nav::End if n > 0 => last,
-            Nav::PageDown if n > 0 => at.map_or(first, |i| at_or_after(page(i, true))),
-            Nav::PageUp if n > 0 => at.map_or(first, |i| at_or_before(page(i, false))),
+            Nav::PageDown if n > 0 => at.map_or(seen, |i| at_or_after(page(i, true))),
+            Nav::PageUp if n > 0 => at.map_or(seen, |i| at_or_before(page(i, false))),
             Nav::Activate => {
                 if let Some(f) = &self.focus {
                     events.push(ListEvent::Activate(f.clone()));
@@ -219,16 +582,251 @@ impl<T: Clone + PartialEq> ListState<T> {
             }
             _ => None,
         };
-        if let Some(i) = moved {
-            self.keyboard = true;
-            self.focus = Some(rows.target(i));
-            let (top, h) = rows.span(i);
-            if top < self.scroll {
-                self.scroll = top;
-            } else if top + h > self.scroll + rows.viewport() {
-                self.scroll = top + h - rows.viewport();
-            }
-            self.scroll = clamp_scroll(self.scroll, rows);
+        let Some(i) = moved else { return };
+        self.keyboard = true;
+        self.focus = Some(rows.target(i));
+        match nav {
+            Nav::Home => self.scroll.glide(0.0),
+            Nav::End => self.scroll.glide(track(rows).end()),
+            Nav::PageDown | Nav::PageUp => self.paged(if nav == Nav::PageDown { 1 } else { -1 }, rows),
+            _ => {}
         }
+        self.reveal(i, rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: f32 = 20.0;
+
+    fn even(count: usize) -> Vec<(f32, f32)> {
+        (0..count).map(|i| (i as f32 * ROW, ROW)).collect()
+    }
+
+    fn settle() -> Motion {
+        scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Light), scene_style::Scale::ONE).motion.settle
+    }
+
+    #[test]
+    fn a_height_shows_whole_rows_and_leaves_the_rest_as_foot_room() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        assert_eq!(t.window(0.0), 200.0);
+        assert_eq!(t.window(60.0), 200.0);
+        assert_eq!(t.window(70.0), 200.0);
+        let short = even(4);
+        let s = spans(&short, 80.0, 210.0);
+        assert_eq!((s.end(), s.window(0.0)), (0.0, 80.0));
+        let tall = pitch(250.0, 1_000.0, 210.0);
+        assert_eq!(tall.window(0.0), 210.0);
+    }
+
+    #[test]
+    fn mixed_heights_fit_whole_rows_and_blend_between_edges() {
+        let tops = vec![(0.0, 30.0), (30.0, 20.0), (50.0, 20.0), (70.0, 30.0), (100.0, 20.0), (120.0, 20.0)];
+        let t = spans(&tops, 140.0, 55.0);
+        assert_eq!((t.fit(0.0), t.fit(30.0), t.fit(50.0)), (50.0, 40.0, 50.0));
+        assert_eq!((t.window(15.0), t.window(40.0)), (45.0, 45.0));
+        assert_eq!((t.end(), t.window(t.end())), (100.0, 40.0));
+    }
+
+    #[test]
+    fn the_ends_rest_flush_with_no_gap_past_the_foot_room() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        assert_eq!(t.end(), 400.0);
+        assert_eq!(t.clamp(10_000.0), 400.0);
+        assert_eq!(t.clamp(-5.0), 0.0);
+        assert_eq!(t.end() + t.window(t.end()), 600.0);
+        let empty = spans(&[], 0.0, 210.0);
+        assert_eq!((empty.end(), empty.window(0.0), empty.nearest(30.0)), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_free_offset_settles_on_the_nearest_row_edge() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        assert_eq!(t.nearest(49.0), 40.0);
+        assert_eq!(t.nearest(51.0), 60.0);
+        assert_eq!(t.nearest(399.0), 400.0);
+        assert_eq!(t.nearest(590.0), 400.0);
+    }
+
+    #[test]
+    fn notches_and_pages_step_whole_rows_from_any_offset() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        assert_eq!(t.step(0.0, 1), 20.0);
+        assert_eq!(t.step(0.0, 3), 60.0);
+        assert_eq!(t.step(45.0, 1), 60.0);
+        assert_eq!(t.step(45.0, -1), 40.0);
+        assert_eq!(t.step(40.0, -1), 20.0);
+        assert_eq!(t.step(0.0, -1), 0.0);
+        assert_eq!(t.step(380.0, 5), 400.0);
+        assert_eq!(t.page(0.0, 1), 200.0);
+        assert_eq!(t.page(200.0, 1), 400.0);
+        assert_eq!(t.page(400.0, -1), 200.0);
+        assert_eq!(t.page(40.0, -1), 0.0);
+        let tall = pitch(250.0, 1_000.0, 210.0);
+        assert_eq!((tall.end(), tall.page(0.0, 1), tall.page(750.0, -1)), (750.0, 250.0, 500.0));
+    }
+
+    #[test]
+    fn revealing_a_row_moves_the_fewest_whole_rows() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        assert_eq!(t.reveal(0.0, (180.0, ROW)), 0.0);
+        assert_eq!(t.reveal(0.0, (200.0, ROW)), 20.0);
+        assert_eq!(t.reveal(0.0, (260.0, ROW)), 80.0);
+        assert_eq!(t.reveal(100.0, (60.0, ROW)), 60.0);
+    }
+
+    #[test]
+    fn a_glide_eases_to_its_row_and_rests_there() {
+        let mut s = Scroll::default();
+        s.glide(20.0);
+        assert_eq!(s.due(0.12), Some(0.0));
+        assert!(!s.tick(5.0, settle(), 0.12, false), "the first frame after the input starts the glide where it is");
+        assert!(s.tick(0.04, settle(), 0.12, false));
+        assert!(s.at() > 0.0 && s.at() < 20.0);
+        s.glide(s.target() + 20.0);
+        assert_eq!(s.target(), 40.0);
+        for _ in 0..20 {
+            s.tick(0.016, settle(), 0.12, false);
+        }
+        assert_eq!((s.at(), s.is_resting(), s.due(0.12)), (40.0, true, None));
+    }
+
+    #[test]
+    fn reduced_motion_snaps_every_glide() {
+        let mut s = Scroll::default();
+        s.glide(60.0);
+        assert!(s.tick(0.0, settle(), 0.12, true));
+        assert_eq!((s.at(), s.is_resting()), (60.0, true));
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        s.free(13.0, &t);
+        s.tick(0.0, settle(), 0.12, true);
+        s.tick(0.2, settle(), 0.12, true);
+        assert_eq!((s.at(), s.is_resting()), (80.0, true));
+    }
+
+    #[test]
+    fn free_scrolling_follows_the_pointer_then_settles_once_input_stops() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        let mut s = Scroll::default();
+        s.free(27.0, &t);
+        assert_eq!((s.at(), s.target()), (27.0, 20.0));
+        s.tick(1.0, settle(), 0.12, false);
+        s.tick(0.05, settle(), 0.12, false);
+        assert_eq!(s.at(), 27.0);
+        s.free(6.0, &t);
+        assert_eq!((s.at(), s.target(), s.due(0.12)), (33.0, 40.0, Some(0.12)));
+        s.tick(0.0, settle(), 0.12, false);
+        s.tick(0.13, settle(), 0.12, false);
+        for _ in 0..20 {
+            s.tick(0.016, settle(), 0.12, false);
+        }
+        assert_eq!((s.at(), s.is_resting()), (40.0, true));
+        s.free(10_000.0, &t);
+        assert_eq!(s.at(), 400.0);
+    }
+
+    #[test]
+    fn a_content_change_or_resize_realigns_the_offset() {
+        let tops = even(30);
+        let t = spans(&tops, 600.0, 210.0);
+        let mut s = Scroll::default();
+        s.glide(100.0);
+        s.tick(0.0, settle(), 0.12, true);
+        let taller: Vec<(f32, f32)> = (0..30).map(|i| (i as f32 * 24.0, 24.0)).collect();
+        let grown = spans(&taller, 720.0, 210.0);
+        assert_eq!(s.settled(&grown).at(), 96.0);
+        let fewer = even(12);
+        let shrunk = spans(&fewer, 240.0, 210.0);
+        assert_eq!(s.settled(&shrunk).at(), 40.0);
+        let resized = spans(&tops, 600.0, 520.0);
+        assert_eq!((s.settled(&resized).at(), resized.window(80.0)), (80.0, 520.0));
+        let mut gliding = Scroll::default();
+        gliding.glide(380.0);
+        let moved = gliding.settled(&shrunk);
+        assert_eq!((moved.at(), moved.target()), (0.0, 40.0));
+        assert_eq!(moved.settled(&shrunk), moved);
+        assert_eq!(s.settled(&t).settled(&t), s.settled(&t));
+    }
+
+    struct Even(Vec<(f32, f32)>);
+
+    impl Rows<usize> for Even {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn target(&self, index: usize) -> usize {
+            index
+        }
+        fn position(&self, target: &usize) -> Option<usize> {
+            (*target < self.0.len()).then_some(*target)
+        }
+        fn span(&self, index: usize) -> (f32, f32) {
+            self.0[index]
+        }
+        fn name(&self, _: usize) -> &str {
+            ""
+        }
+        fn viewport(&self) -> f32 {
+            210.0
+        }
+        fn extent(&self) -> f32 {
+            self.0.len() as f32 * ROW
+        }
+    }
+
+    fn input(state: &ListState<usize>, rows: &Even, input: Input<usize>) -> ListState<usize> {
+        let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+        let (mut s, _) = state.reduce(&input, rows, &rules);
+        s.scroll.snap();
+        s
+    }
+
+    fn wheel(step: Step, y: f32) -> Input<usize> {
+        Input::Wheel { at: Point::new(0.0, 0.0), delta: Point::new(0.0, y), step }
+    }
+
+    fn key(nav: Nav) -> Input<usize> {
+        Input::Key { nav, mods: crate::family::Mods::default(), time_ms: 0 }
+    }
+
+    #[test]
+    fn wheel_notches_queue_whole_rows_and_keys_glide_by_row_page_and_end() {
+        let rows = Even(even(30));
+        let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+        let (one, _) = ListState::default().reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
+        let (two, _) = one.reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
+        assert_eq!((one.scroll.at(), one.scroll.target(), two.scroll.target()), (0.0, 20.0, 40.0));
+        let s = input(&ListState::default(), &rows, wheel(Step::Notches(-2), -72.0));
+        assert_eq!(s.scroll.at(), 0.0);
+        let s = input(&ListState::default(), &rows, wheel(Step::Pages(1), 210.0));
+        assert_eq!(s.scroll.at(), 200.0);
+        let s = input(&ListState::default(), &rows, key(Nav::End));
+        assert_eq!((s.focus, s.scroll.at()), (Some(29), 400.0));
+        let s = input(&s, &rows, key(Nav::Home));
+        assert_eq!((s.focus, s.scroll.at()), (Some(0), 0.0));
+        let mut s = s;
+        for _ in 0..10 {
+            s = input(&s, &rows, key(Nav::Down));
+        }
+        assert_eq!((s.focus, s.scroll.at()), (Some(10), 20.0));
+        let s = input(&s, &rows, key(Nav::PageDown));
+        assert_eq!(s.scroll.at(), 220.0);
+        assert!(s.focus.is_some_and(|f| f as f32 * ROW >= 220.0 && (f as f32 + 1.0) * ROW <= 420.0));
+        let s = input(&s, &rows, key(Nav::PageUp));
+        assert_eq!(s.scroll.at(), 20.0);
+        let s = input(&ListState::default(), &rows, wheel(Step::Free, 31.0));
+        assert_eq!((s.scroll.at(), s.scroll.target()), (31.0, 40.0));
+        let s = input(&s, &rows, key(Nav::Down));
+        assert_eq!((s.focus, s.scroll.at()), (Some(2), 40.0));
     }
 }

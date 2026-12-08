@@ -271,7 +271,7 @@ impl TimelineLive {
             if let Some(l) = self.panel.layout() {
                 let at = Point::new(l.geo.plot.1 - 1.0, l.geo.axis.centre().y);
                 for _ in 0..3 {
-                    let _ = self.panel.wheel(cx, at, Point::new(0.0, -1.0));
+                    let _ = self.panel.wheel(cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
                 }
                 self.zoomed = true;
             }

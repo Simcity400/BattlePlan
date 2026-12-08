@@ -255,6 +255,7 @@ pub struct TimelineLayout {
     pub vis: Vec<u32>,
     pub extent: f32,
     pub scroll: f32,
+    pub whole: f32,
     pub placed: Vec<Placed>,
     pub index: Index,
     pub axis: Decor,
@@ -626,9 +627,13 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
     let origin = crate::window::origin(window);
-    let scroll = state.list.scroll.clamp(0.0, (extent - geo.viewport).max(0.0));
+    let (scroll, whole) = {
+        let track = widget_core::Track::new(extent, geo.viewport, |y| widget_core::list::band_of(lines.len(), |i| lines[i].top, extent, y));
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
     let first = lines.partition_point(|l| l.top + l.height <= scroll);
-    let last = first + lines[first..].partition_point(|l| l.top < scroll + geo.viewport);
+    let last = first + lines[first..].partition_point(|l| l.top < scroll + whole);
     let mut kept: HashMap<RowKey, Placed> = prior.as_mut().map(|p| std::mem::take(&mut p.layout.placed).into_iter().map(|x| (x.key.clone(), x)).collect()).unwrap_or_default();
     let mut placed = Vec::with_capacity(last - first);
     let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, cx };
@@ -651,7 +656,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some(a) if same_view => a,
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
     };
-    let gaps = Decor::keep(gap_marks(&ctx, extent - scroll, scroll, &placed), gaps_b);
+    let gaps = Decor::keep(gap_marks(&ctx, whole, scroll, &placed), gaps_b);
     let playhead = Decor::keep(playhead_marks(&ctx, chip), playhead_b);
     let legend = geo.legend.map(|r| {
         match legend_b {
@@ -660,8 +665,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         }
     });
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
-    let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, extent, scroll), focus_b);
-    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo }
+    let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
+    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo }
 }
 
 struct Context<'a, 'c> {
@@ -1583,7 +1588,7 @@ fn playhead_marks(c: &Context<'_, '_>, chip: Option<(widget_core::states::Slotte
     out
 }
 
-fn focus_marks(c: &Context<'_, '_>, lines: &[Line], vis: &[u32], extent: f32, scroll: f32) -> Vec<Mark> {
+fn focus_marks(c: &Context<'_, '_>, lines: &[Line], vis: &[u32], whole: f32, scroll: f32) -> Vec<Mark> {
     let l = &c.state.list;
     let Some(TimelineTarget::Run(lane, run)) = l.focus.as_ref().filter(|_| l.keyboard) else { return Vec::new() };
     let geo = c.geo;
@@ -1593,7 +1598,7 @@ fn focus_marks(c: &Context<'_, '_>, lines: &[Line], vis: &[u32], extent: f32, sc
     let end = end_of(row).and_then(|h| i32::try_from(h).ok()).map_or(c.model.hour, |e| e).saturating_add(1);
     let x = |h: i32| x_of(c.window, geo.plot, h).clamp(geo.plot.0, geo.plot.1);
     let y = geo.rows_top + line.top - scroll;
-    let bottom = geo.rows_top + extent.min(geo.viewport);
+    let bottom = geo.rows_top + whole;
     if y + line.height <= geo.rows_top || y >= bottom || x(end) <= geo.plot.0 || x(start) >= geo.plot.1 {
         return Vec::new();
     }
