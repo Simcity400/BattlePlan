@@ -211,6 +211,7 @@ pub struct Held {
     pub mode: Mode,
     pub following: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scroll: f32,
     asked: Option<ReadKey>,
     retry: bool,
@@ -227,6 +228,7 @@ impl Held {
             mode,
             following,
             focus: None,
+            keys: false,
             scroll: 0.0,
             asked: None,
             retry: false,
@@ -253,7 +255,12 @@ impl Held {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, reverse: bool) -> bool {
+        self.keys = true;
         let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
@@ -900,9 +907,9 @@ fn lay_size(
         bounds: title_rect,
     });
 
-    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Scope, scope_rect, scope_label, SCOPE_NAME, *scope == ArmyScope::Host, false, held.focus == Some(Hit::Scope), &kit);
-    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Follow, follow_rect, FOLLOW_LABEL, FOLLOW_NAME, held.following, false, held.focus == Some(Hit::Follow), &kit);
-    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Close, close_rect, "×", CLOSE_NAME, false, false, held.focus == Some(Hit::Close), &kit);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Scope, scope_rect, scope_label, SCOPE_NAME, *scope == ArmyScope::Host, false, held.ring(Hit::Scope), &kit);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Follow, follow_rect, FOLLOW_LABEL, FOLLOW_NAME, held.following, false, held.ring(Hit::Follow), &kit);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Close, close_rect, "×", CLOSE_NAME, false, false, held.ring(Hit::Close), &kit);
 
     let mut top = header_h + gap;
     let quiet_style = tokens.type_scale.get(TypeRole::Label);
@@ -921,7 +928,7 @@ fn lay_size(
             top += btn_h + gap;
         }
         let pill_rect = Rect::new(pill_x, top, (pill_x + pw).min(w - pad), top + btn_h);
-        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.focus == Some(Hit::Measure(m)), &kit);
+        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.ring(Hit::Measure(m)), &kit);
         pill_x = pill_rect.x1 + gap;
     }
     top += btn_h + gap;
@@ -959,7 +966,7 @@ fn lay_size(
             y += row_h + gap;
             let rw = button_width(TRY_AGAIN, styles.chrome.button_pad_x, btn_h, tokens, text);
             let retry_rect = Rect::new(pad, y, pad + rw, y + btn_h);
-            draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), &kit);
+            draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.ring(Hit::Retry), &kit);
             y += btn_h + gap;
         }
         Some(Read::Ready(loaded)) => {
@@ -972,7 +979,7 @@ fn lay_size(
                         y += row_h + gap;
                         let rw = button_width(TRY_AGAIN, styles.chrome.button_pad_x, btn_h, tokens, text);
                         let retry_rect = Rect::new(pad, y, pad + rw, y + btn_h);
-                        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), &kit);
+                        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.ring(Hit::Retry), &kit);
                         y += btn_h + gap;
                     }
                     ArmyForceState::AbsentCountry => {

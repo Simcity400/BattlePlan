@@ -270,6 +270,7 @@ pub struct Held {
     pub hour: i32,
     pub following: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scroll: f32,
     pub pin_notice: Option<String>,
     asked: Option<ReadKey>,
@@ -289,6 +290,7 @@ impl Held {
             hour,
             following,
             focus: None,
+            keys: false,
             scroll: 0.0,
             pin_notice: None,
             asked: None,
@@ -315,7 +317,12 @@ impl Held {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, reverse: bool) -> bool {
+        self.keys = true;
         let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
@@ -988,9 +995,9 @@ fn lay(
     b.text(key(Hit::Title), Point::new(pad, baseline(0.0, header_h, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
 
     let kit = super::controls::Look { tokens, styles, text };
-    let (_, follow_state) = super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Follow), rect: follow_rect, label: FOLLOW_LABEL, name: FOLLOW_NAME, face: super::controls::Face::Toggle { pressed: held.following }, enabled: true, focused: held.focus == Some(Hit::Follow) });
-    super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Pin), rect: pin_rect, label: PIN_LABEL, name: PIN_NAME, face: super::controls::Face::Action, enabled: pin_refused.is_none(), focused: held.focus == Some(Hit::Pin) });
-    super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Close), rect: close_rect, icon: super::controls::Icon::Close, name: CLOSE_NAME, enabled: true, focused: held.focus == Some(Hit::Close) });
+    let (_, follow_state) = super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Follow), rect: follow_rect, label: FOLLOW_LABEL, name: FOLLOW_NAME, face: super::controls::Face::Toggle { pressed: held.following }, enabled: true, focused: held.ring(Hit::Follow) });
+    super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Pin), rect: pin_rect, label: PIN_LABEL, name: PIN_NAME, face: super::controls::Face::Action, enabled: pin_refused.is_none(), focused: held.ring(Hit::Pin) });
+    super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Close), rect: close_rect, icon: super::controls::Icon::Close, name: CLOSE_NAME, enabled: true, focused: held.ring(Hit::Close) });
     let states: Vec<crate::access::Control> = follow_state.into_iter().collect();
 
     let pin_access_name = match pin_refused {
@@ -1051,8 +1058,8 @@ fn lay(
     let date_right = if has_switch {
         let next_rect = Rect::new((w - pad - switch_w).max(0.0), subbar_y + gap, (w - pad).max(0.0), subbar_y + gap + switch_h);
         let prev_rect = Rect::new((next_rect.x0 - btn_gap - switch_w).max(0.0), subbar_y + gap, (next_rect.x0 - btn_gap).max(0.0), subbar_y + gap + switch_h);
-        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Prev), rect: prev_rect, icon: super::controls::Icon::ChevronLeft, name: PREV_NAME, enabled: true, focused: held.focus == Some(Hit::Prev) });
-        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Next), rect: next_rect, icon: super::controls::Icon::ChevronRight, name: NEXT_NAME, enabled: true, focused: held.focus == Some(Hit::Next) });
+        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Prev), rect: prev_rect, icon: super::controls::Icon::ChevronLeft, name: PREV_NAME, enabled: true, focused: held.ring(Hit::Prev) });
+        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Next), rect: next_rect, icon: super::controls::Icon::ChevronRight, name: NEXT_NAME, enabled: true, focused: held.ring(Hit::Next) });
         hits.push((prev_rect, Hit::Prev));
         hits.push((next_rect, Hit::Next));
         nodes.push(crate::access::Node {
@@ -1185,7 +1192,7 @@ fn lay(
             });
             y += row_h + pad;
             let retry_rect = Rect::new(inner_x, y, (inner_x + c.dossier_retry_width).min(inner_x + inner_w), y + c.dossier_retry_height);
-            super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Retry), rect: retry_rect, label: TRY_AGAIN, name: TRY_AGAIN, face: super::controls::Face::Action, enabled: true, focused: held.focus == Some(Hit::Retry) });
+            super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Retry), rect: retry_rect, label: TRY_AGAIN, name: TRY_AGAIN, face: super::controls::Face::Action, enabled: true, focused: held.ring(Hit::Retry) });
             hits.push((retry_rect, Hit::Retry));
             nodes.push(crate::access::Node {
                 key: key(Hit::Retry),

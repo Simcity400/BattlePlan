@@ -32,11 +32,11 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let dated = held.shown_hour().map(hour_text);
     nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated, bounds: Rect::new(0.0, 0.0, title_room, header) });
     hits.push((Rect::new(0.0, 0.0, follow.x0, header), Hit::Title));
-    let (node, follow_state) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Follow), rect: follow, label: FOLLOW, name: FOLLOW_NAME, face: Face::Toggle { pressed: held.follow }, enabled: true, focused: held.focus == Some(Hit::Follow) });
+    let (node, follow_state) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Follow), rect: follow, label: FOLLOW, name: FOLLOW_NAME, face: Face::Toggle { pressed: held.follow }, enabled: true, focused: held.ring(Hit::Follow) });
     hits.push((follow, Hit::Follow));
     nodes.push(node);
     controls.extend(follow_state);
-    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {title}"), enabled: true, focused: held.focus == Some(Hit::Close) }));
+    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {title}"), enabled: true, focused: held.ring(Hit::Close) }));
     hits.push((close, Hit::Close));
 
     let notes_line = Rect::new(0.0, (h - chrome.game_notes_height).max(header), w, h);
@@ -70,7 +70,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
                 continue;
             }
             let rect = place(region.rect);
-            if held.focus == Some(Hit::Region(at)) {
+            if held.ring(Hit::Region(at)) {
                 controls::ring(&mut f, &kit, Key::of(("game region focus", at)), rect);
             }
             if role(region) == egui::accesskit::Role::GenericContainer {

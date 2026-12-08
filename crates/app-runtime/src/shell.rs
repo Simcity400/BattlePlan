@@ -3555,6 +3555,11 @@ impl Shell {
     }
 
     fn battle_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.battles.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::battle::{Hit, Tab};
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -3882,6 +3887,11 @@ impl Shell {
     }
 
     fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.army.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::army::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -4088,6 +4098,11 @@ impl Shell {
     }
 
     fn leader_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.leaders.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::leaders::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -6217,6 +6232,11 @@ impl Shell {
     }
 
     fn game_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.games.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::game::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
