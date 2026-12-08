@@ -1,16 +1,16 @@
 use app_state::app::{App, AppEvent, MapPage};
 use app_state::map_settings::{Choice, MapChange, MapScope, Switch};
 use app_state::settings::Settings;
-use egui::Sense;
 use scene_style::{SpaceRole, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Size};
+use crate::components::{self as kit_ui, Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::map_gear::{self as gear, Inputs, Item, Scoped};
-use crate::menu::{Kind as Mark, Look, Menu, build};
-use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, confirm_from, held_tip, lined, row_label, section, settings_row, settings_row_in, trailing};
+use crate::menu::build::FieldExtras;
+use crate::menu::{Kind as Mark, Menu, build};
+use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, confirm_from, lined, section, settings_row, settings_row_in};
 
 pub const DETAILS: &str = "Details";
 pub const DISPLAY: &str = "Display";
@@ -67,10 +67,9 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
         let mut revert = false;
         lined(m, "map.game", true, Height::Row, MATCH_GAME, |m| {
             let id = egui::Id::new("settings match game");
-            let mut on = following;
-            let response = m.dimmed(following, |m| m.switch(id, &mut on, MATCH_GAME));
-            let asked = response.changed() && on && !following;
-            revert = confirm_from(m, id.with("confirm"), &response, asked, gear::REVERT_TITLE, gear::REVERT);
+            let flip = m.switch(id, following, MATCH_GAME, Availability::held_if(following, gear::FOLLOWING_GAME));
+            let asked = flip.to == Some(true) && !following;
+            revert = confirm_from(m, id.with("confirm"), &flip.response, asked, gear::REVERT_TITLE, gear::REVERT);
         });
         if revert {
             acts.push(global(MapChange::Inherit));
@@ -126,15 +125,9 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
             }
             None => {
                 let game = app_state::settings::map_percent(inputs.game.map_scale);
-                let held = m.dimmed(true, |m| {
-                    let c = m.kit.c;
-                    let mut shown = f64::from(game);
-                    let range = app_state::settings::MAP_SCALE;
-                    let response = m.slider(egui::Id::new(("settings scale", "map.map_scale")), &mut shown, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, MAP_SCALE);
-                    page::readout(m, &page::percent_readout(f64::from(game)));
-                    response
-                });
-                held_tip(m, held, &format!("{}: {game}%", gear::FOLLOWING_GAME));
+                let mut shown = f64::from(game);
+                let reason = format!("{}: {game}%", gear::FOLLOWING_GAME);
+                m.range(egui::Id::new(("settings scale", "map.map_scale")), &mut shown, &page::percent_steps(&app_state::settings::MAP_SCALE), MAP_SCALE, Availability::Held(&reason));
             }
         });
         lined(m, "map.map_scale", false, Height::Row, MATCH_GAME_SCALE, |m| {
@@ -149,7 +142,6 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
             if index > 0 {
                 page::hairline(m, true);
             }
-            let gap = m.kit.c.menu_row_gap;
             m.boxed(Style { align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {
                 for (at, (switch, label)) in pair.iter().enumerate() {
                     if at > 0 {
@@ -157,11 +149,8 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                     }
                     m.boxed(build::grow(build::column(0.0)), |m| {
                         settings_row(m, "map.quality", true, Height::Tight, |m| {
-                            m.row(gap, |m| {
-                                row_label(m, &scoped.label(label, Choice::Switch(*switch)));
-                                trailing(m, |m| {
-                                    gear::switch_control(m, scoped, *switch, label, acts);
-                                });
+                            m.labelled(&scoped.label(label, Choice::Switch(*switch)), |m| {
+                                gear::switch_control(m, scoped, *switch, label, None, acts);
                             });
                         });
                     });
@@ -209,13 +198,7 @@ fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings
         let ctx = m.ctx();
         let focused = ctx.memory(|memory| memory.has_focus(id));
         let mut draft = if focused { ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone()) } else { saved.clone() };
-        let response = m.boxed(Style { size: taffy::Size { width: length(c.settings_frame_limit_width), height: auto() }, ..build::row(0.0) }, |m| {
-            let response = m.field(id, &mut draft, FRAME_LIMIT, NO_LIMIT, None);
-            let unit = m.width(FPS, TypeRole::Label);
-            let left = c.settings_frame_limit_width - c.field_pad_x - unit;
-            m.boxed(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: auto() }, size: taffy::Size { width: length(unit), height: length(c.field_height) }, ..build::row(0.0) }, |m| m.text(FPS, TypeRole::Label, c.quiet_ink));
-            response
-        });
+        let response = m.boxed(Style { size: taffy::Size { width: length(c.settings_frame_limit_width), height: auto() }, ..build::row(0.0) }, |m| m.field_with(id, &mut draft, FRAME_LIMIT, NO_LIMIT, FieldExtras { unit: Some(FPS), ..FieldExtras::default() }));
         if focused {
             ctx.data_mut(|data| data.insert_temp(id, draft.clone()));
         } else {
@@ -311,43 +294,34 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Scoped, layer: &Layer<'_>, parts: &[Part
     let c = m.kit.c;
     let ctx = m.ctx();
     let open = !parts.is_empty() && ctx.data(|data| data.get_temp::<bool>(open_key(key))).unwrap_or(false);
+    let title = own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch)));
     let mut toggle = false;
     settings_row(m, target, first, Height::Tight, |m| {
-        let gap = c.menu_row_gap;
         if parts.is_empty() {
-            m.row(gap, |m| {
-                row_label(m, &own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch))));
-                trailing(m, |m| {
-                    if let Some(switch) = own {
-                        gear::switch_control(m, scoped, switch, label, acts);
-                    }
-                });
+            m.labelled(&title, |m| {
+                if let Some(switch) = own {
+                    gear::switch_control(m, scoped, switch, label, None, acts);
+                }
             });
             return;
         }
         let (on, all) = counted(scoped, parts.iter().map(|part| part.switch));
-        let (row, ()) = m.hit(egui::Id::new(("settings layer row", key)), Look::Bare, Sense::click(), build::row(gap), |m, _| {
-            row_label(m, &own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch))));
-            trailing(m, |m| {
-                m.text(&parts_count(on, all), TypeRole::Label, c.quiet_ink);
-                let chevron = m.ghost(egui::Id::new(("settings layer chevron", key)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, &format!("{label} {PARTS}"), false, c.popover_action_size, c.popover_small_icon_size);
-                toggle |= chevron.clicked();
-                match own {
-                    Some(switch) => {
-                        gear::switch_control(m, scoped, switch, label, acts);
-                    }
-                    None => {
-                        m.add(build::fixed(c.switch_width, c.switch_height), Mark::Box);
-                    }
+        let count = parts_count(on, all);
+        let spoken = format!("{label} · {count}");
+        m.row(c.menu_row_gap, |m| {
+            let (row, ()) = m.disclosure(egui::Id::new(("settings layer row", key)), &title, open, Height::Tight, |m| m.text(&count, TypeRole::Label, c.quiet_ink));
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.as_str()));
+            toggle |= row.clicked();
+            match own {
+                Some(switch) => {
+                    gear::switch_control(m, scoped, switch, label, None, acts);
                 }
-            });
+                None => {
+                    let size = m.kit.switch();
+                    m.add(build::fixed(size.width, size.height), Mark::Box);
+                }
+            }
         });
-        row.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label} · {}", parts_count(on, all)));
-            info.selected = Some(open);
-            info
-        });
-        toggle |= row.clicked();
     });
     if toggle {
         ctx.data_mut(|data| data.insert_temp(open_key(key), !open));
@@ -358,19 +332,14 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Scoped, layer: &Layer<'_>, parts: &[Part
     if parts.is_empty() || shown <= 0.0 {
         return;
     }
-    let full = (c.settings_row_tight_height + m.kit.hairline()) * parts.len() as f32;
+    let full = (m.kit.row().tight + m.kit.hairline()) * parts.len() as f32;
+    let reason = held_reason(label);
     m.scroll(open_key(key).with("clip"), full * shown, |m| {
         for part in parts {
             settings_row_in(m, target, false, Height::Tight, Some(c.row_hover_band), |m| {
-                m.boxed(Style { padding: taffy::Rect { left: length(c.settings_parts_inset - c.settings_row_pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::row(c.menu_row_gap) }, |m| {
-                    m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(&scoped.label(part.label, Choice::Switch(part.switch)), TypeRole::Body, c.quiet_ink, false));
-                    trailing(m, |m| {
-                        if part.held {
-                            let held = m.switch_held(egui::Id::new(("map switch held", part.switch)), part.label);
-                            held_tip(m, held, &held_reason(label));
-                        } else {
-                            gear::switch_control(m, scoped, part.switch, part.label, acts);
-                        }
+                m.boxed(Style { padding: taffy::Rect { left: length(c.settings_parts_inset - m.kit.row().pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::column(0.0) }, |m| {
+                    m.labelled_part(&scoped.label(part.label, Choice::Switch(part.switch)), |m| {
+                        gear::switch_control(m, scoped, part.switch, part.label, part.held.then_some(reason.as_str()), acts);
                     });
                 });
             });
@@ -427,7 +396,8 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
             let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
             settings_row(m, "map.visual_mods", true, Height::Row, |m| {
                 m.row(c.button_gap, |m| {
-                    if m.field(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, Some(Icon::Search)).changed() {
+                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, ""));
+                    if search.field.changed() || search.cleared {
                         ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
                     }
                     if m.button_as(query_id.with("refresh"), Kind::Quiet, Size::Small, Some(Icon::Refresh), mods::REFRESH, true).clicked() {
@@ -435,26 +405,21 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
                     }
                 });
             });
-            let shown = mods::rows(installed, &chosen, &query);
+            let shown = mods::rows_of(installed, &chosen, &query);
             if shown.is_empty() {
                 lined(m, "map.visual_mods", false, Height::Tight, if query.trim().is_empty() { mods::NONE_FOUND } else { mods::NONE_MATCH }, |_| {});
             }
             for row in &shown {
                 lined(m, "map.visual_mods", false, Height::Tight, &row.name, |m| {
                     if let Some(problem) = &row.problem {
-                        let (note, ()) = m.hit(egui::Id::new(("visual mod problem", row.id.as_str())), Look::Bare, Sense::hover(), build::row(0.0), |m, _| m.text(problem, TypeRole::Label, c.warning_ink));
-                        held_tip(m, note, problem);
+                        m.text(problem, TypeRole::Label, c.warning_ink);
                     }
                     let id = egui::Id::new(("visual mod", "Global", row.id.as_str()));
-                    if row.problem.is_some() && !row.chosen {
-                        let held = m.switch_held(id, &row.name);
-                        if let Some(problem) = &row.problem {
-                            held_tip(m, held, problem);
-                        }
-                        return;
-                    }
-                    let mut on = row.chosen;
-                    if m.switch(id, &mut on, &row.name).changed() {
+                    let availability = match &row.problem {
+                        Some(problem) if !row.chosen => Availability::Held(problem),
+                        _ => Availability::Open,
+                    };
+                    if m.switch(id, row.chosen, &row.name, availability).to.is_some() {
                         acts.push(global(MapChange::VisualMods(Some(mods::toggled(&chosen, row)))));
                     }
                 });

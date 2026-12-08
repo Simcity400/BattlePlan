@@ -66,7 +66,9 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let c = &kit.c;
     let Some(shown) = of(app.update().state()) else { return };
     let id = popover_id();
-    let button = ui.put(at, |ui: &mut egui::Ui| crate::icons::button(ui, kit, Icon::Download, c.gear_size, c.gear_glyph_size, &shown.label, true));
+    let size = chrome_controls::metrics::shell_icon_button(c);
+    let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::icon_button(ui, c, &kit.tokens, size, Icon::Download, &shown.label, chrome_controls::Availability::Open));
+    let button = kit_ui::on_hover_tooltip(button, kit, &shown.label, false);
     let dot = egui::pos2(at.right() - c.notice_gap, at.top() + c.notice_gap);
     let dot_ink = if shown.failed { kit.ink(c.warning_mark) } else { kit.ink(c.primary_band) };
     ui.painter().circle_filled(dot, c.aircraft_status_dot_radius, dot_ink);

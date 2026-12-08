@@ -1416,11 +1416,13 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot",
+ "scene-marks",
  "scene-style",
  "smallvec",
  "test-unify",
  "thiserror 2.0.20",
  "uuid",
+ "widget-core",
  "zerocopy",
 ]
 
