@@ -1225,7 +1225,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     p.areas.push((TableTarget::Row(l.key.clone()), band));
     if r.unranked {
         let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
-        let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
+        let x = x0 + crate::fit::rank_right(cx) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
     }
@@ -1233,7 +1233,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
         let digits = r.digits;
         let text = cx.shape(&format!("{:\u{2007}>digits$}", l.rank), st.rank_font, None);
-        let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
+        let x = x0 + crate::fit::rank_right(cx) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }
     for c in &g.fit.cols {

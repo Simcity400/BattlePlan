@@ -6,7 +6,7 @@ use crate::{
     snapshot::Snapshot,
     words::{self, Asked, EscapeStep, Screen},
 };
-use app_update::{Action, Channel, UpdateState};
+use app_update::{Action, UpdateState};
 use replay_settings::recorder_settings::NextLoad;
 use std::sync::Arc;
 
@@ -40,7 +40,6 @@ pub enum Act {
     Settings(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
-    UserFolder(bool),
     Waiting { session: String, campaign: String, discard: bool },
     AskDiscardWaiting(Option<String>),
     Reveal(String),
@@ -50,14 +49,13 @@ pub enum Act {
     UpdatePress,
     UpdateRestart,
     UpdateDismiss,
-    UpdateChannel(Channel),
     UpdateRetry,
-    OpenRelease(String),
     Retry(Retry),
     Escape,
     PromptSeen,
     Close,
     Minimise,
+    RowMenu(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,12 +82,11 @@ pub enum Save {
     Patch(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
-    UserFolder(bool),
 }
 
 impl Save {
     pub fn picks(&self) -> bool {
-        matches!(self, Save::SaveFolder | Save::UserFolder(true))
+        matches!(self, Save::SaveFolder)
     }
 
     fn again(&self) -> Act {
@@ -97,7 +94,6 @@ impl Save {
             Save::Patch(patch) => Act::Settings(*patch),
             Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
             Save::SaveFolder => Act::SaveFolder,
-            Save::UserFolder(choose) => Act::UserFolder(*choose),
         }
     }
 
@@ -115,7 +111,6 @@ pub enum Plain {
     ShowFiles,
     Folder,
     Reveal(String),
-    OpenRelease(String),
 }
 
 impl Plain {
@@ -127,7 +122,6 @@ impl Plain {
             Plain::ShowFiles => ("Session Files Unavailable", if lost { Fix::Dismiss } else { Fix::Again }),
             Plain::Folder => ("Recordings Folder Unavailable", if matches!(fault.cause, Cause::Missing | Cause::Denied) { Fix::ChooseFolder } else { Fix::Again }),
             Plain::Reveal(_) => ("Folder Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
-            Plain::OpenRelease(_) => ("Release Notes Couldn’t Open", Fix::Again),
         };
         Notice::of(title, fault).fix(fix)
     }
@@ -138,7 +132,6 @@ impl Plain {
             Plain::ShowFiles => Act::ShowFiles,
             Plain::Folder => Act::Folder,
             Plain::Reveal(path) => Act::Reveal(path.clone()),
-            Plain::OpenRelease(version) => Act::OpenRelease(version.clone()),
         }
     }
 }
@@ -148,7 +141,6 @@ pub enum UpdateWork {
     Check,
     Download { from: View },
     Install,
-    Channel(Channel),
 }
 
 impl Retry {
@@ -191,10 +183,9 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Save::Patch(patch) => commands::update_recorder_settings(host, *patch).map(Some),
                 Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
-                    Some(pick) => commands::choose_save_folder(host, pick),
+                    Some(pick) => commands::choose_recordings_folder(host, pick),
                     None => Ok(None),
                 },
-                Save::UserFolder(choose) => commands::set_user_folder(host, pick.filter(|_| *choose)),
             };
             Reply::Saved { result, save }
         }
@@ -205,7 +196,6 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Plain::ShowFiles => commands::show_session_files(host),
                 Plain::Folder => commands::open_recordings_folder(),
                 Plain::Reveal(path) => commands::reveal_recording(path),
-                Plain::OpenRelease(version) => app_update::open_release(version).map_err(Fault::from),
             };
             Reply::Plain { result, plain }
         }
@@ -230,7 +220,6 @@ fn update_work(updates: &Arc<app_update::Updates>, work: UpdateWork) -> Result<O
         UpdateWork::Check => updates.check_now().map(Some),
         UpdateWork::Download { .. } => updates.download_now().map(Some),
         UpdateWork::Install => updates.install().map(|()| None),
-        UpdateWork::Channel(channel) => updates.choose_channel(channel).map(Some),
     }
 }
 
@@ -333,6 +322,8 @@ pub struct Model {
     pub update_pending: bool,
     pub update_ask: Option<UpdateAsk>,
     pub focus: Option<Focus>,
+    pub held_size: Option<u64>,
+    pub row_menu: Option<String>,
     asked_session: Option<u64>,
     shown_prompt: Option<u64>,
 }
@@ -376,6 +367,8 @@ impl Model {
             update_pending: false,
             update_ask: None,
             focus: None,
+            held_size: None,
+            row_menu: None,
             shown_prompt: None,
         }
     }
@@ -418,6 +411,9 @@ impl Model {
         }
         let phase = self.snapshot.phase;
         let prompt = self.snapshot.prompt.map(|prompt| prompt.id);
+        if next.phase != crate::snapshot::Phase::Saving {
+            self.held_size = words::card_size(&next).or(self.held_size.filter(|_| next.phase == crate::snapshot::Phase::Recording));
+        }
         self.snapshot = next;
         if self.snapshot.session_key != self.asked_session {
             self.prompt_failure = None;
@@ -596,12 +592,17 @@ impl Model {
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
             Act::Folder => self.plain(Plain::Folder),
-            Act::Reveal(path) => self.plain(Plain::Reveal(path)),
-            Act::OpenRelease(version) => self.plain(Plain::OpenRelease(version)),
+            Act::Reveal(path) => {
+                self.row_menu = None;
+                self.plain(Plain::Reveal(path))
+            }
+            Act::RowMenu(path) => {
+                self.row_menu = path;
+                Vec::new()
+            }
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),
             Act::SaveFolder => self.save(Save::SaveFolder),
-            Act::UserFolder(choose) => self.save(Save::UserFolder(choose)),
             Act::Waiting { session, campaign, discard } => {
                 self.confirming_waiting = None;
                 self.clear_error();
@@ -641,15 +642,6 @@ impl Model {
             Act::UpdateDismiss => {
                 self.dismiss_update();
                 Vec::new()
-            }
-            Act::UpdateChannel(channel) => {
-                let state = self.update.as_ref();
-                if state.is_none_or(|state| state.channel == channel) || words::channel_locked(state, self.update_pending) {
-                    return Vec::new();
-                }
-                self.clear_error();
-                self.update_pending = true;
-                vec![Effect::Run(Work::Update(UpdateWork::Channel(channel)))]
             }
             Act::UpdateRetry => {
                 self.update_read = None;
@@ -797,19 +789,13 @@ impl Model {
                         }
                     }
                     Err(fault) => {
-                        let tracked = !matches!(work, UpdateWork::Channel(_));
-                        if !(tracked && words::update_failure(self.update.as_ref()).is_some()) {
+                        if words::update_failure(self.update.as_ref()).is_none() {
                             let title = match work {
                                 UpdateWork::Check => words::UPDATE_CHECK_FAILED,
                                 UpdateWork::Download { .. } => "Update Not Downloaded",
                                 UpdateWork::Install => "Update Not Installed",
-                                UpdateWork::Channel(_) => "Channel Not Changed",
                             };
-                            let again = match work {
-                                UpdateWork::Channel(channel) => Act::UpdateChannel(channel),
-                                _ => Act::UpdatePress,
-                            };
-                            self.fail(Notice::of(title, &fault).fix(Fix::Again), again);
+                            self.fail(Notice::of(title, &fault).fix(Fix::Again), Act::UpdatePress);
                         }
                     }
                 }
@@ -907,6 +893,28 @@ mod tests {
     }
 
     #[test]
+    fn the_size_holds_its_last_live_value_while_saving_and_takes_the_published_size_after() {
+        use crate::snapshot::Phase;
+        let mb = 1 << 20;
+        let mut model = Model::new("a".into(), live(3), false, None);
+        model.status(Snapshot { size_bytes: Some(900 * mb), revision: 2, ..live(3) });
+        assert_eq!(model.held_size, Some(900 * mb));
+        model.status(Snapshot { phase: Phase::Saving, size_bytes: None, revision: 3, ..live(3) });
+        assert_eq!(words::card(&Snapshot { name: Some("Spain 1936 (Recording)".into()), ..model.snapshot.clone() }, model.held_size).and_then(|card| card.size), Some(900 * mb));
+        model.status(Snapshot { phase: Phase::Saved, saved_bytes: Some(850 * mb), revision: 4, ..live(3) });
+        assert_eq!(model.held_size, Some(850 * mb));
+    }
+
+    #[test]
+    fn the_row_menu_opens_for_one_recording_and_closes_on_its_choice() {
+        let mut model = Model::new("a".into(), Snapshot::default(), false, None);
+        model.act(Act::RowMenu(Some("x".into())), 0);
+        assert_eq!(model.row_menu.as_deref(), Some("x"));
+        assert_eq!(work(&model.act(Act::Reveal("x".into()), 0)), [Work::Plain(Plain::Reveal("x".into()))]);
+        assert_eq!(model.row_menu, None, "choosing a row action closes its menu");
+    }
+
+    #[test]
     fn the_recordings_list_is_read_one_at_a_time_and_each_visit_is_counted_once() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
         assert_eq!(model.take_listing(), Some(Work::List { panel: "a".into(), visit: 0, open: false }));
@@ -966,7 +974,7 @@ mod tests {
         };
         for fault in faults() {
             let mut model = Model::new("a".into(), live(3), false, None);
-            for plain in [Plain::Open(Some("x".into())), Plain::Open(None), Plain::ShowFiles, Plain::Folder, Plain::Reveal("x".into()), Plain::OpenRelease("0.1.418".into())] {
+            for plain in [Plain::Open(Some("x".into())), Plain::Open(None), Plain::ShowFiles, Plain::Folder, Plain::Reveal("x".into())] {
                 model.reply(Reply::Plain { result: Err(fault.clone()), plain });
                 take(&mut model);
             }
@@ -974,7 +982,7 @@ mod tests {
             take(&mut model);
             model.reply(Reply::Settings { asked: model.queue.asked(), result: Err(fault.clone()) });
             take(&mut model);
-            for save in [Save::Patch(SettingsPatch::default()), Save::Campaign("x".into(), Some(true), None), Save::SaveFolder, Save::UserFolder(true)] {
+            for save in [Save::Patch(SettingsPatch::default()), Save::Campaign("x".into(), Some(true), None), Save::SaveFolder] {
                 model.queue.begin();
                 model.reply(Reply::Saved { result: Err(fault.clone()), save });
                 take(&mut model);
@@ -985,7 +993,7 @@ mod tests {
                 model.reply(Reply::Waiting { result: Err(fault.clone()), session: "s".into(), campaign: "c".into(), discard });
                 take(&mut model);
             }
-            for work in [UpdateWork::Check, UpdateWork::Download { from: View::Main }, UpdateWork::Install, UpdateWork::Channel(Channel::Stable)] {
+            for work in [UpdateWork::Check, UpdateWork::Download { from: View::Main }, UpdateWork::Install] {
                 model.reply(Reply::Update { work, result: Err(fault.clone()) });
                 take(&mut model);
             }

@@ -153,6 +153,7 @@ pub enum AppEvent {
     Settings(Settings),
     MapChoice(crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
+    FoldersShared(Folders),
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
@@ -190,7 +191,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::FoldersChecked { .. } => true,
+            AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -223,7 +224,7 @@ impl AppEvent {
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
@@ -1272,6 +1273,16 @@ impl App {
                 chosen(&mut self.set_aside.user, &before.user, &folders.user);
                 chosen(&mut self.set_aside.recordings, &before.recordings, &folders.recordings);
                 next.folders = folders;
+                match self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings) {
+                    Outcome::Ignored(Ignored::Unchanged) => Outcome::none(),
+                    outcome => outcome,
+                }
+            }
+            AppEvent::FoldersShared(shared) => {
+                let mut next = self.settings.value().clone();
+                let (shared, _) = shared.kept(self.paths);
+                next.folders.user = shared.user;
+                next.folders.recordings = shared.recordings;
                 match self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings) {
                     Outcome::Ignored(Ignored::Unchanged) => Outcome::none(),
                     outcome => outcome,
