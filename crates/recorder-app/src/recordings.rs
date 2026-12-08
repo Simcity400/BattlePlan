@@ -1,11 +1,11 @@
 use crate::flags::{BackgroundPriority, FlagImage};
 use recorder::controller::{self, Waiting, WaitingCampaign, WaitingName, WaitingNames};
-use replay::campaign::recorded::Recorded;
+use replay::campaign::recorded::{Recorded, is_cancelled};
 use replay_settings::recorder_settings::{self, RecorderSettings};
 use replay_files::recording_files;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -352,6 +352,7 @@ impl Library {
         }
     }
 
+    #[cfg(test)]
     pub fn list(
         &self,
         settings: &RecorderSettings,
@@ -359,6 +360,18 @@ impl Library {
         live: &Live<'_>,
         flags: &BTreeMap<String, FlagImage>,
         changed: impl FnOnce() + Send + 'static,
+    ) -> Recordings {
+        self.list_with_open(settings, view, live, flags, changed, Recorded::open_path)
+    }
+
+    pub fn list_with_open(
+        &self,
+        settings: &RecorderSettings,
+        view: Option<ViewToken>,
+        live: &Live<'_>,
+        flags: &BTreeMap<String, FlagImage>,
+        changed: impl FnOnce() + Send + 'static,
+        open: impl Fn(&Path) -> io::Result<Recorded>,
     ) -> Recordings {
         let root = settings.effective_save_folder();
         let made_when_needed = recorder_settings::same_path(&root, &recorder_settings::default_save_folder());
@@ -616,13 +629,21 @@ impl Library {
             let version = (metadata.len(), metadata.modified().ok());
             let span = match cache.spans.get(&path) {
                 Some((bytes, time, span)) if (*bytes, *time) == version => *span,
-                _ => {
-                    let span = Recorded::open_path(&path).ok().and_then(|recorded| recorded.hour_span());
-                    cache
-                        .spans
-                        .insert(path.clone(), (version.0, version.1, span));
-                    span
-                }
+                _ => match open(&path) {
+                    Ok(recorded) => {
+                        let span = recorded.hour_span();
+                        let updated = fs::metadata(&path)
+                            .ok()
+                            .map_or(version, |m| (m.len(), m.modified().ok()));
+                        cache.spans.insert(path.clone(), (updated.0, updated.1, span));
+                        span
+                    }
+                    Err(error) if is_cancelled(&error) => None,
+                    Err(_) => {
+                        cache.spans.insert(path.clone(), (version.0, version.1, None));
+                        None
+                    }
+                },
             };
             let campaign = path.parent().and_then(|folder| {
                 folders.insert(folder.to_path_buf());

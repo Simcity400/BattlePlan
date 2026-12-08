@@ -31,6 +31,11 @@ import time
 import tomllib
 import xml.etree.ElementTree as ElementTree
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_PATH = "tools/ci.toml"
 PIPELINE = ROOT / PIPELINE_PATH
@@ -610,6 +615,9 @@ class Context:
     everything: bool = False
     transitive: bool = False
     reach: dict = field(default_factory=dict)
+    tracked: set | None = None
+    untracked: set | None = None
+    diff_no_renames: set | None = None
 
 
 @dataclass
@@ -832,13 +840,16 @@ def scheduled_command(command):
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder."""
 
-    def __init__(self, folder, values, crates, local=False):
+    def __init__(self, folder, values, crates, local=False, snapshot=None):
         self.folder, self.values, self.local = folder, values, local
         self.crates = crates
+        self.snapshot = snapshot
 
     def execute(self, command, log):
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
+        if self.snapshot is not None:
+            env[check_support.SNAPSHOT_ENV] = str(self.snapshot)
         with open(log, "ab") as out:
             out.write(f"$ {' '.join(command)}\n".encode())
             out.flush()
@@ -992,21 +1003,64 @@ def plan(tier, base_ref, exact=False, everything=False):
         base = git("merge-base", "HEAD", base_ref, check=False).strip()
     if not base:
         sys.exit(f"No base at {base_ref}: fetch it, or pass --base.")
-    values = {"python": sys.executable, "node": shutil.which("node") or "node",
-              "npm": shutil.which("npm.cmd") or shutil.which("npm") or "npm", "base": ratchet_base(base) or base}
     reaching = [job for job in pipeline.jobs if job.manifest or job.package]
-    crates = crates_from_manifests(ROOT) if reaching or any(job.kind == "crates" for job in pipeline.jobs) else {}
+    need_crates = bool(reaching) or any(job.kind == "crates" for job in pipeline.jobs)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_rb = pool.submit(ratchet_base, base) if exact else None
+        f_crates = pool.submit(crates_from_manifests, ROOT) if need_crates else None
+        f_at_base = pool.submit(pipeline_at, base)
+        f_tracked = pool.submit(lambda: set(z(git("ls-files", "-z"))))
+        f_deleted = pool.submit(lambda: set(z(git("ls-files", "-d", "-z"))))
+        f_untracked = pool.submit(lambda: set(z(git("ls-files", "-o", "--exclude-standard", "-z"))))
+        f_diff = pool.submit(lambda: set(z(git("diff", "--name-only", "--no-renames", "-z", base))))
+        rb = f_rb.result() if f_rb is not None else base
+        crates = f_crates.result() if f_crates is not None else {}
+        at_base = f_at_base.result()
+        tracked = f_tracked.result()
+        deleted = f_deleted.result()
+        untracked = f_untracked.result()
+        diff_no_renames = f_diff.result()
+    values = {"python": sys.executable, "node": shutil.which("node") or "node",
+              "npm": shutil.which("npm.cmd") or shutil.which("npm") or "npm", "base": rb or base}
     reach = {job.name: job_reach(ROOT, job, crates) for job in reaching if crates}
-    at_base = pipeline_at(base)
-    ctx = Context(read_tree(), changed_since(base), crates, pipeline,
+    tree = (tracked - deleted) | untracked
+    changed = diff_no_renames | untracked
+    ctx = Context(tree, changed, crates, pipeline,
                   None if at_base is None else {job.name: job.definition for job in at_base.jobs},
                   None if at_base is None else at_base.frame, everything=everything,
-                  transitive=tier != pipeline.tiers[0], reach=reach)
+                  transitive=tier != pipeline.tiers[0], reach=reach,
+                  tracked=tracked, untracked=untracked, diff_no_renames=diff_no_renames)
     decisions = [decide(job, ctx, tier) for job in pipeline.jobs]
-    if not ratchet_base(base):
+    if not rb:
         decisions = [Decision(d.job, "not run", f"no commit to ratchet against: {base} is not one and HEAD has no parent")
                      if d.job.base and d.state == "run" else d for d in decisions]
     return ctx, values, decisions, base
+
+
+SNAPSHOT_DIFF_JOBS = frozenset({"comments", "patterns", "suppressions"})
+
+
+def write_snapshot(folder, ctx, values, decisions, base):
+    """Write a shared Git listing and diff snapshot for the run's non-crates jobs."""
+    if ctx.tracked is None or not any(d.job.kind != "crates" for d in decisions):
+        return None
+    ratchet = values.get("base")
+    payload = {
+        "root": str(ROOT),
+        "base": base,
+        "ratchet_base": ratchet,
+        "tree": sorted(ctx.tree),
+        "tracked": sorted(ctx.tracked),
+        "untracked": sorted(ctx.untracked or ()),
+    }
+    if ctx.diff_no_renames is not None and ratchet == base:
+        payload["changed_no_renames"] = sorted(ctx.diff_no_renames)
+    if ratchet and any(d.job.name in SNAPSHOT_DIFF_JOBS for d in decisions):
+        diff_out = git("diff", "--name-status", "-M", "-z", ratchet, "--")
+        payload["name_status_M"] = check_support.parse_name_status_entries(diff_out)
+    path = folder / "ci-snapshot.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def unplanned_outcomes(planned, decisions):
@@ -1125,7 +1179,7 @@ def take_shard(pipeline, decisions, shard, crates, table):
 def job_group(args):
     """The workflow's matrix leg: runs the jobs of one group that `changes` gated in, or one
     runner's share of a sharded job."""
-    ctx, values, decisions, _ = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
+    ctx, values, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     if args.group not in ctx.pipeline.groups:
         sys.exit(f"tools/ci.toml has no group {args.group!r}")
     planned = args.jobs.split()
@@ -1138,8 +1192,11 @@ def job_group(args):
         decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights())
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
-    runner = Runner(Path(tempfile.mkdtemp(prefix="ci-")), values, ctx.crates)
-    outcomes += run_all(runner, [d for d in decisions if d.state == "run"])
+    folder = Path(tempfile.mkdtemp(prefix="ci-"))
+    to_run = [d for d in decisions if d.state == "run"]
+    snapshot = write_snapshot(folder, ctx, values, to_run, base)
+    runner = Runner(folder, values, ctx.crates, snapshot=snapshot)
+    outcomes += run_all(runner, to_run)
     return report(outcomes, f"group {args.group}" + (f" shard {args.shard}" if args.shard else ""))
 
 
@@ -1147,7 +1204,7 @@ def check(args):
     """The quick run here before a push: the check tier's jobs the change touches, except those
     that compile or test, which CI runs."""
     ctx, values, decisions, base = plan("check", args.base)
-    print(f"ci check: HEAD {git('rev-parse', 'HEAD').strip()[:10]} against {base[:10]}, {len(changed_since(base))} changed files", flush=True)
+    print(f"ci check: HEAD {git('rev-parse', 'HEAD').strip()[:10]} against {base[:10]}, {len(ctx.changed)} changed files", flush=True)
     outcomes = []
     running = []
     for decision in decisions:
@@ -1159,7 +1216,8 @@ def check(args):
             outcomes.append(Outcome(decision.job.name, decision.state, decision.detail))
     folder = Path(tempfile.mkdtemp(prefix="ci-check-"))
     print(f"logs: {folder}", flush=True)
-    outcomes += run_all(Runner(folder, values, ctx.crates, local=True), running)
+    snapshot = write_snapshot(folder, ctx, values, running, base)
+    outcomes += run_all(Runner(folder, values, ctx.crates, local=True, snapshot=snapshot), running)
     return report(outcomes, "ci check (GitHub CI is the gate)")
 
 

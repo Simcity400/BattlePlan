@@ -168,8 +168,7 @@ pub enum Pattern {
     Words,
 }
 
-pub const MORE: &str = "More";
-pub const FEWER: &str = "Fewer";
+pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
@@ -182,17 +181,34 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
 }
 
 pub fn legend_more(count: usize) -> LegendEntry {
-    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(format!("+{count} {MORE}"), Color::TRANSPARENT) }
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
 }
 
 pub fn legend_fewer() -> LegendEntry {
     LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: false, ..LegendEntry::new(FEWER, Color::TRANSPARENT) }
 }
 
-pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_lines(at: LegendAt, height: f32, cx: &Ctx<'_>) -> usize {
+    let l = &cx.styles.legend;
+    if at == LegendAt::Side {
+        ((height / l.row_height).floor() as usize).max(1)
+    } else if height >= l.wrap_min_height {
+        usize::try_from(l.fold_row_count).unwrap_or(usize::MAX).max(1)
+    } else {
+        1
+    }
+}
+
+pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+    legend_fold(entries, width, fold, None, note, at, cx)
+}
+
+pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let lines = lines.max(1);
+    let n = entries.len();
     let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
-    if fits(&entries) {
+    let capped = most.is_some_and(|most| n > most + 1);
+    if n == 0 || !capped && fits(&entries) {
         return entries;
     }
     if open {
@@ -200,12 +216,15 @@ pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, 
         all.push(legend_fewer());
         return all;
     }
-    let with_more = |n: usize| {
-        let mut e = entries[..n].to_vec();
-        e.push(legend_more(entries.len() - n));
+    let with_more = |shown: usize| {
+        let mut e = entries[..shown].to_vec();
+        e.push(legend_more(n - shown));
         e
     };
-    let (mut lo, mut hi) = (0usize, entries.len().saturating_sub(1));
+    let (mut lo, mut hi) = match most {
+        Some(most) => (most.min(n - 1), most.min(n - 1)),
+        None => ((n - 1).min(1), n - 1),
+    };
     while lo < hi {
         let mid = lo.midpoint(hi + 1);
         if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }

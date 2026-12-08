@@ -17,6 +17,7 @@ pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
+pub const UPDATING_RECORDING: &str = "Updating Recording";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
@@ -1685,18 +1686,13 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
-            let look = crate::menu::Look::Row { checked: current, danger: false };
-            let (response, ()) = m.hit(id.with(("branch", other.id)), look, egui::Sense::click(), style, |m, _| {
+            let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
+            let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
                     m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
                     m.text(&history_span(other), TypeRole::Label, c.quiet_ink);
                 });
                 m.boxed(fixed(track_width, c.history_row_height), |m| history_track(m, other, (first, last)));
-                if current {
-                    m.icon(crate::icons::Icon::Check, c.menu_icon_size, c.row_ink, false);
-                } else {
-                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
-                }
             });
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str());
@@ -1730,7 +1726,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 continue;
             }
             for (k, choice) in join.choices.iter().enumerate() {
-                let response = m.row_choice(id.with(("join", at, k)), join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last));
+                let response = m.choice(id.with(("join", at, k)), &choice_row(choice.extent.first, choice.extent.last), join.parent == choice.segment);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
@@ -1738,7 +1734,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 }
             }
             if join.evidence == Evidence::Chosen {
-                let response = m.row_choice(id.with(("as recorded", at)), false, AS_RECORDED);
+                let response = m.choice(id.with(("as recorded", at)), AS_RECORDED, false);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
@@ -2132,12 +2128,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 }
             }
             _ if opening => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                if let Some(updating) = shown.updating {
+                    kit_ui::loading_state_with(
+                        ui.ctx(),
+                        kit,
+                        egui::Id::new("updating recording"),
+                        ui.max_rect(),
+                        UPDATING_RECORDING,
+                        true,
+                        Some(&updating.quantity),
+                        updating.hover.as_deref(),
+                    );
+                } else {
+                    kit_ui::empty_state(
+                        ui,
+                        kit,
+                        egui::Id::new("empty map opening"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                    );
+                }
             }
             Some(app_state::map::MapView::Creating { .. }) => {
                 kit_ui::empty_state(
@@ -2157,12 +2166,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => {
-            kit_ui::empty_state(
-                ui,
-                kit,
-                egui::Id::new("empty analytics opening"),
-                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
-            );
+            if let Some(updating) = shown.updating {
+                kit_ui::loading_state_with(
+                    ui.ctx(),
+                    kit,
+                    egui::Id::new("updating recording"),
+                    ui.max_rect(),
+                    UPDATING_RECORDING,
+                    true,
+                    Some(&updating.quantity),
+                    updating.hover.as_deref(),
+                );
+            } else {
+                kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty analytics opening"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                );
+            }
         }
         Location::Analytics if !open => no_campaign(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
@@ -2231,6 +2253,7 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
+            updating: None,
             map_tile: None,
             grid_height: 0.0,
             semantics: &[],
@@ -2707,7 +2730,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             }
             m.said(crate::map::POPOUT_TITLE, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Label);
             m.filler();
-            let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.ghost(egui::Id::new(("pop-out bar", key)), icon, label, false, c.button_small_height, c.menu_icon_size).clicked();
+            let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.icon_button(egui::Id::new(("pop-out bar", key)), icon, label, false, chrome_controls::Availability::Open).clicked();
             if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));
             }
@@ -2725,7 +2748,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             if button(m, "maximise", icon, label) {
                 acts.push(Act::Window(ask));
             }
-            if m.ghost(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, c.button_small_height, c.menu_icon_size).clicked() {
+            if m.icon_button(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, chrome_controls::Availability::Open).clicked() {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
         });

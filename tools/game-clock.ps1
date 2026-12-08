@@ -1,9 +1,9 @@
 
 function Resolve-ClockRecorder([string]$Directory) {
     if (-not $Directory) { $Directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release' }
-    $recorder = Join-Path $Directory 'recorder.exe'
+    $recorder = Join-Path $Directory 'battleplan-recorder-cli.exe'
     if (-not (Test-Path -LiteralPath $recorder -PathType Leaf)) {
-        throw "The game clock is read by recorder.exe, and there is none at $recorder. Pass the directory of a recorder build."
+        throw "The game clock is read by battleplan-recorder-cli.exe, and there is none at $recorder. Pass the directory of a recorder build."
     }
     (Resolve-Path -LiteralPath $recorder).ProviderPath
 }
@@ -12,12 +12,12 @@ function Read-ClockLine($Reader, [int]$Seconds) {
     $line = $Reader.Process.StandardOutput.ReadLineAsync()
     if (-not $line.Wait($Seconds * 1000)) {
         $Reader.Broken = $true
-        throw "recorder.exe clock (PID $($Reader.Process.Id)) gave no answer within $Seconds s."
+        throw "battleplan-recorder-cli.exe clock (PID $($Reader.Process.Id)) gave no answer within $Seconds s."
     }
     if ($null -eq $line.Result) {
         $Reader.Broken = $true
         $Reader.Process.WaitForExit(5000) | Out-Null
-        throw "recorder.exe clock (PID $($Reader.Process.Id)) ended: $($Reader.Errors.GetAwaiter().GetResult().Trim())"
+        throw "battleplan-recorder-cli.exe clock (PID $($Reader.Process.Id)) ended: $($Reader.Errors.GetAwaiter().GetResult().Trim())"
     }
     $line.Result | ConvertFrom-Json
 }
@@ -77,7 +77,7 @@ function Open-GameClock([int]$ProcessId, [string]$Recorder, [string]$OutputDirec
         if (-not $this.Process.WaitForExit(5000)) { $this.Process.Kill(); $this.Process.WaitForExit(5000) | Out-Null }
     }
     $reader | Add-Member -MemberType ScriptMethod -Name Sample -Value {
-        if ($this.Broken) { throw "recorder.exe clock (PID $($this.Process.Id)) stopped answering." }
+        if ($this.Broken) { throw "battleplan-recorder-cli.exe clock (PID $($this.Process.Id)) stopped answering." }
         $this.Process.StandardInput.WriteLine()
         $this.Process.StandardInput.Flush()
         ConvertTo-GameClock (Read-ClockLine $this 10).clock $this.Withheld

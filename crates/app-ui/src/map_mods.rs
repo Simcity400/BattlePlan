@@ -1,13 +1,8 @@
 
-use app_state::map_settings::{MapChange, VisualMod};
+use app_state::map_settings::VisualMod;
 use content_reader_layers::content::visual::InstalledMod;
-use scene_style::TypeRole;
 
-use crate::components::{Kind, Size};
-use crate::menu::Menu;
-use crate::icons::Icon;
-use crate::map_rows::{Global, Inputs};
-use crate::chrome::Act;
+use crate::map_rows::Global;
 
 pub const VISUAL_MODS: &str = "Visual Mods";
 pub const SEARCH: &str = "Find A Mod";
@@ -54,76 +49,6 @@ pub fn chosen(global: &Global) -> Vec<VisualMod> {
 
 pub fn count(chosen: usize) -> String {
     if chosen == 0 { "None Enabled".to_owned() } else { format!("{chosen} Enabled") }
-}
-
-pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, global: &Global, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
-    let chosen = chosen(global);
-    m.row(c.menu_row_gap, |m| {
-        m.group(VISUAL_MODS);
-        m.filler();
-        m.text(&count(chosen.len()), TypeRole::Label, c.quiet_ink);
-    });
-    m.note("Use installed mods for artwork, fonts and interface text on every campaign’s maps and widgets. The recording supplies the map geometry and campaign data.");
-    let installed = match inputs.mods {
-        Mods::Unread => {
-            m.note(NO_FOLDERS);
-            return;
-        }
-        Mods::Reading { .. } => {
-            m.note(READING);
-            return;
-        }
-        Mods::Failed { why, .. } => {
-            if crate::map_rows::failure(m, &format!("{UNREAD} {why}")) {
-                acts.push(Act::RefreshVisualMods);
-            }
-            return;
-        }
-        Mods::Read { mods, .. } => mods,
-    };
-    let query_id = egui::Id::new("visual mod search");
-    let ctx = m.ctx();
-    let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
-    m.row(c.button_gap, |m| {
-        if m.button_as(query_id.with("refresh"), Kind::Secondary, Size::Small, Some(Icon::Refresh), REFRESH, true).clicked() {
-            acts.push(Act::RefreshVisualMods);
-        }
-        if !installed.is_empty() && m.field(query_id.with("field"), &mut query, SEARCH, SEARCH, Some(Icon::Search)).changed() {
-            ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
-        }
-    });
-    let shown = rows(installed, &chosen, &query);
-    for row in &shown {
-        crate::map_rows::line(m, &row.name, TypeRole::Body, |m| {
-            let mut on = row.chosen;
-            if m.switch(egui::Id::new(("visual mod", row.id.as_str())), &mut on, &row.name).changed() {
-                acts.push(crate::map_rows::set(MapChange::VisualMods(Some(toggled(&chosen, row)))));
-            }
-        });
-        if let Some(problem) = &row.problem {
-            m.note(problem);
-        }
-    }
-    if shown.is_empty() {
-        m.note(if query.trim().is_empty() { NONE_FOUND } else { NONE_MATCH });
-    }
-    show_none(m, global, &chosen, acts);
-}
-
-fn show_none(m: &mut Menu<'_>, global: &Global, chosen: &[VisualMod], acts: &mut Vec<Act>) {
-    if global.own.visual_mods.is_none() {
-        return;
-    }
-    let clear = || crate::map_rows::set(MapChange::VisualMods(None));
-    let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
-    let detail = format!("{} {} showing over every campaign’s maps and widgets.", names.join(", "), if names.len() == 1 { "stops" } else { "stop" });
-    let asked = (!chosen.is_empty()).then_some(crate::map_rows::Ask { title: SHOW_NONE_TITLE, detail: &detail, action: SHOW_NONE_ACTION });
-    match crate::map_rows::ask(m, egui::Id::new("visual mods reset"), SHOW_NONE, None, asked) {
-        Some(crate::map_rows::Asked::Confirmed) => acts.push(clear()),
-        Some(crate::map_rows::Asked::Pressed) if chosen.is_empty() => acts.push(clear()),
-        _ => {}
-    }
 }
 
 #[cfg(test)]
