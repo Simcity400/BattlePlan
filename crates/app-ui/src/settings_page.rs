@@ -999,7 +999,7 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
             if m.button_as(id.with("keep"), Kind::Secondary, Size::Regular, None, prompt.keep, true).clicked() {
                 acts.push(leave(LeavingEvent::Stay));
             }
-            if asking && m.button_as(id.with("discard"), Kind::Danger, Size::Regular, None, prompt.discard, true).clicked() {
+            if asking && m.button_as(id.with("discard"), if prompt.loses { Kind::Danger } else { Kind::Primary }, Size::Regular, None, prompt.discard, true).clicked() {
                 acts.push(leave(LeavingEvent::Discard));
             }
             if asking && prompt.save && m.button_as(id.with("save"), Kind::Primary, Size::Regular, None, "Save", true).clicked() {
