@@ -390,6 +390,39 @@ pub struct Settings {
     pub catalogue: CatalogueView,
     #[serde(default)]
     pub show_hidden: bool,
+    #[serde(default)]
+    pub windows: WindowViews,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BattleSide {
+    #[default]
+    Details,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DossierColumns {
+    #[default]
+    One,
+    Two,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BattleView {
+    pub land: BattleSide,
+    pub naval: BattleSide,
+    pub collapsed: bool,
+    pub folds: BTreeMap<String, bool>,
+    pub choices: BTreeMap<String, u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowViews {
+    pub battle: BattleView,
+    pub dossier_columns: DossierColumns,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,6 +464,7 @@ impl Default for Settings {
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
             show_hidden: false,
+            windows: WindowViews::default(),
         }
     }
 }

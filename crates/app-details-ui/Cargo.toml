@@ -18,6 +18,7 @@ game-model.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 viewer = { path = "../viewer" }
+widget-core.workspace = true
 widget-data.workspace = true
 
 [lints]

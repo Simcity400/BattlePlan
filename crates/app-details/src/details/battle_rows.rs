@@ -28,6 +28,7 @@ pub struct BattleRows {
     pub naval: NavalShips,
     pub weather: BattleWeather,
     pub tactic_names: BTreeMap<String, String>,
+    pub lane_names: Vec<Option<String>>,
     pub reached: Option<i32>,
     pub done: bool,
     pub failed: Option<String>,
@@ -125,6 +126,12 @@ impl BattleRows {
 
 pub fn walk(frames: &Frames, walk: &Walk, names: &Names, mut deliver: impl FnMut(Arc<BattleRows>) -> bool) {
     let mut held = BattleRows::default();
+    if walk.kind == BattleKind::Naval {
+        held.lane_names = native_naval::battle_ships::LANE_KEYS.iter().map(|key| match names.text(key) {
+            widget_data::TextValue::Known(text) => Some(text.as_str().to_owned()),
+            _ => None,
+        }).collect();
+    }
     let tables = tables_of(walk.kind);
     let mut first = walk.hours.first;
     while first <= walk.hours.last {
