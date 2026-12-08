@@ -183,7 +183,9 @@ impl Bench {
         let mut details = Details::default();
         details.step(DetailsEvent::Shown(Some(shown())));
         details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1280.0, 760.0)));
-        Self { renderer, tokens, text, details, battles: Battles::default(), ppp: 1.0, _gpu: gpu }
+        let mut battles = Battles::default();
+        battles.set_reduced(true);
+        Self { renderer, tokens, text, details, battles, ppp: 1.0, _gpu: gpu }
     }
 
     fn open_land(&mut self, as_of: i32) -> DetailId {
