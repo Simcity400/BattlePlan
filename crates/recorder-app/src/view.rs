@@ -782,8 +782,29 @@ impl Draw<'_> {
     }
 }
 
+impl Draw<'_> {
+    fn window_buttons(&mut self, ui: &mut Ui) {
+        let response = ui
+            .horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::icon_button(ui, self.kit, widget_core::icons::Icon::Close, words::CLOSE).clicked() {
+                        self.act(Act::Close);
+                    }
+                    if kit::icon_button(ui, self.kit, widget_core::icons::Icon::WindowMinimise, words::MINIMISE).clicked() {
+                        self.act(Act::Minimise);
+                    }
+                });
+            })
+            .response;
+        if ui.interact(response.rect, ui.id().with("drag-window"), Sense::drag()).drag_started() {
+            self.out.drag = true;
+        }
+    }
+}
+
 pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
     let mut draw = Draw { kit, model, now, pictures, out: Out::default() };
+    draw.window_buttons(ui);
     if model.compact {
         draw.compact(ui);
     } else {

@@ -7,7 +7,7 @@ use crate::{
 use app_update::{Action, ReleaseNotes, Status, UpdateState};
 use game_base::calendar::game_date;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
-use widget_core::date::{format_date, short_month};
+use widget_core::date::{format_date, format_date_time, short_month};
 
 pub const UPDATE_READ_FAILED: &str = "Couldn’t check for updates.";
 pub const CLOSE: &str = "Close";
@@ -26,16 +26,20 @@ pub fn date_text(hour: Option<i32>) -> Option<String> {
     hour.and_then(game_date).map(format_date)
 }
 
+pub fn game_clock_text(hour: Option<i32>) -> Option<String> {
+    hour.filter(|hour| game_date(*hour).is_some()).map(format_date_time)
+}
+
 pub fn size_text(bytes: Option<u64>) -> Option<String> {
     bytes.map(megabytes)
 }
 
-pub fn spool_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("{} this session", megabytes(bytes)))
+pub fn on_disk_text(bytes: Option<u64>) -> Option<String> {
+    bytes.map(|bytes| format!("{} on disk", megabytes(bytes)))
 }
 
-pub fn saved_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("{} saved", megabytes(bytes)))
+pub fn spool_text(bytes: Option<u64>) -> Option<String> {
+    bytes.map(|bytes| format!("{} this session", megabytes(bytes)))
 }
 
 pub fn spool_total_text(unsaved: &[Unsaved]) -> Option<String> {
@@ -157,7 +161,7 @@ pub fn head(snapshot: &Snapshot) -> Head {
         },
         Phase::NotRecording if named => Head {
             dot: Some(Dot::Grey),
-            detail: omitted.or_else(|| joined(&[Some("Not recording".into()), date_text(snapshot.hour)])),
+            detail: omitted.or_else(|| joined(&[Some("Not recording".into()), game_clock_text(snapshot.hour)])),
             action: Some(HeadAction::Record),
             campaign: snapshot.campaign.is_some(),
             ..plain
@@ -167,8 +171,8 @@ pub fn head(snapshot: &Snapshot) -> Head {
             glyph: !named,
             dot: Some(Dot::Red),
             label: Some("Recording".into()),
-            detail: date_text(snapshot.hour),
-            sizes: joined(&[spool_text(snapshot.spool_bytes), saved_text(snapshot.saved_bytes)]),
+            detail: game_clock_text(snapshot.hour),
+            sizes: on_disk_text(snapshot.size_bytes),
             action: (!snapshot.stopping).then_some(HeadAction::Stop),
             campaign: snapshot.campaign.is_some(),
             ..plain
@@ -782,7 +786,10 @@ mod tests {
     fn a_recording_is_named_by_its_file_or_a_placeholder_and_its_questions_name_the_session() {
         assert_eq!(recording_name(Some("Kestrel Union 1936–1943")), "Kestrel Union 1936–1943");
         assert_eq!(recording_name(None), "New Recording");
-        assert_eq!(head(&Snapshot { recording: None, continued: false, saved_bytes: None, ..recording() }).sizes.as_deref(), Some("1.2 GB this session"));
+        let live = head(&Snapshot { size_bytes: Some(1443 * MB), ..recording() });
+        assert_eq!(live.sizes.as_deref(), Some("1.4 GB on disk"), "one true size: the recording file and its spool");
+        assert_eq!(live.detail.as_deref(), Some("12 Jun 1943 · 00:00"), "the game’s own clock, to the hour");
+        assert_eq!(head(&Snapshot { size_bytes: None, ..recording() }).sizes, None, "an unread size is shown as nothing, never as a part of it");
         assert_eq!(stop_question(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Save this session of Kestrel Union 1936–1943 (2 h 14 min)?");
         assert_eq!(stop_question(None, Some(0), 5 * 60_000), "Save this session (5 min)?");
         assert_eq!(ask_question(false, false, "2 h 14 min"), "Save this session (2 h 14 min)?");
@@ -812,10 +819,10 @@ mod tests {
     fn sizes_say_whose_they_are_and_the_spool_total_never_counts_the_unknown_as_nothing() {
         assert_eq!(spool_text(Some(380 * MB)).as_deref(), Some("380 MB this session"));
         assert_eq!(spool_text(Some(1229 * MB)).as_deref(), Some("1.2 GB this session"));
-        assert_eq!(saved_text(Some(214 * MB)).as_deref(), Some("214 MB saved"));
+        assert_eq!(on_disk_text(Some(214 * MB)).as_deref(), Some("214 MB on disk"));
         assert_eq!(megabytes(2048 * MB), "2 GB");
         assert_eq!(megabytes(1), "1 MB");
-        assert_eq!((spool_text(None), saved_text(None)), (None, None));
+        assert_eq!((spool_text(None), on_disk_text(None)), (None, None));
         let unsaved = |spool_bytes| Unsaved {
             session: "s".into(),
             campaign: CAMPAIGN.into(),

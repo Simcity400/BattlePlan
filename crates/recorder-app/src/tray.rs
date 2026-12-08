@@ -10,11 +10,12 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Shell::{
-            NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+            NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_ERROR, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4,
+            NOTIFYICONDATAW,
             NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON, HMENU,
+            AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetMessageTime, GetWindowLongPtrW, HICON, HMENU,
             ICONINFO, MENUINFO, MF_GRAYED, MF_POPUP, MF_STRING, MIM_STYLE, MNS_NOCHECK, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetMenuInfo,
             SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NULL, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
             WS_POPUP,
@@ -209,6 +210,22 @@ impl NotifyIcon {
     pub fn anchor(&self) -> Option<Area> {
         anchor(self.hwnd)
     }
+
+    pub fn notify(&self, text: &str) {
+        let mut shown = data(self.hwnd);
+        shown.uFlags = NIF_INFO;
+        let fill = |to: &mut [u16], text: &str| {
+            let units: Vec<u16> = text.encode_utf16().take(to.len() - 1).collect();
+            to[..units.len()].copy_from_slice(&units);
+        };
+        fill(&mut shown.szInfoTitle, app_update::recorder_name());
+        fill(&mut shown.szInfo, text);
+        shown.dwInfoFlags = NIIF_ERROR;
+        // SAFETY: the structure is fully initialised and sized for the call.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const shown) } == 0 {
+            eprintln!("Windows didn’t show the recorder’s notification: {}", std::io::Error::last_os_error());
+        }
+    }
 }
 
 impl Drop for NotifyIcon {
@@ -305,7 +322,9 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         CALLBACK => {
             let event = (lparam & 0xffff) as u32;
             if event == NIN_SELECT {
-                (context.send)(AppEvent::Toggle(anchor(hwnd)));
+                // SAFETY: reads when the message being handled was posted; no arguments.
+                let clicked = unsafe { GetMessageTime() } as u32;
+                (context.send)(AppEvent::Toggle(anchor(hwnd), clicked));
             } else if event == NIN_SELECT | NINF_KEY {
                 (context.send)(AppEvent::Menu(Item::Open));
             } else if event == WM_CONTEXTMENU {

@@ -7,7 +7,7 @@ pub enum AppEvent {
     Settings,
     Tray,
     Open { prompted: bool },
-    Toggle(Option<Area>),
+    Toggle(Option<Area>, u32),
     Menu(tray::Item),
     Update(Box<app_update::UpdateState>),
     Reply(String, Reply),
