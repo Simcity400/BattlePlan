@@ -744,7 +744,7 @@ impl Held {
         }
     }
 
-    pub fn key(&mut self, key: egui::Key, shift: bool) -> bool {
+    pub fn key(&mut self, key: egui::Key, shift: bool, play: bool) -> bool {
         self.keys = true;
         if self.tab == Tab::Details || self.showing_unlinked_sinking() {
             let page = self.laid.as_ref().map_or(240.0, |laid| laid.body.height().max(40.0));
@@ -769,8 +769,11 @@ impl Held {
             }
         }
         let Some(clock) = &mut self.clock else { return false };
+        if play {
+            clock.toggle();
+            return true;
+        }
         match key {
-            egui::Key::Space => clock.toggle(),
             egui::Key::ArrowLeft => clock.step(if shift { -DAY } else { -1 }),
             egui::Key::ArrowRight => clock.step(if shift { DAY } else { 1 }),
             egui::Key::Home => clock.seek(f64::from(clock.span().first)),
@@ -1389,14 +1392,15 @@ mod tests {
     fn keys_drive_the_battle_clock_and_nothing_else() {
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
         held.linked(Ok(selection(BattleKind::Land)));
-        assert!(held.key(egui::Key::ArrowRight, true));
+        assert!(held.key(egui::Key::ArrowRight, true, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 124);
-        assert!(held.key(egui::Key::Home, false));
+        assert!(held.key(egui::Key::Home, false, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 100);
-        assert!(held.key(egui::Key::End, false));
+        assert!(held.key(egui::Key::End, false, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 131);
-        assert!(held.key(egui::Key::Space, false));
+        assert!(!held.key(egui::Key::Space, false, false), "Space is Play Or Pause's only while bound to it");
+        assert!(held.key(egui::Key::P, false, true), "the battle clock follows Play Or Pause, whatever its key");
         assert!(held.clock.as_ref().unwrap().playing());
-        assert!(!held.key(egui::Key::A, false));
+        assert!(!held.key(egui::Key::A, false, false));
     }
 }

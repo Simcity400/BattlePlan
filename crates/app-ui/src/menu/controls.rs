@@ -438,30 +438,30 @@ impl Menu<'_> {
         self.boxed(Style { flex_shrink: 0.0, ..row(caps.gap) }, |m| {
             for (at, part) in chord.parts().iter().enumerate() {
                 let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
-                let held = m.add(face, Kind::Keycap { lit: false });
+                let held = m.add(face, Kind::Keycap { lit: false, opacity: 1.0 });
                 let ink = chrome_controls::keycap::ink(&c, matched.get(at).copied().unwrap_or(false));
                 m.inside(held, |m| m.text(part, chrome_controls::keycap::font(&c, density, part), ink));
             }
         });
     }
 
-    pub fn key_group(&mut self, id: Id, chord: app_state::keys::Chord, name: &str, matched: &[bool]) -> Response {
+    pub fn key_group(&mut self, id: Id, chord: app_state::keys::Chord, name: &str, matched: &[bool], opacity: f32) -> Response {
         let c = self.kit.c;
         let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
         let (response, ()) = self.hit(id, Look::KeyGroup, Sense::click(), Style { flex_shrink: 0.0, ..row(caps.gap) }, |m, response| {
             let lit = response.hovered() || focus::ring(response);
             for (at, part) in chord.parts().iter().enumerate() {
                 let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
-                let held = m.add(face, Kind::Keycap { lit });
+                let held = m.add(face, Kind::Keycap { lit, opacity });
                 let ink = chrome_controls::keycap::ink(&c, matched.get(at).copied().unwrap_or(false));
-                m.inside(held, |m| m.text(part, chrome_controls::keycap::font(&c, chrome_controls::Density::Regular, part), ink));
+                m.inside(held, |m| m.fading(part, chrome_controls::keycap::font(&c, chrome_controls::Density::Regular, part), ink, opacity));
             }
         });
         access::button(&response, name, Availability::Open);
         response
     }
 
-    pub fn key_field(&mut self, id: Id, held: &[String], placeholder: &str, refused: Option<&str>) -> (Response, bool) {
+    pub fn key_field(&mut self, id: Id, held: &[String], placeholder: &str, refused: Option<&str>, opacity: f32) -> (Response, bool) {
         let c = self.kit.c;
         let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
         let field = self.kit.field();
@@ -472,11 +472,11 @@ impl Menu<'_> {
                 m.icon(Icon::Alert, c.catalogue_clear_glyph_size, c.warning_ink, false);
             }
             if held.is_empty() {
-                m.text(placeholder, c.field_font, c.quiet_ink);
+                m.fading(placeholder, c.field_font, c.quiet_ink, opacity);
             } else {
                 for part in held {
                     let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
-                    let at = m.add(face, Kind::Keycap { lit: false });
+                    let at = m.add(face, Kind::Keycap { lit: false, opacity: 1.0 });
                     m.inside(at, |m| m.text(part, chrome_controls::keycap::font(&c, chrome_controls::Density::Regular, part), c.overlay_ink));
                 }
                 m.text("…", c.field_font, c.quiet_ink);

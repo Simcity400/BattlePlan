@@ -620,7 +620,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
         if whole {
             cropped(m, job, &response, acts);
         } else if map && preview.is_some() {
-            creator::gestures(m, job, &creator::Pane { frame: response.rect, size }, &response, acts);
+            creator::gestures(m, (job, f.app.keymap()), &creator::Pane { frame: response.rect, size }, &response, acts);
         }
         creator::timeline(m, f, frame.x, matches!(preview, Some(Preview::Shown)), acts);
         let framing = match (job.target.clone(), job.config.framing) {

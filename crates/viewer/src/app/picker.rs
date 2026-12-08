@@ -720,6 +720,18 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn read_game_buttons(&mut self) {
+        if self.game_buttons.as_ref().is_some_and(Result::is_ok) {
+            return;
+        }
+        let Some(document) = self.document.take() else { return };
+        let extent = viewer_gpu::ui_scale::extent(self.options.size, self.options.ui_scale.unwrap_or(1.0));
+        let tables = document.content.tables;
+        let read = engine_executable::executable_tables::scope(tables, || self.authored_buttons(&document, extent));
+        self.game_buttons = Some(read);
+        self.document = Some(document);
+    }
+
     pub(crate) fn authored_buttons(&mut self, document: &Document, extent: [f32; 2]) -> Result<Vec<(String, String)>, String> {
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         let read = picker::shortcuts(&document.combat, extent, four, DEFAULT_SLOTS.len()).map_err(|error| error.to_string())?;
@@ -729,6 +741,9 @@ impl Viewer {
         }
         if let Ok(Some(text)) = viewer_combat::minimap::handle_shortcut(&document.combat, extent) {
             out.push((crate::keys::MINIMAP.to_owned(), text));
+        }
+        if let Some(labels) = &self.picker.labels {
+            out.extend(labels.slots.iter().enumerate().map(|(slot, button)| (format!("{}{}", crate::keys::slot_id(slot), crate::keys::SLOT_MODE), button.name.clone())));
         }
         Ok(out)
     }

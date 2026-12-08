@@ -626,6 +626,12 @@ static NO_KEYS: Bound = Bound::Keys(Vec::new());
 
 pub type GameDefaults = BTreeMap<Action, Bound>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameKeys {
+    pub defaults: GameDefaults,
+    pub modes: BTreeMap<u8, String>,
+}
+
 pub const NO_GAME_KEYS: &str = "The Game’s Keys Aren’t Read Yet";
 
 pub fn not_read(file: &str, text: &str) -> String {

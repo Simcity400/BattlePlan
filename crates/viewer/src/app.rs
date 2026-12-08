@@ -4879,10 +4879,6 @@ impl Viewer {
                 held,
             }
         }).unwrap_or_default());
-        let read = self.authored_buttons(document, extent);
-        if read.is_ok() || !self.game_buttons.as_ref().is_some_and(Result::is_ok) {
-            self.game_buttons = Some(read);
-        }
         if takes_keys && reaches {
             let filter = if !free_mode {
                 CameraKeyFilter::default()
@@ -7745,6 +7741,7 @@ impl Viewer {
         }
         self.follow_shown_maps(ui.ctx(), Some(frame));
         self.lap("poll");
+        self.read_game_buttons();
         let central_panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
         if !profiling() || self.capture.is_none() {
             self.profile_playback.configure(None, false);

@@ -96,6 +96,8 @@ pub const TOGGLE_IDS: [(&str, &str); 6] = [
     ("button_radar", "map.radar"),
 ];
 
+pub const SLOT_MODE: &str = ".mode";
+
 pub fn slot_id(slot: usize) -> String {
     format!("map.slot-{}", slot + 1)
 }

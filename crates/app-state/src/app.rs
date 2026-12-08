@@ -166,7 +166,7 @@ pub enum AppEvent {
     Theme(ThemeEvent),
     Input(InputEvent),
     #[serde(skip)]
-    GameKeys(crate::keys::GameDefaults),
+    GameKeys(crate::keys::GameKeys),
     RecordingKey(bool),
     Details(DetailsEvent),
     #[serde(skip)]
@@ -279,7 +279,7 @@ pub struct App {
     session: Folders,
     theme: ThemeEditor,
     input: Input,
-    game_keys: crate::keys::GameDefaults,
+    game_keys: crate::keys::GameKeys,
     keys_from: crate::keys::Overrides,
     details: Details,
     width: u32,
@@ -361,7 +361,7 @@ impl App {
             session,
             theme: ThemeEditor::Closed,
             input: Input::default(),
-            game_keys: crate::keys::GameDefaults::new(),
+            game_keys: crate::keys::GameKeys::default(),
             keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
@@ -570,14 +570,18 @@ impl App {
     }
 
     pub fn game_keys(&self) -> &crate::keys::GameDefaults {
-        &self.game_keys
+        &self.game_keys.defaults
+    }
+
+    pub fn slot_mode(&self, slot: u8) -> Option<&str> {
+        self.game_keys.modes.get(&slot).map(String::as_str)
     }
 
     fn sync_keys(&mut self, always: bool) {
         let overrides = &self.settings.value().keys;
         if always || *overrides != self.keys_from {
             self.keys_from = overrides.clone();
-            self.input.set_keymap(crate::keys::Keymap::resolve(&self.keys_from, &self.game_keys));
+            self.input.set_keymap(crate::keys::Keymap::resolve(&self.keys_from, &self.game_keys.defaults));
         }
     }
 

@@ -1896,7 +1896,7 @@ impl Shell {
                     if self.battles.hit_of(id, key) == Some(crate::details::battle::Hit::Scrub) {
                         if let Some(held) = self.battles.get_mut(id) {
                             held.focus = Some(crate::details::battle::Hit::Scrub);
-                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false);
+                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false, false);
                         }
                         self.redraw = true;
                     }
@@ -2500,8 +2500,9 @@ impl Shell {
         let buttons = self.game_buttons.follow(campaign.as_deref(), read);
         let layered = self.map.game_keybinds();
         let keybinds = self.campaign_keybinds.follow(campaign.as_deref(), layered).unwrap_or(installed);
-        let game = crate::input::game_defaults(buttons, keybinds);
-        if game != *self.app.game_keys() {
+        let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
+        let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
+        if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
             self.drain([AppEvent::GameKeys(game)].into());
         }
         let keys = crate::input::viewer_keys(self.app.keymap(), &self.app.settings().value().keys);
@@ -3880,8 +3881,9 @@ impl Shell {
                 }
             }
             _ => {
+                let play = app_state::keys::Chord::of(crate::input::key(key), crate::input::mods(modifiers)).is_some_and(|chord| self.app.keymap().chords(app_state::keys::Action::Play).contains(&chord));
                 if let Some(held) = self.battles.get_mut(id) {
-                    held.key(key, modifiers.shift);
+                    held.key(key, modifiers.shift, play);
                 }
             }
         }
