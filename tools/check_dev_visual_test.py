@@ -59,6 +59,8 @@ class DevVisual(unittest.TestCase):
             error, = drawing["check"](root, [path], set(), baseline)
             self.assertIn("shell.rs:2", error)
             self.assertIn("move the drawing to a registered visual leaf", error)
+            self.assertEqual(drawing["check"](root, [path], set(), {}, {"runtime"}), [])
+            self.assertIn("separate binary; remove the obsolete entry", drawing["check"](root, [path], set(), baseline, {"runtime"})[0])
 
     def test_registration_optimisation_and_intervening_crates_are_checked_independently(self):
         graph = {"app-dev": {"leaf", "dev-dylib-runtime"}, "dev-dylib-runtime": {"heavy"},
@@ -66,6 +68,9 @@ class DevVisual(unittest.TestCase):
         profile = {"leaf": {"opt-level": 0}}
         check = build["visual_boundaries"]
         self.assertEqual(check(graph, {"leaf"}, profile), [])
+        self.assertEqual(check(graph, {"leaf"}, profile, {"shipping-app"}), [])
+        self.assertIn("app-dev -> leaf: app-dev links leaf; remove it from workspace.metadata.dev-app.separate", check(graph, {"leaf"}, profile, {"leaf"})[0])
+        self.assertIn("names no workspace crate", check(graph, {"leaf"}, profile, {"gone"})[0])
         self.assertIn("register this editable crate", check(graph, set(), profile)[0])
         for wrong in ({}, {"leaf": {"opt-level": 1}}):
             self.assertIn("[profile.dev-app.package.leaf] opt-level = 0", check(graph, {"leaf"}, wrong)[0])

@@ -92,8 +92,8 @@ pub struct Placeholder {
     pub edge_width: f32,
 }
 
-pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, rect: Rect) -> Placeholder {
-    let radius = tokens.radius.get(RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
+pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, height: f32) -> Placeholder {
+    let radius = tokens.radius.get(RadiusRole::Mark).min(f32::midpoint(height, 0.0));
     let hatch = Hatch {
         pitch: frame.hatch_pitch,
         width: tokens.stroke.get(StrokeRole::Hatch),
@@ -106,7 +106,7 @@ pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, 
 
 pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
     let rect = snapped(rect);
-    let shown = placeholder(tokens, &styles.frame, &styles.missing, rect);
+    let shown = placeholder(tokens, &styles.frame, &styles.missing, rect.height());
     b.hatch(key.child("missing"), rect, &shown.hatch);
     b.rect(key.child("missing edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
 }

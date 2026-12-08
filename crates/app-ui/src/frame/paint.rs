@@ -368,8 +368,12 @@ impl Painter<'_> {
         let enabled = self.enabled(ctl);
         if let Some(icon) = skin.step {
             let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
-            let glyph = scene_controls::stepper::shell(self.c).glyph * self.s;
-            scene_controls::stepper::side(&mut out.b, &self.kit(), key, rect, glyph, icon, live);
+            let kit = self.kit();
+            let side = rect.height().min(rect.width());
+            chrome_controls::scene::icon_face(&mut out.b, &kit, key, rect, half(side), false, live);
+            let glyph = side.min(chrome_controls::metrics::zoom(self.c).glyph * self.s);
+            let ink = kit.ink(chrome_controls::scene::icon_ink(self.c, false, live));
+            widget_core::icons::draw(out, key.child("glyph"), rect.centred(glyph, glyph), icon, if live.held { faded(ink, self.c.disabled_opacity) } else { ink });
             return;
         }
         if skin.chip {

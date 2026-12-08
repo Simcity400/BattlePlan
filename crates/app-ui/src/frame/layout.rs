@@ -287,7 +287,7 @@ impl Builder<'_> {
     }
 
     fn step(&self, ctl: Ctl, icon: Icon) -> El {
-        let size = scene_controls::stepper::shell(self.c).hit;
+        let size = chrome_controls::metrics::zoom(self.c).hit;
         el(centred(size, size), Kind::Control(ctl, Skin::step(icon, self.round(size))), vec![])
     }
 
