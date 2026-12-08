@@ -260,7 +260,8 @@ impl Facts<'_> {
         }
         let m = self.max.text();
         let max_drawn = if m.look.is_missing() { NOT_APPLICABLE_LABEL.to_owned() } else { m.drawn.clone() };
-        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown }
+        let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
+        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken, shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {
