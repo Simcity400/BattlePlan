@@ -14,6 +14,7 @@ app-capture.workspace = true
 app-state.workspace = true
 blake3.workspace = true
 catalogue.workspace = true
+chrome-controls.workspace = true
 content-reader-gfx.workspace = true
 content-reader-image.workspace = true
 content-reader-key-names.workspace = true

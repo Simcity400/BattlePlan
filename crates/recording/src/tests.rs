@@ -1657,22 +1657,28 @@ fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_
     use recording_format::{Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
     let table = replay_data::rows::TableId::ALL.into_iter().find(|table| !replay_data::rows::LOGS.contains(table) && !table.schema().is_empty()).expect("a recorded state table");
     let changed = TableId::from(table);
-    let columns = table.schema().len() + 1;
+    let schema = table.schema();
+    let expected_kind = ColumnKind::of(schema[0]);
+    let wrong_kind = if expected_kind == ColumnKind::Number { ColumnKind::Bytes } else { ColumnKind::Number };
+    let mut column_specs: Vec<(ColumnKind, Class)> = schema.iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+    column_specs[0].0 = wrong_kind;
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
-    let (wide, kept) = {
+    let (bad, kept) = {
         let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
-        let wide = started.declare(TableSpec::state(changed, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); columns]));
-        (wide, started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])))
+        let bad = started.declare(TableSpec::state(changed, Refresh::Hourly, false, &column_specs));
+        (bad, started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])))
     };
     for hour in 0..=30 {
         let held = writer.run(run).expect("the run is open");
         if hour == 0 {
-            for index in [wide, kept] {
-                let table = held.state(index).expect("a declared table");
-                let ordinal = table.born(7);
-                table.set(ordinal, 0, recording_format::Cell::number(5));
-            }
+            let table = held.state(bad).expect("a declared table");
+            let ordinal = table.born(7);
+            let cell = if wrong_kind == ColumnKind::Bytes { recording_format::Cell::bytes(b"bad") } else { recording_format::Cell::number(5) };
+            table.set(ordinal, 0, cell);
+            let table = held.state(kept).expect("a declared table");
+            let ordinal = table.born(7);
+            table.set(ordinal, 0, recording_format::Cell::number(5));
         }
         writer.end_hour(run, hour).expect("an hour ends");
     }
@@ -1687,7 +1693,7 @@ fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_
     let rows = batch.rows(&at, &[changed]);
     let intact = batch.column(&at, column(STATE, Field::Value(0)), Keys::All);
     let mut answers = batch.run(None);
-    let detail = format!("{table:?} was recorded with {columns} columns; this build's schema has {}", columns - 1);
+    let detail = format!("{table:?} column 0 was recorded as {wrong_kind:?}; this build's schema expects {expected_kind:?}");
     let refused = Refusal::Refused { name: "changed table", detail: Arc::from(detail.as_str()) };
     assert_eq!(answers.take(value).err(), Some(refused.clone()), "a changed table's column");
     assert_eq!(answers.take(alive).err(), Some(refused.clone()), "a changed table's keys");
@@ -1695,6 +1701,112 @@ fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_
     let rows = answers.take(rows).expect("rows name a changed table, they do not fail");
     assert_eq!(&*rows.frame().tables[table.index()], &TableView::Unavailable { reason: format!("changed table: {detail}") });
     assert_eq!(answers.take(intact).expect("an unchanged table reads").values.get(7).into_owned(), Cell::Value(Scalar::Int(5)));
+}
+
+#[test]
+fn additive_trailing_columns_and_unknown_recorded_tables_open_with_unrecorded_absent_fields() {
+    in_every_mode(additive_trailing_columns_and_unknown_recorded_tables_open_with_unrecorded_absent_fields_in_a_mode);
+}
+
+fn additive_trailing_columns_and_unknown_recorded_tables_open_with_unrecorded_absent_fields_in_a_mode() {
+    use recording_format::{Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let narrow_state = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| !replay_data::rows::LOGS.contains(table) && table.schema().len() >= 2 && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a state table with at least two columns");
+    let wide_state = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| *table != narrow_state && !replay_data::rows::LOGS.contains(table) && !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a second state table");
+    let narrow_log = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| table.schema().len() >= 2 && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with at least two columns");
+    let wide_log = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| *table != narrow_log && !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a second log table");
+    let unknown = TableId::Recorded(65_000);
+
+    let narrow_state_cols: Vec<(ColumnKind, Class)> = narrow_state.schema()[..narrow_state.schema().len() - 1].iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+    let mut wide_state_cols: Vec<(ColumnKind, Class)> = wide_state.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+    wide_state_cols.push((ColumnKind::Number, Class::Hourly));
+    let narrow_log_cols: Vec<ColumnKind> = narrow_log.schema()[..narrow_log.schema().len() - 1].iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let mut wide_log_cols: Vec<ColumnKind> = wide_log.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    wide_log_cols.push(ColumnKind::Number);
+
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let (ns, ws, nl, wl, unk) = {
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
+        let ns = started.declare(TableSpec::state(TableId::from(narrow_state), Refresh::Hourly, false, &narrow_state_cols));
+        let ws = started.declare(TableSpec::state(TableId::from(wide_state), Refresh::Hourly, false, &wide_state_cols));
+        let nl = started.declare(TableSpec::log(TableId::from(narrow_log), &narrow_log_cols));
+        let wl = started.declare(TableSpec::log(TableId::from(wide_log), &wide_log_cols));
+        let unk = started.declare(TableSpec::state(unknown, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        (ns, ws, nl, wl, unk)
+    };
+    for hour in 0..=10 {
+        let held = writer.run(run).expect("the run is open");
+        if hour == 0 {
+            let t = held.state(ns).expect("narrow state");
+            let o = t.born(11);
+            t.set(o, 0, recording_format::Cell::number(42));
+            let t = held.state(ws).expect("wide state");
+            let o = t.born(22);
+            t.set(o, 0, recording_format::Cell::number(99));
+            t.set(o, wide_state.schema().len() as u16, recording_format::Cell::number(777));
+            let mut row = vec![recording_format::Cell::Unrecorded; narrow_log_cols.len()];
+            row[0] = recording_format::Cell::number(123);
+            held.log(nl).expect("narrow log").born(1, &row);
+            let mut row = vec![recording_format::Cell::Unrecorded; wide_log_cols.len()];
+            row[0] = recording_format::Cell::number(456);
+            *row.last_mut().unwrap() = recording_format::Cell::number(888);
+            held.log(wl).expect("wide log").born(2, &row);
+            let t = held.state(unk).expect("unknown");
+            let o = t.born(33);
+            t.set(o, 0, recording_format::Cell::number(5));
+        }
+        if hour == 5 {
+            held.log(wl).expect("wide log").amend(0, wide_log.schema().len() as u16, recording_format::Cell::number(999));
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+    }
+    writer.finish_run(run).expect("the run finishes");
+
+    let reader = open_file(writer.into_sink()).expect("additive schema changes and unknown tables still open");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let at = reader_at(&reader, &line, 5);
+    let mut batch = reader.batch(&Generation::new(0));
+    let ns_prefix = batch.column(&at, column(TableId::from(narrow_state), Field::Value(0)), Keys::All);
+    let ns_missing = batch.column(&at, column(TableId::from(narrow_state), Field::Value((narrow_state.schema().len() - 1) as u16)), Keys::All);
+    let ws_prefix = batch.column(&at, column(TableId::from(wide_state), Field::Value(0)), Keys::All);
+    let nl_log = batch.log(&at, TableId::from(narrow_log), 0..1);
+    let wl_log = batch.log(&at, TableId::from(wide_log), 0..1);
+    let mut answers = batch.run(None);
+
+    let as_number = |cell: Cell<'_>| match cell {
+        Cell::Value(Scalar::Int(v)) => Some(v),
+        Cell::Value(Scalar::Uint(v)) => i64::try_from(v).ok(),
+        _ => None,
+    };
+    let ns_prefix = answers.take(ns_prefix).expect("narrow state prefix column reads");
+    assert_eq!(as_number(ns_prefix.values.get(11)), Some(42));
+    let ns_missing = answers.take(ns_missing).expect("narrow state missing trailing column reads as unrecorded");
+    assert_eq!(ns_missing.values.get(11).into_owned(), Cell::Unrecorded);
+    let ws_prefix = answers.take(ws_prefix).expect("wide state prefix column reads");
+    assert_eq!(as_number(ws_prefix.values.get(22)), Some(99));
+
+    let nl_log = answers.take(nl_log).expect("narrow log reads");
+    assert_eq!(nl_log.columns, narrow_log.schema().len());
+    assert_eq!(as_number(nl_log.cells[0].clone()), Some(123));
+    assert_eq!(nl_log.cells[narrow_log.schema().len() - 1], Cell::Unrecorded);
+
+    let wl_log = answers.take(wl_log).expect("wide log reads");
+    assert_eq!(wl_log.columns, wide_log.schema().len());
+    assert_eq!(as_number(wl_log.cells[0].clone()), Some(456));
 }
 
 #[test]
@@ -1968,7 +2080,7 @@ fn a_one_column_chain_is_refused_even_when_it_occurs_only_in_a_later_run() {
     use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, RunStart, Seed, StartReason, TableSpec};
     for (companion, widths, refused) in [(true, [2, 2], false), (true, [2, 1], true), (false, [1, 1], false)] {
         let mut writer = FileWriter::create(Vec::new()).unwrap();
-        let declaration = |name: &str| FormDecl { name: name.into(), kind: FormKind::Points, carry: Carry::Local, seed: Seed::Run, carry_table: false };
+        let declaration = |name: &str| FormDecl::derived(name.into(), FormKind::Points, Carry::Local, Seed::Run, false, 1);
         let form = writer.form(declaration("sample"));
         if companion {
             writer.form(declaration("sample#table"));
