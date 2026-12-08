@@ -8,11 +8,15 @@ pub const VISUAL_MODS: &str = "Visual Mods";
 pub const SEARCH: &str = "Find A Mod";
 pub const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading…";
-pub const UNREAD: &str = "Couldn’t refresh installed mods.";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
 pub const NONE_FOUND: &str = "No Installed Mods Found.";
 pub const NONE_MATCH: &str = "No Matching Installed Mods.";
 pub const GONE: &str = "No Longer Installed";
+pub const MOD_UNREADABLE: &str = "Mod Unreadable";
+
+pub fn problem_status(problem: &str) -> crate::components::Status<'_> {
+    if problem == GONE { crate::components::Status::new(crate::components::StatusTone::Warning, GONE) } else { crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(problem) }
+}
 pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";

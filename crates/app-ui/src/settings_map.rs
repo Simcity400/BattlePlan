@@ -74,15 +74,11 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
         if revert {
             acts.push(global(MapChange::Inherit));
         }
-        if let Some(text) = gear::failure_text(&scoped.write) {
-            settings_row(m, "map.game_failed", false, Height::Row, |m| {
-                if gear::failure(m, &text) {
-                    acts.push(Act::app(gear::retry()));
-                }
-            });
+        if gear::failure_text(&scoped.write).is_some() {
+            settings_row(m, "map.game_failed", false, Height::Row, |m| gear::unsaved_line(m, &scoped.write, acts));
         }
         if let Some(why) = &inputs.game.why {
-            unread(m, why);
+            unread(m, why, acts);
         }
     });
     section(m, DISPLAY, None, |_| {}, |m| {
@@ -164,30 +160,11 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
     });
 }
 
-fn unread(m: &mut Menu<'_>, why: &str) {
-    let c = m.kit.c;
+fn unread(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
     page::hairline(m, true);
-    let at = m.add(Style { padding: build::pad(c.settings_row_pad_x, m.kit.space(SpaceRole::Sm)), ..build::row(c.notice_gap) }, Mark::Fill { role: c.notice_band, radius: 0.0, opacity: c.notice_opacity });
-    m.inside(at, |m| {
-        m.icon(Icon::Alert, c.menu_icon_size, c.warning_ink, false);
-        m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) }, |m| m.wrapped(gear::GAME_UNREAD, TypeRole::Body, c.overlay_ink));
-        let id = egui::Id::new("settings game unread details");
-        let details = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, DETAILS, true);
-        let ctx = m.ctx();
-        if details.clicked() {
-            kit_ui::popover_toggle(&ctx, id, Some(details.id));
-        }
-        if kit_ui::popover_is_open(&ctx, id) {
-            let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(details.rect), DETAILS).align(kit_ui::PopoverAlign::End).width(c.confirm_width).opener(kit_ui::popover_opener(&ctx, id));
-            let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
-                let c = m.kit.c;
-                m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| m.wrapped(why, TypeRole::Body, c.overlay_ink));
-            });
-            if out.closed {
-                kit_ui::popover_close(&ctx, id, true);
-            }
-        }
-    });
+    let shown = chrome_controls::status::failure(gear::GAME_SETTINGS_UNREADABLE, "", why);
+    let press = m.status(egui::Id::new("settings game unread"), &shown);
+    acts.extend(kit_ui::status_act(press, &shown, || None));
 }
 
 fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
@@ -373,15 +350,9 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
         |m| {
             let c = m.kit.c;
             let installed = match inputs.mods {
-                Mods::Unread => return lined(m, "map.visual_mods", true, Height::Row, mods::NO_FOLDERS, |_| {}),
+                Mods::Unread => return settings_row(m, "map.visual_mods", true, Height::Row, |m| gear::folders_unset(m, acts)),
                 Mods::Reading { .. } => return lined(m, "map.visual_mods", true, Height::Row, mods::READING, |_| {}),
-                Mods::Failed { why, .. } => {
-                    return settings_row(m, "map.visual_mods", true, Height::Row, |m| {
-                        if gear::failure(m, &format!("{} {why}", mods::UNREAD)) {
-                            acts.push(Act::RefreshVisualMods);
-                        }
-                    });
-                }
+                Mods::Failed { why, .. } => return settings_row(m, "map.visual_mods", true, Height::Row, |m| gear::mods_failed(m, why, acts)),
                 Mods::Read { mods, .. } => mods,
             };
             let query_id = egui::Id::new("settings visual mod find");
@@ -405,7 +376,9 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
             for row in &shown {
                 lined(m, "map.visual_mods", false, Height::Tight, &row.name, |m| {
                     if let Some(problem) = &row.problem {
-                        m.text(problem, TypeRole::Label, c.warning_ink);
+                        let shown = mods::problem_status(problem);
+                        let press = m.status(egui::Id::new(("visual mod problem", row.id.as_str())), &shown);
+                        acts.extend(kit_ui::status_act(press, &shown, || None));
                     }
                     let id = egui::Id::new(("visual mod", "Global", row.id.as_str()));
                     let availability = match &row.problem {

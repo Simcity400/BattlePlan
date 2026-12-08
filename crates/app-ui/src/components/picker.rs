@@ -34,6 +34,16 @@ pub enum PickerAction {
     Unset,
     Choose(String),
     Retry,
+    Details(String),
+}
+
+pub const NO_MATCHING_COUNTRIES: &str = "No Matching Countries";
+pub const NO_MATCHING_CHOICES: &str = "No Matching Choices";
+pub const NOT_AT_THIS_DATE: &str = "Not At This Date";
+pub const COUNTRIES_UNAVAILABLE: &str = "Countries Unavailable";
+
+pub fn chosen_count(count: usize) -> String {
+    format!("{count} Chosen")
 }
 
 pub struct PickerConfig<'a> {
@@ -45,7 +55,7 @@ pub struct PickerConfig<'a> {
     pub loading: bool,
     pub error: Option<&'a str>,
     pub empty_message: &'a str,
-    pub no_match: &'a dyn Fn(&str) -> String,
+    pub no_match: &'a str,
     pub gone: &'a [String],
     pub autofocus_search: bool,
     pub retry: bool,
@@ -313,28 +323,26 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
         }
     }
 
-    let note = Style { padding: build::pad(c.picker_row_pad_x, c.popover_compact_pad), ..build::column(c.popover_compact_pad) };
-    if !config.gone.is_empty() || config.error.is_some() {
-        m.boxed(note, |m| {
-            for gone in config.gone {
-                m.note(gone);
-            }
-            if let Some(why) = config.error {
-                m.wrapped(why, TypeRole::Label, c.negative_ink);
-                if config.retry && m.button_as(config.id.with("retry"), kit_ui::Kind::Secondary, kit_ui::Size::Small, None, crate::chrome::TRY_AGAIN, true).clicked() {
-                    picked = Some(PickerAction::Retry);
-                }
-            }
-        });
+    if !config.gone.is_empty() {
+        let count = chosen_count(config.gone.len());
+        let names = crate::chrome::shown_names(config.gone, c.recording_details_names_count as usize).join(", ");
+        m.status(config.id.with("gone"), &kit_ui::Status::new(kit_ui::StatusTone::Warning, NOT_AT_THIS_DATE).quantity(&count).reason(&names));
     }
-    let quiet = |m: &mut Menu<'_>, text: &str| {
-        m.boxed(Style { padding: build::pad(c.picker_row_pad_x, c.picker_empty_pad_y), justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| m.wrapped(text, TypeRole::Label, c.overlay_quiet_ink));
+    if let Some(why) = config.error {
+        let shown = chrome_controls::status::failure(COUNTRIES_UNAVAILABLE, if config.retry { crate::chrome::TRY_AGAIN } else { "" }, why);
+        match m.status(config.id.with("error"), &shown) {
+            Some(kit_ui::Press::Action) => picked = Some(PickerAction::Retry),
+            Some(kit_ui::Press::Details | kit_ui::Press::Copy) => picked = Some(PickerAction::Details(why.to_owned())),
+            None => {}
+        }
+    }
+    let quiet = |m: &mut Menu<'_>, shown: &kit_ui::Status<'_>| {
+        m.boxed(Style { padding: build::pad(c.picker_row_pad_x, c.picker_empty_pad_y), justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| m.status(config.id.with("empty"), shown));
     };
     if config.loading {
-        quiet(m, crate::header::LOADING_COUNTRIES);
+        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Busy, crate::header::LOADING_COUNTRIES));
     } else if filtered.is_empty() && config.error.is_none() {
-        let text = if state.query.trim().is_empty() { config.empty_message.to_owned() } else { (config.no_match)(state.query.trim()) };
-        quiet(m, &text);
+        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Quiet, if state.query.trim().is_empty() { config.empty_message } else { config.no_match }));
     } else if !filtered.is_empty() {
         m.boxed(Style { min_size: Size { width: length(widest), height: auto() }, ..build::column(0.0) }, |m| {
             for (idx, entry) in filtered.iter().enumerate().take(lead) {
@@ -499,8 +507,8 @@ mod tests {
             multi: false,
             loading: false,
             error,
-            empty_message: "No countries at this date.",
-            no_match: &|q| format!("{q} isn’t in this recording at this date."),
+            empty_message: crate::popovers::NO_COUNTRIES_HERE,
+            no_match: NO_MATCHING_COUNTRIES,
             gone: &[],
             autofocus_search: true,
             head: None,
@@ -536,9 +544,15 @@ mod tests {
         };
         run(Vec::new(), false);
         let (_, quiet, sheets) = run(Vec::new(), false);
-        let said = sheets.iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == why));
-        assert!(said, "the failure is said in full");
+        let said = |text: &str| sheets.iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text: shown, .. } if shown == text));
+        assert!(said(COUNTRIES_UNAVAILABLE) && !said(why), "the failure is named, and its cause stays behind Details");
         assert!(!quiet.iter().any(|(label, _)| label == crate::chrome::TRY_AGAIN), "a picker that cannot retry offers no Try again");
+        let (_, details) = quiet.iter().find(|(label, _)| label == chrome_controls::status::DETAILS).expect("the failed read offers Details");
+        let at = egui::pos2(((details.x0 + details.x1) / 2.0) as f32, ((details.y0 + details.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run(vec![egui::Event::PointerMoved(at), press(true)], false);
+        let (chosen, ..) = run(vec![press(false)], false);
+        assert_eq!(chosen, Some(PickerAction::Details(why.to_owned())), "Details hands the cause to the copyable failure details");
         run(Vec::new(), true);
         let (_, shown_nodes, _) = run(Vec::new(), true);
         let (_, bounds) = shown_nodes.iter().find(|(label, _)| label == crate::chrome::TRY_AGAIN).expect("the failed read offers Try again");
@@ -547,6 +561,22 @@ mod tests {
         run(vec![egui::Event::PointerMoved(at), press(true)], true);
         let (chosen, ..) = run(vec![press(false)], true);
         assert_eq!(chosen, Some(PickerAction::Retry), "Try again asks for the countries again");
+    }
+
+    #[test]
+    fn chosen_countries_missing_at_this_date_are_one_counted_status_and_a_search_with_no_match_is_named() {
+        let (kit, ctx) = harness();
+        let entries = [unset_entry("Follow The Player", Icon::Globe, true)];
+        let gone = ["SPR".to_owned(), "GER".to_owned()];
+        let pop = Id::new("stale picker");
+        shown(&ctx, &kit, pop, Vec::new(), |m| picker(m, PickerConfig { gone: &gone, ..config(pop.with("body"), None, false, kit.c.picker_list_max_height) }, &entries));
+        shown(&ctx, &kit, pop, Vec::new(), |m| picker(m, PickerConfig { gone: &gone, ..config(pop.with("body"), None, false, kit.c.picker_list_max_height) }, &entries));
+        let texts: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        assert!(texts.contains(&NOT_AT_THIS_DATE.to_owned()) && texts.contains(&chosen_count(2)), "{texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("SPR") || text.contains("isn’t")), "the tags are its reason, on hover, never a sentence per country: {texts:?}");
     }
 
     #[test]

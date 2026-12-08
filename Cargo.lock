@@ -14326,6 +14326,7 @@ name = "viewer"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
