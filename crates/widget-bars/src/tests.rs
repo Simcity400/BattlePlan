@@ -2596,63 +2596,6 @@ fn b2_the_kit_offers_a_shown_model_another_next_reading() {
 }
 
 #[test]
-fn two_ranked_rows_crossing_never_print_over_each_other_the_riser_passes_in_front_on_its_plate() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let race = |hour: i32, ita: i64, jap: i64| {
-        let mut b = BarsBuilder::race(hour, "Manpower", Format::Integer);
-        b.ranked();
-        let mut rows = [("SOV", "Soviet Union", 900), ("ITA", "Italy", ita), ("JAP", "Imperial Japan", jap), ("POL", "Poland", 100)];
-        rows.sort_by_key(|r| std::cmp::Reverse(r.2));
-        for (key, name, value) in rows {
-            b.row(key, who(name, 0), known(value));
-        }
-        b.build().unwrap()
-    };
-    let mut p = panel(&kit, (600.0, 240.0));
-    p.set_model(race(10, 605, 604), None);
-    p.rebuild(&cx, Fades::NONE);
-    p.pose(&cx, &Clock::still(0.0));
-    let slot = |row: &str| scene_marks::Key::of(("bars", "row", row));
-    let plate = |row: &str| scene_marks::Key::of(("bars", "lift", row));
-    let at = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(slot(row)).expect("a drawn row").translate.y;
-    let lifted = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(plate(row)).map_or(0.0, |t| t.opacity);
-    let height = p.layout().unwrap().visible[0].height;
-    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "rows at rest show no plate");
-    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 72.0, playing: true, reduced: false, reset: false };
-    let mut crossing = 0;
-    let mut before = (at(&p, "ITA"), at(&p, "JAP"));
-    for frame in 0..90 {
-        let (ita, jap) = if frame % 2 == 0 { (603, 604) } else { (604, 603) };
-        p.set_model(race(11 + frame, ita, jap), None);
-        p.rebuild(&cx, Fades::NONE);
-        p.pose(&cx, &tick);
-        let (y_ita, y_jap) = (at(&p, "ITA"), at(&p, "JAP"));
-        let was = std::mem::replace(&mut before, (y_ita, y_jap));
-        let step = |row: &str| if row == "ITA" { y_ita - was.0 } else { y_jap - was.1 };
-        if (y_ita - y_jap).abs() >= height - 0.5 {
-            assert!(lifted(&p, "ITA") == 0.0 && lifted(&p, "JAP") == 0.0, "frame {frame}: rows apart show no plate");
-            continue;
-        }
-        crossing += 1;
-        let (front, behind) = if lifted(&p, "JAP") == 1.0 { ("JAP", "ITA") } else { ("ITA", "JAP") };
-        assert_eq!((lifted(&p, front), lifted(&p, behind)), (1.0, 0.0), "frame {frame}: exactly one of the crossing rows lifts on its plate");
-        let (y_front, y_behind) = (at(&p, front), at(&p, behind));
-        if (y_front - y_behind).abs() >= 1.0 {
-            let list = p.scene().draw_list();
-            let ys = |y: f32| list.iter().enumerate().filter(move |(_, (_, s))| s.opacity > 0.0 && (s.translate[1] - y).abs() < 1e-3).map(|(i, _)| i);
-                let last_behind = ys(y_behind).max().expect("the row behind is drawn");
-            let first_front = ys(y_front).min().expect("the row in front is drawn");
-            assert!(first_front > last_behind, "frame {frame}: {front} at {y_front} paints its plate and text after every mark of {behind} at {y_behind}");
-        }
-        assert!(step(front) <= 0.0 && step(behind) >= 0.0, "frame {frame}: the row in front is the one rising to the better place");
-    }
-    assert!(crossing > 0, "the rows crossed");
-    p.pose(&cx, &Clock::still(0.0));
-    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "once the rows land no plate shows");
-}
-
-#[test]
 fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -3209,4 +3152,30 @@ fn an_exported_copy_held_at_a_drill_reads_that_drill() {
     let held = p.drilling();
     assert_eq!(held.path(), [std::sync::Arc::from("c:interface_category_armor"), std::sync::Arc::from("y:heavy_tank")], "the exported widget reads the editor's drilled part, not its top level");
     assert!(!held.is_rooted(), "the drill stays a drill, so the export's breadcrumb and title are the drilled ones");
+}
+
+#[test]
+fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than_gliding_there() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let moving = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    let posed = |size: (f32, f32), grown: Option<(f32, f32)>| {
+        let mut p = panel(&kit, size);
+        p.set_model(big_race(12), None);
+        p.rebuild(&cx, Fades::NONE);
+        let _ = p.pose(&cx, &Clock::still(0.0));
+        if let Some(grown) = grown {
+            p.resize(grown);
+            p.rebuild(&cx, Fades::NONE);
+            let _ = p.pose(&cx, &moving);
+        }
+        p
+    };
+    let grown = posed((300.0, 160.0), Some((900.0, 640.0)));
+    let fresh = posed((900.0, 640.0), None);
+    let layout = layout_of(&kit, &big_race(12), None, 900.0, 640.0);
+    assert!(layout.visible.len() > 6, "the tall panel shows rows the short one could not");
+    for row in &layout.visible {
+        assert_eq!(grown.scene().transform(row.ids.slot), fresh.scene().transform(row.ids.slot), "row {} is where a panel laid out at this size draws it", row.index);
+    }
 }

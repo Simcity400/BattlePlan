@@ -6,7 +6,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
-use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, lift_plate, rank_cues, sort_arrow};
+use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, rank_cues, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -19,13 +19,13 @@ fn list_key() -> Key {
 }
 
 struct Cue {
-    plate: Key,
+    marks: Key,
     up: Key,
     down: Key,
 }
 
 fn cue_keys(row: &str) -> Cue {
-    Cue { plate: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+    Cue { marks: Key::of(("bars", "cues", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
 }
 
 fn segmented(marks: &[Mark], axis: usize) -> bool {
@@ -112,9 +112,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down, lift: false });
-            out.b.set_slot(slots.plate);
-            lift_plate(out, keys.plate, Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height), cx);
+            let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
             keys
         });
         out.b.set_slot(row_slot);
@@ -126,7 +124,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
-            rank_cues(out, keys.plate.child("cues"), (keys.up, keys.down), mark, cx);
+            rank_cues(out, keys.marks, (keys.up, keys.down), mark, cx);
         }
     }
     out.still();
