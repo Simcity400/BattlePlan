@@ -8,7 +8,6 @@ use crate::{
     snapshot::{Light, Phase},
     words::{self, CardAction, Dot},
 };
-use app_update::Action;
 use chrome_controls::status::{self, Hooks, Layout, Press, Status};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_settings::recorder_settings::NextLoad;
@@ -557,34 +556,6 @@ impl Draw<'_> {
         });
     }
 
-    fn update_ready(&mut self, ui: &mut Ui) {
-        let model = self.model;
-        let state = model.update.as_ref();
-        if model.update_asked() {
-            self.update_ask(ui);
-            return;
-        }
-        if words::update_action(state) != Some(Action::Install) {
-            return;
-        }
-        let Some(version) = state.and_then(|state| state.downloaded_version.clone()) else { return };
-        if let Some(failure) = words::update_failure(state) {
-            self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.label(self.kit.text("Update Ready", TypeRole::Body, self.kit.c.overlay_ink));
-            ui.label(self.kit.text(version, TypeRole::Label, ColourRole::TextSecondary));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let press = kit::button(ui, self.kit, Kind::Secondary, words::restart_label(state), !words::update_disabled(state) && !model.update_pending);
-                self.focus(&press, Focus::Update);
-                if press.clicked() {
-                    self.act(Act::UpdatePress);
-                }
-            });
-        });
-    }
-
     fn update_ask(&mut self, ui: &mut Ui) {
         let model = self.model;
         let (Some(state), Some(ask)) = (model.update.as_ref(), model.update_ask.as_ref()) else { return };
@@ -625,6 +596,23 @@ impl Draw<'_> {
                 self.act(Act::Open(None));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(pill) = words::update_pill(model.update.as_ref(), model.update_pending) {
+                    let availability = chrome_controls::Availability::held_if(!pill.enabled, pill.tip.as_deref().unwrap_or(&pill.name));
+                    let press = chrome_controls::icon_button(ui, &self.kit.c, &self.kit.tokens, kit::icon_size(self.kit), pill.glyph.icon(), &pill.name, availability);
+                    let marks = chrome_controls::update::marks(&self.kit.c, &self.kit.frame, &self.kit.tokens, press.rect, pill.glyph, pill.failed, ui.input(|input| input.time), self.kit.reduced);
+                    ui.painter().extend(marks.shapes);
+                    if let Some((rect, icon, ink)) = marks.badge {
+                        chrome_controls::glyph::paint(ui.painter(), rect, icon, ink);
+                    }
+                    if marks.turning {
+                        ui.ctx().request_repaint();
+                    }
+                    let press = press.on_hover_text(pill.tip.as_deref().unwrap_or(&pill.name));
+                    self.focus(&press, Focus::Update);
+                    if press.clicked() {
+                        self.act(Act::UpdatePress);
+                    }
+                }
                 let settings = kit::icon_button(ui, self.kit, Icon::Settings, "Settings", model.settings.is_some(), None);
                 self.focus(&settings, Focus::Opens(View::Settings));
                 if settings.clicked() {
@@ -661,7 +649,9 @@ impl Draw<'_> {
                     draw.waiting_group(ui);
                 });
             });
-            draw.update_ready(ui);
+            if model.update_asked() {
+                draw.update_ask(ui);
+            }
             ui.scope(|ui| {
                 ui.set_opacity(dim);
                 ui.add_enabled_ui(!asking, |ui| draw.footer(ui));

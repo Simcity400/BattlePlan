@@ -473,13 +473,14 @@ impl WindowsBackend {
     fn new(data_dir: PathBuf, coordinator: Arc<CloseCoordinator>, serve_pipe: bool) -> Self {
         let disabled_reason = app_update::Build::current().disabled().map(str::to_owned);
         let progress_sink: Arc<Mutex<Option<Box<dyn Fn(u8) + Send + Sync>>>> = Arc::new(Mutex::new(None));
-        let updates = if serve_pipe {
-            let service = app_update::prepare_in(
-                app_update::Role::Dashboard,
-                Arc::new(PipeHost(Arc::clone(&coordinator))),
-                data_dir.clone(),
-            );
+        let host: Arc<dyn app_update::Host> = Arc::new(PipeHost(Arc::clone(&coordinator)));
+        let service = if serve_pipe {
             coordinator.mark_global_pipe();
+            Some(app_update::prepare_in(app_update::Role::Dashboard, host, data_dir.clone()))
+        } else {
+            app_update::test_feed_active().then(|| app_update::prepare_unserved(app_update::Role::Dashboard, host, data_dir.clone()))
+        };
+        let updates = if let Some(service) = service {
             let sink = Arc::clone(&progress_sink);
             service
                 .start_manual(move |state| {
@@ -554,7 +555,7 @@ impl UpdateBackend for WindowsBackend {
         *self.progress_sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
         let result = updates.download_now();
         *self.progress_sink.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        result.map(|state| state.install_blocked)
+        result.map(|_| None)
     }
 
     fn install(&self) -> Result<(), String> {

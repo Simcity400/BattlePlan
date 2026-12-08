@@ -3,14 +3,13 @@ use app_state::leaving::Leave;
 use app_state::update::{Offer, UpdateEvent, Updating};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Size};
-use crate::icons::Icon;
+use crate::components::{self as kit_ui, Kit};
 
-pub const TRY_AGAIN: &str = "Try Again";
-pub const DOWNLOAD: &str = "Download";
-pub const RESTART: &str = "Restart";
-pub const LATER: &str = "Later";
-pub const UPDATE: &str = "Update";
+pub const CHECK: &str = "Check For Updates";
+pub const CHECKING: &str = "Checking For Updates";
+pub const INSTALLING: &str = "Installing Update";
+pub const DOWNLOAD_FAILED: &str = "Download Failed";
+pub const INSTALL_FAILED: &str = "Install Failed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -19,59 +18,75 @@ pub enum Step {
     Restart,
 }
 
-pub const UPDATE_AVAILABLE: &str = "Update Available";
-pub const VERSION_AVAILABLE: &str = "Other Version Available";
-pub const DOWNLOADING: &str = "Downloading Update";
-pub const UPDATE_READY: &str = "Update Ready";
-pub const UPDATE_BLOCKED: &str = "Update Blocked";
-pub const INSTALLING: &str = "Installing Update";
-pub const CHECK_FAILED: &str = "Update Check Failed";
-pub const DOWNLOAD_FAILED: &str = "Download Failed";
-pub const INSTALL_FAILED: &str = "Install Failed";
+pub use chrome_controls::update::Glyph;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub title: &'static str,
-    pub quantity: Option<String>,
-    pub technical: Option<String>,
-    pub action: Option<(&'static str, Step)>,
+pub struct Pill {
+    pub glyph: Glyph,
+    pub name: String,
+    pub tip: Option<String>,
+    pub step: Option<Step>,
     pub failed: bool,
 }
 
-impl Entry {
-    pub fn status(&self) -> kit_ui::Status<'_> {
-        let shown = match &self.technical {
-            Some(technical) if self.failed => chrome_controls::status::failure(self.title, "", technical),
-            _ => kit_ui::Status::new(kit_ui::StatusTone::Quiet, self.title),
-        };
-        let shown = match self.action {
-            Some((label, _)) => shown.action(label),
-            None => shown,
-        };
-        match &self.quantity {
-            Some(quantity) => shown.quantity(quantity),
-            None => shown,
-        }
+impl Pill {
+    fn new(glyph: Glyph, name: impl Into<String>, step: Option<Step>) -> Self {
+        Pill { glyph, name: name.into(), tip: None, step, failed: false }
+    }
+
+    fn failed(mut self, why: &str) -> Self {
+        self.failed = true;
+        self.tip = Some(why.to_owned());
+        self
+    }
+
+    pub fn tip(&self) -> &str {
+        self.tip.as_deref().unwrap_or(&self.name)
     }
 }
 
-fn entry(title: &'static str, quantity: Option<String>, technical: Option<&String>, action: Option<(&'static str, Step)>) -> Option<Entry> {
-    Some(Entry { title, quantity, technical: technical.cloned(), failed: technical.is_some(), action })
+pub fn download_name(version: &str, offer: Offer) -> String {
+    match offer {
+        Offer::Update => format!("Download Update {version}"),
+        Offer::Downgrade => format!("Download {version}"),
+    }
 }
 
-pub fn of(state: &Updating) -> Option<Entry> {
-    let named = |version: &str| Some(format!("BattlePlan {version}"));
-    match state {
-        Updating::Disabled { .. } | Updating::Idle { .. } | Updating::Checking { .. } | Updating::UpToDate { .. } => None,
-        Updating::CheckFailed { why, .. } => entry(CHECK_FAILED, None, Some(why), Some((TRY_AGAIN, Step::Check))),
-        Updating::Available { version, offer } => entry(if *offer == Offer::Update { UPDATE_AVAILABLE } else { VERSION_AVAILABLE }, named(version), None, Some((DOWNLOAD, Step::Download))),
-        Updating::Downloading { version, percent, .. } => entry(DOWNLOADING, Some(format!("BattlePlan {version} · {percent}%")), None, None),
-        Updating::DownloadFailed { why, .. } => entry(DOWNLOAD_FAILED, None, Some(why), Some((TRY_AGAIN, Step::Download))),
-        Updating::Downloaded { version, .. } => entry(UPDATE_READY, named(version), None, Some((RESTART, Step::Restart))),
-        Updating::Blocked { version, why, .. } => entry(UPDATE_BLOCKED, named(version), Some(why), None),
-        Updating::Installing { version, .. } => entry(INSTALLING, named(version), None, None),
-        Updating::InstallFailed { why, .. } => entry(INSTALL_FAILED, None, Some(why), Some((TRY_AGAIN, Step::Restart))),
+pub fn restart_name(version: &str, offer: Offer) -> String {
+    match offer {
+        Offer::Update => format!("Restart To Update To {version}"),
+        Offer::Downgrade => format!("Restart To Switch To {version}"),
     }
+}
+
+pub fn of(state: &Updating) -> Option<Pill> {
+    Some(match state {
+        Updating::Disabled { .. } => return None,
+        Updating::Idle | Updating::UpToDate { .. } | Updating::CheckFailed { .. } => Pill::new(Glyph::Check, CHECK, Some(Step::Check)),
+        Updating::Checking { .. } => Pill::new(Glyph::Checking, CHECKING, None),
+        Updating::Available { version, offer } => Pill::new(Glyph::Available, download_name(version, *offer), Some(Step::Download)),
+        Updating::Downloading { percent, .. } => Pill::new(Glyph::Downloading(*percent), format!("Downloading Update · {percent}%"), None),
+        Updating::DownloadFailed { version, offer, why } => Pill::new(Glyph::Available, download_name(version, *offer), Some(Step::Download)).failed(why),
+        Updating::Downloaded { version, offer } => Pill::new(Glyph::Ready, restart_name(version, *offer), Some(Step::Restart)),
+        Updating::Blocked { version, offer, why } => Pill::new(Glyph::Ready, restart_name(version, *offer), None).failed(why),
+        Updating::Installing { .. } => Pill::new(Glyph::Ready, INSTALLING, None),
+        Updating::InstallFailed { version, offer, why } => Pill::new(Glyph::Ready, restart_name(version, *offer), Some(Step::Restart)).failed(why),
+    })
+}
+
+pub fn about(state: &Updating) -> Option<(String, Option<AppEvent>)> {
+    let check = Some(event(Step::Check));
+    Some(match state {
+        Updating::Disabled { .. } => return None,
+        Updating::Idle | Updating::CheckFailed { .. } => (CHECK.to_owned(), check),
+        Updating::UpToDate { .. } => ("Up To Date".to_owned(), check),
+        Updating::Checking { .. } => ("Checking".to_owned(), None),
+        Updating::Available { .. } | Updating::DownloadFailed { .. } => ("Download".to_owned(), Some(event(Step::Download))),
+        Updating::Downloading { percent, .. } => (format!("Downloading {percent}%"), None),
+        Updating::Downloaded { offer, .. } | Updating::InstallFailed { offer, .. } => (if *offer == Offer::Downgrade { "Restart To Switch" } else { "Restart To Update" }.to_owned(), Some(event(Step::Restart))),
+        Updating::Blocked { offer, .. } => (if *offer == Offer::Downgrade { "Restart To Switch" } else { "Restart To Update" }.to_owned(), None),
+        Updating::Installing { .. } => (INSTALLING.to_owned(), None),
+    })
 }
 
 fn event(step: Step) -> AppEvent {
@@ -82,44 +97,25 @@ fn event(step: Step) -> AppEvent {
     }
 }
 
-pub fn popover_id() -> egui::Id {
-    egui::Id::new("sidebar update")
-}
-
 pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let Some(shown) = of(app.update().state()) else { return };
-    let id = popover_id();
     let size = chrome_controls::metrics::shell_icon_button(c);
-    let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::icon_button(ui, c, &kit.tokens, size, Icon::Download, shown.title, chrome_controls::Availability::Open));
-    let button = kit_ui::on_hover_tooltip(button, kit, shown.title, false);
-    let dot = egui::pos2(at.right() - c.notice_gap, at.top() + c.notice_gap);
-    let dot_ink = if shown.failed { kit.ink(c.warning_mark) } else { kit.ink(c.primary_band) };
-    ui.painter().circle_filled(dot, c.aircraft_status_dot_radius, dot_ink);
-    if button.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(button.id));
+    let availability = if shown.step.is_some() { chrome_controls::Availability::Open } else { chrome_controls::Availability::Held(shown.tip()) };
+    let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::icon_button(ui, c, &kit.tokens, size, shown.glyph.icon(), &shown.name, availability));
+    let button = kit_ui::on_hover_tooltip(button, kit, shown.tip(), false);
+    let marks = chrome_controls::update::marks(c, &kit.frame, &kit.tokens, button.rect, shown.glyph, shown.failed, ui.input(|input| input.time), kit.reduced);
+    ui.painter().extend(marks.shapes);
+    if let Some((rect, icon, ink)) = marks.badge {
+        crate::icons::paint(ui.painter(), rect, icon, ink);
     }
-    if !kit_ui::popover_is_open(ui.ctx(), id) {
-        return;
+    if marks.turning {
+        ui.ctx().request_repaint();
     }
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(button.rect), UPDATE).align(kit_ui::PopoverAlign::Start).width(c.notice_max_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ui.ctx(), id));
-    let mut close = false;
-    crate::menu::popover(ui.ctx(), kit, config, |m| {
-        let status = shown.status();
-        let press = m.status(id.with("status"), &status);
-        let act = kit_ui::status_act(press, &status, || shown.action.map(|(_, step)| Act::app(event(step))));
-        if let Some(act) = act {
-            close = matches!(act, Act::App(_));
-            acts.push(act);
-        }
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, 0.0), ..crate::menu::build::row(0.0) }, |m| {
-            if m.button_as(id.with("later"), Kind::Quiet, Size::Small, None, LATER, true).clicked() {
-                close = true;
-            }
-        });
-    });
-    if close {
-        kit_ui::popover_close(ui.ctx(), id, true);
+    if button.clicked()
+        && let Some(step) = shown.step
+    {
+        acts.push(Act::app(event(step)));
     }
 }
 
@@ -128,33 +124,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_update_entry_shows_only_news_and_offers_the_next_step() {
-        assert_eq!(of(&Updating::Idle { due: 1.0 }), None);
-        assert_eq!(of(&Updating::UpToDate { version: "1.0".into(), due: 1.0 }), None);
-        assert_eq!(of(&Updating::Disabled { why: "off".into() }), None);
-        let available = of(&Updating::Available { version: "2.0".into(), offer: Offer::Update }).expect("an offer is news");
-        assert_eq!((available.title, available.quantity.as_deref(), available.action), (UPDATE_AVAILABLE, Some("BattlePlan 2.0"), Some((DOWNLOAD, Step::Download))));
-        assert_eq!(of(&Updating::Available { version: "1.9".into(), offer: Offer::Downgrade }).map(|entry| entry.title), Some(VERSION_AVAILABLE));
-        let downloading = of(&Updating::Downloading { token: serde_json::from_str("1").expect("a token"), version: "2.0".into(), offer: Offer::Update, percent: 40 }).expect("a download is news");
-        assert_eq!((downloading.title, downloading.quantity.as_deref(), downloading.action), (DOWNLOADING, Some("BattlePlan 2.0 · 40%"), None));
-        let ready = of(&Updating::Downloaded { version: "2.0".into(), offer: Offer::Update }).expect("a downloaded update is news");
-        assert_eq!((ready.title, ready.action), (UPDATE_READY, Some((RESTART, Step::Restart))), "the restart is offered once, with no sentence about it");
-        for (state, step, title) in [
-            (Updating::CheckFailed { why: "error sending request for url (https://example.invalid/feed.json): connection refused".into(), due: 1.0 }, Step::Check, CHECK_FAILED),
-            (Updating::DownloadFailed { version: "2.0".into(), offer: Offer::Update, why: "offline".into() }, Step::Download, DOWNLOAD_FAILED),
-            (Updating::InstallFailed { version: "2.0".into(), offer: Offer::Update, why: r"C:\Program Files\BattlePlan: Access is denied. (os error 5)".into() }, Step::Restart, INSTALL_FAILED),
-        ] {
-            let failed = of(&state).expect("a failure is news");
-            assert!(failed.failed && failed.title == title && failed.action == Some((TRY_AGAIN, step)), "{failed:?}");
-            let status = failed.status();
-            assert!(status.reason.is_none_or(|reason| !reason.contains("://") && !reason.contains("os error")), "the raw blocker stays behind Details: {status:?}");
-            assert_eq!(status.details.or(status.reason), failed.technical.as_deref());
+    fn the_update_button_is_always_there_while_updates_are_on_and_offers_the_next_step_as_t3_code_does() {
+        assert_eq!(of(&Updating::Disabled { why: "off".into() }), None, "a build without updates shows no button");
+        for idle in [Updating::Idle, Updating::UpToDate { version: "1.0".into() }, Updating::CheckFailed { why: "offline".into() }] {
+            let pill = of(&idle).expect("the button stays while updates are on");
+            assert_eq!((pill.glyph, pill.name.as_str(), pill.step), (Glyph::Check, CHECK, Some(Step::Check)), "{idle:?}");
+            assert!(!pill.failed, "a background check fails quietly: {idle:?}");
         }
-        assert_eq!(event(Step::Restart), AppEvent::Leave(Leave::Restart), "a restart goes through the unsaved-changes guard");
+        let token = serde_json::from_str("1").expect("a token");
+        let checking = of(&Updating::Checking { token, asked: false, kept: None }).unwrap();
+        assert_eq!((checking.glyph, checking.step), (Glyph::Checking, None), "a check in flight can't be pressed again");
+        let available = of(&Updating::Available { version: "2.0".into(), offer: Offer::Update }).unwrap();
+        assert_eq!((available.glyph, available.name.as_str(), available.step), (Glyph::Available, "Download Update 2.0", Some(Step::Download)), "one click downloads");
+        assert_eq!(of(&Updating::Available { version: "1.9".into(), offer: Offer::Downgrade }).unwrap().name, "Download 1.9", "the other channel's older release isn't called an update");
+        let downloading = of(&Updating::Downloading { token, version: "2.0".into(), offer: Offer::Update, percent: 40 }).unwrap();
+        assert_eq!((downloading.glyph, downloading.step), (Glyph::Downloading(40), None));
+        let ready = of(&Updating::Downloaded { version: "2.0".into(), offer: Offer::Update }).unwrap();
+        assert_eq!((ready.glyph, ready.name.as_str(), ready.step), (Glyph::Ready, "Restart To Update To 2.0", Some(Step::Restart)));
+        assert_eq!(of(&Updating::Downloaded { version: "1.9".into(), offer: Offer::Downgrade }).unwrap().name, "Restart To Switch To 1.9");
+        let failed = of(&Updating::DownloadFailed { version: "2.0".into(), offer: Offer::Update, why: "Offline.".into() }).unwrap();
+        assert!(failed.failed && failed.step == Some(Step::Download) && failed.tip() == "Offline.", "a failed download is retried from the same button: {failed:?}");
+        let blocked = of(&Updating::Blocked { version: "2.0".into(), offer: Offer::Update, why: "Install it with apt.".into() }).unwrap();
+        assert_eq!((blocked.step, blocked.tip()), (None, "Install it with apt."));
+        assert_eq!(event(Step::Restart), AppEvent::Leave(Leave::Restart), "a restart goes through the close guard, which asks first");
+        for name in [CHECK, CHECKING, INSTALLING, &available.name, &ready.name] {
+            assert!(name.split([' ', '·']).filter(|word| !word.is_empty()).all(|word| word.chars().next().is_some_and(|c| !c.is_lowercase())), "{name} is Title Case");
+        }
     }
 
     #[test]
-    fn the_sidebar_update_entry_downloads_an_offered_update_from_its_popover() {
+    fn the_sidebar_update_button_downloads_an_offered_update_in_one_click() {
         use app_state::app::{AppEffect, Start};
         use app_state::update::{Found, UpdateEffect};
         let (styled, ctx) = crate::popovers::tests::kit_and_context();
@@ -186,23 +185,15 @@ mod tests {
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() }, |ui| draw(ui, &kit, at, &app, &mut acts));
             out.textures_delta.clear();
-            let found = |label: &str| out.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(label)).and_then(|(_, node)| node.bounds()));
-            (found(UPDATE_AVAILABLE), found(DOWNLOAD), acts)
-        };
-        let click = |rect: egui::accesskit::Rect| {
-            let pos = egui::pos2(((rect.x0 + rect.x1) / 2.0) as f32, ((rect.y0 + rect.y1) / 2.0) as f32);
-            let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-            vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+            let found = out.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some("Download Update 2.0")).and_then(|(_, node)| node.bounds()));
+            (found, acts)
         };
         frame(Vec::new());
-        let (button, download, _) = frame(Vec::new());
-        assert!(download.is_none(), "the popover waits for a click");
-        let button = button.expect("the sidebar shows the update entry, named by the offer");
-        frame(click(button));
-        frame(Vec::new());
-        let (_, download, _) = frame(Vec::new());
-        let download = download.expect("the popover offers Download");
-        let (_, _, acts) = frame(click(download));
+        let (button, _) = frame(Vec::new());
+        let button = button.expect("the sidebar names the button by what it does");
+        let pos = egui::pos2(((button.x0 + button.x1) / 2.0) as f32, ((button.y0 + button.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let (_, acts) = frame(vec![egui::Event::PointerMoved(pos), press(true), press(false)]);
         assert_eq!(acts, [Act::app(AppEvent::Update(UpdateEvent::Download))]);
     }
 }

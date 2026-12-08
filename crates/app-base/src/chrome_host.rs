@@ -158,6 +158,7 @@ pub struct Shown<'a> {
     pub export: ExportShown<'a>,
     pub map_inputs: MapGearInputs<'a>,
     pub encoders: Option<&'a Encoders>,
+    pub version: &'a str,
     pub text: &'a dyn scene_marks::TextMeasure,
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,

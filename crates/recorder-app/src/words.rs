@@ -560,6 +560,48 @@ pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
     Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), enabled }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePill {
+    pub glyph: chrome_controls::update::Glyph,
+    pub name: String,
+    pub tip: Option<String>,
+    pub enabled: bool,
+    pub failed: bool,
+}
+
+pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdatePill> {
+    use chrome_controls::update::Glyph;
+    let state = state.filter(|state| state.enabled)?;
+    let pill = |glyph, name: String| UpdatePill { glyph, name, tip: None, enabled: !pending, failed: false };
+    let failed = |mut pill: UpdatePill| {
+        pill.failed = true;
+        pill.tip = state.message.clone();
+        pill
+    };
+    Some(match state.status {
+        Status::Checking => UpdatePill { enabled: false, ..pill(Glyph::Checking, "Checking For Updates".into()) },
+        Status::Downloading => {
+            let percent = state.download_percent.map_or(0, |percent| percent.floor().clamp(0.0, 100.0) as u8);
+            UpdatePill { enabled: false, ..pill(Glyph::Downloading(percent), format!("Downloading Update \u{b7} {percent}%")) }
+        }
+        _ => match (&state.downloaded_version, &state.available_version) {
+            (Some(version), _) => {
+                let shown = pill(Glyph::Ready, format!("{} To {version}", restart_label(Some(state))));
+                match &state.install_blocked {
+                    Some(blocked) => UpdatePill { enabled: false, tip: Some(blocked.clone()), failed: true, ..shown },
+                    None if state.error_context == Some(Action::Install) => failed(shown),
+                    None => shown,
+                }
+            }
+            (None, Some(version)) => {
+                let shown = pill(Glyph::Available, if state.downgrade { format!("Download {version}") } else { format!("Download Update {version}") });
+                if state.error_context == Some(Action::Download) { failed(shown) } else { shown }
+            }
+            (None, None) => pill(Glyph::Check, "Check For Updates".into()),
+        },
+    })
+}
+
 pub fn restart_question(version: &str, downgrade: bool) -> String {
     if downgrade { format!("Restart To Switch To {version}?") } else { format!("Restart To Update To {version}?") }
 }
@@ -824,5 +866,44 @@ pub(crate) mod tests {
         let twice = [r"C:\a\One.battleplan".to_owned(), r"c:\A\one.battleplan".to_owned()];
         assert_eq!(distinguishing_folders(&twice), [None, None], "one file listed twice needs no folder");
         assert_eq!(folder_name(r"C:\Recordings\"), "Recordings");
+    }
+
+    #[test]
+    fn the_tray_update_button_walks_the_same_stages_as_the_sidebar_and_a_block_keeps_restart_closed() {
+        use chrome_controls::update::Glyph;
+        let state = |status: Status, available: Option<&str>, downloaded: Option<&str>| UpdateState {
+            enabled: true,
+            status,
+            channel: app_update::Channel::Nightly,
+            build: app_update::Build::Nightly,
+            current_version: "0.1.412",
+            available_version: available.map(str::to_owned),
+            downloaded_version: downloaded.map(str::to_owned),
+            releases: Vec::new(),
+            unlisted: false,
+            download_percent: Some(42.4),
+            checked_at: None,
+            message: None,
+            error_context: None,
+            install_blocked: None,
+            channel_warning: None,
+            downgrade: false,
+            revision: 1,
+        };
+        let pill = |state: &UpdateState| update_pill(Some(state), false).expect("updates are on");
+        assert_eq!(update_pill(Some(&UpdateState { enabled: false, ..state(Status::Disabled, None, None) }), false), None);
+        assert_eq!((pill(&state(Status::UpToDate, None, None)).glyph, pill(&state(Status::UpToDate, None, None)).name.as_str()), (Glyph::Check, "Check For Updates"));
+        assert!(!pill(&state(Status::Checking, None, None)).enabled);
+        assert_eq!(pill(&state(Status::Available, Some("0.1.418"), None)).name, "Download Update 0.1.418");
+        assert_eq!(pill(&state(Status::Downloading, Some("0.1.418"), None)).glyph, Glyph::Downloading(42));
+        let ready = pill(&state(Status::Downloaded, Some("0.1.418"), Some("0.1.418")));
+        assert_eq!((ready.glyph, ready.name.as_str(), ready.enabled), (Glyph::Ready, "Restart To Update To 0.1.418", true));
+        let blocked = pill(&UpdateState { install_blocked: Some("BattlePlan Recorder is recording.".into()), ..state(Status::Downloaded, Some("0.1.418"), Some("0.1.418")) });
+        assert!(!blocked.enabled && blocked.failed && blocked.tip.as_deref() == Some("BattlePlan Recorder is recording."), "a recording keeps the restart closed and says why: {blocked:?}");
+        let switch = pill(&UpdateState { downgrade: true, ..state(Status::Available, Some("0.1.300"), Some("0.1.300")) });
+        assert_eq!(switch.name, "Restart To Switch To 0.1.300");
+        for shown in [ready.name, switch.name, "Check For Updates".to_owned()] {
+            assert!(title_case(&shown), "{shown}");
+        }
     }
 }

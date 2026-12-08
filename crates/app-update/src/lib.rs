@@ -33,6 +33,8 @@ const VERSION: &str = match option_env!("BATTLEPLAN_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => env!("CARGO_PKG_VERSION"),
 };
+const TEST_FEED: &str = "BATTLEPLAN_TEST_UPDATE_FEED";
+const TEST_KEY: &str = "BATTLEPLAN_TEST_UPDATE_KEY";
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60);
 const BLOCKED_EVERY: Duration = Duration::from_secs(5);
@@ -74,6 +76,31 @@ impl Role {
 }
 
 pub type Launch = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+struct TestFeed {
+    releases: String,
+    key: String,
+}
+
+fn loopback(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")
+}
+
+fn test_feed() -> Option<&'static TestFeed> {
+    static FEED: LazyLock<Option<TestFeed>> = LazyLock::new(|| {
+        if RELEASES.is_some() {
+            return None;
+        }
+        let releases = std::env::var(TEST_FEED).ok().filter(|url| loopback(url))?;
+        let key = std::env::var(TEST_KEY).ok().filter(|key| !key.trim().is_empty())?;
+        Some(TestFeed { releases, key })
+    });
+    FEED.as_ref()
+}
+
+pub fn test_feed_active() -> bool {
+    test_feed().is_some()
+}
 
 fn nightly() -> bool {
     VERSION.contains("-nightly.")
@@ -120,7 +147,7 @@ impl Build {
     pub fn current() -> Self {
         if VERSION.contains("-preview.") {
             Self::Preview
-        } else if RELEASES.is_none() {
+        } else if RELEASES.is_none() && test_feed().is_none() {
             Self::Development
         } else if nightly() {
             Self::Nightly
@@ -347,6 +374,7 @@ pub struct Service {
     role: Role,
     host: Arc<dyn Host>,
     control_error: Option<String>,
+    unserved: bool,
     data_dir: Option<PathBuf>,
     updates: OnceLock<Result<Arc<Updates>, String>>,
 }
@@ -364,7 +392,19 @@ pub fn prepare(role: Role, host: Arc<dyn Host>) -> Service {
         role,
         host,
         control_error,
+        unserved: false,
         data_dir: None,
+        updates: OnceLock::new(),
+    }
+}
+
+pub fn prepare_unserved(role: Role, host: Arc<dyn Host>, data_dir: PathBuf) -> Service {
+    Service {
+        role,
+        host,
+        control_error: None,
+        unserved: true,
+        data_dir: Some(data_dir),
         updates: OnceLock::new(),
     }
 }
@@ -489,10 +529,10 @@ impl Service {
             client: client.ok(),
             current: semver::Version::parse(VERSION).expect("Cargo versions are semver"),
             min_native: feed::min_native_windows_version(),
-            releases_base: RELEASES.map(str::to_owned),
-            public_key: feed::PUBLIC_KEY.to_owned(),
-            allow_loopback_http: false,
-            check_other_pipe: true,
+            releases_base: test_feed().map(|feed| feed.releases.clone()).or(RELEASES.map(str::to_owned)),
+            public_key: test_feed().map_or(feed::PUBLIC_KEY, |feed| feed.key.as_str()).to_owned(),
+            allow_loopback_http: test_feed().is_some(),
+            check_other_pipe: !self.unserved,
             load_channel,
             save_channel,
             stage_launch,

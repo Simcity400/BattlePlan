@@ -9,10 +9,11 @@ It looks, in bytes, UTF-8 and UTF-16, case-insensitively and for each kind on it
   of that name); else `[leak] terms` in the dev config at BATTLEPLAN_DEV_CONFIG, or at
   %LOCALAPPDATA%\\BattlePlan\\dev\\config.toml ($XDG_CONFIG_HOME/battleplan/dev/config.toml
   elsewhere); with none, it refuses to run;
-- user-path, steam-path: user folders on any drive, SteamLibrary folders;
+- user-path, steam-path: user folders on any drive, SteamLibrary folders after a path separator;
 - email: addresses other than GitHub noreply ones;
 - github-token, private-key, aws-key, slack-token, secret-key: credentials, including minisign
-  and Tauri secret keys; updater-key: the updater key's private half (TAURI_SIGNING_PRIVATE_KEY);
+  and Tauri secret keys, an AWS key only in its own upper case, since lowered packed strings such as
+  `SlovakiaSlovenian` read as one; updater-key: the updater key's private half (TAURI_SIGNING_PRIVATE_KEY);
 - pdb, source-map: debug databases and source maps, which never ship.
 
 tools/leak-gate.allow exempts path globs from one kind each; term and key kinds are never exempt.
@@ -45,14 +46,16 @@ NOREPLY = re.compile(rb"@users\.noreply\.github\.com$|^noreply@github\.com$")
 USER_TAIL = rb"[\\/]+users[\\/]+[^\\/\x00\s\"']+"
 RULES = {
     "user-path": [rb":(?<=[a-z]:)" + USER_TAIL, rb"c(?<=[\\/]c)" + USER_TAIL],
-    "steam-path": [rb"steamlibrary"],
+    "steam-path": [rb"[\/]steamlibrary"],
     "github-token": [rb"gh[pousr]_[a-z0-9]{30,}", rb"github_pat_[a-z0-9_]{30,}"],
     "private-key": [rb"-----begin[a-z ]*private key-----"],
-    "aws-key": [rb"akia[0-9a-z]{16}"],
     "slack-token": [rb"xox[abprs]-[a-z0-9-]{10,}"],
     "secret-key": [rb"encrypted secret key",
                    *(re.escape(base64.b64encode(b"untrusted comment: %s encrypted secret key" % tool)[:40].lower())
                      for tool in (b"rsign", b"minisign"))],
+}
+CASED = {
+    "aws-key": [rb"AKIA[0-9A-Z]{16}"],
 }
 NEVER_EXEMPT = {"term", "updater-key", "github-token", "private-key", "aws-key", "slack-token", "secret-key"}
 OPENED = {"Nsis", "zip", "7z", "Cab", "Rar", "gzip", "tar", "xz"}
@@ -136,6 +139,7 @@ class Matcher:
         if key_forms:
             rules["updater-key"] = [literal(key_forms)]
         self.patterns = [(kind, re.compile(pattern)) for kind, patterns in rules.items() for pattern in patterns]
+        self.cased = [(kind, re.compile(pattern)) for kind, patterns in CASED.items() for pattern in patterns]
         self.allow = allow
 
     def exempt(self, name, kind):
@@ -149,10 +153,14 @@ class Matcher:
             counts["pdb"] = 1
         if lowered.endswith((".js.map", ".css.map")):
             counts["source-map"] = 1
-        data = data.lower()
-        views = [data, *(data[offset:len(data) - ((len(data) - offset) % 2)].decode("utf-16-le", errors="replace")
-                         .encode("latin-1", errors="replace") for offset in (0, 1))]
-        for view in views:
+        def views(data):
+            return [data, *(data[offset:len(data) - ((len(data) - offset) % 2)].decode("utf-16-le", errors="replace")
+                            .encode("latin-1", errors="replace") for offset in (0, 1))]
+        for view in views(data):
+            for kind, pattern in self.cased:
+                if found := sum(1 for _ in pattern.finditer(view)):
+                    counts[kind] = counts.get(kind, 0) + found
+        for view in views(data.lower()):
             for kind, pattern in self.patterns:
                 if found := sum(1 for _ in pattern.finditer(view)):
                     counts[kind] = counts.get(kind, 0) + found
