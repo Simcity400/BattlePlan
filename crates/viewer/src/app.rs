@@ -2711,7 +2711,8 @@ impl Viewer {
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
         let target = Playhead { branch, hour, fraction };
         let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
-        self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+        !self.map_loading()
+            && self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
             && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
