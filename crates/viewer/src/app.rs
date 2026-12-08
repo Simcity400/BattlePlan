@@ -4590,7 +4590,7 @@ impl Viewer {
                 &mut self.scene_target,
                 &mut self.placed,
             );
-            if !painted_early {
+            if !painted_early && !self.dashboard_map {
                 ui.centered_and_justified(|ui| {
                     ui.spinner();
                 });
@@ -5511,7 +5511,9 @@ impl Viewer {
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
             ui.ctx().request_repaint();
-            ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            if !self.dashboard_map {
+                ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            }
             return Ok(());
         }
         let hovered_name_province = point
@@ -7750,16 +7752,20 @@ impl Viewer {
                         return true;
                     }
                     if self.loading.is_some() {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.spinner();
-                        });
+                        if !self.dashboard_map {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(100.0);
+                                ui.spinner();
+                            });
+                        }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                     } else if self.building_scene() || !self.document_fallback_current() {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.spinner();
-                        });
+                        if !self.dashboard_map {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(100.0);
+                                ui.spinner();
+                            });
+                        }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                     } else if let Some(error) = self.reported_error() {
                         let error_ink = self.overlay_style.error_ink;
