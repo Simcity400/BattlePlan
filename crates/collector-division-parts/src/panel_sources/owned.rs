@@ -72,7 +72,9 @@ impl Store {
     pub fn can_settle_owned(&self) -> bool {
         self.boundary.active
             && self.boundary.result.is_ok()
-            && self.boundary.world_epoch == operands::world_epoch()
+            && self.world_epoch == self.boundary.world_epoch
+            && self.lifetime_epoch == self.boundary.lifetime_epoch
+            && self.boundary.availability.is_some()
     }
     #[expect(
         clippy::too_many_arguments,
