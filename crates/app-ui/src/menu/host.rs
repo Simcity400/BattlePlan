@@ -69,6 +69,12 @@ pub fn ghost(ctx: &egui::Context, kit: &Kit, id: Id) {
     ctx.request_repaint();
 }
 
+pub fn ghost_left(ctx: &egui::Context, id: Option<Id>) -> Option<f64> {
+    let now = ctx.input(|input| input.time);
+    let held = ctx.data(|data| data.get_temp::<Vec<Ghost>>(ghosts_id()))?;
+    held.iter().filter(|ghost| id.is_none_or(|id| ghost.sheet.id == id)).map(|ghost| f64::from(ghost.motion.seconds()) - (now - ghost.since)).filter(|left| *left > 0.0).reduce(f64::max)
+}
+
 fn ghosts(ctx: &egui::Context) -> Vec<Sheet> {
     let now = ctx.input(|input| input.time);
     let mut held = ctx.data(|data| data.get_temp::<Vec<Ghost>>(ghosts_id())).unwrap_or_default();
@@ -159,12 +165,25 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
 
 fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId) {
     let Some(at) = ctx.pointer_hover_pos() else { return };
-    let delta = ctx.input(|input| input.smooth_scroll_delta.y);
-    if delta.abs() <= f32::EPSILON || ctx.layer_id_at(at) != Some(layer) {
+    let (shifted, wheel) = ctx.input(|input| (input.modifiers.shift, input.smooth_scroll_delta));
+    let sideways = if shifted && wheel.x.abs() <= f32::EPSILON { wheel.y } else { wheel.x };
+    let delta = if shifted { 0.0 } else { wheel.y };
+    if (delta.abs() <= f32::EPSILON && sideways.abs() <= f32::EPSILON) || ctx.layer_id_at(at) != Some(layer) {
         return;
     }
     let (x, y) = (at.x - origin.x, at.y - origin.y);
     let inside = |view: &scene_marks::Rect| x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
+    let across = prev.scrolls.iter().filter(|s| inside(&s.view) && s.across > s.view.width() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    if let (Some(scrolled), true) = (across, sideways.abs() > f32::EPSILON) {
+        let most = (scrolled.across - scrolled.view.width()).max(0.0);
+        super::build::set_offset(ctx, super::layout::across_id(scrolled.id), (scrolled.offset_across - sideways).clamp(0.0, most));
+        ctx.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+        ctx.request_repaint();
+        return;
+    }
+    if delta.abs() <= f32::EPSILON {
+        return;
+    }
     let target = prev.scrolls.iter().filter(|s| inside(&s.view) && s.content > s.view.height() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
     if let Some(scrolled) = target {
         let most = (scrolled.content - scrolled.view.height()).max(0.0);

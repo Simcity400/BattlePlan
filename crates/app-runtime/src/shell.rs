@@ -2935,7 +2935,7 @@ impl Shell {
             out.extend(app_base::usage::used(&scene.painted(), &probed.painted()).into_iter().map(|key| (Marked::Menus, key)));
         }
         if self.app.page() == Location::Analytics {
-            out.extend(self.dashboard.probe(&probe, &live, &mut self.renderer).into_iter().map(|(id, key)| (Marked::Widget(id), key)));
+            out.extend(self.dashboard.probe(&probe, &live).into_iter().map(|(id, key)| (Marked::Widget(id), key)));
         }
         out
     }
@@ -3011,7 +3011,7 @@ impl Shell {
                 probed.reconcile(self.chrome.probe_menus(&probe, s), scene_marks::Fades::NONE);
                 (scene.painted(), probed.painted())
             }
-            Marked::Widget(id) => match self.dashboard.probe_one(id, &probe, &live, &mut self.renderer) {
+            Marked::Widget(id) => match self.dashboard.probe_one(id, &probe, &live) {
                 Some(pair) => pair,
                 None => return false,
             },
