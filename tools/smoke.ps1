@@ -163,6 +163,25 @@ $script:ShimCursorFlag = 1
 $script:ShimFocusFlag = 2
 $script:ShimLeftFlag = 4
 
+function Get-RecordingFormat([string]$Source) {
+    $declared = [regex]::Match($Source, '(?m)^pub const FORMAT: u32 = (\d+);\r?$')
+    if (-not $declared.Success) { throw 'FORMAT not found in crates/recording-format/src/header.rs.' }
+    [int]$declared.Groups[1].Value
+}
+
+function Assert-PublishedRecording([string]$Path, [int]$Format) {
+    $header = New-Object byte[] 12
+    $stream = [IO.File]::OpenRead($Path)
+    try { $read = $stream.Read($header, 0, 12) } finally { $stream.Dispose() }
+    if ($read -ne 12 -or [Text.Encoding]::ASCII.GetString($header, 0, 8) -cne 'H4COLUMN' -or [BitConverter]::ToUInt32($header, 8) -ne $Format) {
+        throw "Smoke did not produce the expected format-$Format recording."
+    }
+}
+
+function Assert-RecordingInspection([string]$Text) {
+    if ($Text -notmatch '(?m)^content_verified=true sessions=1 branches=1 runs=[1-9]\d*\r?$') { throw 'Recording identity/session/branch/run inspection failed.' }
+}
+
 function Get-PinnedGameBuild([string]$Source) {
     $alias = [regex]::Match($Source, '(?m)^pub const PINNED_BUILD: Build = (\w+);\r?$')
     $name = if ($alias.Success) { $alias.Groups[1].Value } else { 'PINNED_BUILD' }
@@ -1159,15 +1178,7 @@ public static class SmokeAtomicLock {
         $git=(Get-Command git -ErrorAction Stop).Source
         $report.source_commit=Confirm-Source 'source'
         $report.source_clean=$true
-        $formatMatch=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\replay-data\src\lib.rs')),'FORMAT_VERSION: u16 = (?:(\d+)|rows::compatibility::(\w+));')
-        $formatText=$formatMatch.Groups[1].Value
-        if ($formatMatch.Groups[2].Success) {
-            $formatName=[regex]::Escape($formatMatch.Groups[2].Value)
-            $formatCatalog=[IO.File]::ReadAllText((Join-Path $repo 'crates\replay-data\src\rows\compatibility.rs'))
-            $formatText=[regex]::Match($formatCatalog,"const ${formatName}: u16 = (\d+);").Groups[1].Value
-        }
-        $format=[int]$formatText
-        if ($format -lt 1) { throw 'FORMAT_VERSION not found in crates/replay-data/src/lib.rs.' }
+        $format=Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path $repo 'crates\recording-format\src\header.rs')))
         $binarySource=Join-Path $repo 'target\release'
         $expectedBinaries=@()
         if ($Checkpoint) {
@@ -1407,11 +1418,10 @@ public static class SmokeAtomicLock {
             $replays=@(Get-ChildItem -LiteralPath $recordRoot -File | Where-Object { $_.Extension -in '.battleplan' })
             if ($replays.Count -ne 1) { throw 'Expected exactly one finalized replay.' }
             $replay=$replays[0].FullName; $report.replay=$replay; $report.replay_bytes=$replays[0].Length
-            $stream=[IO.File]::OpenRead($replay)
-            try { $header=New-Object byte[] 6; $n=$stream.Read($header,0,6); if ($n -ne 6 -or [Text.Encoding]::ASCII.GetString($header,0,4) -cne 'H4RP' -or [BitConverter]::ToUInt16($header,4) -ne $format) { throw "Smoke did not produce the expected format-$format replay." } } finally { $stream.Dispose() }
+            Assert-PublishedRecording $replay $format
             Stage 'fresh-save-oracle'
             $inspection=Run-Tool $recorder @('dev','inspect',$replay) 'inspect' 180
-            if ($inspection -notmatch 'content_verified=true sessions=1 branches=1 blocks=\d+') { throw 'Replay identity/session/branch inspection failed.' }
+            Assert-RecordingInspection $inspection
             $oracle=Run-Tool $recorder @('dev','oracle',$replay,$save,'--hour',[string]$target,'--branch','1','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath) 'oracle' 240
             if ($oracle -notmatch '(?m)^Differences: 0\s*$' -or $oracle -notmatch 'coverage: complete; 0 table availability issues; 0 failed or skipped comparison groups') { throw 'Fresh-save oracle did not establish complete matching coverage.' }
             $report.oracle_comparisons=[int]([regex]::Match($oracle,'(\d+) exact field comparisons').Groups[1].Value)
@@ -1496,7 +1506,7 @@ public static class SmokeAtomicLock {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $GameExe) {
-    if ($(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR })) { $GameExe = Join-Path $(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR }) 'hoi4.exe' }
+    if ($env:BATTLEPLAN_GAME_DIR) { $GameExe = Join-Path $env:BATTLEPLAN_GAME_DIR 'hoi4.exe' }
     else { throw 'Supply -GameExe or set BATTLEPLAN_GAME_DIR to the installed game directory.' }
 }
 if ($Action -eq 'Smoke') { Invoke-FullSmoke; return }
