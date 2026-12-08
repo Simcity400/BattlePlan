@@ -355,9 +355,9 @@ impl Map {
         held.ctx.request_repaint();
     }
 
-    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
+    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles, reduced: bool) {
         let held = self.held();
-        held.viewer.restyle(tokens, styles);
+        held.viewer.restyle(tokens, styles, reduced);
         held.ctx.request_repaint();
     }
 
