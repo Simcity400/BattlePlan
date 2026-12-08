@@ -1132,7 +1132,8 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         ui.multiply_opacity(opacity);
         ui.add_space(top_pad + offset_y);
-        egui::Frame::new().inner_margin(Kit::insets(left_pad, left_pad, 0.0, c.empty_page_pad_y)).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.add_space(left_pad);
             let mut plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
             if state.dashed {
                 plate = plate.stroke(Stroke::NONE);
@@ -1171,6 +1172,7 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
                 dashed_rect_border(ui.painter(), card.response.rect, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), c.dash_length, c.dash_gap);
             }
         });
+        ui.add_space(c.empty_page_pad_y);
     });
     if prev_h.is_none_or(|was| (was - measured).abs() > 1.0) && measured > 0.0 {
         ctx.data_mut(|data| data.insert_temp(height_key, measured));
@@ -1733,6 +1735,36 @@ mod tests {
                 narrow.galley.size().x,
                 wide.galley.size().x
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_state_plate_sits_at_the_centre_of_a_wide_area() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, true);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, true));
+        ctx.enable_accesskit();
+        for width in [700.0_f32, 1400.0, 2400.0] {
+            let area = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(width, 900.0));
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(area.right(), 900.0))), ..Default::default() };
+            let mut output = None;
+            for _ in 0..3 {
+                let mut ran = ctx.run_ui(raw.clone(), |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                        empty_state(ui, &kit, egui::Id::new("centred"), EmptyState { icon: Icon::Map, title: "Somewhere Else", detail: "", action: Some((None, "Bring It Back")), error: false, dashed: false });
+                    });
+                });
+                ran.textures_delta.clear();
+                output = Some(ran);
+            }
+            let update = output.expect("ran").platform_output.accesskit_update.take().expect("an accessibility tree");
+            let bounds = update.nodes.iter().find(|(_, node)| node.label().as_deref() == Some("Bring It Back")).and_then(|(_, node)| node.bounds()).expect("the plate's button");
+            let centre = f64::midpoint(bounds.x0, bounds.x1) as f32;
+            assert!((centre - area.center().x).abs() < 2.0, "{width}: the plate centres in its area, whatever the width: {centre} against {}", area.center().x);
         }
     }
 
