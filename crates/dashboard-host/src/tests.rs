@@ -1680,3 +1680,62 @@ fn a_table_s_first_build_after_its_projection_lands_measures_no_text_on_the_fram
     assert!(unmeasured.iter().any(|t| !frame.contains(&t.as_str())), "without a measuring context the body's text is measured on the frame thread: {unmeasured:?}");
     assert!(measured.iter().all(|t| frame.contains(&t.as_str())), "the projection's job measured every text the body lays out and draws, so the frame thread measures only the frame's own title and time: {measured:?}");
 }
+
+struct Swatch;
+
+impl widget_core::Family for Swatch {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &(), cx: &Ctx<'_>, out: &mut widget_core::Out<u8>) {
+        out.b.rect(scene_marks::Key::of("accent"), Rect::new(body.x0, body.y0, body.x0 + 40.0, body.y0 + 10.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+    }
+
+    fn reduce(_: &(), _: &Rect, state: &(), _: &widget_core::Input<u8>, _: &Ctx<'_>) -> ((), Vec<widget_core::Intent>) {
+        (*state, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<widget_core::Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<widget_core::Drawn> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_colour_probe_reads_the_repainted_marks_and_leaves_the_scene_and_its_motion_as_they_were() {
+    widget_frame::install();
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let probe_tokens = tokens.probing(&[scene_style::ColourRole::Accent], &[]);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let text = MonoMeasure { em: 0.5 };
+    let (live, probe) = (Ctx::new(&tokens, &styles, &text, 1), Ctx::new(&probe_tokens, &styles, &text, 2));
+    let fading = Fades { enter: 0.3, exit: 0.3 };
+    let made = || {
+        let subject = widget_core::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+        let mut panel: widget_core::Panel<Swatch> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (200.0, 100.0));
+        panel.set_body(Body::Picture);
+        panel.set_model(widget_core::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&live, fading);
+        panel
+    };
+    let (mut probed, mut untouched) = (made(), made());
+    let before = probed.scene().painted();
+    let after = probed.probe(&probe, &live);
+    assert_eq!(scene_marks::repainted(&before, &after), vec![scene_marks::Key::of("accent")], "the probe sees the mark painted in the swapped colour");
+    assert_eq!(probed.scene().painted(), before, "the live scene comes back");
+    assert!(probed.patch() == untouched.patch(), "and nothing it was easing jumps: the pending patch is the one an unprobed panel sends");
+}

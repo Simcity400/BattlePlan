@@ -1,14 +1,14 @@
 use app_state::app::AppEvent;
 use app_state::settings::{Scheme, Settings, Theme, ThemeEvent};
 use egui::Sense;
-use scene_style::{ColourRole, Mode, SpaceRole, ThemeKind, TypeRole};
+use scene_style::{Colour, ColourRole, Mode, Srgb8, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Confirmation, MenuItem};
+use crate::components as kit_ui;
 use crate::icons::Icon;
-use crate::menu::{Kind, Look, Menu, Wire, build};
-use crate::settings_page::{self as page, DELETE_THEME, DELETE_THEME_TITLE, DUPLICATE_THEME, EDIT_THEME, EXPORT_THEME, THEME_ACTIONS};
+use crate::menu::{Kind, Look, Menu, Orb, Wire, build};
+use crate::settings_page::{self as page, DELETE_THEME, DELETE_THEME_TITLE};
 
 fn wire(theme: &Theme, mode: Mode) -> Option<Wire> {
     let derived = app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
@@ -70,91 +70,108 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
     });
 }
 
+pub const DUPLICATE: &str = "Duplicate Theme";
+pub const EDIT: &str = "Edit Theme";
+pub const EXPORT: &str = "Export Theme";
+pub const DELETE: &str = "Delete Theme";
+
 struct Card<'a> {
     theme: &'a Theme,
     subtitle: &'a str,
     built_in: bool,
 }
 
-fn menu_id(theme: &Theme) -> egui::Id {
-    egui::Id::new(("theme card menu", theme.id.clone()))
+fn orb(theme: &Theme, mode: Mode, share: f32) -> Option<Orb> {
+    let derived = app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
+    let inputs = derived.inputs();
+    let toward = if mode == Mode::Dark { Srgb8::new(0, 0, 0) } else { Srgb8::new(u8::MAX, u8::MAX, u8::MAX) };
+    let solid = |srgb: Srgb8| Colour::opaque(srgb).into();
+    let base = inputs.canvas.mixed(toward, 1.0 - share);
+    Some(Orb { base: solid(base), glow: solid(inputs.accent), tint: solid(inputs.accent.with_hue_of(inputs.glow)), dark: mode == Mode::Dark })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Orbs {
+    light: Option<Orb>,
+    dark: Option<Orb>,
+}
+
+fn orbs(ctx: &egui::Context, theme: &Theme, share: f32) -> Orbs {
+    let key = egui::Id::new(("theme orbs", format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
+    if let Some(held) = ctx.data(|data| data.get_temp::<Orbs>(key)) {
+        return held;
+    }
+    let made = Orbs { light: orb(theme, Mode::Light, share), dark: orb(theme, Mode::Dark, share) };
+    ctx.data_mut(|data| data.insert_temp(key, made));
+    made
+}
+
+fn orb_slot(m: &mut Menu<'_>, shown: Option<Orb>, picked: Option<Mode>) {
+    let c = m.kit.c;
+    let (slot, size) = (c.settings_theme_orb_slot_size, c.settings_theme_orb_size);
+    let at = m.add(build::centred(build::fixed(slot, slot)), Kind::Box);
+    m.inside(at, |m| {
+        if let Some(shown) = shown {
+            m.add(build::fixed(size, size), Kind::Orb(shown));
+        }
+        let Some(mode) = picked else { return };
+        let ring = Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: auto() }, size: build::sq(slot, slot), ..Default::default() };
+        m.add(ring, Kind::Plate { fill: None, line: Some((c.focus_line, 1.0)), width: c.settings_theme_orb_ring_stroke, radius: f32::midpoint(slot, 0.0) });
+        let badge = c.settings_theme_orb_badge_size;
+        let corner = slot - badge - c.control_stroke;
+        let style = Style { position: Position::Absolute, inset: taffy::Rect { left: length(corner), right: auto(), top: length(corner), bottom: auto() }, size: build::sq(badge, badge), ..build::centred(build::row(0.0)) };
+        let held = m.add(style, Kind::Plate { fill: Some((c.overlay_plate, 1.0)), line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius: f32::midpoint(badge, 0.0) });
+        m.inside(held, |m| m.icon(if mode == Mode::Light { Icon::Sun } else { Icon::Moon }, c.popover_small_icon_size, c.overlay_ink, false));
+    });
 }
 
 fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let theme = card.theme;
     let chosen = settings.appearance.theme == theme.id;
-    let id = menu_id(theme);
+    let id = egui::Id::new(("theme card", theme.id.clone()));
     let ctx = m.ctx();
-    let open = ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-    let Wires { light, dark } = wires(&ctx, theme);
-    let pad = c.settings_tile_pad;
-    let style = Style { padding: build::pad(pad, pad), flex_grow: 1.0, ..build::column(m.kit.tokens.space.get(SpaceRole::Xs)) };
-    let mut more = None;
-    let (response, ()) = m.hit(id.with("card"), Look::Tile { selected: chosen, filled: false }, Sense::click(), style, |m, response| {
-        let radius = m.kit.tokens.radius.get(c.control_radius);
-        let edge = Style { padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
-        let at = m.add(edge, Kind::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
-        m.inside(at, |m| {
-            let preview = Style { size: Size { width: auto(), height: length(c.settings_theme_preview_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
-            m.boxed(preview, |m| {
-                for one in [light, dark].into_iter().flatten() {
-                    m.add(build::grow(Style::default()), Kind::Wire(one));
-                }
-            });
+    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio);
+    let pad = c.settings_theme_card_pad;
+    let picked = chosen.then_some(m.kit.tokens.mode);
+    let mut pressed = None;
+    let mut delete = false;
+    let style = Style { padding: build::pad(pad, pad), flex_grow: 1.0, ..build::column(m.kit.tokens.space.get(SpaceRole::Sm)) };
+    let (response, ()) = m.hit(id, Look::Card { selected: chosen }, Sense::click(), style, |m, _| {
+        m.boxed(Style { justify_content: JustifyContent::CENTER, ..build::row(c.settings_theme_orb_gap) }, |m| {
+            orb_slot(m, light, picked.filter(|mode| *mode == Mode::Light));
+            orb_slot(m, dark, picked.filter(|mode| *mode == Mode::Dark));
         });
         m.row(m.kit.tokens.space.get(SpaceRole::Xs), |m| {
-            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) }, |m| {
-                m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false);
-                m.label(card.subtitle, TypeRole::Label, c.quiet_ink, false);
-            });
-            if chosen || open || response.hovered() || response.has_focus() {
-                more = Some(m.ghost(id.with("more"), Icon::More, &format!("{THEME_ACTIONS}: {}", theme.name), false, c.popover_action_size, c.popover_small_icon_size));
-            } else {
-                m.add(build::fixed(c.popover_action_size, c.popover_action_size), Kind::Box);
+            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false));
+            let actions: &[(Icon, &str, bool)] = if card.built_in { &[(Icon::Copy, DUPLICATE, false)] } else { &[(Icon::Copy, DUPLICATE, false), (Icon::Edit, EDIT, false), (Icon::Upload, EXPORT, false), (Icon::Trash, DELETE, true)] };
+            for &(icon, label, danger) in actions {
+                let button = m.ghost(id.with(label), icon, &format!("{label}: {}", theme.name), danger, c.popover_action_size, c.popover_small_icon_size);
+                if label == DELETE {
+                    delete = page::confirm_from(m, id.with("delete"), &button, button.clicked(), DELETE_THEME_TITLE, DELETE_THEME);
+                } else if button.clicked() {
+                    pressed = Some(label);
+                }
             }
         });
     });
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
-    let pressed_more = more.as_ref().is_some_and(egui::Response::clicked);
-    if pressed_more {
-        ctx.data_mut(|data| data.insert_temp(id, !open));
-        if let (false, Some(more)) = (open, more.as_ref()) {
-            kit_ui::popover_open(&ctx, id.with("menu"), Some(more.id));
-        }
-    } else if response.clicked() && !chosen {
-        let mut next = settings.clone();
-        next.appearance.theme = theme.id.clone();
-        out.push(next);
-    }
-    let Some(more) = more else { return };
-    if !ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
-        return;
-    }
-    let items: Vec<MenuItem<'_>> = if card.built_in {
-        vec![MenuItem::new(DUPLICATE_THEME).icon(Icon::Copy)]
-    } else {
-        vec![
-            MenuItem::new(EDIT_THEME).icon(Icon::Edit),
-            MenuItem::new(DUPLICATE_THEME).icon(Icon::Copy),
-            MenuItem::new(EXPORT_THEME).icon(Icon::Download),
-            MenuItem::new(DELETE_THEME).icon(Icon::Trash).danger(true).confirm(Confirmation { title: DELETE_THEME_TITLE, detail: "", action: DELETE_THEME }),
-        ]
-    };
-    let outcome = kit_ui::context_menu(&ctx, &m.kit, id.with("menu"), kit_ui::AnchorRect::of(more.rect), THEME_ACTIONS, &items);
-    if outcome.closed || outcome.chosen.is_some() {
-        ctx.data_mut(|data| data.remove::<bool>(id));
-    }
-    match outcome.chosen.and_then(|at| items.get(at)).map(|item| item.label) {
-        Some(EDIT_THEME) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
-        Some(DUPLICATE_THEME) => {
+    let response = kit_ui::on_hover_tooltip(response, &m.kit, card.subtitle, true);
+    match pressed {
+        Some(EDIT) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
+        Some(DUPLICATE) => {
             let copy = page::duplicate(settings, theme);
             let mut next = settings.with_theme(copy.clone(), None);
             next.appearance.theme = copy.id;
             out.push(next);
         }
-        Some(EXPORT_THEME) => acts.push(Act::PickExport(theme.clone())),
-        Some(DELETE_THEME) => out.push(settings.without_theme(&theme.id)),
+        Some(EXPORT) => acts.push(Act::PickExport(theme.clone())),
+        _ if delete => out.push(settings.without_theme(&theme.id)),
+        _ if response.clicked() && !chosen => {
+            let mut next = settings.clone();
+            next.appearance.theme = theme.id.clone();
+            out.push(next);
+        }
         _ => {}
     }
 }

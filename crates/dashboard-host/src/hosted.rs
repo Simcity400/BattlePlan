@@ -1401,6 +1401,11 @@ where
         rebuilt
     }
 
+    fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
+        let _provisional = self.beside_at.iter().any(Option::is_none).then(unheld::hush);
+        self.panel.probe(probe, live)
+    }
+
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {
         let cut = std::mem::take(&mut self.cut);
         let displaced = self.panel.recycle();
