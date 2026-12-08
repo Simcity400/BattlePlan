@@ -465,7 +465,7 @@ throw "Unexpected action received by driver: $Action"
     if (-not $badPatchErr -or $badPatchErr -notlike '*calibrated pause-menu reference image*' -or (Test-Path -LiteralPath $badPatchLock)) {
         throw "Invalid UI patch stranded shared game lock or failed unexpectedly: err=$badPatchErr lockExists=$(Test-Path -LiteralPath $badPatchLock)"
     }
-    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'recorder' -or $fixtureState.QueriedProcesses -contains 'the') {
+    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'battleplan-recorder-cli' -or $fixtureState.QueriedProcesses -contains 'the') {
         throw "Smoke preflight queried wrong process names: $($fixtureState.QueriedProcesses -join ',')"
     }
 
