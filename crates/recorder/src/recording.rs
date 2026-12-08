@@ -365,6 +365,8 @@ struct FinalizingAhead {
     thread: Option<std::thread::JoinHandle<AheadResult>>,
     asked: Arc<AtomicBool>,
     names: Arc<Mutex<BTreeMap<String, String>>>,
+    saves: Arc<Mutex<Vec<crate::game_saves::GameSaved>>>,
+    recordings: Arc<Mutex<BTreeMap<String, PathBuf>>>,
 }
 
 fn predicted_names(
@@ -437,6 +439,10 @@ impl FinalizingAhead {
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
         let asking = Arc::clone(&asked);
+        let saves = Arc::<Mutex<Vec<crate::game_saves::GameSaved>>>::default();
+        let saved = Arc::clone(&saves);
+        let recordings = Arc::<Mutex<BTreeMap<String, PathBuf>>>::default();
+        let placed = Arc::clone(&recordings);
         let promoted = Arc::new(AtomicBool::new(false));
         let packing = replay_settings::packing::Packing::new()
             .map(Arc::new)
@@ -507,6 +513,9 @@ impl FinalizingAhead {
                         }
                     }
                     packing.wait_for_game();
+                    for game_saved in std::mem::take(&mut *saved.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+                        live.game_saved(&game_saved.campaign, game_saved.hour);
+                    }
                     let before = thread_cpu();
                     let naming = replay_io::Naming {
                         localisation: localisation.as_ref(),
@@ -523,6 +532,10 @@ impl FinalizingAhead {
                             }
                         }
                     };
+                    let files = live.recordings();
+                    if !files.is_empty() {
+                        placed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(files);
+                    }
                     if asking.swap(false, Ordering::AcqRel) {
                         let named = predicted_names(&session, &target, &mut live, naming);
                         *published
@@ -558,7 +571,17 @@ impl FinalizingAhead {
             thread,
             asked,
             names,
+            saves,
+            recordings,
         }
+    }
+
+    fn recordings(&self) -> BTreeMap<String, PathBuf> {
+        self.recordings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn game_saved(&self, saved: crate::game_saves::GameSaved) {
+        self.saves.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(saved);
     }
 
     fn promote(&self) {
@@ -791,6 +814,7 @@ pub enum Stage<'a> {
         session: &'a Path,
         status: Option<&'a Value>,
         names: &'a BTreeMap<String, String>,
+        recordings: &'a BTreeMap<String, PathBuf>,
     },
     Saving { records: u64 },
     Finished {
@@ -983,6 +1007,9 @@ fn map_event_config(mut config: serde_json::Value, families: &str) -> serde_json
     config
 }
 
+const CAPTURE_MODE_REMOVED: &str = "--capture-mode was removed: every recording is a full recording now.";
+const COMPRESSION_REMOVED: &str = "--compression was removed: recordings always use the recorder's one compression setting now.";
+
 fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> {
     let mut options = Options {
         output: default_capture_directory(),
@@ -1006,9 +1033,6 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
                 options.user = Some(PathBuf::from(args.next().ok_or_else(usage)?))
             }
             Some("--once") if command == "record" => options.once = true,
-const CAPTURE_MODE_REMOVED: &str = "--capture-mode was removed: every recording is a full recording now.";
-const COMPRESSION_REMOVED: &str = "--compression was removed: recordings always use the recorder's one compression setting now.";
-
             Some("--capture-mode") if command == "record" => return Err(CAPTURE_MODE_REMOVED.into()),
             Some("--compression") if command == "record" => return Err(COMPRESSION_REMOVED.into()),
             Some("--no-game-score") if command == "record" => options.game_score = false,
@@ -2336,6 +2360,7 @@ pub(crate) fn capture(
         session: &directory,
         status: None,
         names: &BTreeMap::new(),
+        recordings: &BTreeMap::new(),
     });
     let mut status_reads = StatusReads::new(live_status, Instant::now());
     let mut admission_failures = Vec::new();
@@ -2351,7 +2376,14 @@ pub(crate) fn capture(
     let mut read_at_stop: Option<Option<String>> = None;
     let mut closing = Vec::new();
     let capture_ended = Arc::new(AtomicBool::new(false));
+    let mut saves = crate::game_saves::SaveProbe::open(&process)
+        .inspect_err(|error| println!("Game saves aren't watched, so recordings keep their temporary names: {error}"))
+        .ok();
     loop {
+        if let Some(saved) = saves.as_mut().and_then(crate::game_saves::SaveProbe::poll) {
+            println!("Game saved campaign {} at hour {}; its recording takes its final name.", saved.campaign, saved.hour);
+            ahead.game_saved(saved);
+        }
         requested_detach |= control.stopping() || detach.handle.signaled()?;
         if requested_detach && !stop_observed {
             stop_observed = true;
@@ -2463,6 +2495,7 @@ pub(crate) fn capture(
                 session: &directory,
                 status: status.as_ref(),
                 names: &ahead.names(),
+                recordings: &ahead.recordings(),
             });
             if let (Some(settling), Some(auto_save)) = (&settling, auto_save) {
                 settling.save.store(auto_save(), Ordering::Release);
@@ -6181,6 +6214,8 @@ mod tests {
             thread: None,
             asked: Arc::default(),
             names: Arc::default(),
+            saves: Arc::default(),
+            recordings: Arc::default(),
         };
         let (_, _, unanswered) = finish_ahead(unstarted, Some(&settling));
         assert!(locked(&settling.requests).is_empty());
