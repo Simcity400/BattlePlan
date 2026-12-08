@@ -315,6 +315,7 @@ pub fn presented<'f, 'g>(
                 table: Some(crate::table_choices::resolved(&placement.table, &catalogue.widgets)),
                 exported: None,
                 expand: None,
+                expand_key: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),

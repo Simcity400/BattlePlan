@@ -221,6 +221,7 @@ pub struct MenuItem<'a> {
     pub label: &'a str,
     pub icon: Option<Icon>,
     pub hint: Option<&'a str>,
+    pub key: Option<app_state::keys::Chord>,
     pub checked: bool,
     pub checkable: bool,
     pub danger: bool,
@@ -236,6 +237,7 @@ impl<'a> MenuItem<'a> {
             label,
             icon: None,
             hint: None,
+            key: None,
             checked: false,
             checkable: false,
             danger: false,
@@ -258,6 +260,11 @@ impl<'a> MenuItem<'a> {
 
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = Some(hint);
+        self
+    }
+
+    pub fn key(mut self, key: Option<app_state::keys::Chord>) -> Self {
+        self.key = key;
         self
     }
 
@@ -1314,7 +1321,12 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let inner = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
     let measure = crate::menu::measure(ctx);
     let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
-    let named = tip.sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&tip.title, c.tooltip_title_font));
+    let keyed = tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()).map_or(0.0, |chord| {
+        let caps = chrome_controls::metrics::keycap(c, chrome_controls::Density::Menu);
+        let parts = chord.parts();
+        c.tooltip_head_gap + parts.iter().map(|part| (natural(part, caps.font) + caps.pad_x + caps.pad_x).max(caps.min_width)).sum::<f32>() + caps.gap * parts.len().saturating_sub(1) as f32
+    });
+    let named = tip.sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&tip.title, c.tooltip_title_font) + keyed);
     let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
     let head = named.min((inner - beside).max(0.0));
     let lines = tip.lines();
@@ -1325,7 +1337,15 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     m.flag(art.clone(), c.tooltip_flag_width, c.tooltip_flag_height);
                 }
                 m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(head), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
-                    m.wrapped(&tip.title, c.tooltip_title_font, c.overlay_ink);
+                    match tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()) {
+                        Some(chord) => {
+                            m.row(c.tooltip_head_gap, |m| {
+                                m.text(&tip.title, c.tooltip_title_font, c.overlay_ink);
+                                m.keycaps(chord, chrome_controls::Density::Menu, &[]);
+                            });
+                        }
+                        None => m.wrapped(&tip.title, c.tooltip_title_font, c.overlay_ink),
+                    }
                     if let Some(sub) = &tip.sub {
                         m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
                     }

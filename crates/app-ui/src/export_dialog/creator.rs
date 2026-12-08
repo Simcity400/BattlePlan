@@ -709,7 +709,7 @@ fn to_frame(pane: &Pane, at: egui::Pos2) -> FramePoint {
     [(at.x - pane.frame.min.x) * scale, (at.y - pane.frame.min.y) * scale]
 }
 
-pub(super) fn gestures(m: &mut Menu<'_>, job: &Job, pane: &Pane, response: &egui::Response, acts: &mut Vec<Act>) {
+pub(super) fn gestures(m: &mut Menu<'_>, (job, keymap): (&Job, &app_state::keys::Keymap), pane: &Pane, response: &egui::Response, acts: &mut Vec<Act>) {
     if !matches!(job.target, Target::Map) {
         return;
     }
@@ -744,17 +744,22 @@ pub(super) fn gestures(m: &mut Menu<'_>, job: &Job, pane: &Pane, response: &egui
         if notches != 0 {
             acts.push(export(ExportEvent::Reframe(Gesture { from, drag: None, notches, at: local(pointer), frame: region })));
         }
-        if response.has_focus() {
-            let (plus, minus) = ctx.input(|input| (input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals), input.key_pressed(egui::Key::Minus)));
-            let step = i32::from(plus) - i32::from(minus);
-            if step != 0 {
-                let centre = [f32::midpoint(region[0] as f32, 0.0), f32::midpoint(region[1] as f32, 0.0)];
-                acts.push(export(ExportEvent::Reframe(Gesture { from, drag: None, notches: step, at: centre, frame: region })));
-            }
-        }
+    }
+    let pressed = |action: app_state::keys::Action| i32::from(response.has_focus() && ctx.input(|input| input.events.iter().any(|event| app_base::input::pressed(event, keymap.chords(action)))));
+    let centre = [f32::midpoint(region[0] as f32, 0.0), f32::midpoint(region[1] as f32, 0.0)];
+    let step = pressed(app_state::keys::Action::ZoomIn) - pressed(app_state::keys::Action::ZoomOut);
+    if step != 0 {
+        acts.push(export(ExportEvent::Reframe(Gesture { from, drag: None, notches: step, at: centre, frame: region })));
     }
     if follow {
         return;
+    }
+    let across = pressed(app_state::keys::Action::PanLeft) - pressed(app_state::keys::Action::PanRight);
+    let down = pressed(app_state::keys::Action::PanUp) - pressed(app_state::keys::Action::PanDown);
+    if across != 0 || down != 0 {
+        let ratio = m.kit.c.export_pan_key_ratio;
+        let to = [centre[0] + across as f32 * region[0] as f32 * ratio, centre[1] + down as f32 * region[1] as f32 * ratio];
+        acts.push(export(ExportEvent::Reframe(Gesture { from, drag: Some((centre, to)), notches: 0, at: to, frame: region })));
     }
     if response.drag_stopped()
         && let (Some(start), Some(end)) = (ctx.data(|data| data.get_temp::<egui::Pos2>(Id::new("export pan start"))), response.interact_pointer_pos())

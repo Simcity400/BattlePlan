@@ -42,6 +42,7 @@ pub enum Section {
     Appearance,
     Map(MapPage),
     Widgets,
+    KeyBindings,
     About,
 }
 
@@ -58,6 +59,7 @@ enum PagedSection {
     Appearance,
     Map(MapPage),
     Widgets,
+    KeyBindings,
     About,
 }
 
@@ -73,6 +75,7 @@ impl From<SectionWire> for Section {
             SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
             SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
             SectionWire::Paged(PagedSection::Widgets) => Section::Widgets,
+            SectionWire::Paged(PagedSection::KeyBindings) => Section::KeyBindings,
             SectionWire::Paged(PagedSection::About) => Section::About,
             SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
         }
@@ -162,6 +165,9 @@ pub enum AppEvent {
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
+    #[serde(skip)]
+    GameKeys(crate::keys::GameKeys),
+    RecordingKey(bool),
     Details(DetailsEvent),
     #[serde(skip)]
     MapBorrowed(bool),
@@ -195,7 +201,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -230,7 +236,8 @@ impl AppEvent {
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
-            AppEvent::Input(_) => "input",
+            AppEvent::Input(_) | AppEvent::RecordingKey(_) => "input",
+            AppEvent::GameKeys(_) => "settings",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
@@ -272,6 +279,8 @@ pub struct App {
     session: Folders,
     theme: ThemeEditor,
     input: Input,
+    game_keys: crate::keys::GameKeys,
+    keys_from: crate::keys::Overrides,
     details: Details,
     width: u32,
     timeline_span: Option<playback_clock::Extent>,
@@ -352,6 +361,8 @@ impl App {
             session,
             theme: ThemeEditor::Closed,
             input: Input::default(),
+            game_keys: crate::keys::GameKeys::default(),
+            keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             timeline_span: None,
@@ -376,6 +387,7 @@ impl App {
             mint: Mint::default(),
             changes: Changes::default(),
         };
+        app.sync_keys(true);
         let mut effects = Vec::new();
         if let Some(folder) = app.folders().recordings {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
@@ -551,6 +563,26 @@ impl App {
 
     pub fn input(&self) -> &Input {
         &self.input
+    }
+
+    pub fn keymap(&self) -> &crate::keys::Keymap {
+        self.input.keymap()
+    }
+
+    pub fn game_keys(&self) -> &crate::keys::GameDefaults {
+        &self.game_keys.defaults
+    }
+
+    pub fn slot_mode(&self, slot: u8) -> Option<&str> {
+        self.game_keys.modes.get(&slot).map(String::as_str)
+    }
+
+    fn sync_keys(&mut self, always: bool) {
+        let overrides = &self.settings.value().keys;
+        if always || *overrides != self.keys_from {
+            self.keys_from = overrides.clone();
+            self.input.set_keymap(crate::keys::Keymap::resolve(&self.keys_from, &self.game_keys.defaults));
+        }
     }
 
     pub fn details(&self) -> &Details {
@@ -741,6 +773,7 @@ impl App {
         self.changes.beside_clock = !tick;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
         self.pages.follow_widgets(&self.settings.value().widgets);
+        self.sync_keys(false);
         let changed = if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
             true
@@ -1320,6 +1353,18 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
+            AppEvent::GameKeys(game) => {
+                if self.game_keys == game {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.game_keys = game;
+                self.sync_keys(true);
+                Outcome::none()
+            }
+            AppEvent::RecordingKey(on) => {
+                self.input.set_recording(on);
+                Outcome::none()
+            }
             AppEvent::Input(InputEvent::Grab { on: true, surface }) if self.map_input() != Some(surface) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
@@ -1622,18 +1667,19 @@ impl App {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) -> Vec<AppEffect> {
+        use crate::keys::Action;
         let mut next = self.settings.value().clone();
         match shortcut {
-            Shortcut::SpeedLevel(n) => return self.speeds(SpeedEvent::Level(n)).effects(),
-            Shortcut::SpeedUp => return self.speeds(SpeedEvent::Up).effects(),
-            Shortcut::SpeedDown => return self.speeds(SpeedEvent::Down).effects(),
-            Shortcut::PlayPause => {
+            Action::Speed(n) => return self.speeds(SpeedEvent::Level(n)).effects(),
+            Action::SpeedUp => return self.speeds(SpeedEvent::Up).effects(),
+            Action::SpeedDown => return self.speeds(SpeedEvent::Down).effects(),
+            Action::Play => {
                 let _ = self.details.step(DetailsEvent::Transport);
                 return self.playback.step(PlaybackEvent::Toggle).map(|never| match never {}).effects();
             }
-            Shortcut::ToggleSidebar => next.sidebar.shown = !next.sidebar.shown,
-            Shortcut::ToggleDiagnostics => next.map.diagnostics = !next.map.diagnostics,
-            Shortcut::FindCampaign => return Vec::new(),
+            Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
+            Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
+            _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()
     }

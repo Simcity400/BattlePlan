@@ -94,7 +94,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let some_view = view(kinds[pick as usize % 4]);
     let some_preset = PresetId(["bars:divisions", "missing"][pick as usize % 2].into());
     let id = placement_id(pages, pick);
-    match choice % 38 {
+    match choice % 40 {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
@@ -115,6 +115,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         18 => PagesEvent::Pick(some_view),
         19 | 20 => PagesEvent::Add(some_view),
         36 | 37 => PagesEvent::AddPreset(some_preset),
+        38 | 39 => PagesEvent::ResetOverrides(crate::widget_defaults::Key::Top),
+        33 | 34 => PagesEvent::Change(id, Change::Option("top".into(), OptionValue::Count(Some(15)))),
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
@@ -798,8 +800,9 @@ fn placements_saved_before_version_15_drop_their_map_overrides_once() {
     use crate::document::Stored;
     let doc = catalogue().document();
     let written = serde_json::to_string(&Stored(doc.clone())).unwrap();
-    assert!(written.starts_with("{\"version\":15,"), "pages are at version 15");
-    let older = written.replacen("\"version\":15", "\"version\":14", 1).replace("\"reads\":", "\"map\":{\"fog\":true,\"choices\":{\"switches\":{\"borders\":false},\"counters\":\"All\"}},\"reads\":");
+    let current = format!("\"version\":{}", <crate::layout::PagesDocument as crate::document::Document>::VERSION);
+    assert!(written.starts_with(&format!("{{{current},")), "{written}");
+    let older = written.replacen(&current, "\"version\":14", 1).replace("\"reads\":", "\"map\":{\"fog\":true,\"choices\":{\"switches\":{\"borders\":false},\"counters\":\"All\"}},\"reads\":");
     assert!(older.contains("\"map\":{\"fog\""), "{older}");
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&older).unwrap().0;
     assert_eq!(read, doc, "every placement's map overrides are dropped; the one global map setting applies");

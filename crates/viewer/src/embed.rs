@@ -384,9 +384,7 @@ impl Map {
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        if !app::is_diagnostics_shortcut(&event) {
-            self.held().events.push(event);
-        }
+        self.held().events.push(event);
     }
 
     #[must_use]
@@ -415,6 +413,22 @@ impl Map {
         let held = self.held();
         held.viewer.restyle(tokens, styles, reduced);
         held.ctx.request_repaint();
+    }
+
+    pub fn keys(&mut self, keys: &crate::keys::Keys) {
+        let held = self.held();
+        if held.viewer.keys != *keys {
+            held.viewer.keys = keys.clone();
+            held.ctx.request_repaint();
+        }
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
+        self.held().viewer.game_buttons.clone()
+    }
+
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held().viewer.document.as_ref().map(|document| document.content.game_keybinds.clone())
     }
 
     pub fn diagnostics(&mut self, shown: bool) {
