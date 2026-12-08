@@ -232,6 +232,7 @@ dependencies = [
  "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
+ "content-reader-settings",
  "content-reader-sound",
  "content-reader-weather",
  "dashboard-base",
