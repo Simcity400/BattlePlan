@@ -183,10 +183,12 @@ pub struct Transport {
 pub struct Steps {
     pub level: Option<u8>,
     pub filled: f32,
-    pub hovers: [String; 5],
+    pub hovers: [String; app_state::speeds::LEVELS],
     pub missing: Option<String>,
     pub spoken: String,
 }
+
+pub const STEPS: u8 = app_state::speeds::LEVELS as u8;
 
 pub fn speed_parts(label: &str) -> (&str, &str) {
     label.split_once(' ').unwrap_or((label, ""))

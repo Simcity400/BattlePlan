@@ -494,8 +494,8 @@ impl Builder<'_> {
         let c = self.c;
         let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
         let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
-        let columns: Vec<El> = (1..=5).map(|k| el(Style { size: sq(c.speed_step_column, c.speed_group_height), flex_shrink: 0.0, ..Default::default() }, Kind::Step(k), vec![])).collect();
-        let group = c.speed_step_column * 5.0 + c.speed_group_pad_x + c.speed_group_pad_x;
+        let columns: Vec<El> = (1..=super::STEPS).map(|k| el(Style { size: sq(c.speed_step_column, c.speed_group_height), flex_shrink: 0.0, ..Default::default() }, Kind::Step(k), vec![])).collect();
+        let group = c.speed_step_column * f32::from(super::STEPS) + c.speed_group_pad_x + c.speed_group_pad_x;
         let steps = el(
             Style { size: sq(group, c.speed_group_height), padding: pad(c.speed_group_pad_x, c.speed_group_pad_x, 0.0, 0.0), margin: edge(c.speed_play_gap, c.speed_rate_gap, 0.0, 0.0), ..row(0.0) },
             Kind::Control(Ctl::Steps, Skin::plain(Hover::None, c.speed_column_radius)),
@@ -1139,7 +1139,7 @@ mod tests {
         for (m, size) in [(model(Location::Analytics, 3, 3, false), (1600.0, 1000.0)), (narrow(Location::Analytics, false), (800.0, 900.0))] {
             let l = laid(&m, size, &Scroll::default());
             let (play, steps, speed) = (l.rect_of(Ctl::Play).expect("play"), l.rect_of(Ctl::Steps).expect("the step group"), l.rect_of(Ctl::Speed).expect("the rate"));
-            assert_eq!((steps.width(), steps.height()), (c.speed_step_column * 5.0 + c.speed_group_pad_x * 2.0, c.speed_group_height), "{size:?}: the step group is five columns and its padding, 30 tall");
+            assert_eq!((steps.width(), steps.height()), (c.speed_step_column * f32::from(crate::frame::STEPS) + c.speed_group_pad_x * 2.0, c.speed_group_height), "{size:?}: the step group is five columns and its padding, 30 tall");
             assert!(play.x1 <= steps.x0 - c.speed_play_gap + 0.5 && steps.x1 <= speed.x0 - c.speed_rate_gap + 0.5, "{size:?}: play, the steps, then the rate: {play:?} {steps:?} {speed:?}");
             for rect in [play, speed] {
                 assert!((rect.centre().y - steps.centre().y).abs() < 0.5, "{size:?}: one centre line: {rect:?} {steps:?}");

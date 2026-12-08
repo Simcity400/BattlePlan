@@ -205,7 +205,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
                 n.value = Some(steps.spoken.clone());
                 n.description = Some(match (&steps.missing, steps.level) {
                     (Some(_), _) => app_state::speeds::NO_LEVELS.to_owned(),
-                    (None, Some(level)) => steps.hovers[usize::from(level.clamp(1, 5) - 1)].clone(),
+                    (None, Some(level)) => steps.hovers[usize::from(level.clamp(1, super::STEPS) - 1)].clone(),
                     (None, None) => steps.hovers.join(" · "),
                 });
             }
@@ -484,7 +484,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
-                None => t.steps.hovers[usize::from(k.clamp(1, 5) - 1)].clone(),
+                None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
             }),
             _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
         }
@@ -781,7 +781,7 @@ fn steps(ui: &mut egui::Ui, kit: &Kit, response: &egui::Response, acts: &mut Vec
                 egui::Key::ArrowRight => Some(SpeedEvent::Up),
                 egui::Key::ArrowLeft => Some(SpeedEvent::Down),
                 egui::Key::Home => Some(SpeedEvent::Level(1)),
-                egui::Key::End => Some(SpeedEvent::Level(5)),
+                egui::Key::End => Some(SpeedEvent::Level(super::STEPS)),
                 _ => None,
             };
             if let Some(event) = event {
@@ -795,7 +795,7 @@ fn steps(ui: &mut egui::Ui, kit: &Kit, response: &egui::Response, acts: &mut Vec
 }
 
 fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
-    ((((x - group.left() - c.speed_group_pad_x) / c.speed_step_column).floor() as i32) + 1).clamp(1, 5) as u8
+    ((((x - group.left() - c.speed_group_pad_x) / c.speed_step_column).floor() as i32) + 1).clamp(1, i32::from(super::STEPS)) as u8
 }
 
 fn step_at(ctx: &egui::Context, c: &scene_style::ChromeStyle, response: &egui::Response) -> Option<u8> {
