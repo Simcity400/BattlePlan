@@ -38,6 +38,7 @@ mod air_menu;
 mod assets;
 pub(crate) mod availability;
 mod battle_name;
+pub use battle_name::NavalBattleNames;
 pub(crate) mod binding;
 mod border_marker;
 mod commander_tooltips;
@@ -1117,7 +1118,6 @@ impl Asking {
         let mut fresh = read(&self.request(branch, hour, frame, engaged))?;
         if let Read::Refresh { bindings, .. } = &mut fresh.read {
             let key = match self.family.selection {
-                Selection::Naval(_) => "header_container/naval_battle_title",
                 Selection::NavalResult(_) => "name",
                 _ => return Ok(fresh),
             };
