@@ -1218,6 +1218,7 @@ impl Recorder {
                 session,
                 status,
                 names,
+                recordings,
             } => {
                 started.set(true);
                 let target = writes_into.borrow();
@@ -1227,7 +1228,7 @@ impl Recorder {
                     keep_session_root(&settings_path, &root);
                 }
                 if !self.control.stopping() {
-                    self.live(app, &target, session, status, names, probe);
+                    self.live(app, &target, session, status, (names, recordings), probe);
                 }
             }
             Stage::Saving { .. } => self.update(app, |inner| {
@@ -1291,7 +1292,7 @@ impl Recorder {
         target: &Path,
         session: &Path,
         status: Option<&Value>,
-        names: &BTreeMap<String, String>,
+        (names, recordings): (&BTreeMap<String, String>, &BTreeMap<String, PathBuf>),
         probe: Option<&Probe>,
     ) {
         let live = status.map(snapshot::read_live).unwrap_or_default();

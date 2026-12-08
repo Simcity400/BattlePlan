@@ -117,6 +117,10 @@ impl Probe {
         )
     }
 
+    pub fn state_transfer_done(&self) -> Result<bool, &'static str> {
+        engine_native::cgame_state::state_transfer_done(&ProcessMemory(&self.process.handle), self.base)
+    }
+
     pub fn loaded(&self) -> Option<LoadedCampaign> {
         if self.process.handle.signaled().unwrap_or(true) {
             return None;
