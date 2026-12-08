@@ -1,9 +1,7 @@
 use egui::{Rect, Stroke, StrokeKind, Ui, Vec2};
-use scene_marks::{Key, RectStyle, SceneBuilder};
 use scene_style::{ChromeStyle, ColourRole, Tokens, TypeRole};
 
 use crate::metrics::{self, Density};
-use crate::scene::{Live, Paint};
 use crate::text::{colour, radius, rich_text};
 
 pub const ARROWS: [&str; 4] = ["↑", "↓", "←", "→"];
@@ -15,29 +13,6 @@ pub fn font(c: &ChromeStyle, density: Density, part: &str) -> TypeRole {
 
 pub fn ink(c: &ChromeStyle, matched: bool) -> ColourRole {
     if matched { ColourRole::AccentInk } else { c.overlay_ink }
-}
-
-pub fn face(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: scene_marks::Rect, lit: bool) {
-    let c = p.c;
-    let corner = p.tokens.radius.get(scene_style::RadiusRole::Mark);
-    let line = c.control_stroke * p.scale;
-    let fill = if lit { c.button_hover_band } else { c.button_band };
-    b.rect(key, rect, &RectStyle::fill(p.ink(fill)).radius(corner).stroke(line, p.ink(c.control_line)));
-    let lip = scene_marks::Rect::new(rect.x0 + corner.min(rect.width() / 2.0), rect.y1 - line - line, rect.x1 - corner.min(rect.width() / 2.0), rect.y1 - line);
-    b.rect(key.child("lip"), lip, &RectStyle::fill(p.ink(c.control_line)));
-}
-
-pub fn group(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: scene_marks::Rect, live: Live) {
-    let corner = p.tokens.radius.get(p.c.chip_radius);
-    if live.ring {
-        crate::scene::ring(b, p, key, rect, corner, false);
-    }
-}
-
-pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: scene_marks::Rect, refused: bool) {
-    let c = p.c;
-    let (width, line) = if refused { (c.focus_stroke, c.negative_ink) } else { (c.focus_stroke, c.focus_line) };
-    b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.tokens.radius.get(c.chip_radius)).stroke(width * p.scale, p.ink(line)));
 }
 
 fn galley(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, part: &str, matched: bool) -> std::sync::Arc<egui::Galley> {

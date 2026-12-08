@@ -157,8 +157,8 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, radius, false);
                 }
             }
-            Look::KeyGroup => chrome_controls::keycap::group(b, &kit, key, rect, shown),
-            Look::KeyField { refused } => chrome_controls::keycap::field(b, &kit, key, rect, refused),
+            Look::KeyGroup => chrome_controls::scene::keycap_group(b, &kit, key, rect, shown),
+            Look::KeyField { refused } => chrome_controls::scene::keycap_field(b, &kit, key, rect, refused),
             Look::Bare => {}
         }
     }
@@ -383,7 +383,7 @@ impl Painter<'_> {
                 }
                 Kind::Keycap { lit, opacity } => {
                     let kit = at.kit();
-                    chrome_controls::keycap::face(&mut out.b, &chrome_controls::scene::Paint { opacity: kit.opacity * opacity, ..kit }, key, rect, *lit);
+                    chrome_controls::scene::keycap_face(&mut out.b, &chrome_controls::scene::Paint { opacity: kit.opacity * opacity, ..kit }, key, rect, *lit);
                 }
                 Kind::Thumb { at: position, held } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, chrome_controls::scene::Live { held: *held, ..Default::default() }),
             }

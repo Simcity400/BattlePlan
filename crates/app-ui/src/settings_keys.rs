@@ -296,9 +296,6 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<Act
             data.insert_temp(query_key(), query);
         }
     });
-    if recording.is_some() {
-        ctx.request_repaint();
-    }
 }
 
 #[derive(Default)]
