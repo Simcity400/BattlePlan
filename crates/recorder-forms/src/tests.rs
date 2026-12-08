@@ -135,13 +135,18 @@ impl<'p> Writing<'p> {
     }
 
     fn finished(mut self, campaign: Arc<Campaign>) -> Recorded {
+        let (stretches, carried) = (std::mem::take(&mut self.stretches), self.carried);
+        Recorded { campaign, bytes: self.into_bytes(), stretches, carried }
+    }
+
+    fn into_bytes(mut self) -> Vec<u8> {
         if let Some(error) = self.failed {
             panic!("the forms were not written: {error}");
         }
         if let Some((id, last, _)) = self.open.take() {
             finish(&mut self.writer, &mut self.forms, id, last).expect("the last run finishes");
         }
-        Recorded { campaign, bytes: self.writer.into_sink(), stretches: self.stretches, carried: self.carried }
+        self.writer.into_sink()
     }
 }
 
@@ -917,6 +922,68 @@ fn aces_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_946
 fn an_ended_battle_still_listed_after_a_stop_numbers_no_place_again_in_the_case_of_coverage_seed_17142226645597476059() {
     let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(15) }] };
     stopped_and_loaded(&plan, 17_142_226_645_597_476_059, 4).unwrap_or_else(|why| panic!("{why}"));
+}
+
+const BATTLE_PLACES: [(u32, u32); 4] = [(10, 1), (20, 1), (30, 2), (40, 0)];
+const BATTLES: [(u64, u32, i32); 5] = [(1, 10, 0), (2, 20, 1), (3, 30, 2), (4, 40, 3), (5, 10, 4)];
+
+fn land_battles(units: u32) -> dataset::testing::Recording {
+    use replay_data::rows::{CountryLinkRow, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, ProvinceRow, StateRow, TableId, TagNameRow, VariantStatsRow};
+    use dataset::testing::{holder, snapshot};
+    dataset::testing::recording_runs(&[(0, units)], |synthetic, _, ordinal| {
+    let hour = ordinal as i32;
+    snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+    snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+    snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+    snapshot(synthetic, TableId::Provinces, &BATTLE_PLACES.map(|(id, state)| ProvinceRow { id, state, ..ProvinceRow::default() }));
+    snapshot(synthetic, TableId::ProvinceNames, &[] as &[replay_data::rows::ProvinceNameRow]);
+    snapshot(synthetic, TableId::States, &[StateRow { id: 1, ..StateRow::default() }, StateRow { id: 2, ..StateRow::default() }]);
+    snapshot(synthetic, TableId::VariantStats, &[] as &[VariantStatsRow]);
+    let live: Vec<_> = BATTLES.iter().filter(|&&(_, _, start)| (start..=start + 1).contains(&hour) || (start == 4 && hour >= start)).collect();
+    snapshot(synthetic, TableId::LandBattles, &live.iter().map(|&&(combat, _, start_hour)| LandBattleRow { combat, start_hour, ..LandBattleRow::default() }).collect::<Vec<_>>());
+    snapshot(synthetic, TableId::LandCombats, &live.iter().map(|&&(id, province, _)| LandCombatRow { id, province, attackers: vec![1], defenders: vec![2], ..LandCombatRow::default() }).collect::<Vec<_>>());
+    snapshot(synthetic, TableId::LandCombatSides, &live.iter().map(|&&(combat, ..)| LandCombatSideRow { combat, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }).collect::<Vec<_>>());
+    snapshot(synthetic, TableId::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+    snapshot(synthetic, TableId::LandBattleEnds, &[] as &[LandBattleEndRow]);
+    })
+}
+
+#[test]
+fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisation_names_it() {
+    let hours = 7u32;
+    let recording = land_battles(hours);
+    let mut names = dataset::Names::default();
+    names.insert("VICTORY_POINTS_10", "Vorn Crossing");
+    names.insert("VICTORY_POINTS_20", "Brel Ridge");
+    names.insert("VICTORY_POINTS_30", "Vorn Crossing");
+    let facts = Facts { names: Arc::new(names), ..Facts::default() };
+    let raw: Vec<RecordedTable> = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = recording.cursor(0, &[]);
+    for hour in 0..hours as i32 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+    let line = reader.line(0, &recording::Choices::default()).expect("the session's line");
+    let name = native_land::battles_log::BATTLES_LOG.name;
+    let registration = registration(name).expect("the land battles log is registered");
+    let decl = crate::decl::written_of(name).expect("the land battles log is written");
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let form = crate::windows::log_form(&reader, decl, registration, &instance, &facts).expect("the land battles log's form opens");
+    let page = |limit: u32| crate::windows::page(&reader, &line, &recording::Generation::new(0), &form, hours as i32 - 1, &dataset::log_read::Ask { offset: 0, limit, filter: None }).expect("the page reads");
+    let shown = |page: &dataset::log_read::Page| -> Vec<(Option<String>, Cell)> {
+        page.rows.iter().rev().map(|row| (row.occurrence.cells[native_land::battles_log::PLACE].text().and_then(widget_data::TextValue::text).map(|text| text.as_str().to_owned()), row.occurrence.cells[native_land::battles_log::NUMBER].clone())).collect()
+    };
+    let n = |n: i128| Cell::Value(widget_data::Value::known(widget_data::Fixed::integer(n)));
+    let unnumbered = Cell::Value(widget_data::Value::NotRecorded(dataset::rows::reason(native_land::battles_log::NOT_NUMBERED)));
+    let place = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        shown(&page(10)),
+        [(place("Vorn Crossing"), n(1)), (place("Brel Ridge"), n(1)), (place("Vorn Crossing"), n(2)), (place("Province 40"), unnumbered.clone()), (place("Vorn Crossing"), n(3))],
+        "each battle is numbered among the battles before it whose place reads the same in the recording's localisation, and a place with no name numbers none"
+    );
+    assert_eq!(shown(&page(2)), [(place("Province 40"), unnumbered), (place("Vorn Crossing"), n(3))], "a page of the newest battles still counts the battles before it");
 }
 
 #[test]
