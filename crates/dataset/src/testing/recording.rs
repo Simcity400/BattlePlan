@@ -101,7 +101,7 @@ impl Cursor<'_> {
         self.0.readers[0].inputs.inputs().iter().map(|input| of(input.table(), crate::source::Source { input, store })).max_by_key(rank).unwrap_or(Standing::Complete)
     }
 
-    pub(super) fn store(&self) -> &Store {
+    pub fn store(&self) -> &Store {
         self.0.journal.store()
     }
 }
