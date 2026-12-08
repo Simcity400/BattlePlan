@@ -275,6 +275,33 @@ pub struct ExportShown<'a> {
     pub counts: Option<(u64, f64)>,
     pub encoder: Option<&'a str>,
     pub summary: Option<&'a ScheduleSummary>,
+    pub units: Option<&'a [UnitChoice]>,
+    pub bands: &'a [Band],
+    pub need: Option<&'a Result<crate::export_plan::Need, String>>,
+    pub countries: &'a [crate::header::Country],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnitChoice {
+    pub unit: app_state::export::UnitRef,
+    pub name: String,
+    pub commander: Option<String>,
+    pub group: bool,
+    pub ended: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandKind {
+    Front,
+    Held,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Band {
+    pub first: i32,
+    pub last: i32,
+    pub kind: BandKind,
+    pub said: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

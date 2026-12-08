@@ -17,7 +17,7 @@ pub const TABLES: [TableId; 8] = [
     TableId::ArmyGroupMembers,
 ];
 
-pub const NO_COUNTRY: &str = "Choose a country to follow";
+pub const NO_COUNTRY: &str = app_state::export::CHOOSE_A_COUNTRY;
 pub const NEVER_SEEN: &str = "The followed target is not in the recording anywhere in this range";
 pub const NO_PROVINCES: &str = "The map's province links did not load, so Follow cannot frame its target";
 
@@ -136,4 +136,65 @@ pub fn followed(frames: &Frames, branch: u64, hours: &[i32], camera: &CameraSpec
     let stretches = held.held.iter().map(|stretch| Stretch { first: hours[stretch.first as usize], last: hours[stretch.last as usize], reason: stretch.reason.clone() }).collect();
     let fronts = follow::spans(0, &fronts).into_iter().map(|(first, last)| (hours[first as usize], hours[last as usize])).collect();
     Ok(Followed { targets: held.targets, held: stretches, fronts })
+}
+
+pub const UNIT_TABLES: [TableId; 7] = [TableId::CountryLinks, TableId::Countries, TableId::Divisions, TableId::DivisionStatus, TableId::OrdersGroups, TableId::UnitLeaders, TableId::Characters];
+pub const UNIT_SAMPLES: i32 = 160;
+
+fn text(name: &replay_data::rows::Recorded<Option<Vec<u8>>>) -> Option<String> {
+    match name {
+        replay_data::rows::Recorded::Value(Some(name)) if !name.is_empty() => Some(String::from_utf8_lossy(name).into_owned()),
+        _ => None,
+    }
+}
+
+pub fn unit_hours(from: i32, to: i32) -> Vec<i32> {
+    let step = ((to - from) / UNIT_SAMPLES).max(1);
+    let mut hours: Vec<i32> = (from..to).step_by(step as usize).collect();
+    hours.push(to);
+    hours
+}
+
+pub fn units(frames: &Frames, branch: u64, hours: &[i32], slot: u32) -> Vec<app_base::ui_types::UnitChoice> {
+    use app_base::ui_types::UnitChoice;
+    let mut armies: BTreeMap<u64, (UnitChoice, i32)> = BTreeMap::new();
+    let mut divisions: BTreeMap<u64, (UnitChoice, i32)> = BTreeMap::new();
+    let last = hours.last().copied().unwrap_or_default();
+    for &hour in hours {
+        let Framed::Frame(frame) = frames.at(branch, hour, &UNIT_TABLES, None) else { continue };
+        let at = Hour { frame: &frame, hour };
+        let Ok(links) = at.links() else { continue };
+        let ours = |country: u32| links.get(&country) == Some(&slot);
+        let leaders: BTreeMap<u32, u32> = frame.complete::<tables::UnitLeaders>().map(|rows| rows.iter().map(|row| (row.id, row.character_id)).collect()).unwrap_or_default();
+        let characters: BTreeMap<u32, String> = frame.complete::<tables::Characters>().map(|rows| rows.iter().filter(|row| !row.name.is_empty()).map(|row| (row.id, String::from_utf8_lossy(&row.name).into_owned())).collect()).unwrap_or_default();
+        if let Ok(groups) = frame.complete::<tables::OrdersGroups>() {
+            for row in groups.iter().filter(|row| ours(row.country)) {
+                let commander = u32::try_from(row.leader).ok().and_then(|leader| leaders.get(&leader)).and_then(|character| characters.get(character)).cloned();
+                let name = text(&row.name).unwrap_or_else(|| format!("Army {}", row.handle));
+                let choice = UnitChoice { unit: UnitRef::Army(row.handle), name, commander, group: row.is_army_group != 0, ended: None };
+                armies.insert(row.handle, (choice, hour));
+            }
+        }
+        let names: BTreeMap<u64, String> = frame.complete::<tables::DivisionStatus>().map(|rows| rows.iter().filter_map(|row| text(&row.name).map(|name| (row.division, name))).collect()).unwrap_or_default();
+        if let Ok(rows) = frame.complete::<tables::Divisions>() {
+            for row in rows.iter().filter(|row| ours(row.logical_owner)) {
+                let name = names.get(&row.id).cloned().unwrap_or_else(|| format!("Division {}", row.id));
+                divisions.insert(row.id, (UnitChoice { unit: UnitRef::Division(row.id), name, commander: None, group: false, ended: None }, hour));
+            }
+        }
+    }
+    let ended = |(mut choice, seen): (UnitChoice, i32)| {
+        if seen < last {
+            choice.ended = Some(format!("Not seen after {}", widget_core::date::format_date_time(seen)));
+        }
+        choice
+    };
+    armies.into_values().map(ended).chain(divisions.into_values().map(ended)).collect()
+}
+
+pub fn bands(followed: &Followed) -> Vec<app_base::ui_types::Band> {
+    use app_base::ui_types::{Band, BandKind};
+    let fronts = followed.fronts.iter().map(|&(first, last)| Band { first, last, kind: BandKind::Front, said: format!("Front · {} to {}", date(first), date(last)) });
+    let held = followed.held.iter().map(|stretch| Band { first: stretch.first, last: stretch.last, kind: BandKind::Held, said: stretch.reason.clone() });
+    fronts.chain(held).collect()
 }

@@ -865,7 +865,26 @@ fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control
     Ok(shot.shot.rgba)
 }
 
+pub struct Previewed {
+    pub shot: app_capture::Shot,
+    pub bands: Vec<app_base::ui_types::Band>,
+}
+
 pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot, String> {
+    previewed(run, target).map(|previewed| previewed.shot)
+}
+
+pub fn need(run: &Run<'_>) -> Result<app_base::export_plan::Need, String> {
+    limit::need(run, &mut Quiet).map_err(|stopped| stopped.why())
+}
+
+pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, to: i32) -> Vec<app_base::ui_types::UnitChoice> {
+    let native = reader.native();
+    let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+    follow::units(&frames, branch, &follow::unit_hours(from, to), slot)
+}
+
+pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, String> {
     let plan = plan(run.recipe, run.reader)?;
     let mut painter = Painter::new(run)?;
     let mut last = None;
@@ -878,7 +897,11 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot
     }
     let key = last.ok_or(EMPTY)?;
     let pixels = rgba(&mut painter, run.device, key, run.control, &mut Quiet).map_err(|stopped| stopped.why())?;
-    Ok(app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels })
+    let bands = match &painter.subject {
+        Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
+        Subject::Page(_) => Vec::new(),
+    };
+    Ok(Previewed { shot: app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels }, bands })
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
@@ -1271,11 +1294,13 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
         return Err(why.to_owned());
     }
     let widgets = match &args.target {
-        Target::Page(page) => args.slots.iter().filter(|(held, _)| held == page).map(|(_, id)| *id).collect(),
+        Target::Page(page) => args.slots.iter().filter(|(held, ..)| held == page).map(|(_, id, _)| *id).collect(),
         _ => Vec::new(),
     };
-    let slots = if matches!(args.target, Target::Map) { args.slots.iter().cloned().map(Some).collect() } else { Vec::new() };
-    let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets };
+    let map = matches!(args.target, Target::Map);
+    let slots = if map { args.slots.iter().map(|(page, id, _)| Some((page.clone(), *id))).collect() } else { Vec::new() };
+    let placed = if map { args.slots.iter().map(|(.., placed)| *placed).collect() } else { Vec::new() };
+    let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets, placed };
     if matches!(args.target, Target::Map) && layout.slots.len() < layout.template.slots() {
         return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()));
     }

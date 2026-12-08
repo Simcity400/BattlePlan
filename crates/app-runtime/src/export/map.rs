@@ -179,6 +179,7 @@ pub(super) struct Map {
     path: CameraPath,
     pub(super) follow: Option<FollowCamera>,
     region: Option<Rect>,
+    pending: Option<video_export::camera::View>,
 }
 
 fn named(failed: &[video_export::readiness::Failed]) -> String {
@@ -227,7 +228,8 @@ impl Map {
         };
         let path = CameraPath::of(job, output_seconds);
         let follow = FollowCamera::of(run)?;
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region })
+        let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
+        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region, pending })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
@@ -249,7 +251,7 @@ impl Map {
                 follow.prepare(&self.map, size).map_err(|why| control.stopped(why))?;
             }
         }
-        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position)));
+        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position))).or(self.pending);
         if let Some(view) = followed.or_else(|| position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time))) {
             self.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
         }

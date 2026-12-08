@@ -2757,6 +2757,48 @@ impl Viewer {
         Some(Placement::map(center, high))
     }
 
+    pub(crate) fn reframed(&self, from: Placement, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let map = viewer_gpu::camera::MapSize::of(&document.map);
+        let mut camera = Placement::map(from.center, from.height).on(map, document.map_defines);
+        if let Some((start, end)) = drag {
+            camera.pan(start, end, frame);
+        }
+        if notches != 0 {
+            let texels = document.assets.heightmap_texels();
+            let fits = texels.len() as u64 == u64::from(document.map.width) * u64::from(document.map.height);
+            let floor = |x: f32, z: f32| if fits { terrain_height(&document.map, texels, [x, z]) } else { 0.0 };
+            let ground = motion_ground_point(&camera, at, frame, &document.map, texels).ok().flatten();
+            let steps: Vec<i32> = std::iter::repeat_n(notches.signum(), notches.unsigned_abs() as usize).collect();
+            let mut motion = Motion::default();
+            motion.wheel(&camera, &document.camera_law, 1.0 / 60.0, &steps, ground, &floor);
+            if let Some(target) = motion.target() {
+                (camera.center, camera.height) = (target.center, target.height);
+            }
+        }
+        let [low, high] = document.map_defines.heights;
+        camera.height = camera.height.clamp(low, high);
+        camera.clamp_center(frame);
+        Some(camera.placement())
+    }
+
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        Some(crate::video_export::cropped_placement(&camera, view, crop))
+    }
+
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2]) -> Option<crate::video_export::CropRect> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
+        let height = framing.height / reference.height.max(f32::MIN_POSITIVE);
+        let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
+        let width = height * aspect;
+        let (cx, cy) = (sx / view[0].max(1) as f32, sy / view[1].max(1) as f32);
+        Some(crate::video_export::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
+    }
+
     pub(crate) fn camera_limits(&self) -> Option<[f32; 2]> {
         self.document.as_ref().map(|document| document.map_defines.heights)
     }
