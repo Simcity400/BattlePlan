@@ -165,6 +165,15 @@ inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/sche
 command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
 
 [[job]]
+name = "agent-schema"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+inputs = ["crates/app-agent/schema-v1.json", "tools/check-agent-schema.py"]
+command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
+
+[[job]]
 name = "feature-unification"
 group = "windows"
 tier = "check"

@@ -84,18 +84,28 @@ def recordings_task(args):
 
 
 CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
-RECORDER_CLI = {"battleplan-recorder-cli", "battleplan-recorder-cli.exe", "recorder", "recorder.exe"}
+CLI = {"battleplan-cli", "battleplan-cli.exe"}
+GONE = {"battleplan-recorder-cli", "battleplan-recorder-cli.exe", "recorder", "recorder.exe"}
+CAPTURING = {"record", "detach", "refresh", "finalize"}
+
+
+def standalone_recorder(names):
+    """Whether a command runs the standalone recorder (`battleplan-cli dev record|detach|refresh|finalize`)."""
+    return any(name in CLI and names[at + 1:at + 2] == ["dev"] and names[at + 2:at + 3] and names[at + 2] in CAPTURING for at, name in enumerate(names))
 
 
 def capture_guard(command, work):
     """Refuses a recorder or smoke command that does not send its output into scratch (their defaults are the user's
     own capture library), and the tray recorder, which writes to its configured save folder whatever it is given."""
-    if any(" " in part.strip() and ("recorder" in part.lower() or "smoke.ps1" in part.lower()) for part in command):
+    if any(" " in part.strip() and ("recorder" in part.lower() or "battleplan-cli" in part.lower() or "smoke.ps1" in part.lower()) for part in command):
         raise RuntimeError("give a recorder or smoke command as separate arguments, not inside one shell string")
-    names = {Path(part.strip('"')).name.lower() for part in command}
+    listed = [Path(part.strip('"')).name.lower() for part in command]
+    names = set(listed)
     if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
         raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
-    recorder_cli = bool(RECORDER_CLI & names)
+    if GONE & names:
+        raise RuntimeError("battleplan-recorder-cli.exe is gone: run `battleplan-cli dev …` (standalone recording is `battleplan-cli dev record --out DIR --confirm`)")
+    recorder_cli = standalone_recorder(listed)
     if not recorder_cli and "smoke.ps1" not in names:
         return
     given = [command[index + 1] for index, part in enumerate(command[:-1]) if part.lower() in CAPTURE_FLAGS]
