@@ -173,7 +173,7 @@ fn half(v: f32) -> f32 {
 }
 
 fn side_colours(tokens: &Tokens) -> [Color; 2] {
-    super::battle_pane::side_colours(tokens)
+    super::land_battle::side_colours(tokens)
 }
 
 #[expect(clippy::too_many_arguments, reason = "draws both naval battle side cards keeping ships, convoys, losses and IC strictly separate")]

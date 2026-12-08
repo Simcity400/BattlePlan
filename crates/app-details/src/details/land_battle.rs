@@ -104,8 +104,10 @@ fn format_ic_whole(raw: i64) -> String {
     }
 }
 
-fn side_colours(tokens: &Tokens) -> [Color; 2] {
-    super::battle_pane::side_colours(tokens)
+pub fn side_colours(tokens: &Tokens) -> [Color; 2] {
+    let attacker = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Warning).into());
+    let defender = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
+    [attacker, defender]
 }
 
 fn half(v: f32) -> f32 {
