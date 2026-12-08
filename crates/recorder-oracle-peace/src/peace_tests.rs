@@ -650,12 +650,14 @@ fn recorded_event_loss_stops_finalizer_completeness_crossing_it() {
     let check = |loss: Option<(u64, i32, i32)>| {
         let mut replay = settlement_replay(vec![frame(99), resident.clone(), frame(101)]);
         if let Some((branch, after_hour, hour)) = loss {
-            replay.controls.push(ControlRecord::EventLoss {
+            let mut controls = replay.controls.to_vec();
+            controls.push(ControlRecord::EventLoss {
                 session: 1,
                 branch,
                 after_hour,
                 hour,
             });
+            replay.controls = controls.into();
         }
         let mut report = Report::default();
         compare_recorded_settlements(&replay, &frame(101), &saved, &mut report).unwrap();
