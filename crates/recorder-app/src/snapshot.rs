@@ -1,4 +1,8 @@
-use crate::flags::{FlagImage, flag_keys};
+use crate::{
+    fault::Notice,
+    flags::{FlagImage, flag_keys},
+    words,
+};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,32 +28,8 @@ pub enum OmissionReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OmittedLoads {
     pub loads: usize,
+    pub hours: u64,
     pub reason: Option<OmissionReason>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Problem {
-    pub text: String,
-    pub detail: String,
-    pub failed: bool,
-}
-
-impl Problem {
-    pub fn failure(text: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            detail: detail.into(),
-            failed: true,
-        }
-    }
-
-    pub fn caveat(text: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            detail: detail.into(),
-            failed: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,7 +45,7 @@ pub struct Snapshot {
     pub spool_bytes: Option<u64>,
     pub started_at: Option<u64>,
     pub stopping: bool,
-    pub problem: Option<Problem>,
+    pub problem: Option<Notice>,
     pub automatic: bool,
     pub session: Option<String>,
     pub flag: Option<FlagImage>,
@@ -84,7 +64,7 @@ pub struct Live {
     pub hour: Option<i32>,
     pub hours: Option<u64>,
     pub spool_bytes: Option<u64>,
-    pub problem: Option<Problem>,
+    pub problem: Option<Notice>,
     pub flag_keys: Option<Vec<String>>,
     pub build_warning: Option<String>,
     pub behind: Option<u64>,
@@ -115,21 +95,9 @@ pub fn read_live(status: &Value) -> Live {
     let dropped = status["dropped_frames"].as_u64().unwrap_or(0);
     let stalled = status["dropped_spool_stalled"].as_u64().unwrap_or(0);
     let problem = if status["capture_failed"] == true {
-        Some(Problem::failure(
-            "Recording stopped early. Recovering the captured part.",
-            detail,
-        ))
+        Some(words::stopped_early(&detail))
     } else if dropped > 0 {
-        let hours = |n: u64| if n == 1 { "1 hour".to_owned() } else { format!("{n} hours") };
-        let lost = format!("{} couldn’t be recorded", hours(dropped));
-        let text = if stalled >= dropped {
-            format!("{lost}: the recorder fell behind.")
-        } else if stalled > 0 {
-            format!("{lost}, {stalled} of them because the recorder fell behind.")
-        } else {
-            format!("{lost}.")
-        };
-        Some(Problem::caveat(text, detail))
+        Some(words::dropped_hours(dropped, stalled, &detail))
     } else {
         None
     };
@@ -170,6 +138,7 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fault::Tone;
     use serde_json::json;
 
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
@@ -188,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn live_status_names_the_campaign_hour_size_and_lost_hours() {
+    fn live_status_names_the_campaign_hour_size_and_counts_lost_hours_with_a_short_cause() {
         let live = read_live(&json!({
             "campaign": CAMPAIGN, "hours": 12, "last_hour": 59_000_000,
             "spool_bytes": 4096, "dropped_frames": 2, "last_error": "queue full",
@@ -196,17 +165,13 @@ mod tests {
         assert_eq!(live.campaign.as_deref(), Some(CAMPAIGN));
         assert_eq!(live.hour, Some(59_000_000));
         assert_eq!((live.hours, live.spool_bytes), (Some(12), Some(4096)));
-        assert_eq!(
-            live.problem,
-            Some(Problem::caveat(
-                "2 hours couldn’t be recorded.",
-                "queue full"
-            ))
-        );
+        let lost = live.problem.expect("lost hours are a problem");
+        assert_eq!((lost.tone, lost.title.as_str(), lost.quantity.as_deref()), (Tone::Warning, "Hours Not Recorded", Some("2 Hours")));
+        assert_eq!((lost.reason, lost.details.as_deref()), (None, Some("queue full")));
         let one = read_live(
             &json!({"campaign": CAMPAIGN, "hours": 3, "last_hour": 1, "dropped_frames": 1}),
         );
-        assert_eq!(one.problem.unwrap().text, "1 hour couldn’t be recorded.");
+        assert_eq!(one.problem.unwrap().quantity.as_deref(), Some("1 Hour"));
         let stalled = |dropped: u64, stalled: u64| {
             read_live(&json!({
                 "campaign": CAMPAIGN, "hours": 3, "last_hour": 1,
@@ -214,17 +179,11 @@ mod tests {
             }))
             .problem
             .unwrap()
-            .text
+            .reason
         };
-        assert_eq!(
-            stalled(5, 3),
-            "5 hours couldn’t be recorded, 3 of them because the recorder fell behind."
-        );
-        assert_eq!(
-            stalled(1, 1),
-            "1 hour couldn’t be recorded: the recorder fell behind."
-        );
-        assert_eq!(stalled(2, 0), "2 hours couldn’t be recorded.");
+        assert_eq!(stalled(5, 3).as_deref(), Some("The recorder fell behind for 3 of them."));
+        assert_eq!(stalled(1, 1).as_deref(), Some("The recorder fell behind."));
+        assert_eq!(stalled(2, 0), None);
     }
 
     #[test]
@@ -273,13 +232,10 @@ mod tests {
         let live = read_live(
             &json!({"capture_failed": true, "error": "collector allocation failed", "hours": 5, "last_hour": 9}),
         );
-        assert_eq!(
-            live.problem,
-            Some(Problem::failure(
-                "Recording stopped early. Recovering the captured part.",
-                "collector allocation failed"
-            ))
-        );
+        let stopped = live.problem.expect("a failed capture is a problem");
+        assert_eq!((stopped.tone, stopped.title.as_str()), (Tone::Error, "Recording Stopped Early"));
+        assert_eq!(stopped.reason.as_deref(), Some("Recovering the captured part."));
+        assert_eq!(stopped.details.as_deref(), Some("collector allocation failed"));
     }
 
     #[test]
@@ -297,7 +253,7 @@ mod tests {
             snapshot.phase = phase;
             assert_eq!(snapshot.light(), light, "{phase:?}");
         }
-        snapshot.problem = Some(Problem::caveat("2 hours couldn’t be recorded.", ""));
+        snapshot.problem = Some(Notice::warning("Hours Not Recorded").quantity("2 Hours"));
         for phase in [Phase::Waiting, Phase::Recording, Phase::Saving] {
             snapshot.phase = phase;
             assert_eq!(snapshot.light(), Light::Problem, "{phase:?}");

@@ -189,21 +189,31 @@ pub fn probe_withheld(error: &str) -> bool {
     error.starts_with(PROBE_WITHHELD)
 }
 
-pub fn problem_text(error: &str, started: bool) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    UnknownBuild,
+    AnotherRecorder,
+    Unfinished,
+    UserFolder,
+    Stopped,
+    NotStarted,
+}
+
+pub fn trouble(error: &str, started: bool) -> Trouble {
     if error.contains("withheld: the game build is unrecognised") {
-        "This game build isn’t recognised. Nothing it holds could be checked, so nothing was recorded."
+        Trouble::UnknownBuild
     } else if error == COLLECTOR_LOADED || error == GAME_CLAIMED {
-        "Another recorder is connected to this game. Close the other recorder to record here."
+        Trouble::AnotherRecorder
     } else if error.starts_with("recording completion is partial")
         || error.contains("spool retained")
     {
-        "Recording couldn’t be finished. The captured data was kept."
+        Trouble::Unfinished
     } else if error.contains("Paradox user folder") || error.contains("Paradox user directory") {
-        "The Paradox user folder wasn’t found. Choose it in Settings."
+        Trouble::UserFolder
     } else if started {
-        "Recording stopped because of an error."
+        Trouble::Stopped
     } else {
-        "Recording couldn’t start."
+        Trouble::NotStarted
     }
 }
 
