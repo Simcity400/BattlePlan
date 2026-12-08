@@ -2,7 +2,11 @@ use crate::refused::Refused;
 
 pub const MAGIC: &[u8; 8] = b"H4COLUMN";
 
-pub const FORMAT: u32 = 18;
+pub const CUTOVER_FORMAT: u32 = 19;
+
+pub const FORMAT: u32 = 19;
+
+pub const LEGACY_CONVERT_FORMAT: u32 = 18;
 
 pub const HEADER_BYTES: usize = 12;
 
@@ -15,17 +19,35 @@ pub fn header() -> [u8; HEADER_BYTES] {
     bytes
 }
 
-pub fn check(header: &[u8]) -> Result<(), Refused> {
+pub fn format_of(header: &[u8]) -> Result<u32, Refused> {
     if header.starts_with(OLDER_LAYOUT_MAGIC) {
         return Err(Refused::OlderFormat { format: None });
     }
     if header.len() < HEADER_BYTES || header[..8] != *MAGIC {
         return Err(Refused::NotARecording);
     }
-    let format = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    match format.cmp(&FORMAT) {
-        std::cmp::Ordering::Equal => Ok(()),
-        std::cmp::Ordering::Less => Err(Refused::OlderFormat { format: Some(format) }),
-        std::cmp::Ordering::Greater => Err(Refused::NewerFormat { format }),
+    Ok(u32::from_le_bytes([header[8], header[9], header[10], header[11]]))
+}
+
+pub fn check(header: &[u8]) -> Result<u32, Refused> {
+    let format = format_of(header)?;
+    if format < CUTOVER_FORMAT {
+        return Err(Refused::OlderFormat { format: Some(format) });
+    }
+    if format > FORMAT {
+        return Err(Refused::NewerFormat { format });
+    }
+    Ok(format)
+}
+
+pub fn check_legacy_v18(header: &[u8]) -> Result<(), Refused> {
+    let format = format_of(header)?;
+    if format == LEGACY_CONVERT_FORMAT {
+        return Ok(());
+    }
+    if format < LEGACY_CONVERT_FORMAT {
+        Err(Refused::OlderFormat { format: Some(format) })
+    } else {
+        Err(Refused::NewerFormat { format })
     }
 }

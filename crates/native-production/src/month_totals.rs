@@ -159,12 +159,16 @@ impl MonthTotals {
         }
         let closing = month_last_hour(month) == hour;
         for (id, amount) in rows {
+            let unchanged = self.open.get(&id) == Some(&amount);
             if closing {
                 self.closed_rows.insert(id, amount.clone());
-            } else {
+                if !unchanged {
+                    self.set(id, amount);
+                }
+            } else if !unchanged {
                 self.open.insert(id, amount.clone());
+                self.set(id, amount);
             }
-            self.set(id, amount);
         }
         if closing {
             self.open.clear();
