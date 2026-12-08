@@ -286,6 +286,7 @@ pub struct Live {
 
 impl Live {
     pub fn new(kind: Kind, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let panel = match kind {
             Kind::Chart(c) => Panels::Chart(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size)), Box::new(Feed::new(c))),
             _ => Panels::Bars(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size))),

@@ -685,7 +685,8 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         tops.push((y, h));
         y += h;
     }
-    let extent = y;
+    let trim = widget_core::list::spans(&tops, y, rect.height()).tighten(0.0, cx.styles.frame.row_tighten);
+    let extent = y - widget_core::list::tightened(&mut tops, trim);
     let (scroll, whole) = {
         let track = widget_core::list::spans(&tops, extent, rect.height());
         let scroll = track.clamp(c.state.list.scroll.at());

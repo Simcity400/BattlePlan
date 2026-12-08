@@ -469,6 +469,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let lines = model.rows.len() as f32 + 1.0;
     let fitted = (fits(grid_y1 - grid_y0) / lines).floor();
     let ch = clamp(cw.min(fitted), row_min, st.row_height.max(row_min));
+    let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };
     let column_flag = (sums.flags() && cw - st.cell_gap >= st.flag_min_width).then(|| {

@@ -664,10 +664,18 @@ mod tests {
     use crate::body::{Body, Subject};
     use crate::ctx::Ctx;
     use crate::family::{Family, Input, Intent};
-    use crate::frame::FrameContent;
+    use crate::frame::{FrameContent, FrameImpl, FrameLayout};
     use crate::out::Out;
     use crate::panel::Panel;
     use crate::tooltip::Tooltip;
+
+    fn bare_frame() {
+        fn layout(_: &FrameContent, width: f32, height: f32, _: bool, _: &Ctx<'_>) -> FrameLayout {
+            let body = Rect::new(0.0, 0.0, width, height);
+            FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() }
+        }
+        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {} });
+    }
 
     struct Echo;
 
@@ -708,6 +716,7 @@ mod tests {
 
     #[test]
     fn a_click_presses_and_releases_and_a_placed_wheel_turns_where_it_is() {
+        bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
         let text = MonoMeasure { em: 0.5 };

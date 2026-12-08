@@ -37,6 +37,7 @@
   "typeaheadResetMs": 700,
   "scrollMotion": "motion-settle",
   "scrollRestMs": 120,
+  "rowTighten": 1,
   "loadingLabelDelayMs": 2000,
   "pulseMs": 1800,
   "pulseLowOpacity": 0.35,

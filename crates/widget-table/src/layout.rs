@@ -487,9 +487,10 @@ fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
     live(&lines[i]) && lines[i + 1..].iter().find(|l| l.level <= 1).is_some_and(|n| !live(n))
 }
 
-fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, base: f32) -> Geometry {
+fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, (full, trim): (f32, f32)) -> Geometry {
     let lines = &o.lines[..range.end];
-    let height = |s: usize| line_height(model, &lines[s], st, base);
+    let base = full - trim;
+    let height = |s: usize| line_height(model, &lines[s], st, full) - trim;
     let mut list: Vec<(u32, f32)> = match pick {
         None => o.specials.iter().map(|&s| s as usize).filter(|s| range.contains(s)).map(|s| ((s - range.start) as u32, height(s))).collect(),
         Some(p) => p.iter().enumerate().filter(|(_, s)| !(lines[**s as usize].is_row() && lines[**s as usize].level == 1)).map(|(k, s)| (k as u32, height(*s as usize))).collect(),
@@ -647,10 +648,18 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
         let (pick, ghost) = order::retained(model, &order, range.clone(), top_n);
-        let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, base);
+        let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0));
         let x = body.x0 + p as f32 * (pane_w + gutter);
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
+    let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
+    let trim = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, cx.styles.frame.row_tighten);
+    if trim > 0.0 {
+        for p in &mut panes {
+            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim));
+        }
+    }
+    let base = base - trim;
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let at = state.list.scroll.at();
     let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == at && at > 0.0).and_then(|a| {

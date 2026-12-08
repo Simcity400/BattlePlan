@@ -1011,7 +1011,9 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         tops.push((y, rh));
         y += rh;
     }
-    let extent = y;
+    let trim = widget_core::list::spans(&tops, y, viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let extent = y - widget_core::list::tightened(&mut tops, trim);
+    let row_h = row_h - trim;
     let (scroll, window) = {
         let track = widget_core::list::spans(&tops, extent, viewport);
         let scroll = track.clamp(state.list.scroll.at());

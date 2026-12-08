@@ -298,7 +298,9 @@ fn fifteen_hundred_countries_place_only_the_cells_the_viewport_shows() {
     state.scroll_x = 26.0 * 700.0;
     let d = draw::<HeatMatrix>(&kit, &m, None, &state, body(640.0, 560.0));
     let placed: usize = d.layout.visible.iter().map(|r| r.cells.len()).sum();
-    assert!(placed <= 32 * 32, "{placed} cells placed");
+    let g = &d.layout.geo;
+    let shown = |span: f32, pitch: f32| (span / pitch).ceil() as usize + 1;
+    assert!(placed <= shown(g.grid.height(), g.ch) * shown(g.grid.width(), g.cw), "{placed} cells placed for a {}x{} grid of {}x{} cells", g.grid.width(), g.grid.height(), g.cw, g.ch);
     assert!(d.layout.visible.first().is_some_and(|r| r.index >= 690), "the window is where the scroll is");
     let cells = d.scene.semantics().into_iter().filter(|n| n.role == Role::Cell).count();
     assert_eq!(cells, placed, "each placed cell is one node");

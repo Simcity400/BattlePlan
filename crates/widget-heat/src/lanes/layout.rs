@@ -154,6 +154,7 @@ pub struct Geo {
     pub value: Option<(f32, f32)>,
     pub label_h: f32,
     pub row_h: f32,
+    pub section_h: f32,
     pub lanes_extent: f32,
     pub extent: f32,
     pub start: i32,
@@ -447,8 +448,19 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let sections = model.lanes.len() - lanes;
     let room = if lanes > 0 { ((viewport - sections as f32 * st.section_height - st.add_height) / lanes as f32).floor() - st.row_gap - label_h } else { st.row_height };
     let track_row = if stacked { st.row_min } else { room.clamp(st.row_min, st.row_max) };
-    let row_h = label_h + track_row;
-    let lanes_extent = fits(lanes as f32 * (row_h + st.row_gap) + sections as f32 * st.section_height - st.row_gap);
+    let full = label_h + track_row;
+    let spans: Vec<(f32, f32)> = (0..model.lanes.len())
+        .scan(0.0, |y, i| {
+            let (h, gap) = if facts::is_section(model, i) { (st.section_height, 0.0) } else { (full, st.row_gap) };
+            let span = (*y, h);
+            *y += h + gap;
+            Some(span)
+        })
+        .collect();
+    let extent = |row: f32, section: f32| fits(lanes as f32 * (row + st.row_gap) + sections as f32 * section - st.row_gap);
+    let trim = widget_core::list::spans(&spans, extent(full, st.section_height), viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let (row_h, section_h) = (full - trim, st.section_height - trim);
+    let lanes_extent = extent(row_h, section_h);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     Geo {
         body,
@@ -461,6 +473,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         value,
         label_h,
         row_h,
+        section_h,
         lanes_extent,
         extent: lanes_extent + st.row_gap + st.add_height,
         start: spec.start,
@@ -483,7 +496,7 @@ fn tops_of(model: &LanesModel, order: &[usize], geo: &Geo, cx: &Ctx<'_>) -> Vec<
     let mut y = 0.0;
     for &i in order {
         let section = facts::is_section(model, i);
-        let h = if section { st.section_height } else { geo.row_h };
+        let h = if section { geo.section_h } else { geo.row_h };
         tops[i] = (y, h);
         y += h + if section { 0.0 } else { st.row_gap };
     }
