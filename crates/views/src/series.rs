@@ -618,7 +618,7 @@ pub fn unattributed_name() -> TextValue {
 }
 
 pub fn nothing_of(measure: &str) -> String {
-    format!("No {} at this date.", measure.to_lowercase())
+    format!("No {measure}")
 }
 
 pub fn real(values: &[Value]) -> bool {
