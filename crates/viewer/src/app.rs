@@ -877,6 +877,7 @@ pub struct Viewer {
     overlay_generation: Option<u64>,
     overlay_clock_unavailable: bool,
     overlay_drawn_fraction: Option<f32>,
+    overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
     pub(crate) chrome_hidden: bool,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
@@ -1483,6 +1484,7 @@ impl Viewer {
             overlay_layered: None,
 
             overlay_drawn_fraction: None,
+            overlay_painted_at: None,
             chrome_hidden: false,
             overlay_lookups: None,
 
@@ -2216,6 +2218,7 @@ impl Viewer {
         self.overlay_unpainted = true;
         self.overlay_fraction = None;
         self.overlay_drawn_fraction = None;
+        self.overlay_painted_at = None;
         self.overlay_loading
             .push(format!("the overlay is withheld: {why}"));
     }
@@ -2355,6 +2358,7 @@ impl Viewer {
                 self.overlay_clock_unavailable = clock_unavailable;
                 self.overlay_fraction = Some(hour_fraction);
                 self.overlay_drawn_fraction = Some(hour_fraction);
+                self.overlay_painted_at = Some(at);
                 Ok(None)
             }
             PaintingPlaced::Refused(why) => {
@@ -2485,6 +2489,7 @@ impl Viewer {
         self.overlay_shifts.clear();
         self.overlay_placed_view = None;
         (self.overlay_shown, self.overlay_view, self.overlay_hour, self.overlay_drawn_fraction, self.overlay_lookups) = (None, None, None, None, None);
+        self.overlay_painted_at = None;
         self.overlay_generation = None;
         self.overlay_clock_unavailable = false;
         self.overlay_layered = None;
@@ -2682,6 +2687,17 @@ impl Viewer {
         furthest.into_iter().chain(pending).collect()
     }
 
+    pub(crate) fn place_camera(&mut self, placement: Placement) {
+        if self.camera != Some(placement) || !self.camera_manual {
+            self.camera = Some(placement);
+            self.camera_manual = true;
+        }
+    }
+
+    pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
+        self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
+    }
+
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
         let document = self.document.as_ref()?;
         let on = document.playback.recording();
@@ -2694,13 +2710,19 @@ impl Viewer {
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
         let target = Playhead { branch, hour, fraction };
-        let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
+        let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
         self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
-            && self.rendered.is_some_and(|rendered| rendered == target)
+            && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
-            && overlay
             && self.picture_whole(target, false)
+    }
+
+    fn export_shows(&self, branch: replay_data::BranchId, hour: i32, fraction: f64, overlay_coming: bool) -> bool {
+        let shown = viewer_gpu::icon_tracks::Head { hour, fraction: fraction as f32 };
+        let target = Playhead { branch, hour, fraction: f64::from(shown.fraction) };
+        let overlay = !overlay_coming || self.overlay_painted_at == Some(shown);
+        self.rendered.is_some_and(|rendered| rendered == target) && overlay
     }
 
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
@@ -5792,6 +5814,7 @@ impl Viewer {
                         .map_err(|error| error.to_string())?;
                     self.overlay_fraction = Some(document.hour_fraction);
                     self.overlay_drawn_fraction = Some(document.hour_fraction);
+                    self.overlay_painted_at = Some(at);
                 } else {
                     viewer_runtime::redraws::note("made.draw", 1);
                     painted_now = true;
@@ -9570,6 +9593,25 @@ pub(crate) mod tests {
                 .saved_overlay_camera_waiting(true, zoomed, [1600, 900], 1.0)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_export_frame_between_hours_is_taken_at_the_head_its_picture_and_overlay_were_painted_for() {
+        use viewer_gpu::{
+            camera::{MapDefines, MapSize, Placement},
+            icon_tracks::Head,
+        };
+        let camera = Placement::map([1000.0, 500.0], 110.0).on(MapSize::TEST, MapDefines::test());
+        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None);
+        viewer.overlay_placed = Some(camera);
+        viewer.overlay_placed_view = Some(([1600, 900], 1.0f32.to_bits()));
+        viewer.overlay = Some(viewer_native_gui::sprites::Batch::default());
+        let (branch, hour, fraction) = (7, 60_769_860, 0.4_f64 - 1.5e-9);
+        let head = Head { hour, fraction: fraction as f32 };
+        viewer.finish_painting(camera, [1600, 900], 1.0, head, 0.0, false, |_| Ok(false)).unwrap();
+        viewer.rendered = Some(Playhead { branch, hour, fraction: f64::from(head.fraction) });
+        assert!(viewer.export_shows(branch, hour, fraction, true), "the frame at {fraction} is the one painted at {head:?}, with its overlay");
+        assert!(!viewer.export_shows(branch, hour, 0.8, true), "nor is it taken for a later fraction of the same hour");
     }
 
     #[test]

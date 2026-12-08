@@ -209,6 +209,7 @@ pub trait ChromeHost: PreparedPass {
     fn scroll_by(&mut self, points: f32);
     fn focus_search(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
+    fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;
     fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId>;
     fn tree(&self) -> Vec<crate::ui_types::A11y>;
