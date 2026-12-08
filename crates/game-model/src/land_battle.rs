@@ -10,6 +10,7 @@ pub const RESULT_ONLY_MEN: &str = "This result could not be matched to a recorde
 pub const NOT_AT_THIS_HOUR: &str = "Not recorded at this hour";
 pub const DIVISIONS_NOT_RECORDED: &str = "Divisions not recorded";
 pub const CASUALTIES_NOT_RECORDED: &str = "Casualties not recorded";
+pub const PROGRESS_NOT_RECORDED: &str = "Progress not recorded";
 pub const RESULT_NOT_RECORDED: &str = "Battle result not recorded";
 pub const TERRAIN_PROVINCE_MISSING: &str = "Province not recorded";
 pub const NO_EQUIPMENT_READ: &str = "No equipment read reached this hour.";
@@ -140,6 +141,12 @@ pub struct LossRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressRead {
+    pub hour: i32,
+    pub attacker: Result<i64, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergedDesignLoss {
     pub name: String,
     pub name_missing: Option<String>,
@@ -200,6 +207,7 @@ pub struct LandBattleCourse {
     pub ic_missing: Option<String>,
     pub runs: Vec<CourseRun>,
     pub reads: Vec<LossRead>,
+    pub progress: Vec<ProgressRead>,
     pub gaps: Vec<HourSpan>,
 }
 
@@ -450,27 +458,24 @@ impl LandBattleCourse {
 
     pub fn casualty_series(&self, at: i32) -> [Vec<ChartRun>; 2] {
         let covered = self.covered_spans();
-        let reads: Vec<&LossRead> = self.reads.iter().filter(|read| read.hour <= at).collect();
-        [0, 1].map(|side| {
-            let mut raw = Vec::new();
-            let mut broken = false;
-            for (index, read) in reads.iter().enumerate() {
-                let Ok(value) = read.manpower[side] else {
-                    broken = true;
-                    continue;
-                };
-                let next_hour = reads.get(index + 1).map_or(at.saturating_add(1), |next| next.hour);
-                let last_hour = read.hour.max(next_hour.saturating_sub(1)).min(at);
-                raw.push(ChartRun {
-                    first_hour: read.hour,
-                    last_hour,
-                    value,
-                    break_before: broken,
-                });
-                broken = false;
-            }
-            clip_to_covered(&raw, &covered)
-        })
+        [0, 1].map(|side| step_series(self.reads.iter().map(|read| (read.hour, read.manpower[side].as_ref().ok().copied())), at, &covered))
+    }
+
+    pub fn progress_at(&self, local_hour: i32, as_of: i32) -> Figure<i64> {
+        if self.run_covering(local_hour).is_none() {
+            return Figure::Missing(NOT_AT_THIS_HOUR.to_owned());
+        }
+        let reach = local_hour.min(as_of);
+        match self.progress.iter().take_while(|read| read.hour <= reach).last() {
+            Some(ProgressRead { attacker: Ok(value), .. }) => Figure::Known { value: *value, so_far: false },
+            Some(ProgressRead { attacker: Err(why), .. }) => Figure::Missing(why.clone()),
+            None => Figure::Missing(PROGRESS_NOT_RECORDED.to_owned()),
+        }
+    }
+
+    pub fn progress_series(&self, at: i32) -> Vec<ChartRun> {
+        let live = merge_spans(self.runs.iter().filter_map(|run| HourSpan::new(run.first_hour, run.last_hour)));
+        step_series(self.progress.iter().map(|read| (read.hour, read.attacker.as_ref().ok().copied())), at, &live)
     }
 
     pub fn division_series(&self, at: i32) -> [Vec<ChartRun>; 2] {
@@ -524,6 +529,27 @@ impl LandBattleCourse {
             zero_counts,
         })
     }
+}
+
+fn step_series(points: impl Iterator<Item = (i32, Option<i64>)>, at: i32, covered: &[HourSpan]) -> Vec<ChartRun> {
+    let points: Vec<(i32, Option<i64>)> = points.filter(|&(hour, _)| hour <= at).collect();
+    let mut raw = Vec::new();
+    let mut broken = false;
+    for (index, &(hour, value)) in points.iter().enumerate() {
+        let Some(value) = value else {
+            broken = true;
+            continue;
+        };
+        let next_hour = points.get(index + 1).map_or(at.saturating_add(1), |&(next, _)| next);
+        raw.push(ChartRun {
+            first_hour: hour,
+            last_hour: hour.max(next_hour.saturating_sub(1)).min(at),
+            value,
+            break_before: broken,
+        });
+        broken = false;
+    }
+    clip_to_covered(&raw, covered)
 }
 
 fn clip_to_covered(series: &[ChartRun], covered: &[HourSpan]) -> Vec<ChartRun> {
@@ -715,6 +741,12 @@ mod tests {
                     ],
                 },
             ],
+            progress: vec![
+                ProgressRead { hour: 100, attacker: Ok(40_000) },
+                ProgressRead { hour: 103, attacker: Err("Progress not recorded: participant 7 has no Divisions row".to_owned()) },
+                ProgressRead { hour: 104, attacker: Ok(55_000) },
+                ProgressRead { hour: 112, attacker: Ok(60_000) },
+            ],
             gaps: vec![HourSpan { first: 106, last: 109 }],
         }
     }
@@ -755,6 +787,15 @@ mod tests {
         assert_eq!((cas[0][0].first_hour, cas[0][0].last_hour, cas[0][0].value, cas[0][0].break_before), (102, 105, 500, false));
         assert_eq!((cas[0][1].first_hour, cas[0][1].last_hour, cas[0][1].value, cas[0][1].break_before), (110, 119, 500, true));
         assert_eq!((cas[0][2].first_hour, cas[0][2].last_hour, cas[0][2].value, cas[0][2].break_before), (120, 120, 1_250, false));
+
+        let progress: Vec<_> = course.progress_series(120).into_iter().map(|run| (run.first_hour, run.last_hour, run.value, run.break_before)).collect();
+        assert_eq!(progress, [(100, 102, 40_000, false), (104, 105, 55_000, true), (110, 111, 55_000, true), (112, 119, 60_000, false)]);
+        assert_eq!(course.progress_at(103, 200), Figure::Missing("Progress not recorded: participant 7 has no Divisions row".to_owned()));
+        assert_eq!(course.progress_at(107, 200), Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
+        assert_eq!(course.progress_at(111, 200), Figure::Known { value: 55_000, so_far: false });
+        assert_eq!(course.progress_at(115, 111), Figure::Known { value: 55_000, so_far: false });
+        assert_eq!(course.progress_at(120, 200), Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
+        assert_eq!(LandBattleCourse { progress: Vec::new(), ..sample_course() }.progress_at(101, 200), Figure::Missing(PROGRESS_NOT_RECORDED.to_owned()));
 
         assert_eq!(course.missing_spans(100, 119), vec![HourSpan { first: 106, last: 109 }]);
     }

@@ -21,6 +21,7 @@ pub mod factories;
 pub use game_base::fixed5;
 pub use game_base::fuel_demand;
 pub use game_base::industrial_organisations;
+pub use game_base::land_combat_progress;
 pub use game_base::lexicon;
 pub use game_base::modifier_breakdown;
 pub use game_base::modifiers;
