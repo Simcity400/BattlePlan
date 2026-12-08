@@ -2782,6 +2782,7 @@ impl Viewer {
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
             && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
+            && !self.map_loading()
             && self.picture_whole(target, false)
     }
 

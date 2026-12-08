@@ -160,7 +160,7 @@ pub struct Chosen<'a> {
 impl Inputs {
     pub fn of(job: &Job, chosen: &Chosen<'_>) -> Result<Self, String> {
         let placements = match &job.target {
-            Target::Map => Vec::new(),
+            Target::Map => slot_placements(job, chosen.pages)?,
             Target::Page(page) => chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?.to_vec(),
             Target::Widget(page, placement) => {
                 let held = chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
@@ -194,7 +194,54 @@ impl Inputs {
 
 pub enum Drawing {
     Page { content: Box<Content>, rects: BTreeMap<PlacementId, Rect>, scale: f32 },
-    Map,
+    Map(Option<Box<Composed>>),
+}
+
+pub struct Composed {
+    pub content: Content,
+    pub rects: BTreeMap<PlacementId, Rect>,
+    pub scale: f32,
+    pub map: Rect,
+    pub stamp_left: bool,
+}
+
+pub fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec<Placement>, String> {
+    let layout = &job.framed.layout;
+    let mut placements: Vec<Placement> = Vec::new();
+    for (page, id) in layout.slots.iter().take(layout.template.slots()).flatten() {
+        let held = pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
+        let mut placement = held.iter().find(|held| held.id == *id).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, id.0))?;
+        if placements.iter().any(|taken| taken.id == placement.id) {
+            placement.id = PlacementId(placements.iter().map(|taken| taken.id.0).max().unwrap_or(0) + 1);
+        }
+        placements.push(placement);
+    }
+    Ok(placements)
+}
+
+pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> f32 {
+    app_state::export::auto_scale(size) * config.interface.factor()
+}
+
+fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
+    if !inputs.job.config.date_stamp {
+        return 0.0;
+    }
+    let tokens = Tokens::resolve(&inputs.theme, Scale::new(stamp_scale(&inputs.job.config, size)).unwrap_or(Scale::ONE));
+    widget_core::states::date_stamp_band(&tokens, &tokens.styles())
+}
+
+pub fn page_order(placements: &[Placement]) -> Vec<Placement> {
+    let mut order = placements.to_vec();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    order
+}
+
+pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
+    let order = page_order(placements);
+    let Some((most, _)) = shape.widget_limit() else { return order };
+    let picked: Vec<Placement> = if wanted.is_empty() { order.into_iter().take(app_state::export::DEFAULT_WIDGETS).collect() } else { order.into_iter().filter(|placement| wanted.contains(&placement.id)).collect() };
+    picked.into_iter().take(most).collect()
 }
 
 pub struct Recipe {
@@ -298,7 +345,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
     }
     let drawing = match &inputs.job.target {
         Target::Page(page) | Target::Widget(page, _) => drawn_page(&inputs, page.clone(), native, size),
-        Target::Map => Drawing::Map,
+        Target::Map => composed(&inputs, native, size),
     };
     let media = match config.output {
         Output::Picture => Media::Picture { hour: config.at.floor() as i32, fraction: config.at.fract(), hours_per_second: config.hours_per_second },
@@ -324,7 +371,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
 
 
 
-fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Placement], native: &crate::native::Native) -> Content {
     let job = &inputs.job;
     let config = job.config;
     let start = match config.output {
@@ -342,9 +389,9 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let follow = inputs.follow.clone();
     let follow = &follow;
     let followed = move |_: &Placement| follow.followed();
-    let memberships = inputs.placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
+    let memberships = placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
     let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
-    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, &followed, player.as_deref(), &lookup, &groups, false);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
         (Target::Widget(..), Some(drill)) => drill.path.clone(),
@@ -354,25 +401,9 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         presentation.exported = Some(header);
         presentation.drill.clone_from(&drill);
     }
-    let (rects, scale) = match &job.target {
-        Target::Widget(..) => {
-            let tokens = scene_style::Tokens::resolve(&inputs.theme, scene_style::Scale::ONE);
-            let band = if config.date_stamp { widget_core::states::date_stamp_band(&tokens, &tokens.styles()) } else { 0.0 };
-            (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, (size[1] as f32 - band).max(0.0)))).collect(), 1.0)
-        }
-        _ => {
-            let arrangement = app_state::layout::arranged(&inputs.placements, size[0], inputs.grid);
-            let scale = match config.framing {
-                Framing::FullPage if arrangement.height > size[1] as f32 => size[1] as f32 / arrangement.height,
-                _ => 1.0,
-            };
-            let left = (size[0] as f32 - size[0] as f32 * scale) / 2.0;
-            (arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
-        }
-    };
-    let content = Content {
+    Content {
         page,
-        placements: inputs.placements.clone(),
+        placements: placements.to_vec(),
         effective_options,
         presentations,
         unavailable,
@@ -383,8 +414,53 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         extent: job.extent,
         revision: 0,
         compared: Vec::new(),
+    }
+}
+
+fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+    let job = &inputs.job;
+    let config = job.config;
+    let reflow = app_state::export::widget_scale(config.shape, size, config.interface);
+    let band = stamp_band(inputs, size);
+    let room = (size[1] as f32 - band).max(0.0);
+    let (placements, rects, scale) = match &job.target {
+        Target::Widget(..) => (inputs.placements.clone(), inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, room))).collect(), reflow),
+        _ => {
+            let chosen = chosen_widgets(&inputs.placements, &job.framed.layout.widgets, config.shape);
+            let width = (size[0] as f32 / reflow).floor().max(1.0);
+            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid);
+            let fits = config.shape.widget_limit().is_some() || config.framing == Framing::FullPage;
+            let scale = if fits && arrangement.height * reflow > room { room / arrangement.height } else { reflow };
+            let left = (size[0] as f32 - width * scale).max(0.0) / 2.0;
+            (chosen, arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
+        }
     };
+    let content = content_of(inputs, page, &placements, native);
     Drawing::Page { content: Box::new(content), rects, scale }
+}
+
+fn composed(inputs: &Inputs, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+    let job = &inputs.job;
+    let layout = &job.framed.layout;
+    if layout.template == app_state::export::Template::MapOnly || inputs.placements.is_empty() {
+        return Drawing::Map(None);
+    }
+    let regions = app_state::export::regions(layout, job.config.shape, size);
+    let scale = app_state::export::widget_scale(job.config.shape, size, job.config.interface);
+    let rect = |at: app_state::layout::Rect| Rect::new(at.x.round(), at.y.round(), (at.x + at.w).round(), (at.y + at.h).round());
+    let mut held = inputs.placements.iter();
+    let mut rects = BTreeMap::new();
+    for (slot, region) in layout.slots.iter().take(layout.template.slots()).zip(regions.widgets) {
+        if slot.is_some()
+            && let Some(placement) = held.next()
+            && let Some(region) = region
+        {
+            rects.insert(placement.id, rect(region));
+        }
+    }
+    let page = layout.slots.iter().flatten().next().map(|(page, _)| page.clone()).unwrap_or_else(|| app_state::layout::PageId(String::new()));
+    let content = content_of(inputs, page, &inputs.placements, native);
+    Drawing::Map(Some(Box::new(Composed { content, rects, scale, map: rect(regions.map), stamp_left: regions.stamp_left })))
 }
 
 fn time(mode: TimeMode) -> ParticipantTime {
@@ -404,7 +480,9 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let bound = |placement: PlacementKey, label: String, time: ParticipantTime| ParticipantBinding { placement, label, tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time };
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
         Drawing::Page { .. } => recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time))).collect(),
-        Drawing::Map => vec![bound(MAP, "Map".to_owned(), ParticipantTime::Follow)],
+        Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
+            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time)))))
+            .collect(),
     };
     let coverage = match &recipe.inputs.job.target {
         Target::Widget(_, placement) => CoverageScope::SingleWidget { placement: PlacementKey(u64::from(placement.0)) },
@@ -574,7 +652,7 @@ pub struct Run<'a> {
 
 enum Subject {
     Page(Box<Page>),
-    Map(Box<map::Map>),
+    Map(Box<map::Map>, Option<Box<Page>>),
 }
 
 struct Painter {
@@ -584,18 +662,30 @@ struct Painter {
 
 impl Painter {
     fn new(run: &Run<'_>) -> Result<Self, String> {
-        let subject = match &run.recipe.drawing {
-            Drawing::Page { content, rects, scale } => Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)),
-            Drawing::Map => Subject::Map(Box::new(map::Map::new(run)?)),
+        let (subject, left) = match &run.recipe.drawing {
+            Drawing::Page { content, rects, scale } => (Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)), false),
+            Drawing::Map(composed) => {
+                let widgets = composed.as_ref().map(|composed| Page::new(run, &composed.content, &composed.rects, composed.scale).map(Box::new)).transpose()?;
+                let region = composed.as_ref().map(|composed| composed.map);
+                (Subject::Map(Box::new(map::Map::new(run, region)?), widgets), composed.as_ref().is_some_and(|composed| composed.stamp_left))
+            }
         };
-        let stamp = run.recipe.inputs.job.config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size)).transpose()?;
+        let config = &run.recipe.inputs.job.config;
+        let stamp = config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size, (stamp_scale(config, run.recipe.size), left))).transpose()?;
         Ok(Painter { subject, stamp })
     }
 
     fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, queue: &wgpu::Queue, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         match &mut self.subject {
             Subject::Page(page) => page.settle(frame, text, queue, control, watch)?,
-            Subject::Map(map) => map.settle(frame, text, control, watch)?,
+            Subject::Map(map, widgets) => {
+                map.settle(frame, text, control, watch)?;
+                if let Some(widgets) = widgets {
+                    let mut own = frame.clone();
+                    own.participants.retain(|planned| planned.placement != map::MAP);
+                    widgets.settle(&own, text, queue, control, watch)?;
+                }
+            }
         }
         match (&mut self.stamp, frame.key.axis_hour) {
             (Some(stamp), Some(hour)) => stamp.settle(hour, text).map_err(Stopped::failed),
@@ -608,14 +698,14 @@ impl Painter {
         let stamp = self.stamp.as_mut();
         match &mut self.subject {
             Subject::Page(page) => page.draw(device, key, slot, stamp),
-            Subject::Map(map) => map.draw(device, key, slot, stamp),
+            Subject::Map(map, widgets) => map.draw(device, key, slot, stamp, widgets.as_deref_mut()),
         }
     }
 
     fn target(&self) -> &RenderTarget {
         match &self.subject {
             Subject::Page(page) => &page.target,
-            Subject::Map(map) => &map.target,
+            Subject::Map(map, _) => &map.target,
         }
     }
 }
@@ -1180,7 +1270,16 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
         return Err(why.to_owned());
     }
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), ..app_state::export::Framed::default() };
+    let widgets = match &args.target {
+        Target::Page(page) => args.slots.iter().filter(|(held, _)| held == page).map(|(_, id)| *id).collect(),
+        _ => Vec::new(),
+    };
+    let slots = if matches!(args.target, Target::Map) { args.slots.iter().cloned().map(Some).collect() } else { Vec::new() };
+    let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets };
+    if matches!(args.target, Target::Map) && layout.slots.len() < layout.template.slots() {
+        return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()));
+    }
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), layout: Box::new(layout), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
@@ -1255,4 +1354,36 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
     finished.warnings.extend(unshown);
     Ok(finished)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use app_state::export::Shape;
+    use app_state::layout::{Cell, Placement, ViewRef};
+
+    fn placement(id: u32, x: u16, y: u16) -> Placement {
+        let catalogue = crate::catalogue::build();
+        let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
+        catalogue.placement(&view, PlacementId(id), Some(Cell { x, y, w: 4, h: 4 })).expect("a catalogue view places")
+    }
+
+    #[test]
+    fn a_tall_page_shows_its_first_two_widgets_in_page_order_and_never_more_than_the_shape_holds() {
+        let page = [placement(5, 4, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 4, 4)];
+        let ids = |chosen: Vec<Placement>| chosen.into_iter().map(|placement| placement.id.0).collect::<Vec<_>>();
+        assert_eq!(ids(chosen_widgets(&page, &[], Shape::Tall)), [2, 5], "the first two in page order, top row left to right");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(2), PlacementId(9), PlacementId(5)], Shape::Tall)), [2, 5, 9], "9:16 holds three");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(9)], Shape::Square)), [9, 7], "chosen widgets keep page order");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7)], Shape::Wide)), [2, 5, 9, 7], "16:9 draws the whole page");
+    }
+
+    #[test]
+    fn the_date_stamp_follows_the_output_and_the_interface_scale() {
+        let config = app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 10 });
+        assert_eq!(stamp_scale(&config, [1080, 1920]), 1.0);
+        assert_eq!(stamp_scale(&config, [3840, 2160]), 2.0);
+        let larger = app_state::export::ExportConfig { interface: app_state::export::InterfaceScale::Percent(150), ..config };
+        assert_eq!(stamp_scale(&larger, [1920, 1080]), 1.5);
+    }
 }

@@ -85,14 +85,16 @@ pub fn date_stamp_band(tokens: &scene_style::Tokens, styles: &scene_style::Famil
     tokens.type_scale.get(STAMP_ROLE).line_height + styles.frame.plate_pad + styles.frame.plate_pad + inset + inset
 }
 
-pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, left: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let label = crate::date::format_date_time(hour);
     let line = cx.ty(STAMP_ROLE).line_height;
     let inset = cx.space(SpaceRole::Lg);
     let slots = stamp_slots(hour, cx);
     let width = slots.as_ref().map_or_else(|| cx.shape(&label, STAMP_ROLE, None).width, |s| s.width).ceil();
-    let plate = Rect::new(frame.x1 - inset - width - f.plate_pad - f.plate_pad, frame.y1 - inset - line - f.plate_pad - f.plate_pad, frame.x1 - inset, frame.y1 - inset).round();
+    let plate_w = width + f.plate_pad + f.plate_pad;
+    let x0 = if left { frame.x0 + inset } else { frame.x1 - inset - plate_w };
+    let plate = Rect::new(x0, frame.y1 - inset - line - f.plate_pad - f.plate_pad, x0 + plate_w, frame.y1 - inset).round();
     let key = Key::of("date stamp");
     let ink = cx.ink(f.state_title_ink);
     out.b.rect(key.child("plate"), plate, &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
