@@ -339,16 +339,17 @@
     "egui::Button": 1,
     "egui::Frame": 2,
     "egui::Label": 2,
-    "egui::Layout": 7,
+    "egui::Layout": 8,
     "egui::ScrollArea::": 1,
     "ui.add(": 6,
     "ui.allocate_exact_size(": 2,
-    "ui.horizontal(": 12,
+    "ui.horizontal(": 13,
     "ui.label(": 10,
     "ui.vertical(": 3
   },
   "crates/recorder-app/src/window.rs": {
-    "egui::CentralPanel::": 1
+    "egui::CentralPanel::": 1,
+    "ui.vertical(": 1
   },
   "crates/scene-marks/src/scene.rs": {
     "&mutSceneBuilder": 1
