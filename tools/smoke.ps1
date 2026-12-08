@@ -7,7 +7,7 @@ and a new Out directory. An explicit Checkpoint runs the workspace checks
 before building the three release artifacts.
 It preserves the input save and restores the isolated user
 profile selection/settings after normal exit. Explicit actions remain available. Baseline reads only the game's clock,
-through recorder.exe's clock command on any game build; it sends no input and does not inject.
+through battleplan-recorder-cli.exe's clock command on any game build; it sends no input and does not inject.
 Launch does not modify settings or certify that a save finished loading.
 Reload requires a held GameLock and its exact LockOwner token, an explicit GameId,
 and UiConfig naming expected_save, expected_hour, expected_seed, menu, load_game,
@@ -71,13 +71,13 @@ refresh) and steps one hour at speed 1 to the saved hour, whose full sample is t
 next hourly update is entered, and compares that sample with the save.
 .PARAMETER BuildReceipt
 JSON with the current source_commit and exactly three binaries entries
-(name, sha256, bytes) for recorder.exe, collector.dll and viewer.exe. A checkpoint
+(name, sha256, bytes) for battleplan-recorder-cli.exe, collector.dll and viewer.exe. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
 Directory of those binaries; defaults to this checkout's target/release.
 All source and copied hashes and the clean current HEAD are verified before launch.
-The other actions read the game clock with the recorder.exe in this directory (same default):
-recorder.exe clock locates the game's sites on any build and names each field it withholds.
+The other actions read the game clock with the battleplan-recorder-cli.exe in this directory (same default):
+battleplan-recorder-cli.exe clock locates the game's sites on any build and names each field it withholds.
 Smoke reads it with its own receipt-verified copy.
 The viewer's pinned shader compiler, dxcompiler.dll and dxil.dll, is copied from beside
 them and checked before launch.
@@ -923,7 +923,7 @@ function Invoke-FullSmoke {
     $selection = if (Test-Path -LiteralPath $selectionPath) { ,[IO.File]::ReadAllBytes($selectionPath) } else { $null }
     if (-not (Test-Path -LiteralPath $sourceSave -PathType Leaf)) { throw 'Expected save is missing.' }
     $gameProcessName = [IO.Path]::GetFileNameWithoutExtension($gamePath)
-    if (@(Get-Process -Name @($gameProcessName, 'recorder') -ErrorAction SilentlyContinue).Count) { throw 'Smoke will not take over another running game or recorder.' }
+    if (@(Get-Process -Name @($gameProcessName, 'battleplan-recorder-cli', 'recorder') -ErrorAction SilentlyContinue).Count) { throw 'Smoke will not take over another running game or recorder.' }
     $gameBuild = Write-GameBuildWarning $gamePath
     $ui = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $UiConfig)) | ConvertFrom-Json
     foreach ($name in @('menu','speed_up','speed_down','pause','save_menu','save_name','save_confirm','save_back','menu_close','exit_game','exit_confirm','map_center','capture_cursor')) {
@@ -1002,7 +1002,7 @@ public static class SmokeAtomicLock {
     }
     function Read-Binaries([string]$directory,[object[]]$expected=@()) {
         $binaries=@()
-        foreach ($name in @('recorder.exe','collector.dll','viewer.exe')) {
+        foreach ($name in @('battleplan-recorder-cli.exe','collector.dll','viewer.exe')) {
             $path=Join-Path $directory $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing smoke binary: $name" }
             $item=Get-Item -LiteralPath $path
@@ -1216,7 +1216,7 @@ public static class SmokeAtomicLock {
         [IO.File]::WriteAllText((Join-Path $output 'build-receipt.json'),
             (@{source_commit=$report.source_commit;binaries=$report.binaries} | ConvertTo-Json -Depth 8),$utf8)
         $report.map_mode='controller'; $report.perspective=$Perspective
-        $recorder=Join-Path $bin 'recorder.exe'; $viewer=Join-Path $bin 'viewer.exe'
+        $recorder=Join-Path $bin 'battleplan-recorder-cli.exe'; $viewer=Join-Path $bin 'viewer.exe'
         Write-LaunchSelection $userPath $ExpectedSave
         $selectionWritten = $true
         Stage 'launch-and-attach'

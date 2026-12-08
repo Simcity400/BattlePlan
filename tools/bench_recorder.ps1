@@ -50,7 +50,7 @@ if (-not $Manifest) {
 if (-not $BinaryDirectory) {
     $BinaryDirectory = Join-Path $repoRoot 'target\release'
 }
-$recorderExe = Join-Path $BinaryDirectory 'recorder.exe'
+$recorderExe = Join-Path $BinaryDirectory 'battleplan-recorder-cli.exe'
 $smokeScript = Join-Path $repoRoot 'tools\smoke.ps1'
 $analyzeScript = Join-Path $repoRoot 'tools\bench_analyze.py'
 $lockPath = Join-Path $env:TEMP 'claude\hoi4_game.lock'
@@ -463,7 +463,7 @@ if ($StageOnly) {
 
 $resolvedGameExe = Resolve-GameExe $GameExe
 if (-not (Test-Path -LiteralPath $recorderExe -PathType Leaf)) {
-    throw "recorder.exe not found at $recorderExe. Build release binaries first: python tools/cargo.py build --release -p recorder -p collector"
+    throw "battleplan-recorder-cli.exe not found at $recorderExe. Build release binaries first: python tools/cargo.py build --release -p recorder -p collector"
 }
 
 $scenarioLabel = if ($Scenario) { $Scenario } else { $saveStem }
@@ -732,7 +732,7 @@ function Read-JsonSafe([string]$Path) {
         $recProc = [Diagnostics.Process]::Start($psi)
         $recOutTask = $recProc.StandardOutput.ReadToEndAsync()
         $recErrTask = $recProc.StandardError.ReadToEndAsync()
-        Write-Host "[$Tag] Started recorder.exe PID=$($recProc.Id), waiting for attach..."
+        Write-Host "[$Tag] Started battleplan-recorder-cli.exe PID=$($recProc.Id), waiting for attach..."
 
         $attachDeadline = [DateTime]::UtcNow.AddSeconds(120)
         $attached = $false
@@ -740,7 +740,7 @@ function Read-JsonSafe([string]$Path) {
             if ($recProc.HasExited) {
                 $so = $recOutTask.GetAwaiter().GetResult()
                 $se = $recErrTask.GetAwaiter().GetResult()
-                throw "recorder.exe exited early (code $($recProc.ExitCode)): stdout=$so stderr=$se"
+                throw "battleplan-recorder-cli.exe exited early (code $($recProc.ExitCode)): stdout=$so stderr=$se"
             }
             $statusPath = Find-StatusJson $recOutDir
             if ($statusPath) {
@@ -808,7 +808,7 @@ function Read-JsonSafe([string]$Path) {
         if (-not $gp) { throw "Game process $gamePid exited during measurement!" }
         if ($gp.WsMb -gt $gamePeakMb) { $gamePeakMb = $gp.WsMb }
         if ($recProc) {
-            if ($recProc.HasExited) { throw 'recorder.exe exited during measurement!' }
+            if ($recProc.HasExited) { throw 'battleplan-recorder-cli.exe exited during measurement!' }
             $rp = Get-ProcCpuSeconds $recProc.Id
             if ($rp -and $rp.WsMb -gt $recPeakMb) { $recPeakMb = $rp.WsMb }
         }
@@ -870,7 +870,7 @@ function Read-JsonSafe([string]$Path) {
         $detachExit = $LASTEXITCODE
         $recTimedOut = -not $recProc.WaitForExit(120000)
         if ($recTimedOut) {
-            Write-Warning "recorder.exe did not exit within 120s after detach; killing PID $($recProc.Id)"
+            Write-Warning "battleplan-recorder-cli.exe did not exit within 120s after detach; killing PID $($recProc.Id)"
             try { $recProc.Kill(); $recProc.WaitForExit(5000) | Out-Null } catch {}
         }
         $detWatch.Stop()
@@ -881,8 +881,8 @@ function Read-JsonSafe([string]$Path) {
         if ($bp) { $bpSizeMb = [math]::Round($bp.Length / 1MB, 2) }
         $failures = New-Object System.Collections.Generic.List[string]
         if ($detachExit -ne 0) { $failures.Add("detach exited $detachExit ($($detachOut | Out-String))") }
-        if ($recTimedOut) { $failures.Add('recorder.exe timed out waiting to exit after detach') }
-        elseif ($recProc.ExitCode -ne 0) { $failures.Add("recorder.exe exited $($recProc.ExitCode)") }
+        if ($recTimedOut) { $failures.Add('battleplan-recorder-cli.exe timed out waiting to exit after detach') }
+        elseif ($recProc.ExitCode -ne 0) { $failures.Add("battleplan-recorder-cli.exe exited $($recProc.ExitCode)") }
         if (-not $bp -or $bp.Length -le 0) { $failures.Add("no published .battleplan replay found in $recOutDir") }
         if ($failures.Count -gt 0) {
             throw ("Recording failed finalization: " + ($failures -join '; '))

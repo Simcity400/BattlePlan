@@ -1,7 +1,7 @@
 
 use app_state::app::AppEvent;
 use app_state::map::{AircraftState, AircraftStatus, Camera, MapEvent, MapSurface};
-use egui::{Id, Pos2, Rect, Sense, Vec2, WidgetInfo, WidgetType};
+use egui::{Id, Pos2, Rect, Vec2, WidgetInfo, WidgetType};
 use taffy::prelude::*;
 use native_air::aircraft_catalogue::{
     AircraftEntry, AircraftKind, CatalogueIndex, CataloguePage, CatalogueQuery, OriginFilter, UNKNOWN_ORIGIN_TEXT, model_label,
@@ -10,7 +10,7 @@ use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, MenuItem, Size};
-use crate::menu::{Look, Menu, build};
+use crate::menu::{Menu, build};
 use crate::icons::Icon;
 
 pub const AIRCRAFT: &str = "Aircraft";
@@ -57,6 +57,10 @@ pub fn close_id() -> Id {
 
 pub fn retry_id() -> Id {
     Id::new("aircraft_picker_retry")
+}
+
+pub fn origins_id() -> Id {
+    Id::new("aircraft origins")
 }
 
 pub fn origin_tab_id(filter: Option<&OriginFilter>) -> Id {
@@ -227,10 +231,10 @@ fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.popover_heading_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m| {
         m.label(AIRCRAFT, c.heading_font, c.overlay_ink, false);
-        if camera.aircraft.is_some() && m.ghost(eject_id(), Icon::Eject, EJECT_LABEL, false, c.popover_action_size, c.menu_icon_size).clicked() {
+        if camera.aircraft.is_some() && m.icon_button(eject_id(), Icon::Eject, EJECT_LABEL, false, crate::components::Availability::Open).clicked() {
             acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
         }
-        if m.ghost(close_id(), Icon::Close, CLOSE_LABEL, false, c.popover_action_size, c.menu_icon_size).clicked() {
+        if m.icon_button(close_id(), Icon::Close, CLOSE_LABEL, false, crate::components::Availability::Open).clicked() {
             acts.push(Act::Aircraft(Action::Close));
         }
     });
@@ -245,25 +249,11 @@ fn origin_tabs(m: &mut Menu<'_>, page: &CataloguePage, selected: Option<&OriginF
         labels.push(format!("{} ({})", entry.origin.tab_label(), entry.count));
     }
     let at = filters.iter().position(|filter| filter.as_ref() == selected);
-    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), flex_wrap: FlexWrap::Wrap, ..build::row(c.tab_gap) }, |m| {
-        m.named(Id::new("aircraft origins"), egui::accesskit::Role::Group, ORIGINS_LABEL, |m| {
-            let track = Style { padding: build::pad(c.tab_track_pad, c.tab_track_pad), flex_wrap: FlexWrap::Wrap, ..build::row(c.tab_gap) };
-            let at_track = m.add(track, crate::menu::Kind::Fill { role: c.tab_track_band, radius: m.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 });
-            m.inside(at_track, |m| {
-                for (index, (filter, label)) in filters.iter().zip(&labels).enumerate() {
-                    let on = at == Some(index);
-                    let style = Style { size: taffy::Size { width: auto(), height: length(c.tab_height) }, padding: build::pad(c.tab_pad_x, 0.0), justify_content: JustifyContent::CENTER, ..build::row(0.0) };
-                    let (response, ()) = m.hit(origin_tab_id(filter.as_ref()), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
-                        m.text(label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink });
-                    });
-                    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, label.as_str()));
-                    if response.clicked() && !on {
-                        acts.push(Act::Aircraft(Action::Origin(filter.clone())));
-                    }
-                }
-            });
-        });
-    });
+    let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let picked = m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.segments(origins_id(), &crate::menu::build::Segments::new(ORIGINS_LABEL, &shown, at).wrap()));
+    if let Some(index) = picked {
+        acts.push(Act::Aircraft(Action::Origin(filters[index].clone())));
+    }
 }
 
 fn status_strip(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>) {
@@ -378,8 +368,8 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     let also = entry.also_titles();
     let detail = if also.is_empty() { origin_text.to_owned() } else { format!("{origin_text} · Also {}", also.join(", ")) };
     let style = Style { size: taffy::Size { width: auto(), height: length(c.aircraft_row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
-    let sense = if flyable { Sense::click() } else { Sense::hover() };
-    let (response, ()) = m.hit(row_id(&entry.name), Look::Row { checked: picked, danger: false }, sense, style, |m, _| {
+    let state = crate::menu::build::RowState { selected: picked, availability: crate::components::Availability::held_if(!flyable, ""), ..Default::default() };
+    let (response, ()) = m.menu_row(row_id(&entry.name), &state, style, |m, _| {
         m.boxed(Style { size: build::sq(c.aircraft_tile_width, c.aircraft_tile_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| match entry.country.as_deref() {
             Some(tag) => {
                 let art = countries.iter().find(|country| country.tag == tag).map(|country| country.art.as_ref());

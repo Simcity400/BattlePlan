@@ -9,7 +9,7 @@ use std::{
     io::{self, BufRead, Write},
 };
 
-pub(crate) const USAGE: &str = "recorder clock --pid <game process id>
+pub(crate) const USAGE: &str = "battleplan-recorder-cli clock --pid <game process id>
   Reads the game's clock read-only and prints JSON lines: {\"ready\":true,\"withheld\":{..}} once,
   then {\"clock\":{..}|null,\"withheld\":{..}} for each line read on stdin, until stdin ends.
   Each line also carries state_transfer_done: false while the game saves or loads.

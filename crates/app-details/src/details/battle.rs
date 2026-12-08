@@ -533,6 +533,7 @@ pub struct Held {
     pub reached: bool,
     pub failed: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scrubbing: bool,
     pub pointer: Option<surface::Pointer>,
     widget: Option<WidgetId>,
@@ -572,6 +573,7 @@ impl Held {
             reached: false,
             failed: false,
             focus: None,
+            keys: false,
             scrubbing: false,
             pointer: None,
             widget: None,
@@ -743,6 +745,7 @@ impl Held {
     }
 
     pub fn key(&mut self, key: egui::Key, shift: bool) -> bool {
+        self.keys = true;
         if self.tab == Tab::Details || self.showing_unlinked_sinking() {
             let page = self.laid.as_ref().map_or(240.0, |laid| laid.body.height().max(40.0));
             match key {
@@ -792,7 +795,12 @@ impl Held {
         self.laid.as_ref().map(|laid| Rect::new(self.rect.x0 + laid.body.x0, self.rect.y0 + laid.body.y0, self.rect.x0 + laid.body.x1, self.rect.y0 + laid.body.y1))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, back: bool) -> bool {
+        self.keys = true;
         let at = self.focus.and_then(|focus| FOCUS_ORDER.iter().position(|hit| *hit == focus));
         self.focus = match (at, back) {
             (None, false) => Some(FOCUS_ORDER[0]),
@@ -808,6 +816,7 @@ impl Held {
 pub struct Laid {
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
+    pub controls: Vec<crate::access::Control>,
     pub body: Rect,
     pub track: Rect,
     pub content_height: f32,
@@ -1097,7 +1106,7 @@ impl Battles {
                 let laid = held.laid.as_ref()?;
                 let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
             })
             .collect()
     }

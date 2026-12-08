@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::{ffi::OsString, path::Path, sync::Arc};
 
-pub const USAGE: &str = "recorder sizes <campaign.battleplan> [--json]";
+pub const USAGE: &str = "battleplan-recorder-cli sizes <campaign.battleplan> [--json]";
 
 pub const HIDDEN: &str = "recorder.";
 

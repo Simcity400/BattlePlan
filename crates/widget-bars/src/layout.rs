@@ -951,13 +951,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Vec::new()
     };
     let note = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
-    let fold_lines = if side {
-        ((h - st.pad_top - st.pad_bottom) / cx.styles.legend.row_height).floor() as usize
-    } else if h >= cx.styles.legend.wrap_min_height {
-        1 + 1
-    } else {
-        1
-    };
+    let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
     let band_w = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };

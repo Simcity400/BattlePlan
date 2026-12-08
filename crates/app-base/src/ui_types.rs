@@ -330,6 +330,7 @@ pub enum Act {
     FocusWidget { placement: PlacementId },
     MapAccess(egui::accesskit::ActionRequest),
     ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
+    StepDetail { id: app_state::details::DetailId, key: scene_marks::Key, by: i32 },
     FocusDetail { id: app_state::details::DetailId },
     Aircraft(AircraftAction),
     Lifted(Lift),
