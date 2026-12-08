@@ -188,6 +188,27 @@ fn labelled(ui: &egui::Ui, role: Role, label: &str, value: Option<&str>, bounds:
     });
 }
 
+fn controlled(ui: &egui::Ui, control: &Control, actionable: bool) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        if let Some(pressed) = control.pressed {
+            node.set_toggled(if pressed { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
+        }
+        if let Some(selected) = control.selected {
+            node.set_selected(selected);
+        }
+        if let Some(range) = control.range {
+            node.set_numeric_value(range.value);
+            node.set_min_numeric_value(range.low);
+            node.set_max_numeric_value(range.high);
+            node.set_numeric_value_step(range.step);
+            if actionable {
+                node.add_action(Action::Increment);
+                node.add_action(Action::Decrement);
+            }
+        }
+    });
+}
+
 fn rect(bounds: egui::Rect) -> egui::accesskit::Rect {
     egui::accesskit::Rect { x0: f64::from(bounds.min.x), y0: f64::from(bounds.min.y), x1: f64::from(bounds.max.x), y1: f64::from(bounds.max.y) }
 }
@@ -455,6 +476,31 @@ pub struct Window {
     pub title: String,
     pub rect: egui::Rect,
     pub nodes: Vec<Node>,
+    pub controls: Vec<Control>,
+}
+
+pub use chrome_controls::access::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Control {
+    pub key: scene_marks::Key,
+    pub pressed: Option<bool>,
+    pub selected: Option<bool>,
+    pub range: Option<Range>,
+}
+
+impl Control {
+    pub fn pressed(key: scene_marks::Key, pressed: bool) -> Self {
+        Self { key, pressed: Some(pressed), selected: None, range: None }
+    }
+
+    pub fn selected(key: scene_marks::Key, selected: bool) -> Self {
+        Self { key, pressed: None, selected: Some(selected), range: None }
+    }
+
+    pub fn range(key: scene_marks::Key, range: Range) -> Self {
+        Self { key, pressed: None, selected: None, range: Some(range) }
+    }
 }
 
 pub fn windows(ui: &mut egui::Ui, windows: &[Window], ppp: f32, acts: &mut Vec<crate::ui_types::Act>) {
@@ -482,6 +528,12 @@ pub fn windows(ui: &mut egui::Ui, windows: &[Window], ppp: f32, acts: &mut Vec<c
             *repeat += 1;
             let child = held.new_child(egui::UiBuilder::new().id(node_id).max_rect(child_rect).accessibility_parent(held.unique_id()));
             labelled(&child, node.role, &node.name, node.value.as_deref(), child_rect, node.actionable);
+            if let Some(control) = window.controls.iter().find(|control| control.key == node.key) {
+                controlled(&child, control, node.actionable);
+                if let Some(by) = control.range.filter(|_| node.actionable).and_then(|_| chrome_controls::access::stepped(ui.ctx(), node_id)) {
+                    acts.push(crate::ui_types::Act::StepDetail { id, key: node.key, by });
+                }
+            }
             published.insert(node_id, window.stamp);
             if node.actionable && requested(ui, node_id, Action::Click) {
                 acts.push(match seen.get(&node_id) {

@@ -222,7 +222,7 @@ pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Re
         names: &names,
     };
     let named = host.clone();
-    let listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
+    let listed = library.list_with_open(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named), |path| host.open_recorded(path));
     Ok(listed)
 }
 
@@ -349,7 +349,7 @@ mod tests {
     use replay_settings::{exit::Exit, recorder_settings::RecorderSettings};
     use std::{cell::RefCell, ffi::OsStr, path::PathBuf};
 
-    const OURS: &str = "\"C:\\this\\recorder.exe\"";
+    const OURS: &str = "\"C:\\this\\battleplan-recorder.exe\"";
 
     struct Registry(RefCell<Vec<Option<RunValue>>>);
 

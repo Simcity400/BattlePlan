@@ -11,9 +11,10 @@ use video_export::schedule::ScheduleSummary;
 
 use crate::chrome::Act;
 use crate::components::calendar::{self, CalendarBounds, End, Picked};
-use crate::components::{AnchorRect, CloseReason, Kind as ButtonKind, Kit, PopoverAlign, PopoverConfig, Size as ButtonSize};
+use crate::components::{Kind as ButtonKind, Kit, Size as ButtonSize};
 use crate::icons::Icon;
-use crate::menu::build::{self, Menu};
+use crate::components::Availability;
+use crate::menu::build::{self, Height, Menu, Segments};
 use crate::menu::modal::{Modal, modal};
 use crate::menu::toast::{Outcome as ToastOutcome, Toast, toast};
 use crate::menu::{Kind, Look};
@@ -24,6 +25,7 @@ pub const EXPORT_MAP: &str = "Export";
 pub const EXPORT_WIDGET: &str = "Export Widget…";
 pub use app_base::export_meta::{TITLE_PICTURE, TITLE_VIDEO};
 pub const VIDEO: &str = "Video";
+pub const OUTPUT: &str = "Output";
 pub const PICTURE: &str = "Picture";
 pub const LOOP: &str = "Loop";
 pub const PREVIEW: &str = "Preview";
@@ -182,11 +184,7 @@ fn hair(m: &mut Menu<'_>, across: bool) {
 }
 
 fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
-    let c = m.kit.c;
-    let style = Style { size: Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), align_items: AlignItems::CENTER, ..build::row(0.0) };
-    let (response, ()) = m.hit(id, Look::Ghost { danger: false }, Sense::click(), style, |m, _| m.text(label, TypeRole::LabelStrong, scene_style::ColourRole::AccentInk));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    response.clicked()
+    m.link(id, label).clicked()
 }
 
 fn group<R>(m: &mut Menu<'_>, title: &str, f: impl FnOnce(&mut Menu<'_>) -> R) -> R {
@@ -200,17 +198,7 @@ fn group<R>(m: &mut Menu<'_>, title: &str, f: impl FnOnce(&mut Menu<'_>) -> R) -
 }
 
 fn row<R>(m: &mut Menu<'_>, title: &str, sub: Option<&str>, f: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    let c = m.kit.c;
-    let style = Style { min_size: Size { width: auto(), height: length(c.export_row_min_height) }, padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_row_gap) };
-    m.boxed(style, |m| {
-        m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
-            m.label(title, TypeRole::Body, c.row_ink, false);
-            if let Some(sub) = sub {
-                m.label(sub, TypeRole::Label, c.overlay_quiet_ink, false);
-            }
-        });
-        f(m)
-    })
+    m.setting_row_sub(title, sub, Height::Form, f)
 }
 
 fn rows(m: &mut Menu<'_>, count: usize, mut each: impl FnMut(&mut Menu<'_>, usize)) {
@@ -228,8 +216,8 @@ fn covered_id() -> Id {
 
 fn number(m: &mut Menu<'_>, id: Id, name: &str, shown: String, width: f32) -> Option<String> {
     if m.ctx().data(|data| data.get_temp::<bool>(covered_id())).unwrap_or(false) {
-        let c = m.kit.c;
-        m.boxed(Style { size: Size { width: length(width), height: length(c.field_height) }, padding: build::pad(c.field_pad_x, 0.0), ..build::row(0.0) }, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
+        let (c, field) = (m.kit.c, m.kit.field());
+        m.boxed(Style { size: Size { width: length(width), height: length(field.height) }, padding: build::pad(field.pad_x, 0.0), ..build::row(0.0) }, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
         return None;
     }
     let held = m.ctx().data(|data| data.get_temp::<(String, String)>(id)).filter(|(at, _)| *at == shown);
@@ -255,42 +243,17 @@ fn presets(job: &Job) -> Vec<(String, [u32; 2])> {
 }
 
 fn size_menu(m: &mut Menu<'_>, job: &Job, edit: &mut dyn FnMut(ExportConfig)) {
-    let c = m.kit.c;
     let config = job.config;
-    let id = Id::new("export size preset");
-    let open_key = id.with("open");
-    let ctx = m.ctx();
-    let open = ctx.data(|data| data.get_temp::<bool>(open_key)).unwrap_or(false);
     let text = preset_label(&config, job.framed.viewport.map(|view| app_state::export::within(view, [app_state::export::LONG_SIDE, app_state::export::SHORT_SIDE])));
-    let style = Style { size: Size { width: auto(), height: length(c.field_height) }, padding: build::pad(c.field_pad_x, 0.0), ..build::row(c.menu_row_gap) };
-    let (response, ()) = m.hit(id, Look::Field, Sense::click(), style, |m, _| {
-        m.text(&text, c.field_font, c.overlay_ink);
-        m.icon(Icon::ChevronDown, c.chevron_icon_size, c.overlay_quiet_ink, false);
-    });
-    m.light(id, open);
-    let spoken = format!("{SIZE}: {text}");
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, spoken.as_str()));
-    let mut open = open ^ response.clicked();
-    if open {
-        let kit = m.kit.clone();
-        let config_menu = PopoverConfig::new(id.with("menu"), AnchorRect::of(response.rect), SIZE).align(PopoverAlign::End).opener(Some(response.id));
-        let out = crate::menu::popover(&ctx, &kit, config_menu, |pm| {
-            for (at, (label, size)) in presets(job).into_iter().enumerate() {
-                if pm.choice(id.with(("preset", at)), &label, [config.width, config.height] == size).clicked() {
-                    edit(ExportConfig { width: size[0], height: size[1], ..config });
-                    pm.scope.close();
-                }
-            }
-        });
-        if ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| out.rect.contains(at))) {
-            m.scope.keep_open();
-        }
-        if out.close_reason == Some(CloseReason::Escape) {
-            m.scope.consume_escape();
-        }
-        open = !out.closed;
+    let options = presets(job).into_iter().map(|(label, size)| (size, label)).collect::<Vec<_>>();
+    let width = m.kit.c.settings_select_width;
+    if let Some(size) = m.select_marked(size_menu_id(), SIZE, &[config.width, config.height], &options, width, &build::Marks { shown: Some(&text), ..Default::default() }) {
+        edit(ExportConfig { width: size[0], height: size[1], ..config });
     }
-    ctx.data_mut(|data| data.insert_temp(open_key, open));
+}
+
+fn size_menu_id() -> Id {
+    Id::new("export size preset")
 }
 
 struct Form<'a> {
@@ -305,7 +268,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let job = f.job;
     let config = job.config;
-    let covered = calendar::is_open(&m.ctx(), Id::new("export range")) || m.ctx().data(|data| data.get_temp::<bool>(Id::new("export size preset").with("open"))).unwrap_or(false);
+    let covered = calendar::is_open(&m.ctx(), Id::new("export range")) || crate::components::popover_is_open(&m.ctx(), size_menu_id());
     m.ctx().data_mut(|data| data.insert_temp(covered_id(), covered));
     let mut edits = Vec::new();
     let mut edit = |next: ExportConfig| {
@@ -320,7 +283,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             Output::Loop(_) => 1,
             Output::Picture => 2,
         };
-        if let Some(at) = m.segments(Id::new("export output"), &outputs, &[], Some(selected), true) {
+        if let Some(at) = m.segments(Id::new("export output"), &Segments::new(OUTPUT, &outputs, Some(selected)).full()) {
             let output = match at {
                 0 => Output::Video,
                 1 => Output::Loop(app_state::export::LoopFormat::Gif),
@@ -351,7 +314,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                         Framing::Viewport => Some(1),
                         Framing::Portrait => None,
                     };
-                    if let Some(at) = m.segments(Id::new("export framing"), &[FULL_PAGE, VIEWPORT], &[], shown, false) {
+                    if let Some(at) = m.segments(Id::new("export framing"), &Segments::new(FRAMING, &[FULL_PAGE, VIEWPORT], shown)) {
                         edit(ExportConfig { framing: if at == 0 { Framing::FullPage } else { Framing::Viewport }, ..config });
                     }
                 }),
@@ -456,7 +419,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                     row(m, FRAME_RATE, None, |m| {
                         let rates = Fps::ALL.map(|fps| fps.per_second().to_string());
                         let labels: Vec<&str> = rates.iter().map(String::as_str).collect();
-                        if let Some(at) = m.segments(Id::new("export fps"), &labels, &[], Fps::ALL.iter().position(|fps| *fps == config.fps), false) {
+                        if let Some(at) = m.segments(Id::new("export fps"), &Segments::new(FRAME_RATE, &labels, Fps::ALL.iter().position(|fps| *fps == config.fps))) {
                             edit(ExportConfig { fps: Fps::ALL[at], ..config });
                         }
                     });
@@ -464,7 +427,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                     row(m, QUALITY, f.shown.encoder, |m| {
                         let qualities = [Quality::Standard, Quality::High, Quality::Max];
                         let shown = qualities.iter().position(|quality| *quality == config.quality);
-                        if let Some(at) = m.segments(Id::new("export quality"), &["Standard", "High", "Maximum"], &[], shown, false) {
+                        if let Some(at) = m.segments(Id::new("export quality"), &Segments::new(QUALITY, &["Standard", "High", "Maximum"], shown)) {
                             edit(ExportConfig { quality: qualities[at], ..config });
                         }
                     });
@@ -483,8 +446,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             let video = config.output == Output::Video;
             if video {
                 next(m);
-                let mut skip = config.skip_gaps;
-                if row(m, SKIP_GAPS, None, |m| m.switch(Id::new("export skip gaps"), &mut skip, SKIP_GAPS)).changed() {
+                if let Some(skip) = row(m, SKIP_GAPS, None, |m| m.switch(Id::new("export skip gaps"), config.skip_gaps, SKIP_GAPS, Availability::Open)).to {
                     edit(ExportConfig { skip_gaps: skip, ..config });
                 }
                 if config.skip_gaps {
@@ -496,8 +458,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                 }
             }
             next(m);
-            let mut stamp = config.date_stamp;
-            if row(m, DATE_STAMP, None, |m| m.switch(Id::new("export date stamp"), &mut stamp, DATE_STAMP)).changed() {
+            if let Some(stamp) = row(m, DATE_STAMP, None, |m| m.switch(Id::new("export date stamp"), config.date_stamp, DATE_STAMP, Availability::Open)).to {
                 edit(ExportConfig { date_stamp: stamp, ..config });
             }
             if !map {
@@ -533,14 +494,11 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             }
             if map && video {
                 next(m);
-                let held = row(m, MAP_AUDIO, None, |m| m.switch_held(Id::new("export audio"), MAP_AUDIO));
-                m.ctx().accesskit_node_builder(held.id, |node| node.set_description(app_base::export_meta::NO_MAP_AUDIO));
-                crate::components::on_hover_tooltip(held, &m.kit, app_base::export_meta::NO_MAP_AUDIO, false);
+                row(m, MAP_AUDIO, None, |m| m.switch(Id::new("export audio"), false, MAP_AUDIO, Availability::Held(app_base::export_meta::NO_MAP_AUDIO)));
             }
             if let Some(note) = pinned {
                 next(m);
-                let mut follow = config.follow_pinned;
-                if row(m, FOLLOW_PINNED, Some(note), |m| m.switch(Id::new("export follow"), &mut follow, FOLLOW_PINNED)).changed() {
+                if let Some(follow) = row(m, FOLLOW_PINNED, Some(note), |m| m.switch(Id::new("export follow"), config.follow_pinned, FOLLOW_PINNED, Availability::Open)).to {
                     edit(ExportConfig { follow_pinned: follow, ..config });
                 }
             }
@@ -575,7 +533,7 @@ fn cropped(m: &mut Menu<'_>, job: &Job, response: &egui::Response, acts: &mut Ve
     let output = [job.config.width, job.config.height];
     let mut crop = held.map_or(job.config.crop, |(crop, _)| crop);
     let at = |crop: Crop| egui::Rect::from_min_size(rect.min + egui::vec2(crop.x * rect.width(), crop.y * rect.height()), egui::vec2(crop.width * rect.width(), crop.height * rect.height()));
-    let handle = egui::Rect::from_center_size(at(crop).max, egui::Vec2::splat(kit.c.field_height));
+    let handle = egui::Rect::from_center_size(at(crop).max, egui::Vec2::splat(kit.c.export_crop_handle_hit));
     if response.drag_started() {
         let resizing = response.interact_pointer_pos().is_some_and(|pointer| handle.contains(pointer));
         m.ctx().data_mut(|data| data.insert_temp(key, (crop, resizing)));
@@ -603,7 +561,7 @@ fn cropped(m: &mut Menu<'_>, job: &Job, response: &egui::Response, acts: &mut Ve
     let painter = m.ui.painter_at(rect);
     let ink = kit.ink(kit.c.primary_band);
     painter.rect_stroke(at(crop), kit.radius(kit.c.control_radius), egui::Stroke::new(kit.c.control_stroke, ink), egui::StrokeKind::Inside);
-    painter.rect_filled(egui::Rect::from_center_size(at(crop).max, egui::Vec2::splat(kit.c.switch_knob_size)), kit.radius(kit.c.round_radius), ink);
+    painter.rect_filled(egui::Rect::from_center_size(at(crop).max, egui::Vec2::splat(kit.c.export_crop_handle_size)), kit.radius(kit.c.round_radius), ink);
 }
 
 fn fit(room: Vec2, size: [u32; 2]) -> Vec2 {
@@ -641,8 +599,9 @@ fn preview_pane(m: &mut Menu<'_>, job: &Job, preview: Option<&Preview>, shown: &
             (true, Some((_, size))) => size,
             _ => [job.config.width, job.config.height],
         };
-        let tools_room = if tools { c.button_small_height + c.popover_gap } else { 0.0 };
-        let frame = fit(room - Vec2::new(0.0, tools_room + c.popover_gap + c.button_small_height), size);
+        let button = m.kit.button(crate::components::Size::Small).height;
+        let tools_room = if tools { button + c.popover_gap } else { 0.0 };
+        let frame = fit(room - Vec2::new(0.0, tools_room + c.popover_gap + button), size);
         let radius = m.kit.tokens.radius.get(c.control_radius);
         let sense = if whole { Sense::drag() } else { Sense::hover() };
         let image = shown.preview.filter(|(_, drawn)| whole || u64::from(drawn[0]) * u64::from(size[1]) == u64::from(drawn[1]) * u64::from(size[0]));
@@ -684,7 +643,7 @@ fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
             m.text(crumb, if at + 1 == crumbs.len() { TypeRole::BodyStrong } else { TypeRole::Body }, if at + 1 == crumbs.len() { c.overlay_ink } else { c.overlay_quiet_ink });
         }
         m.filler();
-        m.ghost(Id::new("export close"), Icon::Close, CLOSE, false, c.popover_action_size, c.menu_icon_size).clicked()
+        m.icon_button(Id::new("export close"), Icon::Close, CLOSE, false, Availability::Open).clicked()
     })
 }
 

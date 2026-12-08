@@ -430,7 +430,7 @@ impl App {
     }
 
     pub fn speed_surface(&self) -> crate::speeds::Surface {
-        if self.page() == Location::Map { crate::speeds::Surface::Map } else { crate::speeds::Surface::Pages }
+        if self.page() == Location::Map || self.place == Some(MapSurface::PopOut) { crate::speeds::Surface::Map } else { crate::speeds::Surface::Pages }
     }
 
     pub fn speed_scale(&self) -> Scale {

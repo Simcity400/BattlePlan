@@ -18,7 +18,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::organisations::spell_token;
-use crate::spending::{DEFINITIONS_INPUT, stirred};
+use crate::spending::DEFINITIONS_INPUT;
 
 pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "Recorded equipment type name for a produced model row").label("Type");
 pub const REWORKS: ColumnSpec = ColumnSpec::new(
@@ -295,6 +295,10 @@ pub struct ProducedModels {
     last_lines_unknown: (bool, bool, u8),
     last_rocket_unknown: (bool, bool),
     last_world_rockets: bool,
+    last_lines_cov: Option<ProductionCoverage>,
+    last_rocket_run_cov: Option<ProductionCoverage>,
+    arch_tokens: HashSet<u32>,
+    aux_complete: [bool; 3],
 }
 
 fn merged(banked: Option<&[i64; 4]>, reason: u8, now: Option<DesignRow>, purpose: u8) -> DesignRow {
@@ -339,6 +343,10 @@ impl ProducedModels {
             last_lines_unknown: (false, false, 0),
             last_rocket_unknown: (false, false),
             last_world_rockets: false,
+            last_lines_cov: None,
+            last_rocket_run_cov: None,
+            arch_tokens: HashSet::new(),
+            aux_complete: [false; 3],
         }
     }
 
@@ -349,6 +357,7 @@ impl ProducedModels {
         self.keyed.clear();
         self.emitted.clear();
         self.look_cache.clear();
+        self.arch_tokens.clear();
         self.unplaced.clear();
         self.recorded_countries.clear();
         self.now_designs.clear();
@@ -398,6 +407,9 @@ impl ProducedModels {
                 let holders = at.holders();
                 let (_, design) = self.designs.design_keyed(at, holders, variant);
                 let token = token.unwrap_or_else(|| self.archetype_of(&at.input(DEFINITIONS), 0, variant));
+                if token != 0 {
+                    self.arch_tokens.insert(token);
+                }
                 (design, type_key(token, &at.input(LEXICAL), self.fields.literal))
             }
         };
@@ -613,6 +625,9 @@ impl ProducedModels {
         self.last_lines_unknown = (lines_units, lines_spending, lines_reason);
         self.last_rocket_unknown = (run_units, run_spending);
         self.last_world_rockets = world_rockets;
+        self.last_lines_cov = lines_cov;
+        self.last_rocket_run_cov = rocket_run_cov;
+        self.aux_complete = [at.input(DEFINITIONS).complete(), coverage.complete(), at.input(LEXICAL).complete()];
 
         self.recorded_countries.clear();
         if countries.complete() {
@@ -692,6 +707,7 @@ impl ProducedModels {
 
         self.emitted.clear();
         self.look_cache.clear();
+        self.arch_tokens.clear();
         self.unplaced.clear();
         let before: Vec<(u8, u32, u8, u64)> = self.shown.ids().collect();
         let mut slots: BTreeSet<u32> = BTreeSet::new();
@@ -765,6 +781,13 @@ impl Fold for ProducedModels {
         let (run_units, run_spending, _) = unknown(rocket_run_cov);
         let rocket_unknown = (run_units, run_spending);
 
+        let definitions = at.input(DEFINITIONS);
+        let lexical = at.input(LEXICAL);
+        let aux_now = [definitions.complete(), coverage.complete(), lexical.complete()];
+        let lex_hit = !lexical.quiet()
+            && (lexical.deleted().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32)))
+                || lexical.touched().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32))));
+
         let rebuild_all = self.refused
             || at.fresh
             || holders.whole()
@@ -782,7 +805,16 @@ impl Fold for ProducedModels {
             || world_rockets != self.last_world_rockets
             || lines_unknown != self.last_lines_unknown
             || rocket_unknown != self.last_rocket_unknown
-            || [DEFINITIONS, COVERAGE, LEXICAL].iter().any(|&i| stirred(&at.input(i)));
+            || lines_cov != self.last_lines_cov
+            || rocket_run_cov != self.last_rocket_run_cov
+            || aux_now != self.aux_complete
+            || definitions.whole
+            || definitions.moved
+            || coverage.whole
+            || coverage.moved
+            || lexical.whole
+            || lexical.moved
+            || lex_hit;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -883,17 +915,43 @@ impl Fold for ProducedModels {
                 }
             }
         }
-        if !changed.variants.is_empty() {
-            let vset: HashSet<u64> = changed.variants.iter().copied().collect();
-            self.look_cache.retain(|&(_, _, v), _| !vset.contains(&v));
+        let mut dirty_variants: HashSet<u64> = changed.variants.iter().copied().collect();
+        if !definitions.quiet() {
+            for &(_, key) in definitions.deleted() {
+                dirty_variants.insert(key as u64);
+            }
+            for (_, key) in definitions.touched() {
+                dirty_variants.insert(key as u64);
+            }
+        }
+        if !coverage.quiet() {
+            for (_, key) in coverage.deleted().iter().copied().chain(coverage.touched()) {
+                let id = (key >> 8) as u32;
+                if id != ProductionCoverageRow::RUN {
+                    country_row_dirty_ids.insert(id);
+                    dirty_ids.insert(id);
+                    if world_rockets {
+                        for (&(rid, variant), &rocket) in self.now_rockets.range((id, 0)..=(id, u64::MAX)) {
+                            let own_cov = self.read_cov(&coverage, u128::from(rid) << 8 | u128::from(ProductionCoverageRow::ROCKET));
+                            let (own_units, own_spending, _) = unknown(own_cov);
+                            let inexact = !rocket.units_exact || run_units || own_units || run_spending || own_spending;
+                            self.rockets_bank.hold((rid, variant), [rocket.units, i64::from(inexact), rocket.spent]);
+                            dirty_models.insert((rid, ROCKET, variant));
+                        }
+                    }
+                }
+            }
+        }
+        if !dirty_variants.is_empty() {
+            self.look_cache.retain(|&(_, _, v), _| !dirty_variants.contains(&v));
             for &(id, variant, _) in self.now_designs.keys().chain(self.designs_bank.banked_keys()) {
-                if vset.contains(&variant) {
+                if dirty_variants.contains(&variant) {
                     dirty_models.insert((id, DESIGN, variant));
                     dirty_ids.insert(id);
                 }
             }
             for &(id, variant) in self.now_rockets.keys().chain(self.rockets_bank.banked_keys()) {
-                if vset.contains(&variant) {
+                if dirty_variants.contains(&variant) {
                     dirty_models.insert((id, ROCKET, variant));
                     dirty_ids.insert(id);
                 }

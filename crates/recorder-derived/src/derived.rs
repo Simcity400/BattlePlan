@@ -22,7 +22,7 @@ mod naval_trees;
 mod power_balance;
 mod temperature;
 
-pub const USAGE: &str = "recorder derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
+pub const USAGE: &str = "battleplan-recorder-cli derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
 
 const LISTED: usize = 40;
 
@@ -334,7 +334,7 @@ fn run(
     user_dir: Option<PathBuf>,
     census: bool,
 ) -> io::Result<()> {
-    let replay = Recording::open_path(path)?;
+    let replay = Recording::open_path_cli(path)?;
     println!(
         "recording: format {}, {} runs",
         replay.format.version(),
