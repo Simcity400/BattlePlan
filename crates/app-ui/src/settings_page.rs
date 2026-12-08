@@ -69,7 +69,7 @@ pub const FFMPEG: &str = "FFmpeg";
 
 pub use app_base::ui_types::Folder;
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::About, "About & Data")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::Widgets, "Widgets"), (Section::About, "About & Data")];
 pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
 
 pub fn same_section(a: Section, b: Section) -> bool {
@@ -96,6 +96,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Folders => Icon::Folder,
         Section::Appearance => Icon::Palette,
         Section::Map(_) => Icon::Map,
+        Section::Widgets => Icon::Grid,
         Section::About => Icon::Info,
     }
 }
@@ -143,6 +144,21 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.muted", section: SOUND, title: "Mute Map Audio", keywords: "sound volume quiet" },
     SettingEntry { id: "map.sound", section: SOUND, title: "Volumes", keywords: "sound volume music ambient voice audio" },
     SettingEntry { id: "map.visual_mods", section: VISUAL_MODS, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
+    SettingEntry { id: "widgets.highlight", section: Section::Widgets, title: "Highlight Selected Country", keywords: "selected followed band tint emphasis widgets" },
+    SettingEntry { id: "widgets.always_show", section: Section::Widgets, title: "Always Show", keywords: "selected country pinned row follow widgets" },
+    SettingEntry { id: "widgets.top", section: Section::Widgets, title: "Countries Shown", keywords: "count top rows rankings widgets" },
+    SettingEntry { id: "widgets.rank_changes", section: Section::Widgets, title: "Rank Changes", keywords: "triangles rankings race tables widgets" },
+    SettingEntry { id: "widgets.row_height", section: Section::Widgets, title: "Row Height", keywords: "tables compact comfortable density widgets" },
+    SettingEntry { id: "widgets.bars", section: Section::Widgets, title: "Bars Behind Figures", keywords: "tables columns sorted widgets" },
+    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend", keywords: "charts key top bottom side widgets" },
+    SettingEntry { id: "widgets.end_labels", section: Section::Widgets, title: "End Labels", keywords: "charts lines names widgets" },
+    SettingEntry { id: "widgets.bar_labels", section: Section::Widgets, title: "Labels On Bars And Rings", keywords: "charts bars rings parts values widgets" },
+    SettingEntry { id: "widgets.area", section: Section::Widgets, title: "Area Fill", keywords: "charts lines shading widgets" },
+    SettingEntry { id: "widgets.ratio", section: Section::Widgets, title: "Butterfly Ratio", keywords: "charts butterfly paired widgets" },
+    SettingEntry { id: "widgets.time_axis", section: Section::Widgets, title: "Time Axis", keywords: "charts months fold true time unrecorded widgets" },
+    SettingEntry { id: "widgets.art", section: Section::Widgets, title: "Game Artwork", keywords: "timelines logs icons pictures widgets" },
+    SettingEntry { id: "widgets.ended", section: Section::Widgets, title: "Ended Items", keywords: "timelines former dissolved shown hidden widgets" },
+    SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -561,6 +577,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
                 Section::Folders => folders(m, app, drafts, acts),
                 Section::Appearance => appearance(m, app, settings, (row_room(&c, width), compact), acts),
                 Section::Map(page) => crate::settings_map::page(m, app, settings, inputs.map, page, compact, acts),
+                Section::Widgets => crate::settings_widgets::page(m, app, settings, row_room(&c, width), acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
         });
@@ -1014,9 +1031,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_sections_are_the_four_pages_and_map_holds_four_more() {
+    fn settings_sections_are_the_five_pages_and_map_holds_four_more() {
         let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
-        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::About]);
+        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Widgets, Section::About]);
+        assert_eq!(section_label(Section::Widgets), "Widgets");
         assert_eq!(section_label(Section::About), "About & Data");
         assert_eq!((section_label(Section::Map(MapPage::Layers)), page_label(Section::Map(MapPage::Layers))), ("Map", "Layers"));
         assert_eq!(MAP_PAGES.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Graphics", "Layers", "Sound", "Visual Mods"]);
@@ -1054,6 +1072,13 @@ mod tests {
         assert!(matching_settings("graphics anti").iter().any(|entry| entry.id == "map.anti_aliasing"), "a page's name finds its settings");
         assert_eq!(marked("Aircraft Missions", "missions"), Some((9, 17)));
         assert_eq!(marked("Aircraft Missions", "flights"), None, "a keyword match marks nothing in the title");
+        let counted: Vec<(&str, Section)> = matching_settings("count").iter().map(|entry| (entry.title, entry.section)).collect();
+        assert!(counted.contains(&("Countries Shown", Section::Widgets)) && counted.contains(&("Expeditionary Forces Count For", Section::Widgets)), "{counted:?}");
+        assert!(matching_settings("triangles").iter().any(|entry| entry.id == "widgets.rank_changes"));
+        for key in app_state::widget_defaults::Key::ALL {
+            let id = crate::settings_widgets::search_id(key);
+            assert!(ENTRIES.iter().any(|entry| entry.id == id && entry.title == key.label() && entry.section == Section::Widgets), "{id} is searchable under its own label");
+        }
     }
 
     #[test]
