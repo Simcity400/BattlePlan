@@ -197,7 +197,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap },
     });
     let unavailable = BTreeMap::new();
-    let tooltip_art = BTreeMap::new();
     let draft_refused = app_shell::settings_page::DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
@@ -212,7 +211,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         semantics: &[],
         spots: &[],
         tooltips: &[],
-        tooltip_art: &tooltip_art,
         row_choices: None,
         cells: None,
         unavailable: &unavailable,
@@ -223,7 +221,8 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         detail: None,
         icon_menu: None,
         fonts: None,
-        inks: &[],
+        uses: &[],
+        inspected: None,
         pointer: None,
         announcement: None,
         map_access: None,
@@ -265,6 +264,7 @@ fn poll_until_held(slot: &mut ReadbackSlot, device: &wgpu::Device, hold: &Comple
 
 #[test]
 fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_records_4k_charges() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(2.0).expect("scale 2"));
@@ -369,6 +369,7 @@ fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_record
 
 #[test]
 fn held_mapping_cancelled_on_4k_target_accepts_zero_frames_and_releases_charge_on_retirement() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let target = RenderTarget::new(gpu.device(), UHD_4K_SIZE, gpu.format, wgpu::TextureUsages::empty()).expect("4K target");
@@ -583,6 +584,7 @@ fn pixel_rgb(shot: &app_harness::Shot, x: u32, y: u32) -> [u8; 3] {
 
 #[test]
 fn clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_marks_and_skip_offscreen_tiles() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let size = [256, 256];
     let target = RenderTarget::new(gpu.device(), size, gpu.format, wgpu::TextureUsages::empty()).expect("target");
@@ -643,6 +645,7 @@ fn clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_ma
 
 #[test]
 fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(1.0).expect("a unit scale"));
@@ -660,6 +663,7 @@ fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
 
 #[test]
 fn draw_layout_validates_letterbox_viewport_and_pixel_clip_projection() {
+    app_shell::install();
     let lb = DrawLayout::letterboxed([3840, 2160], [1080.0, 1080.0]).expect("square in 4K");
     assert_eq!(lb.pixels_per_point, 2.0);
     assert_eq!(lb.content_rect, Rect::new(840.0, 0.0, 3000.0, 2160.0));
@@ -692,6 +696,7 @@ fn solid_window(renderer: &mut Renderer, rect: Rect, colour: u32) -> scene_rende
 
 #[test]
 fn windows_and_map_passes_draw_in_list_order_inside_their_clips_and_detached_windows_stay_out_of_the_page_pass() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let size = [256, 256];
     let target = RenderTarget::new(gpu.device(), size, gpu.format, wgpu::TextureUsages::empty()).expect("target");
@@ -739,6 +744,7 @@ fn windows_and_map_passes_draw_in_list_order_inside_their_clips_and_detached_win
 
 #[test]
 fn a_chrome_layer_anywhere_but_last_or_a_late_backdrop_is_refused_by_name() {
+    app_shell::install();
     let gpu = offscreen_gpu();
     let target = RenderTarget::new(gpu.device(), [64, 64], gpu.format, wgpu::TextureUsages::empty()).expect("target");
     let text = Arc::new(TextSystem::bundled_only());
@@ -767,6 +773,7 @@ fn a_chrome_layer_anywhere_but_last_or_a_late_backdrop_is_refused_by_name() {
 
 #[test]
 fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_and_through_the_headless_capture() {
+    app_shell::install();
     use app_state::details::{Area, Details, DetailsEvent, Fit, Opening, Origin, Shown};
     use app_state::Machine;
     let gpu = offscreen_gpu();

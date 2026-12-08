@@ -12,8 +12,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Direction, Fixed, Text, TextValue, Value};
 
 const MISSION: u32 = 3;
 const OPERATION: u32 = 4;
@@ -336,7 +336,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "KRR#0/2", "mission"), &known("Held by Menn Directorate (47 days)"));
     assert_eq!(cell(h0, "KRR#0/2", "state"), &known("Captured"));
     assert_eq!(cell(h0, "KRR#0/2", "captor"), &known("Menn Directorate"), "the country holding a captured operative");
-    assert_eq!(cell(h0, "KRR#0/2", "captured-on"), &known(&widget_core::date::format_day(0)), "the day it was captured");
+    assert_eq!(cell(h0, "KRR#0/2", "captured-on"), &known(&widget_data::date::format_day(0)), "the day it was captured");
     assert_eq!((cell(h0, "KRR#0/1", "captor"), cell(h0, "KRR#0/1", "captured-on")), (&Cell::Empty, &Cell::Empty), "an operative not captured has neither");
 
     assert_eq!(cell(h0, "KRR#0/3", "name"), &known("Quill Marrow"), "a stored key is localised through the recording's names");
@@ -461,9 +461,9 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
     assert_eq!(order.len(), 5);
-    let short = model.rows.column(widget_bars::col::SHORT).unwrap();
+    let short = model.rows.column(widget_models::bars::col::SHORT).unwrap();
     assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
-    let names = model.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::FACT) && &*c.label == "Names").expect("the pair's names are a hover fact");
+    let names = model.rows.columns().iter().position(|c| c.key.starts_with(widget_models::bars::col::FACT) && &*c.label == "Names").expect("the pair's names are a hover fact");
     assert_eq!(model.rows.cell(0, names), &known("Ash Vole, Pale Lynx"), "the bar's hover names the pair's operatives");
     let mnn = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let chosen = project(&mnn, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();

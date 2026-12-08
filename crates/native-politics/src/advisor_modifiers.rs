@@ -7,8 +7,8 @@ use dataset::modifier_values::{self, Line, ModifierBook, Tone, tone_text};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{AdvisorModifierCache, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The character id holding the role, as Characters and land.leader-career's character key it");
 pub const ROLE: ColumnSpec = ColumnSpec::new("role", CellKind::Value, "The role's ordinal among the character's advisor roles (AdvisorRoles.ordinal)");
@@ -195,12 +195,20 @@ impl Fold for AdvisorModifiers {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

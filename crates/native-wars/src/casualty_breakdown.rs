@@ -13,10 +13,10 @@ use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, Side, View};
 use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
-use widget_breakdown::{BreakdownModel, Detail, Form, Pair, Who};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Codec, CodecError, Column, Paint, Reader, RowKey, Table, Valid, Writer};
-use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Detail, Form, Pair, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, RowKey, Table, Valid, Writer};
+use widget_data::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total_identity, number_of, one_record, put_why, why_of};
 use crate::war_history::{self, Labeller, Watch};
@@ -1016,6 +1016,11 @@ impl Fold for CasualtyBreakdownFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -1026,6 +1031,10 @@ impl Fold for CasualtyBreakdownFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1329,7 +1338,7 @@ pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
 pub fn war_year(key: &str) -> Option<String> {
     let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
     let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
-    widget_core::date::date_parts(hour).map(|d| d.year)
+    widget_data::date::date_parts(hour).map(|d| d.year)
 }
 
 pub(crate) struct PairWar {
@@ -1498,7 +1507,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
                 None => who,
             };
             if let Some(d) = pairs.entity(&child.key).and_then(|e| pairs.detail(e)) {
-                out.details.push((Some(widget_breakdown::child_key(&war.key, &child.key)), d));
+                out.details.push((Some(widget_models::breakdown::child_key(&war.key, &child.key)), d));
             }
             let mut enemy = Part::new(child.key, who, child.value).title(titled(&label));
             enemy.note = child.note;
@@ -1593,4 +1602,4 @@ const BASE: View = View {
 
 pub static PARTS: View = BASE;
 pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_RING], program: Program::Breakdown(ring_form), ..BASE };
-pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY], program: Program::Breakdown(mosaic_form), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(mosaic_form), ..BASE };

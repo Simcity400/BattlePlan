@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::model::Column;
+use widget_data::model::Column;
 
 use crate::descriptor::{ART, Cadence, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Seed, Stored};
@@ -87,6 +87,10 @@ impl Fold for Countries {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -96,6 +100,10 @@ impl Fold for Countries {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

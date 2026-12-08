@@ -8,8 +8,8 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::losses_months::{AIR_COL, GROUND_COL, NAVY_COL};
 
@@ -293,21 +293,67 @@ impl Armies {
     }
 }
 
+const KEPT_ROWS: u8 = handover::OWN + 1;
+const OPEN_ROWS: u8 = handover::OWN + 2;
+
+type KeptRow = (String, NameKey, Value);
+
+fn put_kept_row((part_text, key, value): &KeptRow, w: &mut Writer) {
+    w.str(part_text);
+    key.put(w);
+    Cell::Value(value.clone()).encode(w);
+}
+
+fn kept_row_of(r: &mut Reader<'_>) -> Result<KeptRow, CodecError> {
+    let part_text = r.str()?.to_string();
+    let key = NameKey::take(r)?;
+    let value = match Cell::decode(r)? {
+        Cell::Value(v) => v,
+        _ => return Err(CodecError::BadTag(0)),
+    };
+    Ok((part_text, key, value))
+}
+
 pub struct Carried {
     names: Arc<Names>,
     shown: Shown<Id>,
     keyed: Keyed,
     set: BTreeMap<Id, RowKey>,
     frozen: Kept<Group, ()>,
+    kept_rows: Kept<Id, KeptRow>,
+    open_rows: BTreeMap<Id, KeptRow>,
+    refused: bool,
+    kept_open: bool,
 }
 
 impl Carried {
     pub fn new(names: Arc<Names>, columns: &[ColumnSpec]) -> Self {
-        Self { names, shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()), keyed: Keyed::default(), set: BTreeMap::new(), frozen: Kept::new() }
+        Self {
+            names,
+            shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()),
+            keyed: Keyed::default(),
+            set: BTreeMap::new(),
+            frozen: Kept::new(),
+            kept_rows: Kept::new(),
+            open_rows: BTreeMap::new(),
+            refused: false,
+            kept_open: false,
+        }
     }
 
     pub fn refuse(&mut self, why: Option<&str>) {
+        self.refused = why.is_some();
         self.shown.refuse(why.map(Arc::from));
+    }
+
+    fn apply_row(&mut self, id: Id, part_text: &str, key: NameKey, amount: Value) {
+        let (slot, month, _) = id;
+        let row = RowKey::new(format!("s{slot}/m{month}/{part_text}"));
+        let name = name_cell(&self.names, &key).unwrap_or(Cell::Empty);
+        let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(part_text), name, Cell::Value(amount)];
+        self.keyed.set(&row, key);
+        self.shown.set(id, row.clone(), cells);
+        self.set.insert(id, row);
     }
 
     pub fn publish(&mut self, hour: i32, rows: Rows) {
@@ -318,6 +364,12 @@ impl Carried {
                 *live.entry((slot, month)).or_insert(true) &= amount.exact().is_some();
             }
         }
+        let promote: Vec<Id> = self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect();
+        for id in promote {
+            if let Some(entry) = self.open_rows.remove(&id) {
+                self.kept_rows.insert(id, entry);
+            }
+        }
         for &(slot, month) in live.keys() {
             let stale: Vec<Id> = self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).map(|(id, _)| *id).filter(|id| !rows.contains_key(id)).collect();
             for id in stale {
@@ -325,32 +377,67 @@ impl Carried {
                     self.shown.remove(id);
                     self.keyed.forget(&row);
                 }
+                self.open_rows.remove(&id);
+                self.kept_rows.remove(&id);
             }
         }
         for ((slot, month, part), (part_text, key, amount)) in rows {
             if !live.contains_key(&(slot, month)) {
                 continue;
             }
-            let row = RowKey::new(format!("s{slot}/m{month}/{part_text}"));
-            let name = name_cell(&self.names, &key).unwrap_or(Cell::Empty);
-            let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(&part_text), name, Cell::Value(amount)];
-            self.keyed.set(&row, key);
-            self.shown.set((slot, month, part), row.clone(), cells);
-            self.set.insert((slot, month, part), row);
+            let id = (slot, month, part);
+            self.apply_row(id, &part_text, key.clone(), amount.clone());
+            let entry = (part_text, key, amount);
+            if month < current {
+                self.open_rows.remove(&id);
+                if self.kept_rows.get(&id) != Some(&entry) {
+                    self.kept_rows.insert(id, entry);
+                }
+            } else {
+                self.kept_rows.remove(&id);
+                self.open_rows.insert(id, entry);
+            }
         }
         if month_last_hour(current) == hour {
             for (group, recorded) in live {
                 if group.1 == current && recorded {
                     self.frozen.insert(group, ());
+                    let closing: Vec<Id> = self.open_rows.range((group.0, group.1, 0)..=(group.0, group.1, u64::MAX)).map(|(&id, _)| id).collect();
+                    for id in closing {
+                        if let Some(entry) = self.open_rows.remove(&id) {
+                            self.kept_rows.insert(id, entry);
+                        }
+                    }
                 }
             }
         }
     }
 
+    fn open_blob(&self) -> Option<Vec<u8>> {
+        if self.open_rows.is_empty() {
+            return None;
+        }
+        Some(handover::bytes(|w| {
+            w.usize(self.open_rows.len());
+            for (&id, entry) in &self.open_rows {
+                handover::StateKey::put(id, w);
+                put_kept_row(entry, w);
+            }
+        }))
+    }
+
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
         self.frozen.settle();
+        self.kept_rows.settle();
         self.shown.take(out)
+    }
+
+    pub fn settle(&mut self) -> bool {
+        self.keyed.settle();
+        self.frozen.settle();
+        self.kept_rows.settle();
+        self.shown.settle()
     }
 
     pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -386,6 +473,7 @@ impl Carried {
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.keyed.import(records)?;
+        self.refused = self.shown.shown().missing.is_some();
         self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
         Ok(())
     }
@@ -395,6 +483,60 @@ impl Carried {
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
         let keyed = self.keyed.changed(out);
         shown && frozen && keyed
+    }
+
+    pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.refused
+            && let Some(blob) = self.open_blob()
+        {
+            out(handover::key(OPEN_ROWS, 0), blob.as_slice());
+        }
+        self.frozen.export_packed(handover::OWN, out, |_, _| {}) && self.kept_rows.export_by_key(KEPT_ROWS, out, put_kept_row)
+    }
+
+    pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS])?;
+        self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
+        self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
+        let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
+        for (id, (part_text, key, amount)) in entries {
+            self.apply_row(id, &part_text, key, amount);
+        }
+        self.open_rows.clear();
+        let mut had_open = false;
+        for (_, bytes) in handover::of(records, OPEN_ROWS) {
+            had_open = true;
+            let entries = handover::read("losses month totals' open rows", bytes, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((<Id as handover::StateKey>::take(r)?, kept_row_of(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (id, (part_text, key, amount)) in entries {
+                self.apply_row(id, &part_text, key.clone(), amount.clone());
+                self.open_rows.insert(id, (part_text, key, amount));
+            }
+        }
+        self.kept_open = had_open;
+        Ok(())
+    }
+
+    pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let frozen = self.frozen.changed_packed(handover::OWN, out, |_, _| {});
+        let kept = self.kept_rows.changed_by_key(KEPT_ROWS, out, put_kept_row);
+        let keep_open = self.refused && !self.open_rows.is_empty();
+        let was = std::mem::replace(&mut self.kept_open, keep_open);
+        if !(frozen && kept) {
+            return false;
+        }
+        if keep_open {
+            out(handover::key(OPEN_ROWS, 0), self.open_blob().as_deref());
+        } else if was {
+            out(handover::key(OPEN_ROWS, 0), None);
+        }
+        true
     }
 }
 
@@ -542,6 +684,10 @@ impl Fold for MonthTotals {
         self.carried.take(out)
     }
 
+    fn settle(&mut self) -> bool {
+        self.carried.settle()
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
     }
@@ -567,6 +713,25 @@ impl Fold for MonthTotals {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.carried.changed(out)
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.carried.export_kept(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.carried.import_kept(records)?;
+        self.refused = false;
+        self.stale = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.carried.changed_kept(out)
     }
 
     fn keys(&self) -> Option<&Keyed> {

@@ -8,8 +8,8 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Reader, Writer};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, CodecError, Reader, Writer};
+use widget_data::{Text, TextValue};
 
 pub const COL_DATE: usize = 0;
 pub const COL_COUNTRY: usize = 1;

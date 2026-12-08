@@ -13,8 +13,8 @@ use viewer_native_gui::{
     native_resources::GuiResources,
     native_windows::NativeWindows,
     sprites::{Batch, CHILD_SLOTS, Interface, NO_TEXTURE},
-    tooltip_painter,
 };
+use viewer_tooltip as tooltip_painter;
 use viewer_runtime::test_support::image::tga;
 use {viewer_combat::Assets, viewer_combat::Window, viewer_combat::window_layer};
 use {

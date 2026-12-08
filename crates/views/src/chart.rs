@@ -1,30 +1,17 @@
 use std::sync::Arc;
 
-use widget_core::date::HOURS_PER_DAY;
-use widget_core::Fixed;
-use widget_time_chart::{Months, Span, TimeChartBuilder};
+use widget_data::date::HOURS_PER_DAY;
+use widget_data::Fixed;
+use widget_models::time_chart::{Months, Span, TimeChartBuilder};
 
 use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
-pub const GROW: &str = "Grow to now";
-pub const RECENT: &str = "Recent window";
-const MODES: &[(&str, &str)] = &[(GROW, "Grow To Now"), (RECENT, "Recent Window")];
 const BOUND: i64 = 1_000_000_000;
-
-pub const fn follow(recent: bool) -> OptionSpec {
-    OptionSpec { name: "playback", label: "While Following Playback", kind: OptionKind::Choice { choices: MODES, default: if recent { RECENT } else { GROW } } }
-}
-
-pub const fn days(default: u32) -> OptionSpec {
-    OptionSpec { name: "days", label: "Window Length In Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
-}
 
 pub const END_LABELS: OptionSpec = OptionSpec { name: "endLabels", label: "End Labels", kind: OptionKind::Toggle { default: true } };
 pub const FROM: OptionSpec = OptionSpec { name: "from", label: "Value Axis From", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
 pub const TO: OptionSpec = OptionSpec { name: "to", label: "Value Axis To", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
 pub const LOG: OptionSpec = OptionSpec { name: "log", label: "Log Scale", kind: OptionKind::Toggle { default: false } };
-
-pub const PLAYBACK: &str = follow(true).name;
 
 pub const START: &str = "start";
 pub const YEAR: &str = "year";
@@ -78,16 +65,32 @@ pub fn months(options: &Options) -> Option<Months> {
 }
 
 pub const LEGEND: OptionSpec = OptionSpec {
-    name: widget_core::legend_at::OPTION,
+    name: widget_data::legend_at::OPTION,
     label: "Legend",
-    kind: OptionKind::Choice { choices: &[(widget_core::legend_at::TOP, "Top"), (widget_core::legend_at::BOTTOM, "Bottom"), (widget_core::legend_at::SIDE, "Side")], default: widget_core::legend_at::TOP },
+    kind: OptionKind::Choice { choices: &[(widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::TOP },
 };
 
-pub fn legend_at(options: &Options) -> widget_core::legend_at::LegendAt {
+pub const fn legend_when(when: When) -> OptionSpec {
+    OptionSpec { kind: LEGEND.kind.shown_when(when), ..LEGEND }
+}
+
+pub const fn legend_with(split: &'static str) -> OptionSpec {
+    legend_when(When::on(split))
+}
+
+pub const LINES_LEGEND: OptionSpec = legend_when(When::off_or_hidden(END_LABELS.name));
+
+pub fn legend_at(options: &Options) -> widget_data::legend_at::LegendAt {
     match options.get(LEGEND.name) {
-        Some(OptionValue::Choice(at)) => widget_core::legend_at::LegendAt::of(at),
-        _ => widget_core::legend_at::LegendAt::Top,
+        Some(OptionValue::Choice(at)) => widget_data::legend_at::LegendAt::of(at),
+        _ => widget_data::legend_at::LegendAt::Top,
     }
+}
+
+pub const HIDDEN: OptionSpec = OptionSpec { name: widget_data::legend_toggle::OPTION, label: "Hidden", kind: OptionKind::Keys };
+
+pub fn hidden(options: &Options) -> Vec<Arc<str>> {
+    options.rows(HIDDEN.name).to_vec()
 }
 
 pub const CHART: &[&str] = &[LEGEND.name, SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, COLUMNS.name, MONTH_AXIS.name];
@@ -123,6 +126,8 @@ pub struct Asked {
     pub unit: Option<Arc<str>>,
     pub share: Option<bool>,
     pub months: Option<Months>,
+    pub placed: widget_data::legend_at::LegendAt,
+    pub hidden: Vec<Arc<str>>,
 }
 
 impl Asked {
@@ -147,6 +152,8 @@ impl Asked {
             unit: None,
             share,
             months: months(options),
+            placed: legend_at(options),
+            hidden: hidden(options),
         }
     }
 
@@ -159,6 +166,8 @@ impl Asked {
         }
         b.log(self.log);
         b.split(self.split);
+        b.placed(self.placed);
+        b.hidden(&self.hidden);
         if let Some(unit) = &self.unit {
             b.unit(unit);
         }
@@ -176,12 +185,6 @@ impl Asked {
 }
 
 pub fn trailing(options: &Options) -> Option<u32> {
-    let hours = |days: u32| days.saturating_mul(HOURS_PER_DAY.unsigned_abs());
-    if let Some(OptionValue::Choice(window)) = options.get(WINDOW.name) {
-        return window_days(window).map(hours);
-    }
-    if options.choice(PLAYBACK) != RECENT {
-        return None;
-    }
-    options.count(days(0).name).map(hours)
+    let Some(OptionValue::Choice(window)) = options.get(WINDOW.name) else { return None };
+    window_days(window).map(|days| days.saturating_mul(HOURS_PER_DAY.unsigned_abs()))
 }

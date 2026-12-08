@@ -18,8 +18,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
-use widget_core::model::{Cell, Paint};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Paint};
+use widget_data::{Text, TextValue};
 
 fn identities() -> Identities {
     let mut identities = Identities::default();
@@ -274,14 +274,14 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     assert_eq!(model.rows().len(), 2);
     assert!(all_opts.toggle("art"), "game artwork is shown by default");
     let operation = model.column("operation").unwrap();
-    let art = |model: &widget_table::TableModel| (0..model.rows().len()).filter(|&row| matches!(model.rows().cell(row, operation), widget_table::TableCell::Who(who) if who.art.is_some())).count();
+    let art = |model: &widget_models::table::TableModel| (0..model.rows().len()).filter(|&row| matches!(model.rows().cell(row, operation), widget_models::table::TableCell::Who(who) if who.art.is_some())).count();
     assert!(art(&model) > 0, "the operation's recorded icon sits beside its name");
     let plain = (program.project)(&view.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap(), &page, &beside, 5).unwrap();
     assert_eq!(art(&plain), 0, "hiding game artwork leaves the operation's name alone");
 
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>();
     let rows: Vec<Vec<String>> = (0..model.rows().len()).map(tips).collect();
-    let day = |hour: i32| widget_core::date::format_day(hour);
+    let day = |hour: i32| widget_data::date::format_day(hour);
     assert!(
         rows.iter().any(|lines| lines.len() == 3 && lines[0].starts_with("Started") && lines[0].contains(&day(2)) && lines[1].starts_with("Completed") && lines[1].contains(&day(4)) && lines[2].starts_with("Phases") && lines[2].contains("2 phases")),
         "a completed operation names when it started and when it completed, and its phases: {rows:?}"
@@ -434,10 +434,10 @@ fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter()
     let all_opts = view.options([]).unwrap();
     let model = (program.project)(&all_opts, &page, &beside, 3).unwrap();
     assert_eq!(model.rows().len(), 2);
-    let tips = |model: &widget_table::TableModel| (0..model.rows().len()).flat_map(|row| model.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let tips = |model: &widget_models::table::TableModel| (0..model.rows().len()).flat_map(|row| model.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>()).collect::<Vec<_>>();
     assert!(tips(&model).iter().all(|tip| !tip.starts_with("No longer seen")), "an ended raid is not one no longer seen: {:?}", tips(&model));
     let later = (program.project)(&all_opts, &baked.page(12, all()), &beside, 12).unwrap();
-    let day = widget_core::date::format_day(12);
+    let day = widget_data::date::format_day(12);
     assert!(tips(&later).iter().any(|tip| tip.starts_with("No longer seen") && tip.contains(&day)), "a raid that vanished before it ended names the hour it was no longer seen: {:?}", tips(&later));
 }
 

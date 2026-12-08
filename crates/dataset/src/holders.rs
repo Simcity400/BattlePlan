@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
@@ -134,6 +134,10 @@ impl Fold for HolderHistory {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -143,6 +147,10 @@ impl Fold for HolderHistory {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -18,8 +18,8 @@ GENERATED_TABLES = {"cfg(all())", "cfg(all(windows))", 'cfg(all(target_os = "lin
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "views": 17, "dataset": 16, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 129, "native-air": 129, "native-players": 160}
+DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 15, "dataset": 14, "native-*": 18}
+NATIVE_TEST_CLOSURE = {"native-*": 79, "native-air": 79, "native-players": 77}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 

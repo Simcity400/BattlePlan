@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::Names;
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
@@ -922,12 +922,20 @@ impl Fold for Army {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut crate::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -14,8 +14,8 @@ use proptest::test_runner::TestRunner;
 use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
 use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
-use recording_writer::{FormTables, Forms, HourIn, RunBegin};
-use widget_core::model::{Cell, Column, RowKey, Table};
+use recording_writer::{FormTables, Forms, HourIn, Recorded as RecordedTable, RunBegin, Transposer};
+use widget_data::model::{Cell, Column, RowKey, Table};
 
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
@@ -31,7 +31,7 @@ struct Stretch {
 }
 
 struct Recorded {
-    campaign: Campaign,
+    campaign: Arc<Campaign>,
     bytes: Vec<u8>,
     stretches: Vec<Stretch>,
     carried: Option<bool>,
@@ -55,75 +55,109 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
     record_with(&Facts { groups: Arc::new(plan.groups()), ..Facts::default() }, plan, covering, stop, carried)
 }
 
+struct Writing<'p> {
+    facts: &'p Facts,
+    raw: &'p [RecordedTable],
+    stop: Option<(usize, bool)>,
+    carried: Option<bool>,
+    forms: RecordedForms,
+    writer: FileWriter<Vec<u8>>,
+    transposer: Option<Transposer>,
+    stretches: Vec<Stretch>,
+    open: Option<(RunId, Hour, u32)>,
+    hours: usize,
+    failed: Option<io::Error>,
+}
+
+impl<'p> Writing<'p> {
+    fn new(facts: &'p Facts, raw: &'p [RecordedTable], stop: Option<(usize, bool)>, (carried, forms): (Option<bool>, RecordedForms)) -> Writing<'p> {
+        Writing { facts, raw, stop, carried, forms, writer: FileWriter::create(Vec::new()).expect("a new recording"), transposer: None, stretches: Vec::new(), open: None, hours: 0, failed: None }
+    }
+
+    fn seen(&mut self, store: &replay_columnar::store::Store, run: u32, hour: Hour, recorded: bool) {
+        if self.failed.is_none()
+            && let Err(error) = self.hour(store, run, hour, recorded)
+        {
+            self.failed = Some(error);
+        }
+    }
+
+    fn hour(&mut self, store: &replay_columnar::store::Store, run: u32, hour: Hour, recorded: bool) -> io::Result<()> {
+        let continues = matches!(self.open, Some((_, last, at)) if at == run && last + 1 == hour);
+        if (!recorded || !continues)
+            && let Some((id, last, _)) = self.open.take()
+        {
+            finish(&mut self.writer, &mut self.forms, id, last)?;
+        }
+        if !recorded {
+            return Ok(());
+        }
+        let first = !continues;
+        if first {
+            let id = RunId(self.stretches.len() as u32);
+            let mut begun = start(hour);
+            let parent = self.stretches.last().map(|stretch| stretch.run);
+            begun.join = parent.zip(self.carried).map(|(parent, carried)| Join { parent, hour, evidence: Evidence::Only, carried });
+            let committed = begun.join.is_some().then(|| RecordingFile::open(Arc::new(self.writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
+            self.writer.begin_run(id, begun.clone())?;
+            let (mut registry, run_writer) = self.writer.run_with_forms(id).expect("the run is open");
+            self.transposer = Some(Transposer::declare(&mut registry, run_writer, self.raw)?);
+            self.forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: committed.as_ref() }, &mut FormTables::new(registry, run_writer))?;
+            self.stretches.push(Stretch { run: id, campaign: run, first: hour, last: hour });
+        }
+        let stretch = self.stretches.last_mut().expect("a stretch is open");
+        stretch.last = hour;
+        let id = stretch.run;
+        let (_, run_writer) = self.writer.run_with_forms(id).expect("the run is open");
+        self.transposer.as_mut().expect("a run declares its raw tables").hour(store, run_writer, hour)?;
+        self.forms.hour(&HourIn { run: id, branch: 1, hour, first, store }, &mut tables(&mut self.writer, id))?;
+        self.writer.end_hour(id, hour)?;
+        self.open = Some((id, hour, run));
+        self.hours += 1;
+        if let Some((at, load)) = self.stop
+            && at == self.hours
+        {
+            let saved = self.forms.save()?;
+            self.writer.commit()?;
+            if load {
+                let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
+                let mut resumed = RecordedForms::new(self.facts.clone());
+                resumed.load(&saved, &committed)?;
+                let again = resumed.save()?;
+                if again != saved {
+                    let byte = again.iter().zip(&saved).position(|(a, b)| a != b).unwrap_or(again.len().min(saved.len()));
+                    return Err(io::Error::other(format!("forms saved again before their next hour hold {} bytes against the {} loaded, first differing at byte {byte}", again.len(), saved.len())));
+                }
+                self.forms = resumed;
+            }
+        }
+        Ok(())
+    }
+
+    fn finished(mut self, campaign: Arc<Campaign>) -> Recorded {
+        if let Some(error) = self.failed {
+            panic!("the forms were not written: {error}");
+        }
+        if let Some((id, last, _)) = self.open.take() {
+            finish(&mut self.writer, &mut self.forms, id, last).expect("the last run finishes");
+        }
+        Recorded { campaign, bytes: self.writer.into_sink(), stretches: self.stretches, carried: self.carried }
+    }
+}
+
+fn record_each(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, variants: Vec<(Option<bool>, RecordedForms)>) -> Vec<Recorded> {
+    let raw: Vec<RecordedTable> = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writings: Vec<Writing<'_>> = variants.into_iter().map(|variant| Writing::new(facts, &raw, stop, variant)).collect();
+    let campaign = Arc::new(plan.write_seen_covering(covering, &mut |store, run, hour, recorded| {
+        for writing in &mut writings {
+            writing.seen(store, run, hour, recorded);
+        }
+    }));
+    writings.into_iter().map(|writing| writing.finished(Arc::clone(&campaign))).collect()
+}
+
 fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
-    let mut forms = RecordedForms::new(facts.clone());
-    let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
-    let mut stretches: Vec<Stretch> = Vec::new();
-    let mut open: Option<(RunId, Hour, u32)> = None;
-    let mut failed: Option<io::Error> = None;
-    let mut hours = 0usize;
-    let campaign = plan.write_seen_covering(covering, &mut |store, run, hour, recorded| {
-        if failed.is_some() {
-            return;
-        }
-        let mut step = || -> io::Result<()> {
-            let continues = matches!(open, Some((_, last, at)) if at == run && last + 1 == hour);
-            if !recorded || !continues {
-                if let Some((id, last, _)) = open.take() {
-                    finish(&mut writer, &mut forms, id, last)?;
-                }
-            }
-            if !recorded {
-                return Ok(());
-            }
-            let first = !continues;
-            if first {
-                let id = RunId(stretches.len() as u32);
-                let mut begun = start(hour);
-                let parent = stretches.last().map(|stretch| stretch.run);
-                begun.join = parent.zip(carried).map(|(parent, carried)| Join { parent, hour, evidence: Evidence::Only, carried });
-                let committed = begun.join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
-                writer.begin_run(id, begun.clone())?;
-                forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: committed.as_ref() }, &mut tables(&mut writer, id))?;
-                stretches.push(Stretch { run: id, campaign: run, first: hour, last: hour });
-            }
-            let stretch = stretches.last_mut().expect("a stretch is open");
-            stretch.last = hour;
-            let id = stretch.run;
-            forms.hour(&HourIn { run: id, branch: 1, hour, first, store }, &mut tables(&mut writer, id))?;
-            writer.end_hour(id, hour)?;
-            open = Some((id, hour, run));
-            hours += 1;
-            if let Some((at, load)) = stop
-                && at == hours
-            {
-                let saved = forms.save()?;
-                writer.commit()?;
-                if load {
-                    let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
-                    let mut resumed = RecordedForms::new(facts.clone());
-                    resumed.load(&saved, &committed)?;
-                    let again = resumed.save()?;
-                    if again != saved {
-                        let byte = again.iter().zip(&saved).position(|(a, b)| a != b).unwrap_or(again.len().min(saved.len()));
-                        return Err(io::Error::other(format!("forms saved again before their next hour hold {} bytes against the {} loaded, first differing at byte {byte}", again.len(), saved.len())));
-                    }
-                    forms = resumed;
-                }
-            }
-            Ok(())
-        };
-        if let Err(error) = step() {
-            failed = Some(error);
-        }
-    });
-    if let Some(error) = failed {
-        panic!("the forms were not written: {error}");
-    }
-    if let Some((id, last, _)) = open.take() {
-        finish(&mut writer, &mut forms, id, last).expect("the last run finishes");
-    }
-    Recorded { campaign, bytes: writer.into_sink(), stretches, carried }
+    record_each(facts, plan, covering, stop, vec![(carried, RecordedForms::new(facts.clone()))]).pop().expect("one recording")
 }
 
 fn table_of(file: &RecordingFile, dir: &RunDir, name: &str) -> Option<usize> {
@@ -135,8 +169,34 @@ fn field(dir: &RunDir, table: usize, field: u16) -> usize {
     dir.tables[table].spec.column(Field::Value(field)).expect("a declared field")
 }
 
+thread_local! {
+    static SCANNED: std::cell::RefCell<HashMap<(usize, u64, recording_format::EpochEntry), Arc<recording_format::Epoch>>> = std::cell::RefCell::new(HashMap::new());
+    static DIRS: std::cell::RefCell<HashMap<(usize, u64, RunId), Arc<RunDir>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn run_dir(file: &RecordingFile, run: RunId) -> Arc<RunDir> {
+    let key = (std::ptr::from_ref(file) as usize, file.revision().length, run);
+    DIRS.with(|held| held.borrow().get(&key).cloned()).unwrap_or_else(|| {
+        let dir = Arc::new(file.run_dir(run).expect("the run directory reads"));
+        DIRS.with(|held| held.borrow_mut().insert(key, Arc::clone(&dir)));
+        dir
+    })
+}
+
+fn scanned(file: &RecordingFile, dir: &RunDir, table: usize, column: usize, hour: Hour) -> Vec<OwnedCell> {
+    let Some(entry) = file.epoch_entry(dir, table, column, hour).expect("the column's epoch is found") else { return Vec::new() };
+    let key = (std::ptr::from_ref(file) as usize, file.revision().length, entry);
+    let epoch = SCANNED.with(|held| held.borrow().get(&key).cloned()).unwrap_or_else(|| {
+        let epoch = Arc::new(file.epoch(&key.2, key.2.chunks()).expect("the epoch reads"));
+        SCANNED.with(|held| held.borrow_mut().insert(key.clone(), Arc::clone(&epoch)));
+        epoch
+    });
+    let column = epoch.column_at(hour);
+    (0..column.len() as u32).map(|ordinal| column.get(ordinal, &epoch).owned()).collect()
+}
+
 fn fields(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) -> (Vec<OwnedCell>, Vec<Vec<OwnedCell>>) {
-    let read = |column: usize| column_at(file, dir, table, column, hour).expect("the column reads").unwrap_or_default();
+    let read = |column: usize| scanned(file, dir, table, column, hour);
     let alive = read(0);
     let values = (0..dir.tables[table].spec.fields() as u16).map(|at| read(field(dir, table, at))).collect();
     (alive, values)
@@ -399,7 +459,7 @@ fn counts_on_line(file: &RecordingFile, reader: &recording::Reader, at: &recordi
     let recording::Carried::Log { rows } = &held.body else { panic!("{name} is a log") };
     let mut counted = Counted::new();
     for (stretch, _) in rows {
-        let dir = file.run_dir(stretch.run).expect("the run directory reads");
+        let dir = run_dir(file, stretch.run);
         for (pair, count) in counts_at(file, &dir, name, stretch.last.min(at.hour)) {
             *counted.entry(pair).or_default() += count;
         }
@@ -507,12 +567,12 @@ fn branched(recorded: &Recorded, dataset: &crate::Recorded) -> bool {
     recorded.carried == Some(true) && crate::carried(dataset.decl, dataset.registration)
 }
 
-fn todays_folds(recorded: &Recorded, live: &[&crate::Recorded]) -> Vec<Vec<Option<Hours>>> {
+fn todays_folds(recorded: &Recorded, live: &[&crate::Recorded], wanted: impl Fn(usize) -> bool) -> Vec<Vec<Option<Hours>>> {
     let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
     let mut owns: Vec<Vec<Option<Hours>>> = recorded.stretches.iter().map(|_| live.iter().map(|_| None).collect()).collect();
     for (index, stretch) in recorded.stretches.iter().enumerate() {
         for branch in [false, true] {
-            let picked: Vec<usize> = (0..live.len()).filter(|&at| branched(recorded, live[at]) == branch).collect();
+            let picked: Vec<usize> = (0..live.len()).filter(|&at| wanted(at) && branched(recorded, live[at]) == branch).collect();
             if picked.is_empty() {
                 continue;
             }
@@ -533,23 +593,42 @@ fn todays_folds(recorded: &Recorded, live: &[&crate::Recorded]) -> Vec<Vec<Optio
     owns
 }
 
+fn live_forms(forms: &RecordedForms) -> Vec<&crate::Recorded> {
+    forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).collect()
+}
+
 fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
+    let forms = RecordedForms::new(Facts::default());
+    let owns = todays_folds(recorded, &live_forms(&forms), |_| true);
+    check_with(recorded, owns, |_| true)
+}
+
+fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: impl Fn(&crate::Recorded) -> bool) -> Result<BTreeSet<&'static str>, TestCaseError> {
     let mut seeded = BTreeSet::new();
     let file = match RecordingFile::open(Arc::new(recorded.bytes.clone())) {
         Ok(file) => file,
         Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(seeded),
         Err(why) => panic!("the recording opens: {why}"),
     };
+    SCANNED.with(|held| held.borrow_mut().clear());
+    DIRS.with(|held| held.borrow_mut().clear());
     let forms = RecordedForms::new(Facts::default());
     let reader = opened(recorded);
-    let live: Vec<_> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).collect();
-    let mut owns = todays_folds(recorded, &live);
-    for (at, dataset) in live.iter().enumerate() {
+    let live = live_forms(&forms);
+    let prepared: Vec<(recording::Line, Arc<RunDir>, Lexicon)> = recorded
+        .stretches
+        .iter()
+        .map(|stretch| {
+            let dir = run_dir(&file, stretch.run);
+            let lexicon = file.lexicon(&dir).expect("the lexicon reads");
+            (reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line"), dir, lexicon)
+        })
+        .collect();
+    for (at, dataset) in live.iter().enumerate().filter(|(_, dataset)| wanted(dataset)) {
         let name = dataset.name.as_str();
         for (index, stretch) in recorded.stretches.iter().enumerate() {
-            let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");
-            let dir = file.run_dir(stretch.run).expect("the run directory reads");
-            let lexicon = file.lexicon(&dir).expect("the lexicon reads");
+            let (line, dir, lexicon) = &prepared[index];
+            let dir: &RunDir = dir;
             let branch = branched(recorded, dataset);
             if crate::carried(dataset.decl, dataset.registration) {
                 let form = file.root().forms.iter().position(|decl| decl.name == name).expect("the form is declared");
@@ -670,11 +749,11 @@ impl dataset::NameSource for EveryKeyLocalised {
     }
 }
 
-fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::TextValue) -> Facts {
+fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_data::TextValue) -> Facts {
     let mut identities = dataset::Identities::default();
     identities.known(i32::MIN / 4, i32::MAX / 4);
     for (number, tag) in (0u8..).zip(dataset::testing::TAGS) {
-        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_core::model::Paint::Series(number), art: None });
+        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_data::model::Paint::Series(number), art: None });
     }
     let mut groups = dataset::army::Groups::default();
     for (ordinal, literal) in (0u32..).zip(dataset::testing::LITERALS) {
@@ -687,11 +766,11 @@ fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::Te
 }
 
 fn localisations() -> [(&'static str, Facts); 3] {
-    let known = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+    let known = |text: String| widget_data::TextValue::Known(widget_data::Text::new(text.as_str()).expect("a made-up name"));
     let mut one = dataset::Names::default();
     one.insert("zz_only_entry", "Only Entry");
     [
-        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_core::TextValue::NotRecorded(widget_core::Reason::new("This recording holds no localisation").expect("a reason")))),
+        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_data::TextValue::NotRecorded(widget_data::Reason::new("This recording holds no localisation").expect("a reason")))),
         ("one entry", localised_facts(one, |key| known(key.to_owned()))),
         ("every key localised", localised_facts(dataset::Names::with_source(Arc::new(EveryKeyLocalised)), |key| known(format!("{key} as localised")))),
     ]
@@ -797,6 +876,50 @@ fn kept_entries_read_again_whole_after_a_stop_continue_to_the_same_bytes_in_the_
 }
 
 #[test]
+fn equipment_produced_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_4277784108468357414() {
+    let mut hours = recorded_hours(26);
+    hours[12] = HourPlan::gap();
+    hours[15] = HourPlan::gap();
+    let plan = Plan { start: 8, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 4_277_784_108_468_357_414, 21).unwrap_or_else(|why| panic!("{why}"));
+}
+
+fn hours_with_gaps(count: usize, gaps: &[usize]) -> Vec<HourPlan> {
+    let mut hours = recorded_hours(count);
+    for &at in gaps {
+        hours[at] = HourPlan::gap();
+    }
+    hours
+}
+
+#[test]
+fn an_ace_killed_the_hour_after_a_stop_is_dated_as_an_unbroken_run_dates_it_in_the_case_of_coverage_seed_897202032145711772() {
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(9, &[2, 5, 8]) },
+        RunPlan { after: 1, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(4) },
+    ];
+    let plan = Plan { start: 11, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 897_202_032_145_711_772, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn aces_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_946072644669847370() {
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(24, &[7, 12, 18]) },
+        RunPlan { after: 1, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(5) },
+        RunPlan { after: 2, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(6, &[0]) },
+    ];
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 946_072_644_669_847_370, 30).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn an_ended_battle_still_listed_after_a_stop_numbers_no_place_again_in_the_case_of_coverage_seed_17142226645597476059() {
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(15) }] };
+    stopped_and_loaded(&plan, 17_142_226_645_597_476_059, 4).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
@@ -851,17 +974,77 @@ fn faction_rules_name_when_a_programme_began_as_today_s_fold_names_it_in_the_cas
 #[test]
 fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_their_own_value() {
     let mut seeded: BTreeSet<&'static str> = BTreeSet::new();
+    let forms = RecordedForms::new(Facts::default());
+    let live = live_forms(&forms);
     for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
-        for carried in [true, false] {
-            let recorded = record(&plan, &covering(case), None, Some(carried));
-            let real = check(&recorded).unwrap_or_else(|why| panic!("case {case}, carried {carried}: {why}"));
+        let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+        let carrying = |dataset: &crate::Recorded| crate::carried(dataset.decl, dataset.registration);
+        let variants = vec![(Some(true), RecordedForms::new(facts.clone())), (Some(false), RecordedForms::keeping(facts.clone(), |decl, registration| decl.not_live.is_none() && crate::carried(decl, registration)))];
+        let recorded = record_each(&facts, &plan, &covering(case), None, variants);
+        let carried_owns = todays_folds(&recorded[0], &live, |_| true);
+        let own_owns = todays_folds(&recorded[1], &live, |at| carrying(live[at]));
+        for ((recorded, owns), wanted) in recorded.iter().zip([carried_owns, own_owns]).zip([false, true]) {
+            let carried = recorded.carried == Some(true);
+            let real = check_with(recorded, owns, |dataset| !wanted || carrying(dataset)).unwrap_or_else(|why| panic!("case {case}, carried {carried}: {why}"));
             seeded.extend(real);
         }
     }
-    let forms = RecordedForms::new(Facts::default());
     let twelve: BTreeSet<&'static str> = forms.datasets.iter().filter(|dataset| crate::carried(dataset.decl, dataset.registration)).map(|dataset| dataset.decl.name).collect();
     let never: Vec<&&str> = twelve.difference(&seeded).collect();
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
+}
+
+const BANKING: [&str; 6] = [
+    "production.produced",
+    "production.produced-types",
+    "production.produced-models",
+    "production.spending",
+    "production.losses",
+    "wars.scoreboard",
+];
+
+fn banked_sizes(hours: usize) -> BTreeMap<&'static str, [u64; 2]> {
+    let runs = (0..4).map(|_| RunPlan::new(recorded_hours(hours))).collect();
+    let plan = Plan { start: 3, begin: Begin::Held, content: None, runs };
+    let forms = RecordedForms::new(Facts::default());
+    let inputs = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table));
+    let events = [replay_data::rows::TableId::ShipLosses, replay_data::rows::TableId::EquipmentLossCoverage];
+    let covering = Covering::of(inputs.filter(|table| !events.contains(table)), 7_310_221_904_118_337_502).quiet();
+    let recorded = record(&plan, &covering, None, Some(true));
+    let file = RecordingFile::open(Arc::new(recorded.bytes)).expect("the recording opens");
+    let census = file.census().expect("the file's census");
+    let mut sizes: BTreeMap<&'static str, [u64; 2]> = BTreeMap::new();
+    for counted in &census.parts {
+        let (form, carry) = match counted.place.table {
+            Some(TableId::Form(form)) => (form, 0),
+            Some(TableId::Carry(form)) => (form, 1),
+            _ => continue,
+        };
+        let name = &file.root().forms[usize::from(form.0)].name;
+        let dataset = name.split(['?', '#']).next().unwrap_or(name);
+        if let Some(&banking) = BANKING.iter().find(|&&banking| banking == dataset) {
+            sizes.entry(banking).or_default()[carry] += counted.bytes;
+        }
+    }
+    sizes
+}
+
+#[test]
+fn carrying_banked_totals_across_loads_costs_by_the_load_not_by_the_hour() {
+    let (short, long) = (banked_sizes(120), banked_sizes(360));
+    let grown = |dataset: &str| {
+        let ([readings_short, carry_short], [readings_long, carry_long]) = (short.get(dataset).copied().unwrap_or_default(), long.get(dataset).copied().unwrap_or_default());
+        (readings_long.saturating_sub(readings_short), carry_long.saturating_sub(carry_short))
+    };
+    let heavy: Vec<String> = BANKING
+        .iter()
+        .map(|&dataset| (dataset, grown(dataset)))
+        .filter(|&(_, (readings, carry))| readings == 0 || carry >= readings)
+        .map(|(dataset, (readings, carry))| format!("{dataset}: carry tables grew {carry} bytes while readings grew {readings} bytes"))
+        .collect();
+    assert!(heavy.is_empty(), "two hundred and forty more hours in each of four runs grew these carry tables at least as much as their readings:
+{}", heavy.join("
+"));
 }
 
 #[test]
@@ -1098,7 +1281,8 @@ impl Lab {
         RecordedForms::declare(dataset, &mut opened);
         if let (Some(join), Some(file)) = (join.filter(|join| join.carried), committed.as_ref()) {
             let read = (join.hour - 1).min(file.run_dir(join.parent).expect("the parent").through);
-            RecordedForms::inherit(dataset, &mut opened, file, &join, read, hour).map_err(io::Error::other)?;
+            let parent = crate::back::Replayer::open(file, join.parent).map_err(io::Error::other)?;
+            RecordedForms::inherit_non_series(dataset, &mut opened, (file, &parent), &join, read, hour).map_err(io::Error::other)?;
         }
 
         for (step, entries) in hours.iter().enumerate() {
@@ -1106,12 +1290,12 @@ impl Lab {
             let dataset = &mut self.forms.datasets[at];
             if step > 0 {
                 let Writer::Log(log) = &dataset.writer else { panic!("the service record is a log") };
-                let mut saved = widget_core::model::Writer::default();
+                let mut saved = widget_data::model::Writer::default();
                 log.save(&mut saved);
                 self.writer.commit()?;
                 let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
                 let Writer::Log(mut taken) = RecordedForms::writer(dataset) else { panic!("the service record is a log") };
-                taken.load(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
+                taken.load(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
                 taken.reopen(&committed).map_err(io::Error::other)?;
                 dataset.writer = Writer::Log(taken);
             }
@@ -1265,8 +1449,8 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
 }
 
 fn packed_row(key: &str, name_key: Option<&dataset::keyed::NameKey>, cells: &[Cell]) -> Vec<u8> {
-    use widget_core::Codec as _;
-    let mut w = widget_core::model::Writer::default();
+    use widget_data::Codec as _;
+    let mut w = widget_data::model::Writer::default();
     w.str(key);
     w.opt(&name_key, |w, name_key| {
         let bytes = name_key.bytes();
@@ -1319,11 +1503,11 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 63);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 61);
+    assert_eq!(unique.len(), 63);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
@@ -1411,10 +1595,10 @@ impl Lane {
         if records_of(&fresh) != Some(records.into_iter().collect()) {
             return Err("an imported fold hands over other records than it was given".to_owned());
         }
-        let mut saved = widget_core::model::Writer::default();
+        let mut saved = widget_data::model::Writer::default();
         self.driver.save(&mut saved);
         let mut driver = Driver::new(&[registration], facts);
-        driver.resume(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
+        driver.resume(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
         self.driver = driver;
         self.fold = fresh;
         self.watch();
@@ -1635,7 +1819,6 @@ fn every_live_fold_hands_over_its_state() {
     assert!(silent.is_empty(), "{} live folds keep no state they can hand over: {silent:?}", silent.len());
 }
 
-
 #[test]
 fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_stored_columns() {
     let categories = ["factory", "category", "category-art", "category-key"];
@@ -1652,9 +1835,9 @@ fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_
     }
     let name = "production.spending";
     let (registration, decl) = (crate::registration(name).unwrap(), crate::decl::decl_of(name).unwrap());
-    let moves = ["can-refit", "can-convert"];
+    let moves = ["reworks"];
     let older: Vec<Column> = registration.descriptor().columns.iter().filter(|spec| !categories.contains(&spec.key) && !moves.contains(&spec.key)).map(|spec| Column::new(spec.key, spec.label)).collect();
     let read = crate::back::with_resolved_columns(older.clone(), decl, registration, crate::named::naming_of(name));
     let added: Vec<&str> = read[older.len()..].iter().map(|column| &*column.key).collect();
-    assert_eq!(added, categories.into_iter().chain(moves).collect::<Vec<_>>(), "a spending form written before types said whether they refit or convert reads with both, from the recorded content");
+    assert_eq!(added, categories.into_iter().chain(moves).collect::<Vec<_>>(), "a spending form written before types said whether they refit or convert reads with it, from the recorded content");
 }

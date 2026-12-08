@@ -421,9 +421,9 @@ impl Plan {
             }
             None => identities.known(first, last),
         }
-        let name = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+        let name = |text: String| widget_data::TextValue::Known(widget_data::Text::new(text.as_str()).expect("a made-up name"));
         for (number, tag) in (0u8..).zip(TAGS) {
-            let paint = widget_core::model::Paint::Series(number);
+            let paint = widget_data::model::Paint::Series(number);
             identities.push(tag, first, crate::Identity { name: name(format!("{tag} land")), paint, art: None });
             identities.push(tag, within(content.renamed), crate::Identity { name: name(format!("{tag} union")), paint, art: None });
         }
@@ -1048,7 +1048,7 @@ pub fn recording_runs(runs: &[(i32, u32)], write: impl FnMut(&mut Synthetic, u32
 pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;
 
 fn content(sum: &crate::level::Sum) -> bool {
-    use widget_core::model::series::flag;
+    use widget_data::model::series::flag;
     sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0
 }
 
@@ -1120,17 +1120,17 @@ pub fn bucketed(states: &[HourState], shift: u32) -> Buckets {
 }
 
 pub fn holders_of(countries: &crate::State, first: i32) -> crate::State {
-    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_data::model::{Cell, Column, RowKey, Table};
     let mut table = Table::new(crate::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     if let Some(why) = &countries.missing {
         return crate::State::refused(&table, std::sync::Arc::clone(why));
     }
     let t = &countries.table;
     let cell = |row: usize, key: &str| t.column(key).map_or(Cell::Empty, |c| t.cell(row, c).clone());
-    let n = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+    let n = |v: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::from(v)));
     for (row, held) in t.rows().iter().enumerate() {
         let Some((tag, slot)) = held.key.as_str().split_once('#').and_then(|(tag, slot)| Some((tag.to_owned(), slot.parse::<u32>().ok()?))) else { continue };
-        let tag_cell = Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(tag.as_str()).expect("a made-up tag")));
+        let tag_cell = Cell::Text(widget_data::TextValue::Known(widget_data::Text::new(tag.as_str()).expect("a made-up tag")));
         let cells = vec![cell(row, crate::NAME.key), cell(row, crate::PAINT.key), cell(row, crate::ART.key), tag_cell, n(i64::from(slot)), n(i64::from(first)), Cell::Empty];
         table.push(RowKey::new(format!("{tag}#{slot}@{first}")), cells).expect("one row per holder");
     }

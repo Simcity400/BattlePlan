@@ -6,12 +6,12 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::date::format_day;
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Fixed, Format, Text, TextValue, Value};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
+use widget_data::date::format_day;
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Fixed, Format, Text, TextValue, Value};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{Ending, HISTORY, HOLDER_MEMBER, Outcome, SlotReading, Spot, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id, spot, spot_holder_slot};
@@ -24,7 +24,7 @@ pub(crate) const NOT_HISTORY: &str = "This timeline reads a history window, and 
 const UNREASONED: &str = "The recording gives no reason.";
 
 pub const BY_CATEGORY: OptionSpec = OptionSpec { name: views::chart::BY_CATEGORY, label: "Colour By Category", kind: OptionKind::Toggle { default: false } };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW, views::chart::legend_with(BY_CATEGORY.name), views::chart::HIDDEN];
 pub(crate) const READS: &[Read] = &[
     Read { dataset: &HISTORY, params: &[] },
     HOLDERS,
@@ -486,6 +486,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }
@@ -502,7 +503,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             }
             if let Some(label) = row.cells[name_col].text().cloned() {
                 let paint = paint_col.and_then(|c| match &row.cells[c] {
-                    widget_core::model::Cell::Paint(p) => data_paint(Some(*p)),
+                    widget_data::model::Cell::Paint(p) => data_paint(Some(*p)),
                     _ => None,
                 });
                 b.legend(label, paint);
@@ -619,7 +620,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         .filter_map(|(slot, _, _)| u32::try_from(slot).ok())
         .collect();
     let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
-    let all_slots_shown = open_slots.iter().all(|s| model.lanes.position(&widget_core::model::RowKey::new(format!("slot:{s}"))).is_some());
+    let all_slots_shown = open_slots.iter().all(|s| model.lanes.position(&widget_data::model::RowKey::new(format!("slot:{s}"))).is_some());
     let quiet = target >= base
         && !has_open_gap
         && live_progress.is_empty()
@@ -662,9 +663,9 @@ mod tests {
     use dataset::stream::Decoder;
     use dataset::stream_out::HistoryOut;
     use views::{Base, Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_timeline::R;
+    use widget_data::model::{Cell, Column, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
+    use widget_models::timeline::R;
 
     use super::*;
     use crate::history::{covered_key, ended_key, pack_run_id, read_key, research_lane, technologies_columns};
@@ -837,7 +838,7 @@ mod tests {
         assert!(fact(&model, coil, PROGRESS).is_some_and(|p| p.starts_with("30") && p.ends_with('%')), "{:?}", fact(&model, coil, PROGRESS));
         assert_eq!(fact(&model, coil, READ), Some(format_day(15)), "a reading shows the date it was read, before the run it describes");
         assert!(fact(&model, coil_later, PROGRESS).is_some_and(|p| p.ends_with('%')), "the latest reading is the run's progress fact");
-        let sub = |m: &TimelineModel, lane: &str| m.lanes.position(&RowKey::from(lane)).and_then(|i| m.lanes.rows()[i].cells[widget_timeline::L::Sub.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
+        let sub = |m: &TimelineModel, lane: &str| m.lanes.position(&RowKey::from(lane)).and_then(|i| m.lanes.rows()[i].cells[widget_models::timeline::L::Sub.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
         let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::Progress, &FormatOptions::default()).unwrap().drawn;
         assert_eq!(sub(&model, "slot:1"), Some(format!("Coil Lattice \u{b7} {live}")), "a researching slot's second line is the technology and the slots table's own progress");
         assert_eq!(sub(&model, "slot:0").as_deref(), Some(IDLE), "an open slot researching nothing is idle");
@@ -845,7 +846,7 @@ mod tests {
         assert_eq!(fact(&model, relay, STATUS).as_deref(), Some(COMPLETED));
         assert_eq!(fact(&model, relay, TOOK).as_deref(), Some("0 days"), "an exact start and an exact completion give the days it took");
         assert_eq!(model.runs.get(relay, R::Paint.at()), Some(&Cell::Empty), "without Colour By Category every technology takes the run colour");
-        let tone = |m: &TimelineModel, i: usize| m.runs.get(i, R::Tone.at()).and_then(|c| widget_timeline::pick(widget_timeline::TONES, c));
+        let tone = |m: &TimelineModel, i: usize| m.runs.get(i, R::Tone.at()).and_then(|c| widget_models::timeline::pick(widget_models::timeline::TONES, c));
         assert_eq!((tone(&model, relay), tone(&model, switched_piece), tone(&model, coil_later)), (Some(Tone::Light), Some(Tone::Lighter), Some(Tone::Full)), "finished technologies alternate shades by their place in the slot, the one in progress is full");
         assert!(model.spec.0.legend.is_empty(), "the category legend shows only with Colour By Category");
         let by_category = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("byCategory".to_owned(), OptionValue::Toggle(true))]).unwrap();
@@ -862,7 +863,7 @@ mod tests {
         assert_eq!(fact(&model, guide, TOOK).as_deref(), Some("0 days"), "the days count from where it started, exact there");
         assert_eq!(fact(&model, relay, STARTED_IN), None);
 
-        let on = |lane: &str| (0..model.runs.len()).filter(|&i| model.runs.row_at(i).and_then(widget_timeline::lane_of).map(RowKey::as_str) == Some(lane)).collect::<Vec<_>>();
+        let on = |lane: &str| (0..model.runs.len()).filter(|&i| model.runs.row_at(i).and_then(widget_models::timeline::lane_of).map(RowKey::as_str) == Some(lane)).collect::<Vec<_>>();
         let spans_of = |lane: &str, label: &str| -> Vec<(Option<i64>, Option<i64>)> {
             on(lane)
                 .into_iter()
@@ -873,7 +874,7 @@ mod tests {
         assert_eq!(spans_of("slot:1", OPENED), [(Some(6), Some(6))], "a slot that opened while recorded is marked where it opened");
         assert_eq!(spans_of("slot:0", OPENED), [], "a slot open when its coverage began has no opening mark");
         assert_eq!(spans_of("slot:0", IDLE), [], "an idle stretch is the slot's empty track, not a bar");
-        let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
+        let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_models::timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
         assert_eq!(blank("slot:0").as_deref(), Some(IDLE), "a slot open throughout answers its empty stretches as idle");
         assert_eq!(blank("slot:1"), None, "a slot both not yet open and idle names neither for all its empty stretches");
         assert_eq!(blank("slot:2"), None, "a stretch before a slot whose opening was not seen is not named");
@@ -896,7 +897,7 @@ mod tests {
         let completed = table.column("completed").unwrap();
         let shown: Vec<String> = (0..table.len())
             .map(|row| match rows.cell(row, completed) {
-                widget_table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()).unwrap_or_default(),
+                widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()).unwrap_or_default(),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -905,8 +906,8 @@ mod tests {
         assert!(shown.contains(&format_day(11)) && shown.contains(&format_day(19)), "a finished one reads the day it was completed: {shown:?}");
         assert_eq!(table.spec().end_note.as_deref(), Some("2 Researched \u{b7} 1 In Progress"));
         let days = table.column("days").unwrap();
-        let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
-        assert!(matches!(&guide_days, Some(widget_table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
+        let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_models::table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
+        assert!(matches!(&guide_days, Some(widget_models::table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();

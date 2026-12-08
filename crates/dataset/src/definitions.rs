@@ -5,6 +5,8 @@ use replay_data::rows::TableId;
 
 use crate::fold::{In, Input};
 
+pub use game_base::equipment::ReworkTarget;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Idea {
     pub name_key: Option<String>,
@@ -219,8 +221,8 @@ pub struct Ideology {
 }
 
 impl Ideology {
-    pub fn paint(&self) -> Option<widget_core::model::Paint> {
-        self.color.as_ref().ok().map(|&[r, g, b]| widget_core::model::Paint::Recorded(scene_marks::Color::rgba(r, g, b, 255)))
+    pub fn paint(&self) -> Option<widget_data::model::Paint> {
+        self.color.as_ref().ok().map(|&[r, g, b]| widget_data::model::Paint::Recorded(scene_marks::Color::rgba(r, g, b, 255)))
     }
 }
 
@@ -303,7 +305,7 @@ pub enum IconAsset {
 }
 
 impl IconAsset {
-    pub fn art(&self, short: impl Into<Arc<str>>) -> widget_core::Art {
+    pub fn art(&self, short: impl Into<Arc<str>>) -> widget_data::Art {
         match self {
             IconAsset::Sprite(name) => crate::art::sprite(name, short),
             IconAsset::Texture(path) => crate::art::portrait(1, path, short),
@@ -500,15 +502,7 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
-    fn equipment_can_refit(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_can_convert(&self, _token: &str) -> Result<bool, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
-    fn equipment_reworkable(&self, _archetype: &str) -> Result<Option<bool>, String> {
+    fn equipment_reworkable(&self, _token: &str, _target: ReworkTarget) -> Result<Option<bool>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -846,16 +840,8 @@ impl Definitions {
         self.source()?.equipment_category(token)
     }
 
-    pub fn can_refit(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_refit(token)
-    }
-
-    pub fn can_convert(&self, token: &str) -> Result<bool, String> {
-        self.source()?.equipment_can_convert(token)
-    }
-
-    pub fn equipment_reworkable(&self, archetype: &str) -> Result<Option<bool>, String> {
-        self.source()?.equipment_reworkable(archetype)
+    pub fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
+        self.source()?.equipment_reworkable(token, target)
     }
 
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
@@ -1145,26 +1131,26 @@ fn refusal(tokens: &In<'_>) -> String {
 
 const STATE_NAME_NOT_TEXT: &str = "The state's recorded name is not text";
 
-fn partial_state_name(state: u32, why: &str) -> widget_core::TextValue {
-    match widget_core::Text::new(format!("State {state}")) {
-        Ok(text) => widget_core::TextValue::Partial {
+fn partial_state_name(state: u32, why: &str) -> widget_data::TextValue {
+    match widget_data::Text::new(format!("State {state}")) {
+        Ok(text) => widget_data::TextValue::Partial {
             text,
             reason: crate::rows::reason(why),
-            bound: widget_core::Bound::Partial,
+            bound: widget_data::Bound::Partial,
         },
-        Err(_) => widget_core::TextValue::NotRecorded(crate::rows::reason(why)),
+        Err(_) => widget_data::TextValue::NotRecorded(crate::rows::reason(why)),
     }
 }
 
-pub fn state_template_name(state: u32, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+pub fn state_template_name(state: u32, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
     match definitions.state(state) {
         Ok(Some(def)) => match def.name_key {
             Ok(key) => match names.text(&key) {
-                widget_core::TextValue::Known(text) => widget_core::TextValue::Known(text),
-                widget_core::TextValue::Partial { reason, .. }
-                | widget_core::TextValue::NotRecorded(reason)
-                | widget_core::TextValue::NotApplicable(reason)
-                | widget_core::TextValue::Pending(reason) => partial_state_name(state, reason.as_str()),
+                widget_data::TextValue::Known(text) => widget_data::TextValue::Known(text),
+                widget_data::TextValue::Partial { reason, .. }
+                | widget_data::TextValue::NotRecorded(reason)
+                | widget_data::TextValue::NotApplicable(reason)
+                | widget_data::TextValue::Pending(reason) => partial_state_name(state, reason.as_str()),
             },
             Err(why) => partial_state_name(state, &why),
         },
@@ -1173,26 +1159,26 @@ pub fn state_template_name(state: u32, names: &crate::Names, definitions: &Defin
     }
 }
 
-pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
     match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
         Some(name) => std::str::from_utf8(name)
             .ok()
-            .and_then(|name| widget_core::Text::new(name).ok())
-            .map_or_else(|| partial_state_name(state, STATE_NAME_NOT_TEXT), widget_core::TextValue::Known),
+            .and_then(|name| widget_data::Text::new(name).ok())
+            .map_or_else(|| partial_state_name(state, STATE_NAME_NOT_TEXT), widget_data::TextValue::Known),
         None => state_template_name(state, names, definitions),
     }
 }
 
 const PROVINCE_NAME_NOT_TEXT: &str = "The province's recorded name is not text";
 
-fn partial_place(shown: String, why: &str) -> widget_core::TextValue {
-    match widget_core::Text::new(shown) {
-        Ok(text) => widget_core::TextValue::Partial {
+fn partial_place(shown: String, why: &str) -> widget_data::TextValue {
+    match widget_data::Text::new(shown) {
+        Ok(text) => widget_data::TextValue::Partial {
             text,
             reason: crate::rows::reason(why),
-            bound: widget_core::Bound::Partial,
+            bound: widget_data::Bound::Partial,
         },
-        Err(_) => widget_core::TextValue::NotRecorded(crate::rows::reason(why)),
+        Err(_) => widget_data::TextValue::NotRecorded(crate::rows::reason(why)),
     }
 }
 
@@ -1208,18 +1194,18 @@ pub fn province_region_name(province: u32, names: &crate::Names, definitions: &D
         return Err(format!("Strategic region {region_id} has no name key in the recording's content"));
     }
     match names.text(&region.name_key) {
-        widget_core::TextValue::Known(text) => Ok(text.as_str().to_owned()),
-        widget_core::TextValue::Partial { reason, .. }
-        | widget_core::TextValue::NotRecorded(reason)
-        | widget_core::TextValue::NotApplicable(reason)
-        | widget_core::TextValue::Pending(reason) => Err(reason.as_str().to_owned()),
+        widget_data::TextValue::Known(text) => Ok(text.as_str().to_owned()),
+        widget_data::TextValue::Partial { reason, .. }
+        | widget_data::TextValue::NotRecorded(reason)
+        | widget_data::TextValue::NotApplicable(reason)
+        | widget_data::TextValue::Pending(reason) => Err(reason.as_str().to_owned()),
     }
 }
 
-pub fn sea_zone_name(province: u32, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+pub fn sea_zone_name(province: u32, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
     match province_region_name(province, names, definitions) {
-        Ok(name) => match widget_core::Text::new(name) {
-            Ok(text) => widget_core::TextValue::Known(text),
+        Ok(name) => match widget_data::Text::new(name) {
+            Ok(text) => widget_data::TextValue::Known(text),
             Err(_) => partial_place(format!("Sea zone {province}"), "The strategic region's localised name is blank"),
         },
         Err(why) => partial_place(format!("Sea zone {province}"), &why),
@@ -1275,7 +1261,7 @@ fn kept_text(key: &crate::keyed::NameKey) -> Option<Option<String>> {
 }
 
 impl PlaceQuery {
-    pub fn name(&self, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+    pub fn name(&self, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
         province_name(
             ProvinceNameQuery {
                 province: self.province,
@@ -1324,19 +1310,19 @@ impl PlaceQuery {
     }
 }
 
-pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
     let province = query.province;
     if let Some(raw) = query.rename.filter(|raw| !raw.is_empty()) {
         let Ok(raw_text) = std::str::from_utf8(raw) else {
             return partial_place(format!("Province {province}"), PROVINCE_NAME_NOT_TEXT);
         };
         return match names.get(raw_text) {
-            Ok(Some(localised)) => match widget_core::Text::new(localised) {
-                Ok(text) => widget_core::TextValue::Known(text),
+            Ok(Some(localised)) => match widget_data::Text::new(localised) {
+                Ok(text) => widget_data::TextValue::Known(text),
                 Err(_) => partial_place(format!("Province {province}"), PROVINCE_NAME_NOT_TEXT),
             },
-            Ok(None) => match widget_core::Text::new(raw_text) {
-                Ok(text) => widget_core::TextValue::Known(text),
+            Ok(None) => match widget_data::Text::new(raw_text) {
+                Ok(text) => widget_data::TextValue::Known(text),
                 Err(_) => partial_place(format!("Province {province}"), PROVINCE_NAME_NOT_TEXT),
             },
             Err(why) => partial_place(raw_text.to_owned(), &why),
@@ -1347,8 +1333,8 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
     for key in game_model::place_names::victory_point_keys(province, query.vp_tag.filter(|t| !t.is_empty())) {
         match names.get(&key) {
             Ok(Some(localised)) => {
-                if let Ok(text) = widget_core::Text::new(localised) {
-                    return widget_core::TextValue::Known(text);
+                if let Ok(text) = widget_data::Text::new(localised) {
+                    return widget_data::TextValue::Known(text);
                 }
             }
             Ok(None) => {}
@@ -1372,30 +1358,30 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
     };
     if let Some(state_id) = state_id {
         return match state_name(state_id, query.state_custom, query.state_owner, names, definitions) {
-            widget_core::TextValue::Known(text) => match vp_err {
-                Some(why) => widget_core::TextValue::Partial {
+            widget_data::TextValue::Known(text) => match vp_err {
+                Some(why) => widget_data::TextValue::Partial {
                     text,
                     reason: crate::rows::reason(&why),
-                    bound: widget_core::Bound::Partial,
+                    bound: widget_data::Bound::Partial,
                 },
-                None => widget_core::TextValue::Known(text),
+                None => widget_data::TextValue::Known(text),
             },
-            widget_core::TextValue::Partial { reason, .. }
-            | widget_core::TextValue::NotRecorded(reason)
-            | widget_core::TextValue::NotApplicable(reason)
-            | widget_core::TextValue::Pending(reason) => partial_place(format!("Province {province}"), reason.as_str()),
+            widget_data::TextValue::Partial { reason, .. }
+            | widget_data::TextValue::NotRecorded(reason)
+            | widget_data::TextValue::NotApplicable(reason)
+            | widget_data::TextValue::Pending(reason) => partial_place(format!("Province {province}"), reason.as_str()),
         };
     }
 
     match province_region_name(province, names, definitions) {
-        Ok(name) => match widget_core::Text::new(name) {
+        Ok(name) => match widget_data::Text::new(name) {
             Ok(text) => match vp_err {
-                Some(why) => widget_core::TextValue::Partial {
+                Some(why) => widget_data::TextValue::Partial {
                     text,
                     reason: crate::rows::reason(&why),
-                    bound: widget_core::Bound::Partial,
+                    bound: widget_data::Bound::Partial,
                 },
-                None => widget_core::TextValue::Known(text),
+                None => widget_data::TextValue::Known(text),
             },
             Err(_) => partial_place(format!("Province {province}"), "The strategic region's localised name is blank"),
         },
@@ -1411,11 +1397,11 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
     }
 }
 
-pub fn province_terrain_name(province: u32, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+pub fn province_terrain_name(province: u32, names: &crate::Names, definitions: &Definitions) -> widget_data::TextValue {
     match definitions.province_terrain(province) {
         Ok(Some(category)) => names.text(&category),
-        Ok(None) => widget_core::TextValue::NotRecorded(crate::rows::reason(&format!("Province {province} is not in the content map definitions"))),
-        Err(why) => widget_core::TextValue::NotRecorded(crate::rows::reason(&why)),
+        Ok(None) => widget_data::TextValue::NotRecorded(crate::rows::reason(&format!("Province {province} is not in the content map definitions"))),
+        Err(why) => widget_data::TextValue::NotRecorded(crate::rows::reason(&why)),
     }
 }
 
@@ -1585,15 +1571,15 @@ mod tests {
         let defs = Definitions::with_source(Arc::new(StateStub));
         let mut names = crate::Names::default();
         names.insert("ZZ_STATE_TEN", "Zed Valley");
-        assert_eq!(state_name(10, Some(b"Custom Peak"), Some(b"Owner Vale"), &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Custom Peak").unwrap()));
-        assert_eq!(state_name(10, Some(b""), Some(b"Owner Vale"), &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Owner Vale").unwrap()));
-        assert_eq!(state_name(10, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Zed Valley").unwrap()));
-        assert!(matches!(state_name(10, Some(b"\xff"), None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not text")));
-        assert_eq!(state_name(11, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "a state whose name key has no entry is shown by the key, as the game shows it");
-        assert_eq!(state_name(11, None, None, &crate::Names::default(), &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "with no localisation recorded the raw key is shown, as everywhere");
-        assert!(matches!(state_name(12, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
-        assert!(matches!(state_name(99, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
-        assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
+        assert_eq!(state_name(10, Some(b"Custom Peak"), Some(b"Owner Vale"), &names, &defs), widget_data::TextValue::Known(widget_data::Text::new("Custom Peak").unwrap()));
+        assert_eq!(state_name(10, Some(b""), Some(b"Owner Vale"), &names, &defs), widget_data::TextValue::Known(widget_data::Text::new("Owner Vale").unwrap()));
+        assert_eq!(state_name(10, None, None, &names, &defs), widget_data::TextValue::Known(widget_data::Text::new("Zed Valley").unwrap()));
+        assert!(matches!(state_name(10, Some(b"\xff"), None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not text")));
+        assert_eq!(state_name(11, None, None, &names, &defs), widget_data::TextValue::Known(widget_data::Text::new("ZZ_UNLOCALISED").unwrap()), "a state whose name key has no entry is shown by the key, as the game shows it");
+        assert_eq!(state_name(11, None, None, &crate::Names::default(), &defs), widget_data::TextValue::Known(widget_data::Text::new("ZZ_UNLOCALISED").unwrap()), "with no localisation recorded the raw key is shown, as everywhere");
+        assert!(matches!(state_name(12, None, None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
+        assert!(matches!(state_name(99, None, None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
+        assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
     }
 
     #[test]
@@ -1645,22 +1631,22 @@ mod tests {
         names.insert("ZZ_STATE_TEN", "Zed Valley");
         names.insert("ZZ_SEA_ONE", "Solvik Sound");
 
-        let known = |s: &str| widget_core::TextValue::Known(widget_core::Text::new(s).unwrap());
+        let known = |s: &str| widget_data::TextValue::Known(widget_data::Text::new(s).unwrap());
         assert_eq!(province_name(ProvinceNameQuery { province: 15, rename: Some(b"ZZ_RENAME_KEY"), vp_tag: Some("KQA"), ..Default::default() }, &names, &defs), known("Renamed Bastion"));
         assert_eq!(province_name(ProvinceNameQuery { province: 15, rename: Some(b"Literal Crossing"), ..Default::default() }, &names, &defs), known("Literal Crossing"));
-        assert!(matches!(province_name(ProvinceNameQuery { province: 15, rename: Some(b"\xff"), ..Default::default() }, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 15" && reason.as_str().contains("not text")));
+        assert!(matches!(province_name(ProvinceNameQuery { province: 15, rename: Some(b"\xff"), ..Default::default() }, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 15" && reason.as_str().contains("not text")));
         assert_eq!(province_name(ProvinceNameQuery { province: 15, vp_tag: Some("KQA"), ..Default::default() }, &names, &defs), known("Korr Citadel"));
         assert_eq!(province_name(ProvinceNameQuery { province: 15, vp_tag: Some("MNN"), ..Default::default() }, &names, &defs), known("Plain Citadel"));
         assert_eq!(province_name(ProvinceNameQuery { province: 16, ..Default::default() }, &names, &defs), known("Open Harbour"));
         assert_eq!(province_name(ProvinceNameQuery { province: 20, ..Default::default() }, &names, &defs), known("Zed Valley"));
         assert_eq!(province_name(ProvinceNameQuery { province: 20, state: Some(10), state_custom: Some(b"Custom Vale"), ..Default::default() }, &names, &defs), known("Custom Vale"));
         assert_eq!(province_name(ProvinceNameQuery { province: 30, ..Default::default() }, &names, &defs), known("Solvik Sound"));
-        assert!(matches!(province_name(ProvinceNameQuery { province: 99, ..Default::default() }, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
+        assert!(matches!(province_name(ProvinceNameQuery { province: 99, ..Default::default() }, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
 
         assert_eq!(sea_zone_name(30, &names, &defs), known("Solvik Sound"));
         assert_eq!(sea_zone_name(31, &names, &defs), known("ZZ_SEA_UNLOC"), "a sea zone whose region name key has no entry is shown by the key, as the game shows it");
         assert_eq!(sea_zone_name(31, &crate::Names::default(), &defs), known("ZZ_SEA_UNLOC"), "with no localisation recorded the raw key is shown, as everywhere");
-        assert!(matches!(sea_zone_name(32, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 32" && reason.as_str().contains("multiple")));
-        assert!(matches!(sea_zone_name(99, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("absent")));
+        assert!(matches!(sea_zone_name(32, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 32" && reason.as_str().contains("multiple")));
+        assert!(matches!(sea_zone_name(99, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("absent")));
     }
 }

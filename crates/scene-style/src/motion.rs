@@ -1,5 +1,9 @@
 use crate::generated::SPRING_OMEGA_SETTLE;
 
+pub(crate) fn omega_settle() -> f32 {
+    crate::live::get().map_or(SPRING_OMEGA_SETTLE, |live| live.spring)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CubicBezier {
     pub x1: f32,
@@ -59,7 +63,7 @@ impl Motion {
             Easing::None => 1.0,
             Easing::CubicBezier(curve) => curve.at(t.min(1.0) as f32),
             Easing::Spring => {
-                let x = f64::from(SPRING_OMEGA_SETTLE) * t;
+                let x = f64::from(omega_settle()) * t;
                 (1.0 - (1.0 + x) * (-x).exp()) as f32
             }
         }
@@ -86,7 +90,7 @@ pub struct Follower {
 
 impl Spring {
     pub fn settling_in(seconds: f32) -> Self {
-        Self { omega: if seconds > 0.0 { SPRING_OMEGA_SETTLE / seconds } else { f32::INFINITY } }
+        Self { omega: if seconds > 0.0 { omega_settle() / seconds } else { f32::INFINITY } }
     }
 
     pub fn step(self, follower: Follower, target: f32, dt: f32) -> Follower {

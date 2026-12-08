@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 use dataset::State;
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::reason;
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Detail, Form, Who, child_key};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Format, TextValue, Value};
+use widget_models::breakdown::{BreakdownBuilder, BreakdownModel, Detail, Form, Who, child_key};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Format, TextValue, Value};
 
 use crate::common::COUNTRY;
 use crate::{OptionKind, OptionSpec, Options};
@@ -130,7 +130,7 @@ pub struct Parts {
     pub since: Option<(String, String)>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
-    pub holds: Vec<widget_core::OptionHold>,
+    pub holds: Vec<widget_data::OptionHold>,
 }
 
 impl Parts {
@@ -315,6 +315,7 @@ pub struct Setup<'a> {
 pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
+    b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
@@ -352,5 +353,5 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
 }
 
 pub fn decimals(options: &Options, spec: &OptionSpec) -> Format {
-    Format::Number(widget_core::NumberFormat::new(options.count(spec.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)))
+    Format::Number(widget_data::NumberFormat::new(options.count(spec.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)))
 }

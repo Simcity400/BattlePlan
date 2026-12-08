@@ -19,8 +19,8 @@ use game_model::land_battle::{
     decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
 };
 use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId, TagHolderRow};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Text, TextValue};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Text, TextValue};
 
 use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING};
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};

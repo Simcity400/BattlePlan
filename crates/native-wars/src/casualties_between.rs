@@ -8,11 +8,11 @@ use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Art, Bound, Format, Text, TextValue, Value};
-use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Art, Bound, Format, Text, TextValue, Value};
+use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;
@@ -36,7 +36,7 @@ pub const BETWEEN: OptionSpec = OptionSpec {
     },
 };
 
-pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+pub const MATRIX_OPTIONS: &[OptionSpec] = &[BETWEEN, TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 const MATRIX_READS: &[Read] = &[
     Read { dataset: &CASUALTY_PAIRS, params: &[] },
     LABELS,
@@ -281,7 +281,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         _ => None,
     });
     let mut b = MatrixBuilder::new(hour, scale());
-    b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options));
+    b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     for (end, head) in ends.iter().zip(&heads) {
         b.column(&end.key, head.clone());
     }

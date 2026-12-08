@@ -11,9 +11,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program};
-use widget_breakdown::{Form, child_key, col};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::breakdown::{Form, child_key, col};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::casualty_breakdown::{self, MOSAIC, PARTS, RING, WAR_NOT_READ};
 use crate::casualties_tests::{TWINS, Variant, cell, defaults, known, twin, twin_factor};
@@ -333,19 +333,19 @@ fn label_states(variant: Variant) -> BTreeMap<i32, State> {
     dataset_fixtures::states(&campaign(variant), reg, &defaults(reg))
 }
 
-fn value_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<Value> {
+fn value_of(model: &widget_models::breakdown::BreakdownModel, row: &str) -> Option<Value> {
     let at = model.rows.position(&RowKey::from(row))?;
     let c = model.rows.column(col::VALUE)?;
     model.rows.cell(at, c).value().cloned()
 }
 
-fn name_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String> {
+fn name_of(model: &widget_models::breakdown::BreakdownModel, row: &str) -> Option<String> {
     let at = model.rows.position(&RowKey::from(row))?;
     let c = model.rows.column(col::NAME)?;
     model.rows.cell(at, c).text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
 }
 
-fn note_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String> {
+fn note_of(model: &widget_models::breakdown::BreakdownModel, row: &str) -> Option<String> {
     let at = model.rows.position(&RowKey::from(row))?;
     let c = model.rows.column(col::NOTE)?;
     model.rows.cell(at, c).text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
@@ -456,14 +456,14 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
     }
 }
 
-fn projected(states: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_breakdown::BreakdownModel {
+fn projected(states: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_models::breakdown::BreakdownModel {
     let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
     let beside = views::Beside::new(RING.beside(), &[]);
     let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
     project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap().into_model()
 }
 
-fn parts(model: &widget_breakdown::BreakdownModel) -> Vec<String> {
+fn parts(model: &widget_models::breakdown::BreakdownModel) -> Vec<String> {
     let parent = model.rows.column(col::PARENT).unwrap();
     model.rows.rows().iter().enumerate().filter(|&(at, _)| matches!(model.rows.cell(at, parent), Cell::Empty)).map(|(_, row)| row.key.as_str().to_owned()).collect()
 }
@@ -474,7 +474,7 @@ fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_ano
     let labels = label_states(ORDINARY);
     let run = |h: i32, country: &str| projected(&states, h, country);
 
-    let measured = |model: &widget_breakdown::BreakdownModel, row: &str| value_of(model, row).and_then(|value| value.measured());
+    let measured = |model: &widget_models::breakdown::BreakdownModel, row: &str| value_of(model, row).and_then(|value| value.measured());
     let defender = run(60, "Z02");
     assert_eq!(measured(&defender, &child_key("10.0", "Z00#0")), Some(Fixed::from(5 * 60)), "the relation fought on after the load stays in the war it began in");
     assert_eq!(measured(&defender, &child_key("10.0", "Z01#1")), Some(Fixed::from(3 * 45)), "beside the relation that ended before the load");
@@ -522,7 +522,7 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     let mut older = states.clone();
     let swap = |text: &str| text.replace(WAR_NOT_READ, "~war:none");
     let at = older.get_mut(&72).unwrap();
-    let mut table = widget_core::model::Table::new(at.table.columns().to_vec());
+    let mut table = widget_data::model::Table::new(at.table.columns().to_vec());
     for row in at.table.rows() {
         let cells = row.cells.iter().map(|c| match c {
             Cell::Text(TextValue::Known(t)) => Cell::Text(TextValue::Known(Text::new(swap(t.as_str())).unwrap())),
@@ -533,7 +533,7 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     at.table = table;
     assert_eq!(name_of(&projected(&older, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
-    assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
+    assert!(note.contains(&widget_data::date::format_day(68)), "the hours the war was not read are named: {note}");
     assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
 }
 

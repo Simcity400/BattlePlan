@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use scene_style::ColourRole;
-use widget_core::model::{Cell, Paint};
-use widget_core::{Art, Bound, Reason, Text, TextValue};
+use widget_data::model::{Cell, Paint};
+use widget_data::{Art, Bound, Reason, Text, TextValue};
 
 use crate::later::Later;
 

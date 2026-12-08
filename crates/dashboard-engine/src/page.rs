@@ -3,22 +3,13 @@ use std::sync::{Arc, OnceLock};
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
-use views::{Options, Program, Scope, Side, Stamped, View, ViewError, WindowSide};
-use widget_bars::Bars;
+use views::{Options, Scope, Side, View, ViewError, WindowSide};
 use widget_core::body::{Action, Retry};
 use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
-use widget_breakdown::Breakdown;
-use widget_card::Card;
-use widget_flow::Flow;
-use widget_heat::{HeatLanes, HeatMatrix};
-use widget_meter::Meters;
-use widget_table::TableFamily;
-use widget_time_chart::{ChartState, TimeChart, Zoom};
-use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
 use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
-use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
+use crate::hosted::{Hosted, Sided, Spawn, WindowSided};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -158,35 +149,7 @@ pub struct Page {
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    match placement.view.program {
-        Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
-        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source),
-        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source),
-        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source),
-        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
-        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
-        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
-        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
-        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source),
-        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
-        Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
-        Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
-        Program::Stamped(Stamped::Table(program)) => Widget::boxed(crate::hosted::Stamped::<TableFamily>(program), placement, source),
-        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(crate::hosted::Stamped::<Meters>(program), placement, source),
-        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(crate::hosted::Stamped::<Breakdown>(program), placement, source),
-        Program::Stamped(Stamped::Card(program)) => Widget::boxed(crate::hosted::Stamped::<Card>(program), placement, source),
-        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(crate::hosted::Stamped::<Flow>(program), placement, source),
-        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(crate::hosted::Stamped::<HeatMatrix>(program), placement, source),
-        Program::Stamped(Stamped::Log(program)) => Widget::boxed(crate::hosted::Logs::stamped(program), placement, source),
-    }
-}
-
-fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
-    match state.zoom {
-        Some(Zoom::Window(a, z)) => Some((a, z)),
-        Some(Zoom::Whole) | None => None,
-    }
+    crate::hosted::make_host(placement, source)
 }
 
 pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
@@ -229,6 +192,17 @@ fn side_bind(time: TimeBind) -> TimeBind {
         TimeBind::Pin(h) => TimeBind::Pin(h),
         TimeBind::Range { to, .. } => TimeBind::Pin(to),
     }
+}
+
+fn start_bind(time: TimeBind) -> TimeBind {
+    match time {
+        TimeBind::Range { from, .. } => TimeBind::Pin(from),
+        other => side_bind(other),
+    }
+}
+
+fn sides_bound(time: TimeBind, starts: &[bool]) -> impl Fn(usize) -> TimeBind + '_ {
+    move |at| if starts.get(at).copied().unwrap_or(false) { start_bind(time) } else { side_bind(time) }
 }
 
 fn side_scope(instance: &Instance) -> Option<Scope> {
@@ -286,7 +260,7 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
     }
 }
 
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
 
@@ -316,9 +290,12 @@ impl Page {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
             let switched = |w: &Box<dyn Hosted>| w.placement().view.kind == placement.view.kind && w.placement().view.view != placement.view.view;
             let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
-            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION));
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
+                    if widget.placement().options != placement.options {
+                        widget.retune(placement.options.clone());
+                    }
                     let zoom = widget.zoom();
                     let rows = widget.rows();
                     let held = self.engine.scope(widget.source());
@@ -346,12 +323,14 @@ impl Page {
                     (widget, time)
                 }
             };
-            let s_bind = side_bind(time);
+            let starts = widget.placement().view.starts();
+            let bind = sides_bound(time, &starts);
             let sides: Vec<SourceId> = beside
                 .into_iter()
-                .map(|instance| {
+                .enumerate()
+                .map(|(at, instance)| {
                     let scope = side_scope(&instance);
-                    self.engine.source_bound(instance, scope, s_bind)
+                    self.engine.source_bound(instance, scope, bind(at))
                 })
                 .collect();
             widget.set_sides(sides);
@@ -417,12 +396,14 @@ impl Page {
         let scope = scope(placement.view, &placement.options, &instance, rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(old_source)));
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
-        let s_bind = side_bind(time);
+        let starts = self.widgets[widget].placement().view.starts();
+        let bind = sides_bound(time, &starts);
         let next_sides: Vec<SourceId> = side_instances
             .into_iter()
-            .map(|inst| {
+            .enumerate()
+            .map(|(at, inst)| {
                 let scope = side_scope(&inst);
-                self.engine.source_bound(inst, scope, s_bind)
+                self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();
         self.widgets[widget].reset_source(next_source);
@@ -502,6 +483,14 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn repaint(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<(Vec<scene_marks::Painted>, Patch)> {
+        let held = self.widgets.get_mut(widget)?;
+        held.rebuild(probe, Fades::NONE);
+        let painted = held.scene().painted();
+        held.rebuild(live, Fades::NONE);
+        Some((painted, held.patch()))
+    }
+
     pub fn due(&self) -> Option<f32> {
         self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
     }
@@ -516,10 +505,6 @@ impl Page {
     pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
         let panel: &dyn Any = self.widgets[widget].panel();
         panel.downcast_ref()
-    }
-
-    pub fn panel(&self, widget: usize) -> &Panel<Bars> {
-        self.panel_of(widget).unwrap_or_else(|| panic!("widget {widget} ({}) is not a bars widget; read it through Page::hosted", self.widgets[widget].placement().view.id()))
     }
 
     pub fn lookahead(&self, widget: usize) -> Option<i32> {
@@ -1159,4 +1144,19 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
         }
     }
     out
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::{TimeBind, sides_bound};
+
+    #[test]
+    fn a_range_start_side_reads_at_the_ranges_first_hour_and_every_other_side_reads_with_the_widget() {
+        let starts = [false, true];
+        let range = sides_bound(TimeBind::Range { from: 10, to: 40 }, &starts);
+        assert_eq!((range(0), range(1)), (TimeBind::Pin(40), TimeBind::Pin(10)), "the range's end for its own sides, its start for a start side");
+        let campaign = sides_bound(TimeBind::Campaign, &starts);
+        assert_eq!((campaign(0), campaign(1)), (TimeBind::Campaign, TimeBind::Campaign), "outside a range a start side reads with the widget, so it costs no other read");
+        assert_eq!(sides_bound(TimeBind::Follow, &starts)(1), TimeBind::Follow);
+    }
 }

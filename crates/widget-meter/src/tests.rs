@@ -362,20 +362,34 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
 }
 
 #[test]
-fn headings_are_not_navigable_and_activation_opens_the_detail() {
+fn headings_are_fold_stops_and_activating_a_meter_opens_its_detail() {
     let kit = Kit::new();
     let cx = kit.cx();
     let m = doctrine();
     let mut p = panel((640.0, 320.0));
     p.set_model(v(m), None);
     p.rebuild(&cx, Fades::NONE);
-    let _ = p.key(&cx, widget_core::Nav::Home, widget_core::Mods::default(), 1);
+    let key = |p: &mut Panel<Meters>, nav, at| {
+        let intents = p.key(&cx, nav, widget_core::Mods::default(), at);
+        p.rebuild(&cx, Fades::NONE);
+        intents
+    };
+    let _ = key(&mut p, widget_core::Nav::Home, 1);
+    assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("land"))), "a heading is a stop, as it folds its section");
+    let _ = key(&mut p, widget_core::Nav::Down, 2);
     assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("land|0"))));
-    let intents = p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 2);
+    let intents = key(&mut p, widget_core::Nav::Activate, 3);
     assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::OpenDetail(open) if &*open.endpoint.0 == "doctrine:armored_spearhead")), "{intents:?}");
-    let _ = p.key(&cx, widget_core::Nav::Down, widget_core::Mods::default(), 3);
-    let _ = p.key(&cx, widget_core::Nav::Down, widget_core::Mods::default(), 4);
-    assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("orbital|0"))), "the heading between is skipped");
+    let _ = key(&mut p, widget_core::Nav::Down, 4);
+    assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("land|1"))));
+    let _ = key(&mut p, widget_core::Nav::Down, 5);
+    assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("orbital"))));
+    let _ = key(&mut p, widget_core::Nav::Down, 6);
+    assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("orbital|0"))));
+    let _ = key(&mut p, widget_core::Nav::Up, 7);
+    let intents = key(&mut p, widget_core::Nav::Activate, 8);
+    assert!(intents.is_empty(), "folding is the widget's own state: {intents:?}");
+    assert_eq!(p.state().folded, [RowKey::from("orbital")], "activating a heading folds its section");
 }
 
 fn autonomy(rows: &[(&str, &str, Value)]) -> MeterModel {
@@ -555,6 +569,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
 }
 
 fn panel(size: (f32, f32)) -> Panel<Meters> {
+    widget_frame::install();
     let mut p = Panel::new(frame(), subject(), size);
     p.set_body(Body::Picture);
     p
@@ -836,13 +851,9 @@ proptest! {
                 continue;
             }
             let got = d.scene.hit(Point::new(w * fx, y)).and_then(|k| d.picture.target(k));
-            if p.heading {
-                prop_assert!(got.is_none(), "a heading is no target: {:?}", got);
-            } else {
-                match got {
-                    Some(Target::Body(t)) => prop_assert_eq!(t.row(), &p.key),
-                    other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
-                }
+            match got {
+                Some(Target::Body(t)) => prop_assert_eq!(t.row(), &p.key, "a heading is its section's fold control, a meter its own target"),
+                other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
             }
         }
     }
@@ -1250,4 +1261,30 @@ fn fifteen_hundred_chips_place_only_the_visible_window_and_an_unchanged_step_bui
     let bytes = p.patch().bytes();
     assert!(bytes > 0 && bytes <= 2048, "one changed chip patched {bytes} bytes");
     assert!(p.scene().last_reconcile().groups_kept >= 40, "the other chips keep their groups: {:?}", p.scene().last_reconcile());
+}
+
+#[test]
+fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
+    b.section("land", text("Land"));
+    b.meter("armour", Who::named("Armour"), known(124), known(200));
+    b.meter("infantry", Who::named("Infantry"), known(80), known(200));
+    b.section("naval", text("Naval"));
+    b.meter("subs", Who::named("Submarines"), known(40), known(200));
+    let m = b.build().unwrap().into_model();
+    let body = Rect::new(0.0, 0.0, 480.0, 400.0);
+    let open = draw_with(&kit, &cx, &m, None, &MeterState::default(), body);
+    assert!(open.layout.visible.iter().any(|p| p.key == RowKey::from("armour")));
+    let mut focused = MeterState::default();
+    focused.list.focus = Some(MeterTarget::Row(RowKey::from("land")));
+    focused.list.keyboard = true;
+    let (state, _) = Meters::reduce(&m, &open.layout, &focused, &widget_core::Input::Key { nav: widget_core::Nav::Activate, mods: widget_core::Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(state.folded, [RowKey::from("land")], "activating a section head folds it");
+    let folded = draw_with(&kit, &cx, &m, None, &state, body);
+    let shown: Vec<&str> = folded.layout.visible.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(shown, ["land", "naval", "subs"], "its meters are not drawn, the next section's are");
+    assert!(folded.layout.extent < open.layout.extent, "and the widget closes up");
+    assert_eq!(MeterState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
 }

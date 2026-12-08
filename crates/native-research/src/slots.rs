@@ -7,8 +7,8 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId};
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_SLOT: &str = "slot";
 pub const COL_STATUS: &str = "status";
@@ -619,7 +619,7 @@ pub(crate) fn resolve_technology(
 }
 
 fn keyed(token: &str, why: &str) -> TextValue {
-    Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_core::Bound::Partial })
+    Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_data::Bound::Partial })
 }
 
 pub fn folders_columns() -> Vec<Column> {
@@ -696,6 +696,10 @@ impl Fold for ResearchFolders {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -704,6 +708,10 @@ impl Fold for ResearchFolders {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1561,6 +1569,10 @@ impl Fold for Slots {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -1569,6 +1581,10 @@ impl Fold for Slots {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

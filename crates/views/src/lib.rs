@@ -23,8 +23,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use dataset::{Descriptor, Instance, ParamError, State};
-use widget_bars::{BarsModel, Bind};
-use widget_core::model::Valid;
+use widget_models::bars::{BarsModel, Bind};
+use widget_data::model::Valid;
 
 pub use dataset;
 pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
@@ -63,6 +63,7 @@ pub enum Param {
     Rows(&'static str),
     Toggle { option: &'static str, on: &'static str, off: &'static str },
     Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
+    RangeStart,
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -80,7 +81,8 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories")];
+pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions")];
+pub const COUNTRY_FOLLOWING_ROWS: &[&str] = &["faction"];
 pub const LANE_ROWS: &str = "Regions";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,16 +180,16 @@ impl<M> Copy for Stepping<M> {}
 pub enum Program {
     Bars(fn(&Options) -> Bind),
     BarsAt(PerHour<BarsModel>),
-    Table(PerHour<widget_table::TableModel>),
-    Meter(PerHour<widget_meter::MeterModel>),
-    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
-    Card(PerHour<widget_card::CardModel>),
-    Flow(PerHour<widget_flow::FlowModel>),
-    HeatMatrix(PerHour<widget_heat::MatrixModel>),
-    TimeChart(Stepping<widget_time_chart::TimeChartModel>),
-    Timeline(Stepping<widget_timeline::TimelineModel>),
-    HistoryTable(Stepping<widget_table::TableModel>),
-    HeatLanes(Stepping<widget_heat::LanesModel>),
+    Table(PerHour<widget_models::table::TableModel>),
+    Meter(PerHour<widget_models::meter::MeterModel>),
+    Breakdown(PerHour<widget_models::breakdown::BreakdownModel>),
+    Card(PerHour<widget_models::card::CardModel>),
+    Flow(PerHour<widget_models::flow::FlowModel>),
+    HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
+    TimeChart(Stepping<widget_models::time_chart::TimeChartModel>),
+    Timeline(Stepping<widget_models::timeline::TimelineModel>),
+    HistoryTable(Stepping<widget_models::table::TableModel>),
+    HeatLanes(Stepping<widget_models::heat::LanesModel>),
     Log(log::LogProgram),
     Stamped(Stamped),
 }
@@ -195,12 +197,12 @@ pub enum Program {
 #[derive(Clone, Copy)]
 pub enum Stamped {
     Bars(PerHour<BarsModel>),
-    Table(PerHour<widget_table::TableModel>),
-    Meter(PerHour<widget_meter::MeterModel>),
-    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
-    Card(PerHour<widget_card::CardModel>),
-    Flow(PerHour<widget_flow::FlowModel>),
-    HeatMatrix(PerHour<widget_heat::MatrixModel>),
+    Table(PerHour<widget_models::table::TableModel>),
+    Meter(PerHour<widget_models::meter::MeterModel>),
+    Breakdown(PerHour<widget_models::breakdown::BreakdownModel>),
+    Card(PerHour<widget_models::card::CardModel>),
+    Flow(PerHour<widget_models::flow::FlowModel>),
+    HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
     Log(log::LogProgram),
 }
 
@@ -288,7 +290,7 @@ impl fmt::Display for ViewError {
             ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
-            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
+            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead or a window of a log or history: {dataset} is a series, or the view's program takes nothing beside its first read"),
             ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
             ViewError::Shown { view, option, why } => write!(f, "{view} shows the option {option} only while another option holds a value, and {why}"),
         }
@@ -307,9 +309,13 @@ impl View {
     }
 
     pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
-        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)));
-        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
+        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_) | OptionKind::Row(_))).map(|(_, many)| (spec, *many)));
+        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_models::heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
         listed.or_else(regions)
+    }
+
+    pub fn header_replaces_country(&self) -> bool {
+        self.header_rows().is_some_and(|(spec, _)| COUNTRY_FOLLOWING_ROWS.contains(&spec.name))
     }
 
     pub fn ranked(&self) -> bool {
@@ -331,12 +337,12 @@ impl View {
         open.then_some(choose)
     }
 
-    pub fn prompt(&self, options: &Options) -> Option<widget_core::body::Choice> {
+    pub fn prompt(&self, options: &Options) -> Option<widget_data::body::Choice> {
         let choose = self.unbound(options)?;
         let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
         Some(match choices {
-            Some(choices) => widget_core::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
-            None => widget_core::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
+            Some(choices) => widget_data::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            None => widget_data::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
         })
     }
 
@@ -354,6 +360,10 @@ impl View {
         sides
     }
 
+    pub fn starts(&self) -> Vec<bool> {
+        self.sides().iter().map(|read| read.params.iter().any(|(_, param)| matches!(param, Param::RangeStart))).collect()
+    }
+
     pub fn hosted(&self) -> Result<(), ViewError> {
         let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
         let max_beside = match self.program {
@@ -364,11 +374,7 @@ impl View {
         if let Some(read) = self.beside().get(max_beside) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
-        let allowed_beside = |shape: dataset::Shape| match self.program {
-            Program::TimeChart(_) => matches!(shape, dataset::Shape::Table | dataset::Shape::Log | dataset::Shape::History),
-            _ => shape == dataset::Shape::Table,
-        };
-        if let Some(read) = self.beside().iter().find(|read| !allowed_beside(read.dataset.shape)) {
+        if let Some(read) = self.beside().iter().find(|read| read.dataset.shape == dataset::Shape::Series) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
         for option in self.options {
@@ -391,8 +397,10 @@ impl View {
                 let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
                     .params
                     .iter()
+                    .filter(|(_, param)| !matches!(param, Param::RangeStart))
                     .map(|(name, param)| {
                         let value = match param {
+                            Param::RangeStart => unreachable!("a range-start mark is no dataset parameter"),
                             Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),

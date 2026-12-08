@@ -4,10 +4,10 @@ use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, Drawn, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind, RatioTone};
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
-use widget_time_chart::{Role, TimeChartModel};
+use widget_models::bars::{BarsModel, Bind, RatioTone};
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::choices::{CAUSES, LOSS_CAUSES, LOSS_REGIONS, REGIONS};
 use crate::losses::{ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, TAKEN_COL, TAKEN_PART};
@@ -23,8 +23,8 @@ pub const DETAIL: &str = "air:loss-causes";
 pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::RATIO];
-const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
-const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES, views::chart::LEGEND, views::chart::HIDDEN];
 const FILTERED: Read = Read { dataset: &LOSSES, params: &[("regions", Param::Rows("regions")), ("causes", Param::Rows("causes"))] };
 const REGION_ROWS: Read = Read { dataset: &LOSS_REGIONS, params: &[] };
 const CAUSE_ROWS: Read = Read { dataset: &LOSS_CAUSES, params: &[] };
@@ -67,7 +67,7 @@ fn pair_spec(options: &Options) -> PairedSpec {
 }
 
 fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, String> {
-    widget_bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
+    widget_models::bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
 }
 
 fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
@@ -82,8 +82,8 @@ fn breakdown(options: &Options, state: &State, population: &Population, beside: 
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
     linked(state, model)
 }
 

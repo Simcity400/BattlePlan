@@ -13,8 +13,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
@@ -307,7 +307,7 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     assert_eq!(model.len(), 3);
     assert!(!model.spec().warnings.is_empty());
     let since_idx = model.column("since").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(since_idx).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(since_idx).unwrap(), widget_data::Direction::Descending)));
 
     let filtered_opts = aces_view::DEFAULT
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR")]))])
@@ -316,7 +316,7 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered.rows().key(0).as_str(), "ace#101");
     let ace_col = filtered.column("ace").unwrap();
-    assert!(matches!(filtered.rows().cell(0, ace_col), widget_table::TableCell::Who(who) if who.art.as_ref() == Some(&art::sprite("GFX_KRR_ace_Trell_Vorr", "KRR"))));
+    assert!(matches!(filtered.rows().cell(0, ace_col), widget_models::table::TableCell::Who(who) if who.art.as_ref() == Some(&art::sprite("GFX_KRR_ace_Trell_Vorr", "KRR"))));
 
     for (key, shown) in [("ace", true), ("country", true), ("wing", true), ("since", true), ("aircraft", false), ("status", false), ("killer", false)] {
         assert_eq!(model.column(key).is_some(), shown, "the default columns are the ace, country, air wing and ace since; {key} is {}", if shown { "one" } else { "in the hover" });
@@ -327,9 +327,9 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     }
     let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let killed = project(&mennish, h4, &h4.population, &Beside::NONE, 4).unwrap();
-    let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_table::TipFigure::Value(..) => None })).collect();
+    let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_models::table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_models::table::TipFigure::Value(..) => None })).collect();
     let at = |label: &str| lines.iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label} line: {lines:?}"));
-    assert_eq!(lines[at("Killed")].1.as_deref(), Some(widget_core::date::format_day(4).as_str()), "the hover dates the death");
+    assert_eq!(lines[at("Killed")].1.as_deref(), Some(widget_data::date::format_day(4).as_str()), "the hover dates the death");
     assert_eq!(lines[at("Killed By")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
     assert!(at("Status") < at("Killed") && at("Killed") < at("Killed By"));
 }

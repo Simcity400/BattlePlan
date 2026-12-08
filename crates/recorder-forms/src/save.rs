@@ -6,12 +6,12 @@ use dataset::history::{Declared, Presence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
 use dataset::stream_replay::SeriesReplay;
-use widget_core::Codec;
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::Codec;
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::chain::Row;
 
-pub const VERSION: u8 = 29;
+pub const VERSION: u8 = 30;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())

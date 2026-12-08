@@ -2,9 +2,9 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
 use views::{Beside, Choices, Choose, Family, Followed, OptionKind, OptionSpec, Options, Population, Program, Read, Unset, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
@@ -226,8 +226,8 @@ mod tests {
         assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "with neither a country nor a faction the view asks for a country");
 
         let full = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();
-        let held0 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#0").as_str())).unwrap();
-        let done0 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "completed#0").as_str())).unwrap();
+        let held0 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#0").as_str())).unwrap();
+        let done0 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "completed#0").as_str())).unwrap();
         assert!(!full.rows().info(held0).muted, "active goal is not muted");
         assert!(full.rows().info(done0).muted, "completed goal is muted");
         assert_eq!(full.rows().info(held0).tip_note.as_deref(), Some("Unite every member under one banner."));
@@ -235,7 +235,7 @@ mod tests {
         assert!(!full.rows().info(held0).tips.iter().any(|l| &*l.label == super::HELD_IN), "a held goal sits in its faction's slots, so it says no collection");
         let held_in = full.rows().info(done0).tips.iter().find(|l| &*l.label == super::HELD_IN).map(|l| format!("{:?}", l.figure));
         assert!(held_in.as_deref().is_some_and(|v| v.contains("The faction’s completed goals")), "a completed goal is held in the faction's completed goals: {held_in:?}");
-        let held1 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#1").as_str())).unwrap();
+        let held1 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#1").as_str())).unwrap();
         assert_eq!(full.rows().info(held1).tip_note, None, "a goal with no recorded description has no note, never a sentence about what is missing");
 
         let mut in_prog = country(&tag(2));

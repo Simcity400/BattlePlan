@@ -11,8 +11,8 @@ use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_GAINED};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Text, TextValue};
 
 pub static LEADER_COMMANDS: Descriptor = Descriptor {
     name: "land.leader-commands",
@@ -485,6 +485,12 @@ impl Fold for LeaderCommandNamesFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.remembered.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -496,6 +502,10 @@ impl Fold for LeaderCommandNamesFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

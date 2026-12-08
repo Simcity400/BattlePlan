@@ -390,7 +390,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.shown(Field::Prefix, Shown::Exact);
         head = format!("{p} ");
     }
-    if cc.col.bars
+    if st.show_behind_bars
+        && cc.col.bars
         && !cc.strong
         && measured.is_some_and(|m| !m.is_zero())
         && let Some(n) = now

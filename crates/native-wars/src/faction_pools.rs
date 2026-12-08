@@ -7,8 +7,8 @@ use dataset::resources::{ResourceDefs, ResolvedResource};
 use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::factions::{FACTION, columns, key, link, text};
 
@@ -514,6 +514,10 @@ impl Fold for FactionPools {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -523,6 +527,10 @@ impl Fold for FactionPools {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

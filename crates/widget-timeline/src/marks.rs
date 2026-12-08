@@ -1,8 +1,9 @@
 use scene_marks::{Area, AreaPaint, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
+use widget_core::model::RowKey;
 use widget_core::out::{AxisKey, Moving, Out};
-use widget_core::paint::{focus_ring, hatch, legend};
+use widget_core::paint::{focus_ring, hatch, legend_at, legend_places};
 use widget_core::states::{Nothing, nothing};
 use widget_core::{Domain, Projection, Window};
 
@@ -101,7 +102,9 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     if let Some((r, entries, stamp)) = &l.legend {
         out.still();
         let key = Key::of(("timeline", "legend"));
-        out.group(key, *stamp, |out| legend(out, key.child("marks"), *r, entries, None, cx));
+        out.group(key, *stamp, |out| legend_at(out, key.child("marks"), *r, entries, None, geo.placed, cx));
+        let places = legend_places(entries, *r, None, geo.placed, cx);
+        widget_core::legend_toggle::targets(out, key.child("entry"), entries, &places, |id| TimelineTarget::Legend(RowKey(id)));
     }
     let plot_band = Rect::new(geo.plot.0, geo.top, geo.plot.1, geo.axis.y1);
     let axis_clip = out.b.clip(plot_band);

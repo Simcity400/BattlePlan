@@ -7,8 +7,8 @@ use dataset::handover;
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
@@ -652,6 +652,10 @@ impl Fold for DecryptionFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
@@ -711,6 +715,10 @@ impl Fold for DecryptionFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

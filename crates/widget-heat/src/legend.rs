@@ -56,6 +56,7 @@ pub struct Legend {
     pub unit: Option<String>,
     pub entries: Vec<Entry>,
     pub states_last: bool,
+    pub open: bool,
 }
 
 pub fn kind_of(ramp: Ramp) -> RampKind {
@@ -167,8 +168,17 @@ fn more(n: usize) -> String {
     format!("+{n} {MORE}")
 }
 
+fn more_id() -> std::sync::Arc<str> {
+    std::sync::Arc::from(widget_core::legend_toggle::MORE_ID)
+}
+
 pub fn lines(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) -> usize {
     flow(legend, width, max_lines, step, cx).len().max(1)
+}
+
+fn folds(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) -> bool {
+    let shut = Legend { open: false, ..legend.clone() };
+    flow(&shut, width, max_lines, step, cx).iter().map(Vec::len).sum::<usize>() < items(legend).len()
 }
 
 fn flow(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) -> Vec<Vec<usize>> {
@@ -176,8 +186,12 @@ fn flow(legend: &Legend, width: f32, max_lines: usize, step: f32, cx: &Ctx<'_>) 
     let font = cx.ty(l.font);
     let all = items(legend);
     let unit = legend.unit.as_deref();
-    let widths: Vec<f32> = all.iter().map(|i| item_width(i, unit, step, cx)).collect();
-    let max_lines = max_lines.max(1);
+    let mut widths: Vec<f32> = all.iter().map(|i| item_width(i, unit, step, cx)).collect();
+    let open = legend.open && folds(legend, width, max_lines, step, cx);
+    if open {
+        widths.push(cx.text.width(widget_core::paint::FEWER, &font));
+    }
+    let max_lines = if open { usize::MAX } else { max_lines.max(1) };
     let mut out: Vec<Vec<usize>> = vec![Vec::new()];
     let mut x = 0.0f32;
     for (i, w) in widths.iter().enumerate() {
@@ -260,10 +274,11 @@ impl Pen<'_, '_> {
                 self.text(x, band, &high_label(k, unit), right - x, self.ink)
             }
             Item::Entry(e) => {
-                let look = if e.hidden { Sample::Outline(Color::TRANSPARENT) } else { e.look };
+                let hidden = self.cx.ink(l.hidden_ink);
+                let look = if e.hidden { Sample::Outline(hidden) } else { e.look };
                 let start = x;
                 let x = self.swatch(x, band, look);
-                let ink = if e.hidden { self.muted } else { self.ink };
+                let ink = if e.hidden { hidden } else { self.ink };
                 let end = self.text(x, band, &e.label, right - x, ink);
                 if let Some(id) = &e.id {
                     self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));
@@ -282,7 +297,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
     let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
-    let shown: usize = lines.iter().map(Vec::len).sum();
+    let shown: usize = lines.iter().flatten().filter(|&&i| i < all.len()).count();
     for (r, line) in lines.iter().enumerate() {
         let band = (rect.y0 + row_h * r as f32, row_h);
         let mut x = rect.x0;
@@ -290,13 +305,21 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
             if x > rect.x0 {
                 x += l.entry_gap;
             }
-            ramp |= matches!(all[i], Item::Ramp(_));
-            x = pen.item(&all[i], unit, x, band, rect.x1);
+            let Some(item) = all.get(i) else {
+                let muted = pen.muted;
+                let end = pen.text(x, band, widget_core::paint::FEWER, rect.x1 - x, muted);
+                pen.hits.push((Rect::new(x, band.0, end, band.0 + band.1), more_id(), false));
+                x = end;
+                continue;
+            };
+            ramp |= matches!(item, Item::Ramp(_));
+            x = pen.item(item, unit, x, band, rect.x1);
         }
         if r + 1 == lines.len() && shown < all.len() {
             x += if x > rect.x0 { l.entry_gap } else { 0.0 };
             let muted = pen.muted;
-            pen.text(x, band, &more(all.len() - shown), rect.x1 - x, muted);
+            let end = pen.text(x, band, &more(all.len() - shown), rect.x1 - x, muted);
+            pen.hits.push((Rect::new(x, band.0, end, band.0 + band.1), more_id(), true));
         }
     }
     Placed { marks: pen.marks, ramp, hits: pen.hits }
@@ -306,6 +329,8 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
     let l = &cx.styles.legend;
     let all = items(legend);
     let fit = ((rect.height() / row_h.max(1.0)).floor() as usize).max(1);
+    let folded = all.len() > fit;
+    let fit = if legend.open && folded { all.len() + 1 } else { fit };
     let hidden = all.len().saturating_sub(fit);
     let shown = if hidden > 0 { fit.saturating_sub(1) } else { all.len() };
     let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
@@ -315,9 +340,12 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
         ramp |= matches!(item, Item::Ramp(_));
         pen.item(item, unit, rect.x0, (rect.y0 + row_h * r as f32, row_h), rect.x1);
     }
-    if hidden > 0 {
+    let band = (rect.y0 + row_h * shown as f32, row_h);
+    if hidden > 0 || legend.open && folded {
         let muted = pen.muted;
-        pen.text(rect.x0, (rect.y0 + row_h * shown as f32, row_h), &more(all.len() - shown), rect.width(), muted);
+        let said = if hidden > 0 { more(all.len() - shown) } else { widget_core::paint::FEWER.to_owned() };
+        let end = pen.text(rect.x0, band, &said, rect.width(), muted);
+        pen.hits.push((Rect::new(rect.x0, band.0, end, band.0 + band.1), more_id(), hidden > 0));
     }
     Placed { marks: pen.marks, ramp, hits: pen.hits }
 }

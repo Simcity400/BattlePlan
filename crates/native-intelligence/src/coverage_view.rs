@@ -3,9 +3,9 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::matrix::{MatrixLook, ORDER, Rank, Ranking, matrix};
 use views::series::LABELS;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_heat::{MatrixModel, Scale};
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::heat::{MatrixModel, Scale};
 
 use crate::coverage::{COL_COVERED_CONTROLLED, COL_COVERED_CORE, COL_STRENGTH_CONTROLLED, COL_STRENGTH_CORE, COL_STRONGEST, COVERAGE, NOT_READ};
 
@@ -24,7 +24,7 @@ pub const BASIS: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled States"), ("core", "Core States")], default: "controlled" },
 };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, ORDER, views::chart::LEGEND];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[
     Read { dataset: &COVERAGE, params: &[] },

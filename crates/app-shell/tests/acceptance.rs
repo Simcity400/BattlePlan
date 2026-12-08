@@ -159,6 +159,7 @@ fn light() -> Value {
 
 #[test]
 fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state() {
+    app_shell::install();
     let run = Run::new("open");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -189,6 +190,7 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
 
 #[test]
 fn a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given() {
+    app_shell::install();
     let run = Run::new("play");
     let recording = run.recording("campaign");
     run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("open.json") })]]), &[]);
@@ -212,6 +214,7 @@ fn a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given() {
 
 #[test]
 fn a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing() {
+    app_shell::install();
     let run = Run::new("outside");
     let recording = run.recording("campaign");
     run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("before.json") })]]), &[]);
@@ -225,6 +228,7 @@ fn a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing() {
 
 #[test]
 fn closing_a_recording_releases_its_reader() {
+    app_shell::install();
     let run = Run::new("close");
     let recording = run.recording("campaign");
     let end = run.play(script([opened(&recording), vec![app(json!({ "Campaign": [0, "Close"] })), frames(2)]]), &[]);
@@ -264,6 +268,7 @@ fn sorted(values: &[(String, String)]) -> Vec<(String, String)> {
 
 #[test]
 fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close() {
+    app_shell::install();
     let run = Run::new("native-open");
     fixture::install(&run);
     let native = native_recording(&run, "native");
@@ -301,6 +306,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
 }
 #[test]
 fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader() {
+    app_shell::install();
     let run = Run::new("stale");
     let first = run.recording("first");
     let second = run.recording("second");
@@ -314,6 +320,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
 
 #[test]
 fn with_a_data_folder_given_nothing_is_written_outside_it() {
+    app_shell::install();
     let run = Run::new("folders");
     let recording = run.recording("campaign");
     let steps = script([opened(&recording), vec![app(json!({ "Pages": "AddPage" })), frames(1), app(json!({ "Pages": "Back" })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
@@ -327,6 +334,7 @@ fn with_a_data_folder_given_nothing_is_written_outside_it() {
 
 #[test]
 fn a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map_s_own_refusal() {
+    app_shell::install();
     let run = Run::new("map-export");
     let recording = native_recording(&run, "campaign");
     let out = run.path("map.png");
@@ -340,6 +348,7 @@ fn a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map
 
 #[test]
 fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
+    app_shell::install();
     let run = Run::new("export-picture");
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
@@ -370,6 +379,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
 
 #[test]
 fn the_command_line_renders_a_page_and_refuses_4k_and_a_map_without_the_game_s_folders_by_name() {
+    app_shell::install();
     let run = Run::new("export-command");
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
@@ -392,6 +402,7 @@ fn the_command_line_renders_a_page_and_refuses_4k_and_a_map_without_the_game_s_f
 
 #[test]
 fn a_widget_whose_family_is_not_built_shows_the_named_body() {
+    app_shell::install();
     use app_state::layout::{Cell, ViewRef};
     let run = Run::new("unbuilt");
     let recording = run.recording("campaign");
@@ -409,6 +420,7 @@ fn a_widget_whose_family_is_not_built_shows_the_named_body() {
 
 #[test]
 fn a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own() {
+    app_shell::install();
     let run = Run::new("hidden");
     let recording = run.recording("campaign");
     let steps = script([
@@ -427,6 +439,7 @@ fn a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own() {
 
 #[test]
 fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt() {
+    app_shell::install();
     let run = Run::new("lost");
     let recording = run.recording("campaign");
     let steps = script([
@@ -445,6 +458,7 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
 
 #[test]
 fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carries_on() {
+    app_shell::install();
     let run = Run::new("map");
     let recording = run.recording("campaign");
     let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
@@ -458,6 +472,7 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
 
 #[test]
 fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
+    app_shell::install();
     use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, POPOUT_STOPPED, SHOW_HERE};
     let run = Run::new("popout");
     let recording = run.recording("campaign");
@@ -496,6 +511,7 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
 
 #[test]
 fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_listed() {
+    app_shell::install();
     let run = Run::new("settings");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
@@ -533,6 +549,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
 
 #[test]
 fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
+    app_shell::install();
     let run = Run::new("relative");
     let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
     let end = run.play(steps, &[]);
@@ -542,6 +559,7 @@ fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
 
 #[test]
 fn a_failed_settings_write_shows_the_failure_and_its_retry() {
+    app_shell::install();
     let run = Run::new("unwritten");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let steps = script([past_first_run(), vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
@@ -553,6 +571,7 @@ fn a_failed_settings_write_shows_the_failure_and_its_retry() {
 
 #[test]
 fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus() {
+    app_shell::install();
     let run = Run::new("library");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
@@ -577,6 +596,7 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
 
 #[test]
 fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written() {
+    app_shell::install();
     let run = Run::new("open-in-place");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
@@ -606,6 +626,7 @@ fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_co
 
 #[test]
 fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
+    app_shell::install();
     let run = Run::new("notices");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
     let steps = script([past_first_run(), vec![frames(2), json!({ "press": app_shell::chrome::NOTICES }), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": "Dismiss" }), frames(2)]]);
@@ -619,6 +640,7 @@ fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
 
 #[test]
 fn closing_with_unsaved_writes_goes_through_the_leave_prompt() {
+    app_shell::install();
     let run = Run::new("leave");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let failing = vec![frames(1), light(), frames(1), json!("settle"), frames(1), app(json!({ "Leave": "Close" })), frames(2)];
@@ -635,6 +657,7 @@ fn closing_with_unsaved_writes_goes_through_the_leave_prompt() {
 
 #[test]
 fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
+    app_shell::install();
     let run = Run::new("idle");
     let recording = run.recording("campaign");
     let steps = script([
@@ -654,6 +677,7 @@ fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
 
 #[test]
 fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
+    app_shell::install();
     use app_state::layout::Cell;
     let run = Run::new("scroll");
     let recording = run.recording("campaign");
@@ -675,6 +699,7 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
 
 #[test]
 fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order() {
+    app_shell::install();
     let run = Run::new("access");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -701,6 +726,7 @@ fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_orde
 
 #[test]
 fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started() {
+    app_shell::install();
     let run = Run::new("lane");
     let to = run.path("theme.json");
     let export = |name: &str| app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme(name), "to": to } } } }));
@@ -719,6 +745,7 @@ fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_sta
 
 #[test]
 fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
+    app_shell::install();
     let run = Run::new("replay");
     let recording = run.recording("campaign");
     let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
@@ -732,6 +759,7 @@ fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
 
 #[test]
 fn a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved() {
+    app_shell::install();
     let run = Run::new("same-frame");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::of(&[("factories", "race")]));
@@ -751,6 +779,7 @@ fn a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_
 
 #[test]
 fn a_resize_places_every_widget_again_and_keeps_its_reading() {
+    app_shell::install();
     let run = Run::new("resize");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -769,6 +798,7 @@ fn a_resize_places_every_widget_again_and_keeps_its_reading() {
 
 #[test]
 fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
+    app_shell::install();
     let run = Run::new("input");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -874,6 +904,7 @@ mod fixture {
 
 #[test]
 fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
+    app_shell::install();
     let run = Run::new("layouts-unwritten");
     std::fs::create_dir_all(config(&run).join("pages.json")).unwrap();
     let steps = script([past_first_run(), vec![
@@ -902,6 +933,7 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
 
 #[test]
 fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() {
+    app_shell::install();
     use app_state::layout::{Cell, PageId};
     let run = Run::new("switch");
     let recording = run.recording("campaign");
@@ -930,6 +962,7 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
 
 #[test]
 fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
+    app_shell::install();
     let run = Run::new("offscreen");
     let recording = run.recording("campaign");
     let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
@@ -954,6 +987,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
 
 #[test]
 fn hovering_a_widget_draws_its_tooltip_from_the_data() {
+    app_shell::install();
     let run = Run::new("tooltip");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -977,6 +1011,7 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
 
 #[test]
 fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("tabs");
     let recording = run.recording("campaign");
@@ -1002,6 +1037,7 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
 
 #[test]
 fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches_back() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("edit");
     let recording = run.recording("campaign");
@@ -1044,6 +1080,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches
 
 #[test]
 fn discarding_and_resetting_an_edited_layout_ask_first() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("discard");
     let recording = run.recording("campaign");
@@ -1069,6 +1106,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
 
 #[test]
 fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("popover");
     let recording = run.recording("campaign");
@@ -1098,6 +1136,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
 
 #[test]
 fn a_view_changes_through_the_popover() {
+    app_shell::install();
     let run = Run::new("view");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -1115,6 +1154,7 @@ fn a_view_changes_through_the_popover() {
 
 #[test]
 fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
+    app_shell::install();
     let run = Run::new("view-kept");
     let recording = run.recording("campaign");
     let (race, lines, placement) = (2, 0, 3);
@@ -1133,7 +1173,8 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
 
 #[test]
 fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view() {
-    use app_shell::add_widgets::{ADD_TO_PAGE, NOT_IN_RECORDING, cards, view_label};
+    app_shell::install();
+    use app_shell::add_widgets::{NOT_IN_RECORDING, cards, view_label};
     use app_shell::arrange::*;
     let run = Run::new("picker");
     let recording = run.recording("campaign");
@@ -1151,7 +1192,7 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
         vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("found.json") })],
         choose,
-        vec![json!({ "press": ADD_TO_PAGE }), frames(2), json!({ "snapshot": run.path("added.json") })],
+        vec![json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("added.json") })],
         vec![json!({ "press": app_shell::menu::build::CLEAR_SEARCH }), frames(1), json!({ "press": app_shell::add_widgets::GALLERY }), frames(2)],
         vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("slashed.json") })],
         vec![json!({ "key": { "name": "Escape" } }), frames(2), json!({ "snapshot": run.path("cleared.json") }), json!({ "press": CLOSE_PICKER }), frames(2)],
@@ -1192,6 +1233,7 @@ fn view_chip(snapshot: &Value, placement: u64) -> Option<String> {
 
 #[test]
 fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_with_it() {
+    app_shell::install();
     use app_shell::arrange::*;
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements.truncate(1);
@@ -1217,7 +1259,7 @@ fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_wit
         if app_shell::catalogue::kin(&entry.view.kind).len() > 1 {
             steps.extend([json!({ "press": app_shell::add_widgets::view_label(entry) }), frames(1)]);
         }
-        steps.extend([json!({ "press": app_shell::add_widgets::ADD_TO_PAGE }), frames(2)]);
+        steps.extend([json!({ "press": app_shell::arrange::ADD_WIDGET }), frames(2)]);
         steps
     };
     let steps = |recording: &str| vec![
@@ -1252,6 +1294,7 @@ fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_wit
 
 #[test]
 fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("keyboard");
     let recording = run.recording("campaign");
@@ -1281,6 +1324,7 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
 
 #[test]
 fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() {
+    app_shell::install();
     let run = Run::new("flags");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -1301,6 +1345,7 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
 
 #[test]
 fn snapshot_output_preserves_the_input_recording() {
+    app_shell::install();
     let run = Run::new("preserve");
     let recording = run.recording("campaign");
     let before = std::fs::read(&recording).unwrap();
@@ -1325,6 +1370,7 @@ fn snapshot_output_preserves_the_input_recording() {
 
 #[test]
 fn script_end_persists_the_last_settings_change() {
+    app_shell::install();
     let run = Run::new("persist");
     let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     first["appearance"]["scheme"] = json!("Light");
@@ -1340,6 +1386,7 @@ fn script_end_persists_the_last_settings_change() {
 
 #[test]
 fn equal_size_and_mtime_keep_campaign_notes_separate() {
+    app_shell::install();
     let run = Run::new("identity");
     let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
     let length = |path: &Path| std::fs::metadata(path).unwrap().len();
@@ -1368,6 +1415,7 @@ fn equal_size_and_mtime_keep_campaign_notes_separate() {
 
 #[test]
 fn assigned_widget_reads_its_own_campaign() {
+    app_shell::install();
     let run = Run::new("assigned");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
@@ -1435,6 +1483,7 @@ fn alone(run: &Run, recording: &str, hours: &[i64]) -> Vec<Value> {
 
 #[test]
 fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader() {
+    app_shell::install();
     let run = Run::new("compared");
     let first = native_recording(&run, "first");
     let second = native_sessions(&run, "second", SECOND, &[(24..60, 0), (70..96, 1)]);
@@ -1507,6 +1556,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
 
 #[test]
 fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
+    app_shell::install();
     use std::collections::BTreeMap;
     use app_state::session::Role;
     let run = Run::new("anchored");
@@ -1525,6 +1575,7 @@ fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
 
 #[test]
 fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it() {
+    app_shell::install();
     use app_shell::popovers::{THIS_CAMPAIGN, campaign_control};
     let run = Run::new("chooser");
     let folder = run.dir.join("library");
@@ -1550,6 +1601,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
 
 #[test]
 fn a_run_whose_last_turns_have_no_surface_ends_cleanly() {
+    app_shell::install();
     let run = Run::new("undrawn-end");
     let out = run.attempt(script([past_first_run(), vec![frames(1), json!({ "draw": false }), json!({ "press": "Settings" }), frames(3)]]), &run.dir.join("end.json"), &[]);
     assert!(out.status.success(), "a shell that ends after turns it could not draw still exits cleanly: {}", String::from_utf8_lossy(&out.stderr));
@@ -1558,6 +1610,7 @@ fn a_run_whose_last_turns_have_no_surface_ends_cleanly() {
 
 #[test]
 fn surface_timeout_preserves_scrub_release() {
+    app_shell::install();
     let run = Run::new("timeout");
     let recording = run.recording("campaign");
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -1578,6 +1631,7 @@ fn surface_timeout_preserves_scrub_release() {
 
 #[test]
 fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
+    app_shell::install();
     let run = Run::new("scrub-hidden-release");
     let recording = run.recording("campaign");
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -1595,6 +1649,7 @@ fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
 
 #[test]
 fn a_gutter_press_cannot_release_onto_a_widget() {
+    app_shell::install();
     let run = Run::new("gutter-press");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -1612,6 +1667,7 @@ fn a_gutter_press_cannot_release_onto_a_widget() {
 
 #[test]
 fn widget_release_reaches_the_placement_that_received_the_press() {
+    app_shell::install();
     let run = Run::new("capture");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -1635,6 +1691,7 @@ fn widget_release_reaches_the_placement_that_received_the_press() {
 
 #[test]
 fn dashboard_delivery_while_in_settings_returns_to_idle() {
+    app_shell::install();
     let run = Run::new("settings-idle");
     let recording = run.recording("campaign");
     let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
@@ -1714,6 +1771,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
 
 #[test]
 fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
+    app_shell::install();
     let run = Run::new("property");
     fixture::install(&run);
     let folder = run.dir.join("library");
@@ -1759,6 +1817,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
 
 #[test]
 fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("drag");
     let recording = run.recording("campaign");
@@ -1803,6 +1862,7 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
 
 #[test]
 fn a_title_typed_in_the_popover_over_several_frames_takes() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("title-frames");
     let recording = run.recording("campaign");
@@ -1819,6 +1879,7 @@ fn a_title_typed_in_the_popover_over_several_frames_takes() {
 
 #[test]
 fn settings_presses_during_edit_mode_reach_the_settings_page() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("edit-nav");
     let recording = run.recording("campaign");
@@ -1843,6 +1904,7 @@ fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
 
 #[test]
 fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
+    app_shell::install();
     let run = Run::new("notices-place");
     let recording = run.recording("campaign");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
@@ -1873,6 +1935,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
 
 #[test]
 fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("edit-chrome");
     let recording = run.recording("campaign");
@@ -1909,6 +1972,7 @@ fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_
 
 #[test]
 fn a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and_each_refusal() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("edit-keys");
     let recording = run.recording("campaign");
@@ -1960,6 +2024,7 @@ fn start(job: Value) -> Value {
 
 #[test]
 fn themes_import_export_and_images_store_with_every_failure_named() {
+    app_shell::install();
     let run = Run::new("themes");
     let good = run.dir.join("dusk.json");
     std::fs::write(&good, serde_json::to_vec(&theme_file("Dusk", "#08090b")).unwrap()).unwrap();
@@ -2002,6 +2067,7 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
 
 #[test]
 fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
+    app_shell::install();
     let run = Run::new("theme-gate");
     let glaring = run.dir.join("glaring.json");
     std::fs::write(&glaring, serde_json::to_vec(&theme_file("Glaring", "#ffffff")).unwrap()).unwrap();
@@ -2021,12 +2087,13 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
     assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::theme_editor::CANT_DRAW)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
+    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains("1.16:1")).unwrap_or_else(|| panic!("the editor's gate report names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
     assert!(refusal.contains("dark") && refusal.contains("1.16:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
 #[test]
 fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
+    app_shell::install();
     use app_shell::header::*;
     let run = Run::new("header");
     let recording = run.recording("campaign");
@@ -2048,14 +2115,17 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
 
 #[test]
 fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
-    use app_shell::settings_page::{COPY_REPORT as COPY, DIAGNOSTICS};
+    app_shell::install();
+    use app_shell::settings_page::{COPY_REPORT as COPY, DIAGNOSTICS, SHOW_REPORT};
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("diagnostics");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("closed.json") }), json!({ "a11y-click": SHOW_REPORT }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
     let end = run.play(steps, &[]);
+    let report_text = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|v| v.contains("\"versions\"")).map(str::to_owned);
+    assert!(report_text(&run.snapshot("closed.json")).is_none(), "the report is closed until Show Report");
     let shown = run.snapshot("shown.json");
-    let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
+    let text = report_text(&shown).expect("the diagnostics text is on the page");
     let report: Value = serde_json::from_str(&text).unwrap();
     assert!(report["cache"]["bytes"].as_u64().is_some(), "the cache size was measured: {report:#}");
     assert_eq!(report["recordings"][0]["identity"], shown["app"]["campaigns"][0]["recording"]);
@@ -2067,6 +2137,7 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
 
 #[test]
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
+    app_shell::install();
     let run = Run::new("key-focus");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -2107,6 +2178,7 @@ fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops
 
 #[test]
 fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else() {
+    app_shell::install();
     use app_state::settings::{ChartMotion, Settings};
     use scene_style::{ColourRole, GlassSurface, GlassTier, Mode, RadiusRole, Scale, Theme, Tokens};
     let resolved = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, Mode::Dark).unwrap(), 1.0).unwrap().tokens;
@@ -2156,6 +2228,7 @@ fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_val
 
 #[test]
 fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
+    app_shell::install();
     use app_state::settings::Settings;
     let run = Run::new("refused-keeps-appearance");
     let mut dim = app_state::look::built_in_theme(app_state::look::reference());
@@ -2171,6 +2244,7 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
 
 #[test]
 fn a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name() {
+    app_shell::install();
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
@@ -2214,6 +2288,7 @@ every_widget_on! {
 
 #[test]
 fn every_default_page_has_its_every_widget_test_and_the_pages_together_hold_every_view() {
+    app_shell::install();
     let catalogue = app_shell::catalogue::build();
     let pages: Vec<&str> = catalogue.pages.iter().map(|page| page.id.0.as_str()).collect();
     assert_eq!(pages, EVERY_WIDGET_PAGES, "each default page has its own `every_widget_on!` test, in the catalogue's order");
@@ -2342,6 +2417,7 @@ fn export_theme(to: &Path) -> Value {
 
 #[test]
 fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
+    app_shell::install();
     let run = Run::new("protected-cache");
     let recording = run.recording("campaign");
     let (game, user) = (run.dir.join("game"), run.dir.join("user"));
@@ -2363,6 +2439,7 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
 
 #[test]
 fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
+    app_shell::install();
     let run = Run::new("typed-folder");
     let typed = run.dir.to_string_lossy().into_owned();
     let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
@@ -2375,6 +2452,7 @@ fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
 
 #[test]
 fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
+    app_shell::install();
     let run = Run::new("set-aside");
     let mut settings = app_state::settings::Settings::default();
     settings.folders.recordings = Some(run.dir.clone());
@@ -2389,6 +2467,7 @@ fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
 
 #[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
+    app_shell::install();
     let run = Run::new("blocked-folder");
     let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
@@ -2403,6 +2482,7 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
 
 #[test]
 fn output_aliases_preserve_the_open_recording_and_protected_folders() {
+    app_shell::install();
     let run = Run::new("aliases");
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
@@ -2444,6 +2524,7 @@ fn link_folder(link: &Path, target: &Path) {
 
 #[test]
 fn pending_exports_respect_saved_and_newly_selected_protected_folders() {
+    app_shell::install();
     let run = Run::new("pending-protection");
     let (saved_game, session_game, picked) = (run.dir.join("saved-game"), run.dir.join("session-game"), run.dir.join("picked"));
     for folder in [&saved_game, &session_game, &picked] {
@@ -2467,6 +2548,7 @@ fn pending_exports_respect_saved_and_newly_selected_protected_folders() {
 
 #[test]
 fn a_failed_theme_export_preserves_the_previous_file() {
+    app_shell::install();
     let run = Run::new("failed-export");
     let to = run.dir.join("theme.json");
     std::fs::write(&to, b"previous").unwrap();
@@ -2480,6 +2562,7 @@ fn a_failed_theme_export_preserves_the_previous_file() {
 
 #[test]
 fn stopping_a_dispatched_export_before_it_runs_preserves_the_destination() {
+    app_shell::install();
     let run = Run::new("stopped-export");
     let to = run.dir.join("theme.json");
     std::fs::write(&to, b"previous").unwrap();
@@ -2492,6 +2575,7 @@ fn stopping_a_dispatched_export_before_it_runs_preserves_the_destination() {
 
 #[test]
 fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
+    app_shell::install();
     use std::io::{BufRead, Write};
     let run = Run::new("second-instance");
     let script_path = run.dir.join("first.json");
@@ -2520,6 +2604,7 @@ fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
 
 #[test]
 fn a_narrow_window_draws_the_transport_without_a_panic() {
+    app_shell::install();
     let run = Run::new("narrow");
     let recording = run.recording("campaign");
     run.play(script([opened(&recording), vec![json!({ "resize": [320, 200] }), frames(2), json!("settle"), frames(2)]]), &[]);
@@ -2527,6 +2612,7 @@ fn a_narrow_window_draws_the_transport_without_a_panic() {
 
 #[test]
 fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
+    app_shell::install();
     let run = Run::new("stuck-worker");
     let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), frames(1)]]), &run.dir.join("end.json"), &[]);
     let said = said(&out);
@@ -2536,6 +2622,7 @@ fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
 
 #[test]
 fn native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn() {
+    app_shell::install();
     let run = Run::new("closing-deadline");
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
@@ -2550,6 +2637,7 @@ fn native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn() {
 
 #[test]
 fn driver_failure_preserves_the_latest_edit_in_both_modes() {
+    app_shell::install();
     let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     first["appearance"]["scheme"] = json!("Light");
     let mut latest = first.clone();
@@ -2578,6 +2666,7 @@ fn driver_failure_preserves_the_latest_edit_in_both_modes() {
 
 #[test]
 fn an_unconfirmed_document_save_is_reported() {
+    app_shell::install();
     let run = Run::new("unconfirmed-save");
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
@@ -2591,6 +2680,7 @@ fn an_unconfirmed_document_save_is_reported() {
 
 #[test]
 fn script_exit_reports_the_final_save_failure_and_drains_after_output_errors() {
+    app_shell::install();
     let run = Run::new("final-save");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
@@ -2608,6 +2698,7 @@ fn script_exit_reports_the_final_save_failure_and_drains_after_output_errors() {
 
 #[test]
 fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
+    app_shell::install();
     let run = Run::new("windowed-until");
     let script_path = run.dir.join("until.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 5 } })]])).unwrap()).unwrap();
@@ -2624,6 +2715,7 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
 
 #[test]
 fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
+    app_shell::install();
     let run = Run::new("windowed-until-drawn");
     let script_path = run.dir.join("until.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 20 } })]])).unwrap()).unwrap();
@@ -2640,6 +2732,7 @@ fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
 
 #[test]
 fn a_hidden_expired_deadline_returns_to_idle() {
+    app_shell::install();
     let run = Run::new("idle-hidden");
     let recording = run.recording("campaign");
     let steps = script([opened(&recording), vec![frames(1), json!("hide"), frames(240), json!({ "snapshot": run.path("hidden.json") })]]);
@@ -2655,6 +2748,7 @@ fn diagnostics_report(snapshot: &Value) -> Value {
 
 #[test]
 fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
+    app_shell::install();
     use app_shell::settings_page::COPY_REPORT as COPY;
     let run = Run::new("copy-twice");
     let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!({ "press": COPY }), frames(2), json!({ "press": COPY }), frames(2)]]), &[]);
@@ -2665,6 +2759,7 @@ fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
 
 #[test]
 fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it() {
+    app_shell::install();
     let run = Run::new("cache-size");
     let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
@@ -2684,6 +2779,7 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
 
 #[test]
 fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
+    app_shell::install();
     use app_state::settings::Settings;
     let run = Run::new("appearance-controls");
     let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
@@ -2710,6 +2806,7 @@ fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
 
 #[test]
 fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion() {
+    app_shell::install();
     use app_state::settings::{ChartMotion, Settings};
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
@@ -2762,9 +2859,9 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
         ("Theme", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
-        ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../../app-runtime/src/shell.rs"), "settings.appearance.frame_rate")),
         ("Font Size", |s| s.typography.size = 20, "the type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
-        ("Word Wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
+        ("Word Wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../../app-ui/src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
 
@@ -3007,6 +3104,7 @@ fn family_styles() -> Value {
 
 #[test]
 fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
+    app_shell::install();
     let problems = site_problems(&family_styles());
     assert!(problems.is_empty(), "{DISABLED_CAPTIONS}\n{} problems:\n{}", problems.len(), problems.join("\n"));
 }
@@ -3131,6 +3229,7 @@ fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
 
 #[test]
 fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
+    app_shell::install();
     use app_state::settings::{Scheme, Settings};
     use scene_style::Mode;
     let mut low = app_state::look::built_in_theme(app_state::look::reference());
@@ -3150,6 +3249,7 @@ fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
 
 #[test]
 fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
+    app_shell::install();
     use app_state::settings::Settings;
     use scene_style::Mode;
     let _ = Settings::default();
@@ -3168,6 +3268,7 @@ fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
 
 #[test]
 fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
+    app_shell::install();
     let mut styles = family_styles();
     styles["chrome"]["shellFaintInk"]["on"] = json!(["panel"]);
     let problems = site_problems(&styles);
@@ -3176,6 +3277,7 @@ fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
 
 #[test]
 fn sidebar_fill_follows_the_configured_chrome_material() {
+    app_shell::install();
     use app_state::settings::Settings;
     use scene_style::{GlassSurface, GlassTier, Mode};
     for (mode, chrome_glass) in [(Mode::Dark, 40_u8), (Mode::Dark, 100), (Mode::Light, 40)] {
@@ -3188,7 +3290,7 @@ fn sidebar_fill_follows_the_configured_chrome_material() {
         let style = app_shell::style::egui_style(&styled.tokens, &styled.styles, false);
         assert_eq!((style.visuals.panel_fill, style.visuals.widgets.noninteractive.bg_fill), (drawn, drawn), "{mode:?} at chrome glass {chrome_glass}");
     }
-    let source = include_str!("../src/style.rs");
+    let source = include_str!("../../app-base/src/style.rs");
     let named: Vec<&str> = scene_style::ColourRole::ALL.iter().map(|role| role.name()).filter(|name| name.starts_with("glass-")).collect();
     for role in scene_style::ColourRole::ALL.into_iter().filter(|role| named.contains(&role.name())) {
         assert!(!source.contains(&format!("ColourRole::{role:?}")), "style.rs reads {role:?} directly instead of the glass recipe");
@@ -3220,6 +3322,7 @@ fn png_claiming(width: u32, height: u32) -> Vec<u8> {
 
 #[test]
 fn oversized_imports_fail_without_buffering_the_whole_file() {
+    app_shell::install();
     let run = Run::new("oversized");
     let big = run.dir.join("big.json");
     let mut text = vec![b' '; 8 << 20];
@@ -3236,6 +3339,7 @@ fn oversized_imports_fail_without_buffering_the_whole_file() {
 
 #[test]
 fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
+    app_shell::install();
     let run = Run::new("damaged-image");
     let damaged = run.dir.join("damaged.png");
     let mut bytes = PNG_1X1.to_vec();
@@ -3258,6 +3362,7 @@ fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
 
 #[test]
 fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
+    app_shell::install();
     let run = Run::new("reimport");
     let dusk = run.dir.join("dusk.json");
     std::fs::write(&dusk, serde_json::to_vec(&theme_file("Dusk", "#08090b")).unwrap()).unwrap();
@@ -3270,6 +3375,7 @@ fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
 
 #[test]
 fn a_widget_with_selected_country_tags_excludes_other_countries() {
+    app_shell::install();
     let run = Run::new("country-filter");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -3290,12 +3396,13 @@ fn a_widget_with_selected_country_tags_excludes_other_countries() {
 
 #[test]
 fn the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped() {
+    app_shell::install();
     let run = Run::new("frame-rates");
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["appearance"]["frame_rate"] = json!("Uncapped");
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
     assert!(find(&end, app_shell::settings_page::UNCAPPED).is_some(), "Uncapped is offered, because the dashboard clock paces by the display's rate (shell::frame_rate)");
-    assert!(include_str!("../src/shell.rs").contains("FrameRate::Uncapped => display"), "and Uncapped is the display's rate, not 60");
+    assert!(include_str!("../../app-runtime/src/shell.rs").contains("FrameRate::Uncapped => display"), "and Uncapped is the display's rate, not 60");
     for rate in ["30", "60", "120"] {
         assert!(find(&end, rate).is_some(), "{rate} is offered");
     }
@@ -3303,6 +3410,7 @@ fn the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped(
 
 #[test]
 fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag() {
+    app_shell::install();
     let run = Run::new("header-scope");
     let recording = run.recording("campaign");
     let settle = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
@@ -3312,6 +3420,7 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
 
 #[test]
 fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
+    app_shell::install();
     use std::io::{BufRead, Write};
     let run = Run::new("repoint");
     let recording = run.recording("campaign");
@@ -3342,6 +3451,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
 
 #[test]
 fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
+    app_shell::install();
     let run = Run::new("replaced-on-open");
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
@@ -3362,6 +3472,7 @@ fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
 
 #[test]
 fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
+    app_shell::install();
     let run = Run::new("capture-lost");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -3381,6 +3492,7 @@ fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
 
 #[test]
 fn all_buttons_in_a_captured_widget_gesture_keep_the_same_owner() {
+    app_shell::install();
     let run = Run::new("capture-buttons");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -3402,6 +3514,7 @@ fn all_buttons_in_a_captured_widget_gesture_keep_the_same_owner() {
 
 #[test]
 fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
+    app_shell::install();
     let run = Run::new("slash-field");
     let recording = run.recording("campaign");
     fixture::install(&run);
@@ -3416,6 +3529,7 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
 
 #[test]
 fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() {
+    app_shell::install();
     let run = Run::new("caret-click");
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
     let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
@@ -3429,6 +3543,7 @@ fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() 
 
 #[test]
 fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("drop-then-move");
     let recording = run.recording("campaign");
@@ -3452,6 +3567,7 @@ fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
 
 #[test]
 fn a_widget_drop_uses_the_position_of_the_release_event() {
+    app_shell::install();
     use app_shell::arrange::*;
     let run = Run::new("drop-position");
     let recording = run.recording("campaign");
@@ -3482,6 +3598,7 @@ fn centre(snapshot: &Value, label: &str) -> (f64, f64) {
 
 #[test]
 fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch() {
+    app_shell::install();
     let run = Run::new("click-then-move");
     let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
@@ -3491,6 +3608,7 @@ fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch(
 
 #[test]
 fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither() {
+    app_shell::install();
     let run = Run::new("press-drag-release");
     let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
@@ -3507,6 +3625,7 @@ fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
 
 #[test]
 fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
+    app_shell::install();
     for scale in [150, 200] {
         let run = Run::new(&format!("native-scale-{scale}"));
         let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
@@ -3530,6 +3649,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
 
 #[test]
 fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
+    app_shell::install();
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
         node(1, "Dialog", Some("Settings"), None),
@@ -3546,6 +3666,7 @@ fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
 
 #[test]
 fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement() {
+    app_shell::install();
     for seed in [1u64, 2, 3, 4] {
         let run = Run::new(&format!("diagnostics-visits-{seed}"));
         let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
@@ -3558,6 +3679,7 @@ fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement()
 
 #[test]
 fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations() {
+    app_shell::install();
     use app_shell::script::CONFINED;
     let run = Run::new("confined-steps");
     let recording = run.recording("campaign");
@@ -3594,6 +3716,7 @@ fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinati
 
 #[test]
 fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
+    app_shell::install();
     use std::io::{BufRead, Write};
     let run = Run::new("shared-config");
     let (config_root, first_local, second_local) = (run.dir.join("config"), run.dir.join("local-a"), run.dir.join("local-b"));
@@ -3623,6 +3746,7 @@ fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
 
 #[test]
 fn publishing_output_cannot_replace_the_active_instance_lock() {
+    app_shell::install();
     let run = Run::new("lock-output");
     let folder = config(&run);
     for name in ["instance.lock", "settings.lock"] {
@@ -3633,6 +3757,7 @@ fn publishing_output_cannot_replace_the_active_instance_lock() {
 
 #[test]
 fn retrying_the_recreated_library_root_restores_recursive_notifications() {
+    app_shell::install();
     use std::io::{BufRead, Write};
     let run = Run::new("recreated-root");
     let recording = run.recording("campaign");
@@ -3670,6 +3795,7 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
 
 #[test]
 fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
+    app_shell::install();
     let run = Run::new("default-capture-replace");
     let recording = run.recording("campaign");
     let profile = run.dir.join("profile");
@@ -3722,6 +3848,7 @@ fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
 
 #[test]
 fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
+    app_shell::install();
     let run = Run::new("idle-before-close");
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
@@ -3769,6 +3896,7 @@ fn place_view(kind: &str, view: &str, id: u32, cell: app_state::layout::Cell) ->
 
 #[test]
 fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name() {
+    app_shell::install();
     use app_state::layout::Cell;
     use app_shell::header::FIND_COUNTRY;
     let run = Run::new("choose-country-prompt");
@@ -3845,6 +3973,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
 
 #[test]
 fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put() {
+    app_shell::install();
     use app_state::layout::{Cell, OptionValue};
     use app_shell::header::HEADER;
     let run = Run::new("header-reaches-cards");
@@ -3902,6 +4031,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
 
 #[test]
 fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
+    app_shell::install();
     use app_state::layout::Cell;
     use app_shell::arrange::{TITLE, ZOOM};
     let run = Run::new("title-and-zoom");
@@ -3980,6 +4110,7 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
 
 #[test]
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
+    app_shell::install();
     use app_state::layout::{Cell, OptionValue};
     let run = Run::new("table-wheel-keys");
     let recording = twenty_armies(&run);
@@ -4050,8 +4181,9 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
 
 #[test]
 fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples() {
+    app_shell::install();
     use app_shell::chrome::SEARCH;
-    use app_shell::settings_page::COPY_REPORT as COPY;
+    use app_shell::settings_page::{COPY_REPORT as COPY, SHOW_REPORT};
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("copy-diagnostics-clean");
     let recording = run.recording("campaign");
@@ -4062,6 +4194,7 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
             json!({ "text": "secret-campaign-query" }), frames(2),
             json!({ "press": "Settings" }), frames(2),
             json!({ "press": about }), frames(2), json!("settle"), frames(2),
+            json!({ "a11y-click": SHOW_REPORT }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("shown.json") }),
             json!({ "a11y-click": COPY }), frames(2),
         ],
@@ -4103,6 +4236,7 @@ fn labelled<'a>(snapshot: &'a Value, starts: &str) -> Vec<&'a str> {
 
 #[test]
 fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it() {
+    app_shell::install();
     let run = Run::new("fork");
     let path = run.dir.join("forked.battleplan");
     forked(&path);
@@ -4154,6 +4288,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
 
 #[test]
 fn one_click_in_the_library_shows_the_campaign_clicked() {
+    app_shell::install();
     let run = Run::new("one-click");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
@@ -4175,6 +4310,7 @@ fn one_click_in_the_library_shows_the_campaign_clicked() {
 
 #[test]
 fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
+    app_shell::install();
     let run = Run::new("bad-file");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(folder.join("older")).unwrap();
@@ -4215,6 +4351,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
 
 #[test]
 fn closing_settings_returns_to_the_page_it_was_opened_over() {
+    app_shell::install();
     let run = Run::new("back");
     let recording = run.recording("campaign");
     let end = run.play(script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2)]]), &[]);
@@ -4232,6 +4369,7 @@ fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
 
 #[test]
 fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart() {
+    app_shell::install();
     use app_state::layout::Cell;
     let run = Run::new("faction-choice");
     let recording = run.dir.join("factions.battleplan");
@@ -4293,6 +4431,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
 
 #[test]
 fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country() {
+    app_shell::install();
     use app_shell::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
     let run = Run::new("header-country-picker");
     let recording = run.recording("campaign");
@@ -4330,6 +4469,7 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
 
 #[test]
 fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open() {
+    app_shell::install();
     use app_state::layout::Cell;
     let run = Run::new("multi-country-picker");
     let recording = run.recording("campaign");
@@ -4392,6 +4532,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
 
 #[test]
 fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
+    app_shell::install();
     use app_shell::popovers::{DATE_RANGE, FIXED, LIVE, UP_TO_A_DATE, WHOLE_CAMPAIGN};
     let run = Run::new("time-menu-modes");
     let recording = run.recording("campaign");
@@ -4462,26 +4603,27 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 
 #[test]
 fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
-    use app_shell::chrome::{GAME_FOLDER_NOTICE, OPEN_FOLDER_SETTINGS, SETUP_NOTE};
-    use app_shell::settings_page::{DETECT_FOLDERS, WELCOME};
+    app_shell::install();
+    use app_shell::chrome::{GAME_FOLDER_NOTICE, NOTICES, OPEN_FOLDER_SETTINGS};
+    use app_shell::settings_page::DETECT_FOLDERS;
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
     let steps = script([
         vec![frames(2), json!({ "snapshot": run.path("start.json") })],
         opened(&recording),
-        vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
+        vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": NOTICES }), frames(3), json!({ "snapshot": run.path("notices.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     let start = run.snapshot("start.json");
     assert_eq!(start["app"]["location"], json!({ "Settings": "Folders" }), "unset game folders open Settings > Folders on first run");
-    assert!(labels(&start).iter().any(|l| l == WELCOME), "welcome notice is shown on first run: {:?}", labels(&start));
     assert!(find(&start, DETECT_FOLDERS).is_some(), "auto-detect button is offered");
 
     let dashboard = run.snapshot("dashboard.json");
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
-    assert!(find(&dashboard, SETUP_NOTE).is_some(), "sidebar shows setup note while game folder is unset");
-    assert!(labels(&dashboard).iter().any(|l| l == GAME_FOLDER_NOTICE), "dashboard shows one clear game folder notice");
-    assert!(find(&dashboard, OPEN_FOLDER_SETTINGS).is_some(), "dashboard notice offers a button to open folder settings");
+    assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
+    let notices = run.snapshot("notices.json");
+    assert_eq!(labels(&notices).iter().filter(|l| *l == GAME_FOLDER_NOTICE).count(), 1, "the notices popover shows one clear game folder notice: {:?}", labels(&notices));
+    assert!(find(&notices, OPEN_FOLDER_SETTINGS).is_some(), "the notice offers a button to open folder settings");
     assert_eq!(end["app"]["location"], json!({ "Settings": "Folders" }), "clicking Open folder settings opens Folders settings");
 
     let ready_game = run.dir.join("game");
@@ -4494,6 +4636,7 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
 
 #[test]
 fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section() {
+    app_shell::install();
     use app_shell::settings_page::{SECTIONS, SEARCH_SETTINGS};
     let run = Run::new("settings-nav-search");
     let steps = script([
@@ -4517,7 +4660,7 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let typed = run.snapshot("typed.json");
     let focused = typed["accessibility"].as_array().unwrap().iter().find(|node| node["focused"] == true).unwrap_or_else(|| panic!("something has the keyboard: {:?}", labels(&typed)));
     assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some("Search Settings"), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
-    assert!(labels(&typed).iter().any(|l| l == "Fog Of War · Map"), "the matching setting is listed: {:?}", labels(&typed));
+    assert!(labels(&typed).iter().any(|l| l == "Fog Of War · Layers"), "the matching setting is listed with its page: {:?}", labels(&typed));
     let nav = run.snapshot("nav.json");
     for (_, section) in SECTIONS {
         assert!(find(&nav, section).is_some(), "the settings sidebar lists {section}: {:?}", labels(&nav));
@@ -4525,24 +4668,65 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let _ = SEARCH_SETTINGS;
     let about = run.snapshot("updates.json");
     assert_eq!(about["app"]["location"], json!({ "Settings": "About" }));
-    assert_eq!(end["app"]["location"], json!({ "Settings": "Map" }), "search Enter jumps to the matching Map section");
+    assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "search Enter jumps to the matching Map page");
+}
+
+#[test]
+fn settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses() {
+    app_shell::install();
+    use app_shell::theme_editor::{ACCENT, INSPECT};
+    let run = Run::new("settings-layers-spotlight");
+    let recording = run.recording("campaign");
+    let layers = vec![json!({ "press": "Settings" }), frames(2), app(json!({ "Go": { "Settings": "Map" } })), frames(2), json!("settle"), frames(2), json!({ "press": "Layers" }), frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([opened(&recording), layers.clone(), vec![json!({ "snapshot": run.path("layers.json") })]]), &[]);
+    assert_eq!(first["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "Map opens Graphics and Layers is its own page");
+    let borders = labels(&run.snapshot("layers.json")).into_iter().find(|label| label.starts_with("Borders · ")).unwrap_or_else(|| panic!("Borders shows its part count: {:?}", labels(&run.snapshot("layers.json"))));
+    let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
+    draft["id"] = json!("theme-9");
+    let steps = script([
+        opened(&recording),
+        layers,
+        vec![json!({ "press": borders }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("open.json") })],
+        vec![json!({ "press": "Borders" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("off.json") })],
+        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "press": ACCENT }), frames(30), json!("settle"), frames(30), json!({ "snapshot": run.path("spotlit.json") })],
+        vec![json!({ "press": INSPECT }), frames(20), json!("settle"), frames(4), json!({ "snapshot": run.path("inspecting.json") })],
+        vec![json!({ "key": { "name": "Escape" } }), frames(20), json!("settle"), frames(4)],
+    ]);
+    let end = run.play(steps, &[]);
+    let open = run.snapshot("open.json");
+    for part in ["Land Borders", "Sea Borders", "Demilitarised Zones", "Strait Crossings"] {
+        assert!(find(&open, part).is_some(), "Borders' parts open in place under it: {part} in {:?}", labels(&open));
+    }
+    let off = run.snapshot("off.json");
+    let held = find(&off, "Land Borders").expect("the parts stay listed while Borders is off");
+    assert!(!held["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "with Borders off its parts are held: {held:#}");
+    let spotlit = run.snapshot("spotlit.json");
+    let uses = spotlit["colourUsage"]["uses"].as_u64().expect("the probe counted Accent's uses");
+    let header = format!("{ACCENT} · {}", if uses == 1 { "1 Use".to_owned() } else { format!("{uses} Uses") });
+    assert!(labels(&spotlit).iter().any(|label| label.ends_with(&header)), "the editor's header reports the probe's count, {header}: {:?}", labels(&spotlit).into_iter().filter(|label| label.contains(ACCENT)).collect::<Vec<_>>());
+    assert!(uses > 0 && spotlit["colourUsage"]["spotlight"] == true, "the spotlight is drawn over the uses: {:#}", spotlit["colourUsage"]);
+    assert_eq!(run.snapshot("inspecting.json")["colourUsage"]["spotlight"], false, "arming Inspect suspends the spotlight");
+    assert!(end["colourUsage"]["asked"].is_null() && !labels(&end).iter().any(|label| label.contains(&format!("{ACCENT} · "))), "Escape disarms Inspect and clears the selection: {:#}", end["colourUsage"]);
 }
 
 #[test]
 fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
+    app_shell::install();
     use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER, SAVE};
-    use app_shell::chrome::{ADD_WIDGETS, EMPTY_PAGE};
+    use app_shell::arrange::ADD_WIDGET;
+    use app_shell::chrome::EMPTY_PAGE;
     let run = Run::new("empty-analytics-page");
     let recording = run.recording("campaign");
     let steps = script([
         opened(&recording),
         vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": SAVE }), frames(3), json!({ "snapshot": run.path("empty.json") })],
-        vec![json!({ "press": ADD_WIDGETS }), frames(3)],
+        vec![json!({ "press": ADD_WIDGET }), frames(3)],
     ]);
     let end = run.play(steps, &[]);
     let empty = run.snapshot("empty.json");
     assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
-    assert!(find(&empty, ADD_WIDGETS).is_some(), "empty page offers Add widgets button");
+    assert!(find(&empty, ADD_WIDGET).is_some(), "empty page offers Add Widget");
     assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
 }
 
@@ -4598,6 +4782,7 @@ fn spoken(bytes: &[u8]) -> String {
 #[cfg(windows)]
 #[test]
 fn the_program_is_a_gui_subsystem_binary() {
+    app_shell::install();
     let image = std::fs::read(battleplan()).unwrap();
     let header = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
     assert_eq!(&image[header..header + 4], b"PE\0\0");
@@ -4607,6 +4792,7 @@ fn the_program_is_a_gui_subsystem_binary() {
 
 #[test]
 fn help_and_a_bad_argument_reach_a_pipe_with_their_exit_status() {
+    app_shell::install();
     let run = CommandLine::new("pipe");
     let help = run.command().arg("--help").output().unwrap();
     assert!(help.status.success(), "{:?}: {}", help.status, spoken(&help.stderr));
@@ -4646,6 +4832,7 @@ fn spawned_with_no_handles(program: &str, args: &[&str]) -> u32 {
 #[cfg(windows)]
 #[test]
 fn console_parent_stand_in() {
+    app_shell::install();
     use std::io::Write;
     use std::os::windows::io::IntoRawHandle;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
@@ -4747,6 +4934,7 @@ fn plain(screen: &str) -> String {
 #[cfg(windows)]
 #[test]
 fn help_a_bad_argument_and_data_reach_the_console_they_were_started_from() {
+    app_shell::install();
     let screen = plain(&in_a_pseudo_console(&["--exact", "console_parent_stand_in", "--nocapture", "--test-threads=1", "--", CONSOLE_PARENT]));
     let compact = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     for inherited in [true, false] {
@@ -4783,6 +4971,7 @@ fn not_unicode(text: &str) -> std::ffi::OsString {
 
 #[test]
 fn a_data_argument_that_is_not_unicode_is_refused_by_name() {
+    app_shell::install();
     let run = CommandLine::new("data-unicode");
     let refused = run.command().arg("data").arg("read").arg(run.0.join(not_unicode("campaign "))).arg("world.factories").output().unwrap();
     assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stderr));
@@ -4792,6 +4981,7 @@ fn a_data_argument_that_is_not_unicode_is_refused_by_name() {
 
 #[test]
 fn data_output_into_a_closed_pipe_ends_without_a_panic() {
+    app_shell::install();
     let run = CommandLine::new("data-closed");
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -4810,6 +5000,7 @@ fn primary(config: &Path) -> app_shell::instance::Arrivals {
 
 #[test]
 fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
+    app_shell::install();
     use app_shell::instance::Arrival;
     let run = CommandLine::new("second");
     let data = run.0.join("data");
@@ -4840,6 +5031,7 @@ fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
 
 #[test]
 fn a_profile_held_without_an_endpoint_refuses_by_name() {
+    app_shell::install();
     let run = CommandLine::new("held");
     let config = run.config();
     let _held = app_shell::io::lock_profile(&config).unwrap().expect("the test holds the profile, as a headless run does");

@@ -9,8 +9,8 @@ use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{Descriptor, NAME, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE};
 
@@ -189,6 +189,10 @@ impl Fold for Factions {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -198,6 +202,10 @@ impl Fold for Factions {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -386,6 +394,12 @@ impl Fold for FactionNames {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.runs.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -397,6 +411,10 @@ impl Fold for FactionNames {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

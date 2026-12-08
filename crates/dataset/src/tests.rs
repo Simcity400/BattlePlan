@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use timeline::{Codec as _, Span};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue, Value};
 
 use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks};
 
@@ -112,11 +112,11 @@ static REWORDED: crate::Descriptor = crate::Descriptor {
 
 fn worded_columns(descriptor: &'static crate::Descriptor) -> Vec<Column> {
     let count = descriptor.column("count").unwrap();
-    let unit = widget_core::NumberFormat::new(0).unit(count.unit.unwrap());
+    let unit = widget_data::NumberFormat::new(0).unit(count.unit.unwrap());
     let other = descriptor.worded("part:other").unwrap();
     vec![
         Column::new("name", crate::NAME.label),
-        Column::new("count", count.label).format(widget_core::Format::Number(unit)),
+        Column::new("count", count.label).format(widget_data::Format::Number(unit)),
         Column::new("part:other", other.as_ref()),
         Column::new("part:panzer", "Panzer"),
     ]

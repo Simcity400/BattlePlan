@@ -71,6 +71,11 @@ unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false,
 # End generated declarations.
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
+app-base = { path = "crates/app-base" }
+app-details = { path = "crates/app-details" }
+app-details-ui = { path = "crates/app-details-ui" }
+app-runtime = { path = "crates/app-runtime" }
+app-ui = { path = "crates/app-ui" }
 app-shell = { path = "crates/app-shell" }
 app-capture = { path = "crates/app-capture" }
 video-export = { path = "crates/video-export" }
@@ -89,6 +94,7 @@ branch-links = { path = "crates/branch-links" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
+dashboard-live = { path = "crates/dashboard-live" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }
@@ -131,6 +137,7 @@ viewer-engagements = { path = "crates/viewer-engagements" }
 engagement-fold = { path = "crates/engagement-fold" }
 viewer-gpu = { path = "crates/viewer-gpu" }
 viewer-native-gui = { path = "crates/viewer-native-gui" }
+viewer-tooltip = { path = "crates/viewer-tooltip" }
 viewer-runtime = { path = "crates/viewer-runtime" }
 viewer-unit-reads = { path = "crates/viewer-unit-reads" }
 viewer-map-icons = { path = "crates/viewer-map-icons" }
@@ -336,12 +343,16 @@ unheld = { path = "crates/unheld" }
 widget-bars = { path = "crates/widget-bars" }
 widget-breakdown = { path = "crates/widget-breakdown" }
 widget-core = { path = "crates/widget-core" }
+widget-data = { path = "crates/widget-data" }
+widget-models = { path = "crates/widget-models" }
 widget-heat = { path = "crates/widget-heat" }
 widget-table = { path = "crates/widget-table" }
 widget-time-chart = { path = "crates/widget-time-chart" }
 widget-meter = { path = "crates/widget-meter" }
 widget-timeline = { path = "crates/widget-timeline" }
 widget-flow = { path = "crates/widget-flow" }
+widget-frame = { path = "crates/widget-frame" }
+dashboard-host = { path = "crates/dashboard-host" }
 widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
@@ -490,6 +501,74 @@ opt-level = 1
 
 [profile.release]
 lto = "off"
+
+[profile.dev-app]
+inherits = "release"
+debug = 0
+strip = "debuginfo"
+incremental = true
+codegen-units = 256
+lto = "off"
+
+[profile.dev-app.package.app-dev]
+opt-level = 0
+
+[profile.dev-app.package.app-shell]
+opt-level = 0
+
+[profile.dev-app.package.app-runtime]
+opt-level = 0
+
+[profile.dev-app.package.app-ui]
+opt-level = 0
+
+[profile.dev-app.package.app-details]
+opt-level = 0
+
+[profile.dev-app.package.app-details-ui]
+opt-level = 0
+
+[profile.dev-app.package.widget-frame]
+opt-level = 0
+
+[profile.dev-app.package.dashboard-host]
+opt-level = 0
+
+[profile.dev-app.package.dashboard-engine]
+opt-level = 0
+
+[profile.dev-app.package.widget-core]
+opt-level = 0
+
+[profile.dev-app.package.widget-bars]
+opt-level = 0
+
+[profile.dev-app.package.widget-breakdown]
+opt-level = 0
+
+[profile.dev-app.package.widget-card]
+opt-level = 0
+
+[profile.dev-app.package.widget-flow]
+opt-level = 0
+
+[profile.dev-app.package.widget-heat]
+opt-level = 0
+
+[profile.dev-app.package.widget-meter]
+opt-level = 0
+
+[profile.dev-app.package.widget-table]
+opt-level = 0
+
+[profile.dev-app.package.widget-time-chart]
+opt-level = 0
+
+[profile.dev-app.package.widget-timeline]
+opt-level = 0
+
+[profile.dev-app.package.viewer-tooltip]
+opt-level = 0
 
 [profile.release-lto]
 inherits = "release"

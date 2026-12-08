@@ -1,8 +1,8 @@
 use dataset::State;
 use game_model::doctrines::{DoctrineStepDetail, DoctrineTrackDetail, cumulative_thresholds, evaluate_steps, parse_doctrine_subject, remaining_for_next, track_ceiling};
 use game_model::research::TextState;
-use widget_core::model::{Cell, RowKey, Table};
-use widget_core::{TextValue, Value};
+use widget_data::model::{Cell, RowKey, Table};
+use widget_data::{TextValue, Value};
 
 use crate::doctrine::{
     COL_ART, COL_BANK, COL_DAILY, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME,

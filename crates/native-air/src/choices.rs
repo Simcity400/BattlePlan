@@ -8,8 +8,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, St
 use game_model::air_losses::cause_name;
 use replay_data::rows::TableId;
 use views::{Choices, OptionKind, OptionSpec, Options, Unset};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Text, TextValue};
 
 use crate::missions::region_name;
 
@@ -282,12 +282,20 @@ impl Fold for LossChoices {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -7,11 +7,11 @@ use dataset::{ColumnSpec, NAME, State};
 use game_model::war_overview::{self, Ending};
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Art, Text, TextValue, Value};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Art, Text, TextValue, Value};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
 
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
@@ -21,8 +21,9 @@ pub const COLOUR: OptionSpec = OptionSpec { name: views::chart::COLOUR, label: "
 pub const ATTACKER_PAINT: Paint = Paint::Series(1);
 pub const DEFENDER_PAINT: Paint = Paint::Series(0);
 pub const SIDE: &str = "Side";
-const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW];
-const COUNTRY_OPTIONS: &[OptionSpec] = &[COLOUR, views::chart::WINDOW];
+const SIDE_LEGEND: OptionSpec = views::chart::legend_when(views::When::equal(COLOUR.name, BY_SIDE));
+const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW, SIDE_LEGEND, views::chart::HIDDEN];
+const COUNTRY_OPTIONS: &[OptionSpec] = &[COLOUR, views::chart::WINDOW, SIDE_LEGEND, views::chart::HIDDEN];
 
 fn side_paint(position: usize) -> Paint {
     if position == 0 { ATTACKER_PAINT } else { DEFENDER_PAINT }
@@ -330,6 +331,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     let chosen = chosen_keys(options, &countries);
     let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }
@@ -442,6 +444,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     let mut lanes: Vec<CountryLane> = lanes.into_values().collect();
     lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }

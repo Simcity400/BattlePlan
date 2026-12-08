@@ -7,7 +7,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use replay_data::rows::{TableId, TerritoryTotalRow};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
-use widget_bars::Bind;
+use widget_models::bars::Bind;
 
 pub const ABSENT: &str = "TerritoryTotals holds no row for this country at this hour";
 
@@ -269,6 +269,7 @@ fn race(o: &Options) -> Bind {
     let meta = info(o.choice(MEASURE.name), o.choice(RULE.name));
     Bind {
         ranks: true,
+        summed: true,
         label: Some(Arc::from(meta.label)),
         unit: Some(Arc::from(meta.unit)),
         ..views::common::countries(Bind::race(STATES.key), o)

@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::handover::{self, Kept};
 
@@ -170,9 +170,9 @@ impl NameKey {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
-    Cells(Vec<widget_core::model::Cell>),
+    Cells(Vec<widget_data::model::Cell>),
     Country,
-    CountryAt { part: String, hour: i32, cells: Vec<widget_core::model::Cell> },
+    CountryAt { part: String, hour: i32, cells: Vec<widget_data::model::Cell> },
 }
 
 #[derive(Debug)]
@@ -290,6 +290,26 @@ impl Keyed {
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.keys.changed(handover::KEYS, out, put_keyed)
+    }
+
+    pub fn export_by_key(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.keys.export_by_key(handover::KEYS, out, put_keyed)
+    }
+
+    pub fn export_by_key_where(&self, out: &mut dyn FnMut(u128, &[u8]), keep: impl Fn(&str) -> bool) -> bool {
+        self.keys.export_by_key_where(handover::KEYS, out, put_keyed, |_, (row, _)| keep(row))
+    }
+
+    pub fn import_by_key(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.keys.import_by_key(handover::KEYS, records, keyed_of)
+    }
+
+    pub fn changed_by_key(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.keys.changed_by_key(handover::KEYS, out, put_keyed)
+    }
+
+    pub fn changed_by_key_where(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>), keep: impl Fn(&str) -> bool) -> bool {
+        self.keys.changed_by_key_where(handover::KEYS, out, put_keyed, |_, (row, _)| keep(row))
     }
 }
 

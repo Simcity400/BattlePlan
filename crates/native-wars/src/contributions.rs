@@ -9,8 +9,8 @@ use game_model::war_overview::{self, LEND_LEASE_FACTORS, LEND_LEASE_SECTION, Led
 use game_model::war_participation::{DeliveryHistory, Scores};
 use replay_data::rows::TableId;
 use replay_data::war_participation::{self as derive, Factors};
-use widget_core::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{number_of, one_record, put_why, why_of};
 use crate::war_view::{self, Follow, Reader, Seen, War, WarId};
@@ -442,6 +442,12 @@ impl Fold for WarContributions {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.active_wars.settle();
+        self.follow.settle();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -453,6 +459,10 @@ impl Fold for WarContributions {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

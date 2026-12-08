@@ -1,15 +1,13 @@
-mod build;
 mod cells;
 mod choices;
-mod codec;
-mod facts;
 mod family;
 mod fit;
 mod layout;
 mod marks;
-mod model;
-mod order;
-mod valid;
+
+#[cfg(test)]
+pub(crate) use widget_models::table::{build, codec, valid};
+pub(crate) use widget_models::table::{facts, model, order};
 
 #[cfg(test)]
 mod tests;
@@ -33,17 +31,11 @@ pub(crate) mod work {
 }
 
 pub use scene_style::Density;
-pub use valid::Invalid;
-
-pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};
-pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column};
-pub use facts::{CellFacts, Field, compose};
-pub use family::{TableFamily, exact_text, sort_after_click, sorted_keys, tooltip};
+pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column, menu_of};
+pub use family::{TableFamily, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
-pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, Resize, TableLayout, TableRows, TableState, TableTarget};
-pub use model::{
-    BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, Status,
-    StatusMark, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
+pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, Resize, RowCx, Spoken, TableLayout, TableRows, TableState, TableTarget};
+pub use widget_models::table::{
+    BarsMode, BuildError, CellFacts, Col, ColumnMut, Detail, Empty, Field, Figure, FlagList, Glyph, Group, GroupId, HeadGroup, Icon, Icons, Invalid, Kind, Line, LineId, LineKind, Look, MarkCell, Narrow, NarrowMode, Order, Ordered, Paged, Pane, PaneId, Part, Ranks, RowInfo, RowMut, Scale, Segment, Status, StatusMark, Store, StoreDelta, TableBuilder, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate, compose, exact_text, kind,
 };
-pub use order::{Line, LineId, LineKind, Ordered, Scale};

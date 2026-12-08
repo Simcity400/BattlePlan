@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::Scale;
-use widget_core::model::Column;
+use widget_data::Scale;
+use widget_data::model::Column;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {

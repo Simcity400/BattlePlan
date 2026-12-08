@@ -7,8 +7,8 @@ use dataset::definitions::Definitions;
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::wargoals::justification_paused;
 use replay_data::rows::{CountryWargoalRow, TableId, WargoalJustificationRow};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
 
 use crate::places::{STATE_COLUMNS, partial, state_name};
 
@@ -547,6 +547,10 @@ impl Fold for WarGoals {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -555,6 +559,10 @@ impl Fold for WarGoals {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -610,7 +618,7 @@ pub(crate) mod tests {
         let mut identities = Identities::default();
         identities.known(0, 1_000);
         for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
-            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_data::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
         }
         make_campaign!(Facts { names, definitions, identities: Arc::new(identities), ..Facts::default() }, 7, vec![(0, 0, 4), (0, 6, 6)], |s, h| {
             let tags = ["KQA", "KQB", "KQC", "KQD"];

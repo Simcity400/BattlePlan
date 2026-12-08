@@ -119,7 +119,17 @@ impl Color {
     pub fn a(self) -> u8 {
         (self.0 >> 24) as u8
     }
+
+    pub fn tint_over(self, to: Color) -> Tint {
+        let unit = |c: Color| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / f32::from(u8::MAX));
+        let (a, b) = (unit(self), unit(to));
+        std::array::from_fn(|i| a[i] - b[i])
+    }
 }
+
+pub type Tint = [f32; 3];
+
+pub const UNTINTED: Tint = [0.0; 3];
 
 impl From<scene_style::Colour> for Color {
     fn from(c: scene_style::Colour) -> Self {
@@ -211,10 +221,11 @@ pub const AXIS_FIT_TOLERANCE: f32 = 1e-4;
 pub struct Nudge {
     pub by: Lanes,
     pub shade: f32,
+    pub tint: Tint,
 }
 
 impl Nudge {
-    pub const NONE: Nudge = Nudge { by: [0.0; 4], shade: 0.0 };
+    pub const NONE: Nudge = Nudge { by: [0.0; 4], shade: 0.0, tint: UNTINTED };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

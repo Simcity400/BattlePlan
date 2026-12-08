@@ -6,8 +6,8 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::elections::{needs_election_cache, next_election};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, Reason, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Fixed, Format, Reason, Value};
 
 pub static ELECTIONS: Descriptor = Descriptor {
     name: "politics.elections",
@@ -323,6 +323,10 @@ impl Fold for Elections {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -332,6 +336,10 @@ impl Fold for Elections {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

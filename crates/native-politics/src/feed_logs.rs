@@ -18,9 +18,9 @@ use replay_data::event_feed_rows::{
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
-use widget_core::date::format_date_time;
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::date::format_date_time;
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub const SCRIPT_EVENT: u8 = 8;
 pub const NEWS_EVENT: u8 = 9;
@@ -1737,7 +1737,7 @@ mod tests {
 
     use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
     use dataset::Names;
-    use widget_core::{Text, TextValue};
+    use widget_data::{Text, TextValue};
 
     struct Untitled;
 

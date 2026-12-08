@@ -13,8 +13,8 @@ use native_air::bombing_view;
 use replay_data::rows::{BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, LexicalTokenRow, StateRow, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
@@ -159,7 +159,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
 
     let t2 = &taken[&2];
     assert_eq!(cell(t2, "KRR#0", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
-    assert_eq!(cell(t2, "KRR#0/building:zq_roadway/state:0", parts::NAME.key), &Cell::Text(TextValue::NotRecorded(widget_core::Reason::new("The bombed state was not recorded.").unwrap())), "a state the recording does not hold is not recorded, with its reason, never a made-up name");
+    assert_eq!(cell(t2, "KRR#0/building:zq_roadway/state:0", parts::NAME.key), &Cell::Text(TextValue::NotRecorded(widget_data::Reason::new("The bombed state was not recorded.").unwrap())), "a state the recording does not hold is not recorded, with its reason, never a made-up name");
     assert!(matches!(
         cell(t2, "KRR#0/building:11", parts::NAME.key),
         Cell::Text(TextValue::NotRecorded(reason)) if reason.as_str() == BUILDING_UNSPELLED
@@ -240,8 +240,8 @@ fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_dril
     assert_eq!(suffered.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
     assert_eq!(suffered.rows.len(), 6);
     let titles: Vec<String> = (0..suffered.rows.len())
-        .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none())
-        .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
+        .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::PARENT).unwrap()).key().is_none())
+        .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
         .collect();
     assert!(!titles.is_empty() && titles.iter().all(|t| t.ends_with(" Bombing Damage")), "each building drills to <Building> Bombing Damage: {titles:?}");
 
@@ -252,7 +252,7 @@ fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_dril
     assert_eq!(inflicted.spec.0.label.as_ref(), "Inflicted");
     assert_eq!(inflicted.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
 
-    for (view, form) in [(&bombing_view::RING, widget_breakdown::Form::Ring), (&bombing_view::MOSAIC, widget_breakdown::Form::Mosaic)] {
+    for (view, form) in [(&bombing_view::RING, widget_models::breakdown::Form::Ring), (&bombing_view::MOSAIC, widget_models::breakdown::Form::Mosaic)] {
         let Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected breakdown program") };
         let model = project(&view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap(), &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
         assert_eq!(model.spec.0.form, form);

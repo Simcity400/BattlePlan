@@ -29,10 +29,117 @@ class CaptureGuard(unittest.TestCase):
                     dev.capture_guard(command, Path(work))
 
 
+class AppLoop(unittest.TestCase):
+    def test_a_save_under_crates_rebuilds_and_a_design_save_only_restyles(self):
+        decide = dev.app_loop.decide
+        self.assertEqual(decide(["crates/widget-core/src/frame.rs"]), "rebuild")
+        self.assertEqual(decide(["design/tokens.json"]), "restyle", "the running app reads the design files itself")
+        self.assertEqual(decide(["design/family-styles.json", "crates/app-shell/src/chrome.rs"]), "rebuild")
+        self.assertEqual(decide(["Cargo.lock"]), "rebuild")
+        self.assertEqual(decide(["crates/app-shell/src/.chrome.rs.swp", "crates/app-shell/src/chrome.rs~", "crates/scene-style/4913"]), None,
+                         "editor leftovers are not source")
+        self.assertEqual(decide(["design/README.md", "docs/adr/1416-live-design-styles.md"]), None)
+
+    def test_the_sources_snapshot_names_what_changed_and_when_it_was_saved(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "target").mkdir()
+            (root / "design").mkdir()
+            source, design = root / "crates" / "a" / "src" / "lib.rs", root / "design" / "tokens.json"
+            source.write_text("fn a() {}")
+            design.write_text("{}")
+            (root / "crates" / "a" / "target" / "out.rs").write_text("")
+            before = dev.app_loop.sources(root)
+            self.assertEqual(sorted(before), ["crates/a/src/lib.rs", "design/tokens.json"])
+            source.write_text("fn a() { b() }")
+            os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+            after = dev.app_loop.sources(root)
+            diff = dev.app_loop.changed(before, after)
+            self.assertEqual((diff, dev.app_loop.decide(diff)), (["crates/a/src/lib.rs"], "rebuild"))
+            self.assertEqual(dev.app_loop.saved_at(after, diff), 1_700_000_000.0)
+            design.unlink()
+            self.assertEqual(dev.app_loop.changed(after, dev.app_loop.sources(root)), ["design/tokens.json"], "a removed file is a change")
+
+    def test_dev_build_uses_dev_app_profile_and_stages_dev_dylibs(self):
+        import os
+        import tempfile
+        cmd = dev.app_loop.build_command()
+        self.assertIn("--profile", cmd)
+        self.assertIn("dev-app", cmd)
+        self.assertIn("app-dev", cmd)
+        self.assertIn("battleplan-dev", cmd)
+        self.assertNotIn("--offline", cmd)
+        offline_cmd = dev.app_loop.build_command(offline=True)
+        self.assertIn("--offline", offline_cmd)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            deps = root / "target" / "dev-app" / "deps"
+            sysroot = root / "sysroot"
+            dest = root / "run"
+            deps.mkdir(parents=True)
+            sysroot.mkdir()
+            dest.mkdir()
+            exe = root / "target" / "dev-app" / dev.app_loop.EXE
+            exe.write_bytes(b"exe")
+            prefix, ext = ("", ".dll") if os.name == "nt" else ("lib", ".so")
+            for stem in dev.app_loop.DEV_DYLIBS:
+                (deps / f"{prefix}{stem}{ext}").write_bytes(b"dll")
+            (sysroot / f"{prefix}std-test{ext}").write_bytes(b"std")
+            dev.app_loop.stage_dev_libs(exe, dest, sysroot)
+            for stem in dev.app_loop.DEV_DYLIBS:
+                self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
+            self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
+
+
+class Shot(unittest.TestCase):
+    def test_pictures_and_settings_stay_inside_scratch_and_every_run_has_its_own_folder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work) / "scratch"
+            for refused in (["--out", str(work.parent / "elsewhere")], ["--data", str(work.parent / "elsewhere")], ["--out", str(work)]):
+                with self.assertRaises(ValueError, msg=refused):
+                    dev.shot_plan(dev.parse(["shot", *refused]), work)
+            (one,), _ = dev.shot_plan(dev.parse(["shot"]), work)
+            (two,), _ = dev.shot_plan(dev.parse(["shot"]), work)
+            both, data = dev.shot_plan(dev.parse(["shot", "--scheme", "both", "--out", str(work / "mine"), "--data", str(work / "data")]), work)
+            folders = [one[3], two[3], *(run[3] for run in both)]
+            self.assertEqual(len(set(folders)), 4, "no run shares its folder with another, at once or from another worktree")
+            self.assertTrue(all(work in folder.parents for folder in [*folders, one[2], two[2]]))
+            self.assertNotEqual(one[2], two[2], "each run without --out writes its pictures to a folder of its own")
+            self.assertEqual([(name, scheme, out) for name, scheme, out, _ in both], [("dark", "Dark", work / "mine" / "dark"), ("light", "Light", work / "mine" / "light")])
+            self.assertEqual(data, work / "data")
+
+    def test_the_script_writes_into_the_picture_folder_in_the_scheme_asked_for(self):
+        out = Path("pictures")
+        played = dev.shot_script([{"shot": "a.png"}], out, "Light")
+        self.assertEqual(played[:2], [{"scratch": str(out)}, {"scheme": "Light"}])
+        self.assertNotIn("scheme", str(dev.shot_script([], out, None)), "without --scheme the saved scheme stays")
+        self.assertLess(played.index({"shot": "a.png"}), len(played) - 1, "the end picture is settled after the last step")
+        for wrong in ({"shot": "a.png"}, [{"scratch": "elsewhere"}, {"shot": "a.png"}]):
+            with self.assertRaises(ValueError):
+                dev.shot_script(wrong, out, "Dark")
+
+
 class Arguments(unittest.TestCase):
     def test_the_runs_filter_by_task_keeps_the_task_name(self):
         args = dev.parse(["runs", "--task", "measure", "--last", "3"])
         self.assertEqual((args.task, args.only_task, args.last), ("runs", "measure", 3))
+
+    def test_app_passes_what_follows_the_separator_to_the_app(self):
+        args = dev.parse(["app", "--recording", "Spain.battleplan", "--", "--size", "1600x900"])
+        self.assertEqual((args.task, args.recording, args.extra), ("app", "Spain.battleplan", ["--", "--size", "1600x900"]))
+
+    def test_shot_takes_its_own_options_and_passes_what_follows_the_separator_to_the_app(self):
+        args = dev.parse(["shot", "--recording", "Spain", "--script", "menu.json", "--scheme", "both", "--", "--size", "1280x800"])
+        self.assertEqual((args.task, args.recording, args.script, args.scheme, args.extra),
+                         ("shot", "Spain", "menu.json", "both", ["--", "--size", "1280x800"]))
+        import contextlib
+        import io
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            dev.parse(["shot", "--scheme", "system"])
 
     def test_run_takes_the_command_after_the_separator(self):
         args = dev.parse(["run", "--label", "golden", "--", "python", "tools/map_golden.py", "--help"])

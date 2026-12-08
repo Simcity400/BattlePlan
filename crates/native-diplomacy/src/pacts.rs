@@ -9,8 +9,8 @@ use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State, handover};
 use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, relation_title_key};
 use replay_data::rows::TableId;
-use widget_core::TextValue;
-use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_data::TextValue;
+use widget_data::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
@@ -490,6 +490,10 @@ impl Fold for PactKinds {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -498,6 +502,10 @@ impl Fold for PactKinds {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

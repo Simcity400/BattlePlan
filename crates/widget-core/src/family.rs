@@ -1,12 +1,9 @@
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::sync::Arc;
 
 use scene_marks::{Point, Rect};
 
-use crate::body::Action;
 use crate::ctx::Ctx;
-use crate::frame::FrameControl;
 use crate::out::Out;
 use crate::tooltip::Tooltip;
 
@@ -86,12 +83,21 @@ pub trait Family {
         None
     }
 
-    fn total(model: &Self::Model) -> Option<&crate::frame::Total> {
-        let _ = model;
+    fn total(model: &Self::Model, state: &Self::State) -> Option<crate::frame::Total> {
+        let _ = (model, state);
         None
     }
 
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
+        let _ = model;
+        None
+    }
+
+    fn moved(model: &Self::Model) -> Option<&str> {
+        Self::drillable(model).and_then(|d| d.moved.as_deref())
+    }
+
+    fn kept(model: &Self::Model) -> Option<(i32, &crate::drill::Kept)> {
         let _ = model;
         None
     }
@@ -115,9 +121,9 @@ pub trait Family {
         state.clone()
     }
 
-    fn holding(state: &Self::State, drill: &[String]) -> Self::State {
-        let _ = drill;
-        state.clone()
+    fn holding(state: &Self::State, drill: &[String]) -> Option<Self::State> {
+        let _ = (state, drill);
+        None
     }
 
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
@@ -188,64 +194,4 @@ pub enum Input<T> {
     Focus { on: bool },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Endpoint(pub Arc<str>);
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DetailSubject(pub Arc<str>);
-
-#[derive(Clone, Debug)]
-pub struct Open {
-    pub endpoint: Endpoint,
-    pub subject: DetailSubject,
-    pub source: Option<Rect>,
-    pub facts: Option<Arc<Tooltip>>,
-    pub hour: Option<i32>,
-}
-
-impl Open {
-    pub fn new(endpoint: impl Into<Arc<str>>, subject: impl Into<Arc<str>>) -> Self {
-        Open { endpoint: Endpoint(endpoint.into()), subject: DetailSubject(subject.into()), source: None, facts: None, hour: None }
-    }
-
-    pub fn at(self, hour: i32) -> Self {
-        Open { hour: Some(hour), ..self }
-    }
-
-    pub fn with_facts(self, facts: Tooltip) -> Self {
-        Open { facts: Some(Arc::new(facts)), ..self }
-    }
-
-    pub fn from(self, source: Rect) -> Self {
-        Open { source: Some(source), ..self }
-    }
-}
-
-impl PartialEq for Open {
-    fn eq(&self, other: &Self) -> bool {
-        self.endpoint == other.endpoint && self.subject == other.subject
-    }
-}
-
-impl Eq for Open {}
-
-impl Hash for Open {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.endpoint.hash(state);
-        self.subject.hash(state);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Intent {
-    Control(FrameControl),
-    State(Action),
-    OpenDetail(Open),
-    Seek { hour: i32 },
-    ShowCountry { tag: Arc<str> },
-    Copy { text: String },
-    Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
-    Announce(String),
-    Drill(crate::drill::Into),
-    Rows { option: &'static str, keys: Vec<Arc<str>> },
-}
+pub use widget_data::family::{DetailSubject, Endpoint, Intent, Open};

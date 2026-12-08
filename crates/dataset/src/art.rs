@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::Art;
+use widget_data::Art;
 
 pub const FLAG_PREFIX: &str = "flag-chain/1/";
 pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
@@ -13,6 +13,8 @@ pub const RESOURCE_PREFIX: &str = "resource/1/";
 pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
 pub const TEMPLATE_PREFIX: &str = "template/1/";
 pub const STAND_IN_PREFIX: &str = "stand-in/1/";
+pub const BADGE_PREFIX: &str = "badge/1/";
+pub const ALPHA_PREFIX: &str = "alpha/1/";
 
 pub const FALLBACK: &str = "GFX_default_fallback_texture";
 pub const IDEA_UNKNOWN: &str = "GFX_idea_unknown";
@@ -42,6 +44,16 @@ pub enum Handle<'a> {
     Resource { token: &'a str, ordinal: u32 },
     TextIcon(&'a str),
     Template { custom: u16, unit: Option<&'a str> },
+    Badge { inner: &'a str },
+    Alpha { permille: u32, inner: &'a str },
+}
+
+pub fn badge(art: &Art) -> Art {
+    Art::new(format!("{BADGE_PREFIX}{}", art.handle), art.short.clone())
+}
+
+pub fn alpha(permille: u32, art: &Art) -> Art {
+    Art::new(format!("{ALPHA_PREFIX}{permille}/{}", art.handle), art.short.clone())
 }
 
 pub fn flag<I, S>(candidates: I, short: impl Into<Arc<str>>) -> Art
@@ -130,7 +142,7 @@ pub fn unknown(placeholder: &str, short: &str, why: &str) -> Art {
 }
 
 pub fn missing_reason(handle: &str) -> Option<&str> {
-    stand_in(handle).1.strip_prefix(widget_core::art::MISSING_PREFIX)
+    stand_in(handle).1.strip_prefix(widget_data::art::MISSING_PREFIX)
 }
 
 pub fn stand_in(handle: &str) -> (Option<&str>, &str) {
@@ -142,6 +154,7 @@ pub fn placeholders(handle: &str) -> Vec<&str> {
     let (kind, drawn) = match parse(inner) {
         Err(_) if missing_reason(handle).is_some() => (None, None),
         Ok(Handle::Flag(_)) | Err(_) => return Vec::new(),
+        Ok(Handle::Alpha { inner, .. } | Handle::Badge { inner }) => return placeholders(inner),
         Ok(Handle::Portrait { .. }) => (Some(PORTRAIT_UNKNOWN), None),
         Ok(Handle::Unit(_) | Handle::Template { .. }) => (Some(UNIT_UNKNOWN), None),
         Ok(Handle::Sprite { name, .. }) => (None, Some(name)),
@@ -202,6 +215,14 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
         let unit = if unit.is_empty() { None } else { Some(non_empty(handle, "template", unit)?) };
         return Ok(Handle::Template { custom, unit });
     }
+    if let Some(rest) = handle.strip_prefix(BADGE_PREFIX) {
+        return Ok(Handle::Badge { inner: non_empty(handle, "badge art", rest)? });
+    }
+    if let Some(rest) = handle.strip_prefix(ALPHA_PREFIX) {
+        let (permille, inner) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid alpha art handle"))?;
+        let permille = permille.parse::<u32>().map_err(|_| format!("{handle:?} names no valid alpha"))?;
+        return Ok(Handle::Alpha { permille, inner: non_empty(handle, "alpha art", inner)? });
+    }
     Err(format!("{handle:?} names no known art handle"))
 }
 
@@ -234,6 +255,11 @@ mod tests {
         let built_unit = unit("zz_troopers", "TR");
         assert_eq!(&*built_unit.short, "TR");
         assert_eq!(parse(&built_unit.handle), Ok(Handle::Unit("zz_troopers")));
+
+        let built_badge = badge(&alpha(1540, &sprite("GFX_zz_badge", "badge")));
+        assert_eq!(parse(&built_badge.handle), Ok(Handle::Badge { inner: "alpha/1/1540/sprite/1/0/GFX_zz_badge" }));
+        let lifted = alpha(1540, &sprite("GFX_zz_badge", "badge"));
+        assert_eq!(parse(&lifted.handle), Ok(Handle::Alpha { permille: 1540, inner: "sprite/1/0/GFX_zz_badge" }));
 
         let built_sprite = sprite("GFX_zz_medal", "medal");
         assert_eq!(&*built_sprite.short, "medal");

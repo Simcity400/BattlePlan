@@ -33,7 +33,7 @@ recording-writer.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
-widget-core.workspace = true
+widget-data.workspace = true
 
 [dev-dependencies]
 dataset-fixtures.workspace = true
@@ -73,6 +73,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-country-names = { workspace = true, features = ["test-support"] }
@@ -99,3 +100,4 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }

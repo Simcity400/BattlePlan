@@ -2,9 +2,9 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Direction, Format, TextValue, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Direction, Format, TextValue, Value};
+use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who, Width};
 
 use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
@@ -39,12 +39,12 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let (cost, mio, mio_art, priority) = (column(COST.key)?, column(MIO.key)?, column(MIO_ART.key)?, column(PRIORITY.key)?);
     let bar = if options.toggle(EFFICIENCY_BAR.name) { Kind::Track } else { Kind::Figure };
     let mut b = TableBuilder::new(hour);
-    let first = b.who("item", "Equipment").pinned().id();
+    let first = b.who("item", "Equipment").pinned().width(Width::Cut).id();
     let factories = b.figure_as(ACTIVE.key, ACTIVE.label, format(active), Kind::OutOf).absent(absent.clone()).id();
     let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(2).absent(absent.clone()).id();
-    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).absent(absent.clone()).id();
-    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).absent(absent.clone()).id();
-    let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().absent(absent.clone()).id();
+    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).bars().absent(absent.clone()).id();
+    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).bars().absent(absent.clone()).id();
+    let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().bars().absent(absent.clone()).id();
     let org = b.who(MIO.key, "Industrial Organisation").optional().id();
     let rank = b.figure(PRIORITY.key, PRIORITY.label, format(priority)).optional().absent(absent.clone()).id();
     b.sort(factories, Direction::Descending).media_rows().noun("Line", "Lines");
@@ -73,12 +73,16 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     if t.len() == 0 {
         b.empty(EMPTY, None);
     }
-    b.build().map_err(|e| e.to_string())
+    let model = b.build().map_err(|e| e.to_string())?;
+    let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);
+    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
 }
 
+const FACTORIES: &str = "Factories";
+
 fn fraction(percent: &Value) -> Value {
-    let (zero, one) = (widget_core::Fixed::integer(0), widget_core::Fixed::integer(1));
-    match percent.measured().and_then(|p| widget_core::Fixed::new(p.units(), p.scale().checked_add(2)?).ok()) {
+    let (zero, one) = (widget_data::Fixed::integer(0), widget_data::Fixed::integer(1));
+    match percent.measured().and_then(|p| widget_data::Fixed::new(p.units(), p.scale().checked_add(2)?).ok()) {
         Some(f) if f.is_negative() => Value::known(zero),
         Some(f) if f > one => Value::known(one),
         Some(f) => Value::known(f),

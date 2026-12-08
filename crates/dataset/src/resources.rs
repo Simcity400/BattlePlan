@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use replay_data::rows::TableId;
-use widget_core::model::Paint;
-use widget_core::{Art, Text, TextValue};
+use widget_data::model::Paint;
+use widget_data::{Art, Text, TextValue};
 
 use crate::art;
 use crate::fold::{self, In};

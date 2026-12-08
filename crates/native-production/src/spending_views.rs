@@ -5,9 +5,9 @@ use dataset::rows::reason;
 use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{OptionHold, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{OptionHold, TextValue, Value};
 
 use crate::construction::CONSTRUCTION;
 use crate::construction_log::{self as log, LOG};
@@ -149,17 +149,17 @@ pub(crate) struct Cat {
     order: usize,
     key: String,
     name: TextValue,
-    art: Option<widget_core::Art>,
+    art: Option<widget_data::Art>,
     why: Option<String>,
 }
 
 impl Cat {
-    pub(crate) fn parts(&self) -> (usize, String, TextValue, Option<widget_core::Art>) {
+    pub(crate) fn parts(&self) -> (usize, String, TextValue, Option<widget_data::Art>) {
         (self.order, self.key.clone(), self.name.clone(), self.art.clone())
     }
 
     pub(crate) fn unknown(why: Option<String>) -> Cat {
-        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
+        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_data::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
     }
 }
 
@@ -193,15 +193,13 @@ pub(crate) fn category_of<'a>(cats: &'a HashMap<String, Cat>, keys: &[String]) -
 
 #[derive(Clone, Copy, Default)]
 struct Can {
-    refit: Option<bool>,
-    convert: Option<bool>,
+    reworks: Option<bool>,
 }
 
 impl Can {
     fn allow(self, group: Group) -> bool {
         match group {
-            Group::Refit => self.refit != Some(false),
-            Group::Converted => self.refit != Some(false) || self.convert != Some(false),
+            Group::Refit | Group::Converted => self.reworks != Some(false),
             Group::New | Group::Other | Group::Unrecorded | Group::Repair => true,
         }
     }
@@ -209,12 +207,13 @@ impl Can {
 
 fn can_of(state: &State) -> HashMap<String, Can> {
     let t = &state.table;
-    let (Some(refit), Some(convert)) = (t.column(crate::tree::CAN_REFIT.key), t.column(crate::tree::CAN_CONVERT.key)) else { return HashMap::new() };
-    let said = |i: usize, c: usize| match t.cell(i, c) {
-        Cell::Text(TextValue::Known(text)) => Some(text.as_str() == "Yes"),
-        _ => None,
-    };
-    t.rows().iter().enumerate().filter(|&(i, _)| !matches!(t.cell(i, refit), Cell::Empty)).map(|(i, r)| (r.key.as_str().to_owned(), Can { refit: said(i, refit), convert: said(i, convert) })).collect()
+    let Some(reworks) = t.column(crate::tree::REWORKS.key) else { return HashMap::new() };
+    t.rows()
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| !matches!(t.cell(i, reworks), Cell::Empty))
+        .map(|(i, r)| (r.key.as_str().to_owned(), Can { reworks: t.cell(i, reworks).value().and_then(Value::measured).map(|v| !v.is_zero()) }))
+        .collect()
 }
 
 #[derive(Default)]
@@ -275,7 +274,7 @@ fn regroup(read: &Parts, from: &Source<'_>, keep: &dyn Fn(Group) -> bool, gated:
                 ty.children.iter().map(|d| (category_of(&from.cats, &[format!("{type_key}/{}", d.key), type_key.clone()]), d.clone())).collect()
             };
             for (cat, design) in designs {
-                if can.allow(gated) {
+                if can.allow(gated) || (group == gated && design.value.measured().is_some_and(|f| !f.is_zero())) {
                     open.insert(format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key));
                 }
                 if keep(group) {
@@ -360,13 +359,13 @@ fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
         .filter_map(|(i, _)| {
             let design = text(i, name)?;
             let efficiency = match value(i, eff).measured() {
-                Some(f) => widget_core::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
+                Some(f) => widget_data::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
                 None => value(i, eff),
             };
             Some(LineRow {
                 design: design.clone(),
                 ty: text(i, ty).unwrap_or_default(),
-                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_core::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
+                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_data::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
             })
         })
         .collect()
@@ -398,9 +397,9 @@ fn converted_from() -> Detail {
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
-    let f = from.text().map_or(widget_breakdown::NOT_RECORDED, |t| t.as_str());
-    let t = to.text().map_or(widget_breakdown::NOT_RECORDED, |t| t.as_str());
-    widget_core::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
+    let f = from.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
+    let t = to.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
+    widget_data::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
 }
 
 fn missing_why(t: &TextValue) -> Option<String> {
@@ -458,7 +457,7 @@ fn refit_moves(beside: &Beside<'_>, owner: &str) -> Moves {
             Some(TextValue::Known(k)) => TextValue::Known(k),
             _ => {
                 let sources: Vec<String> = (0..t.len()).filter(|&s| text(s, parent).as_ref().and_then(TextValue::text).is_some_and(|p| p.as_str() == line_key)).filter_map(|s| text(s, from).and_then(|v| v.text().map(|x| x.as_str().to_owned()))).collect();
-                if sources.is_empty() { TextValue::NotRecorded(reason("No ship on this refit line was read, so its source design is not recorded.")) } else { TextValue::Known(widget_core::Text::new(sources.join(", ")).expect("a design list")) }
+                if sources.is_empty() { TextValue::NotRecorded(reason("No ship on this refit line was read, so its source design is not recorded.")) } else { TextValue::Known(widget_data::Text::new(sources.join(", ")).expect("a design list")) }
             }
         };
         let to_name = text(i, to).unwrap_or_else(|| TextValue::NotRecorded(reason("The design refitted to was not named.")));
@@ -594,7 +593,7 @@ fn project_text(cell: &Cell) -> TextValue {
 
 fn project_figure(cell: &Cell) -> Value {
     match cell {
-        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
+        Cell::Int(n) => widget_data::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotRecorded(reason(NOT_A_PROJECT_CELL)),
@@ -637,7 +636,7 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
                     DetailCell::Text(project_text(&cells[log::LEVELS])),
                     DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
                     DetailCell::Text(status),
-                    DetailCell::Text(TextValue::Known(widget_core::Text::new(widget_core::date::format_day(started)).expect("a date"))),
+                    DetailCell::Text(TextValue::Known(widget_data::Text::new(widget_data::date::format_day(started)).expect("a date"))),
                 ],
             }
         })
@@ -712,7 +711,7 @@ const FACTORY_BASE: View = View {
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
 pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
-pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
+pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
     kind: "dockyard-spending",
@@ -729,7 +728,7 @@ const DOCKYARD_BASE: View = View {
 
 pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
 pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
-pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
+pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
     kind: "construction-spending",
@@ -746,4 +745,4 @@ const BUILDING_BASE: View = View {
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
 pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(building_ring)), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS], program: Program::Stamped(views::Stamped::Breakdown(building_mosaic)), ..BUILDING_BASE };
+pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(building_mosaic)), ..BUILDING_BASE };

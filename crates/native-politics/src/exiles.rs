@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Se
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 pub static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",
@@ -398,6 +398,10 @@ impl Fold for Exiles {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -407,6 +411,10 @@ impl Fold for Exiles {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

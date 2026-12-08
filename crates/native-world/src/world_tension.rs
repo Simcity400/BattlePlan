@@ -10,10 +10,10 @@ use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, OPTIONS, part_key, split};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{ColourRole, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_time_chart::{Form, TimeChartModel};
+use widget_models::bars::{BarsBuilder, BarsModel, Who as BarWho};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{ColourRole, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_models::time_chart::{Form, TimeChartModel};
 
 pub const PART_CONTRIBUTION: u32 = 0;
 pub const PART_TOTAL: u32 = 1;
@@ -275,7 +275,7 @@ pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: P
 pub const UNIT: &str = "World Tension";
 const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
 pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
@@ -325,7 +325,7 @@ fn threat_marker_from_cells(
     cells: &[Cell],
     labels: &Labels,
     filter: Option<&BTreeSet<u64>>,
-) -> Option<(i32, Option<i64>, u64, TextValue, Option<widget_core::Art>)> {
+) -> Option<(i32, Option<i64>, u64, TextValue, Option<widget_data::Art>)> {
     let slot = cells.get(crate::threat_events::SLOT).and_then(series::int_cell).and_then(|v| u64::try_from(v).ok());
     if let Some(allowed) = filter
         && slot.is_none_or(|s| !allowed.contains(&s))
@@ -366,7 +366,7 @@ fn threat_markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i
     };
     let labels = Labels::of(beside);
     let filter = allowed_slots(options, &labels);
-    let mut by_hour: BTreeMap<i32, Vec<(Option<i64>, u64, TextValue, Option<widget_core::Art>)>> = BTreeMap::new();
+    let mut by_hour: BTreeMap<i32, Vec<(Option<i64>, u64, TextValue, Option<widget_data::Art>)>> = BTreeMap::new();
     for row in &page.rows {
         let occ = &row.occurrence;
         if let Some((at, added, id, reason_text, art)) = threat_marker_from_cells(occ.id, occ.born, &occ.cells, &labels, filter.as_ref()) {
@@ -573,8 +573,8 @@ mod tests {
     use replay_data::rows::{Recorded, TableId, TagNameRow, ThreatCountryAggregateRow, ThreatTotalRow, WorldTensionRow};
     use timeline::Span;
     use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
 
     use super::*;
 
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(topped.name(&RowKey::from(series::OTHER_KEY)).and_then(TextValue::text).map(Text::as_str), Some(series::OTHER), "the rest stack as Other, so the top still equals world tension");
         assert_eq!(
             topped.answer(&RowKey::from(series::OTHER_KEY), 9).and_then(|a| match a {
-                widget_time_chart::Answer::At { value, .. } => value.measured(),
+                widget_models::time_chart::Answer::At { value, .. } => value.measured(),
                 _ => None,
             }),
             Some(Fixed::from_i64(-250_000, FIXED5).unwrap())
@@ -803,8 +803,8 @@ mod tests {
         let coarse = Slice { window: Window::new(Base::Series(Box::new(coarse)), 0, 399, Vec::new()), through: 399 };
         let held = stack_project(&one, &coarse, &beside, 399).unwrap();
         let other = |hour: i32| match held.answer(&RowKey::from(series::OTHER_KEY), hour) {
-            Some(widget_time_chart::Answer::At { value, .. }) => value.measured().map(|v| (v, v)),
-            Some(widget_time_chart::Answer::Held { exact, .. }) => exact,
+            Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured().map(|v| (v, v)),
+            Some(widget_models::time_chart::Answer::Held { exact, .. }) => exact,
             _ => None,
         };
         let less = Fixed::from_i64(-250_000, FIXED5).unwrap();
@@ -871,10 +871,10 @@ mod tests {
         let state = series::label_state(&series::state(&TENSION, &held), &beside);
         let options = RACE.options([]).unwrap();
         let model = race_bars(&options, &state, &Population::default(), &beside, 10).unwrap();
-        assert_eq!(model.spec.0.form, widget_bars::Form::Net, "signed race uses two-sided Net form");
+        assert_eq!(model.spec.0.form, widget_models::bars::Form::Net, "signed race uses two-sided Net form");
         let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["K00#0", "K01#1"], "unchosen 0% contributor and world total part are excluded; negative contributor stays");
-        let val_col = model.rows.column(widget_bars::col::VALUE).unwrap();
+        let val_col = model.rows.column(widget_models::bars::col::VALUE).unwrap();
         assert_eq!(model.rows.cell(0, val_col).value().and_then(Value::measured), Some(Fixed::from_i64(1_500_000, FIXED5).unwrap()));
         assert_eq!(model.rows.cell(1, val_col).value().and_then(Value::measured), Some(Fixed::from_i64(-350_000, FIXED5).unwrap()));
 

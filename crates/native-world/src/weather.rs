@@ -11,12 +11,12 @@ use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::lanes::{self, Code, LanesLook, Swatch, Tiles};
 use views::{Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_heat::Ramp;
+use widget_models::heat::Ramp;
 
 use crate::territory_breakdown::TERRITORY_REGIONS;
-use widget_core::model::{Cell, Column, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
-use widget_heat::LanesModel;
+use widget_data::model::{Cell, Column, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::heat::LanesModel;
 
 pub const CLEAR: i64 = 0;
 pub const ARCTIC_WATER: i64 = 1;
@@ -268,6 +268,10 @@ impl Fold for RegionalWeather {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -276,6 +280,10 @@ impl Fold for RegionalWeather {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -311,7 +319,7 @@ const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset
 pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 pub const LAST_MONTH: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: views::chart::WINDOWS, default: views::chart::MONTH }, ..views::chart::WINDOW };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), lanes::hidden(&REGION_CHOICES), LAST_MONTH, views::chart::LEGEND];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), views::chart::HIDDEN, LAST_MONTH, views::chart::LEGEND];
 pub const CHOOSE_PROMPT: &str = "Choose A Country";
 const NO_TERRITORY: &str = "This view reads no territory by strategic region (world.territory-regions), so it cannot find a country's home regions.";
 const UNKNOWN_REGION: u64 = 0;
@@ -356,7 +364,7 @@ fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
     let only = shown(options, beside)?;
-    lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &lanes::hidden_ids(options))
+    lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &views::chart::hidden(options))
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
@@ -389,9 +397,9 @@ mod tests {
     use replay_data::rows::{TableId, WeatherRegionRow};
     use timeline::Span;
     use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::TextValue;
-    use widget_heat::Tile;
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::TextValue;
+    use widget_models::heat::Tile;
 
     use super::*;
 
@@ -597,7 +605,7 @@ mod tests {
         let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
         assert!(window.extend(8, vec![(8, gain_at_8.clone())]));
         let slice = Slice { window, through: 8 };
-        let mut territory = widget_core::model::Table::new(vec![widget_core::model::Column::new(dataset::parts::VALUE, "States")]);
+        let mut territory = widget_data::model::Table::new(vec![widget_data::model::Column::new(dataset::parts::VALUE, "States")]);
         for (key, states) in [("world/ZQA#1/10", 3), ("world/ZQA#1/20", 5), ("world/ZQA#1/0", 9), ("world/ZQB#2/30", 7), ("world/ZQA#1", 17)] {
             territory.push(RowKey::from(key), vec![Cell::Value(Value::known(Fixed::from(states)))]).unwrap();
         }

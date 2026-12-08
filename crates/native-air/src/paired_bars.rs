@@ -6,10 +6,10 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Options, Population};
-use widget_bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
-use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::value::{Direction, compare_rows, ranks_zero};
-use widget_core::{Fixed, Format, TextValue, Value, ValueKind};
+use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::value::{Direction, compare_rows, ranks_zero};
+use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
 
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
 const NO_NAME: &str = "The recording holds no name for this row.";
@@ -266,8 +266,8 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     };
     if let Some(label) = rank_label {
         let foot = match options.count(TOP.name).filter(|_| options.countries(COUNTRIES.name).is_empty()) {
-            Some(n) => widget_bars::top_by(n, label),
-            None => widget_bars::chosen_by(label),
+            Some(n) => widget_models::bars::top_by(n, label),
+            None => widget_models::bars::chosen_by(label),
         };
         builder.foot(&foot);
     }

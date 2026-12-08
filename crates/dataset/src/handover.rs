@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::stream::{Dark, Reading};
 use crate::stream_out::Light;
@@ -190,8 +190,8 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
-    pub fn range(&self, keys: impl std::ops::RangeBounds<K>) -> impl Iterator<Item = (&K, &V)> + '_ {
-        self.map.range(keys).map(|(key, (_, value))| (key, value))
+    pub fn range<R: std::ops::RangeBounds<K>>(&self, range: R) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.map.range(range).map(|(key, (_, value))| (key, value))
     }
 
     fn born(&mut self, key: K) -> u64 {
@@ -299,6 +299,153 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         for (key, (handle, value)) in &self.map {
             Self::put_record(key, value, &put, &mut w);
             out(self::key(part, u128::from(*handle)), w.bytes.as_slice());
+        }
+        true
+    }
+
+    pub fn stable_key(key: &K) -> u128 {
+        Self::stable(key)
+    }
+
+    fn stable(key: &K) -> u128 {
+        let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+        for byte in bytes(|w| key.put(w)) {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+        hash & LOW
+    }
+
+    pub fn export_by_key(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        self.export_by_key_where(part, out, put, |_, _| true)
+    }
+
+    pub fn export_by_key_where(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let mut w = Writer::default();
+        for (key, (_, value)) in self.map.iter().filter(|(key, (_, value))| keep(key, value)) {
+            Self::put_record(key, value, &put, &mut w);
+            out(self::key(part, Self::stable(key)), w.bytes.as_slice());
+        }
+        true
+    }
+
+    pub fn import_by_key(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        for (_, record) in of(records, part) {
+            let (key, value) = read("kept entry", record, |r| Ok((K::take(r)?, take(r)?)))?;
+            if self.map.contains_key(&key) {
+                return Err(format!("the handed-over map holds entry {key:?} twice"));
+            }
+            self.insert(key, value);
+        }
+        self.settle();
+        Ok(())
+    }
+
+    pub fn changed_by_key(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        self.changed_by_key_where(part, out, put, |_, _| true)
+    }
+
+    pub fn changed_by_key_where(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        let mut w_now = Writer::default();
+        let mut w_before = Writer::default();
+        for (key, was) in told.was {
+            let before = was.as_ref().map(|(_, value)| value).filter(|value| keep(&key, value));
+            let now = self.map.get(&key).map(|(_, value)| value).filter(|value| keep(&key, value));
+            if before == now {
+                continue;
+            }
+            match (before, now) {
+                (Some(before), Some(now)) => {
+                    Self::put_record(&key, before, &put, &mut w_before);
+                    Self::put_record(&key, now, &put, &mut w_now);
+                    if w_before.bytes != w_now.bytes {
+                        out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
+                    }
+                }
+                (None, Some(now)) => {
+                    Self::put_record(&key, now, &put, &mut w_now);
+                    out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
+                }
+                (Some(_), None) => out(self::key(part, Self::stable(&key)), None),
+                (None, None) => {}
+            }
+        }
+        true
+    }
+
+    fn packed(&self, put: &impl Fn(&V, &mut Writer)) -> Vec<u8> {
+        bytes(|w| {
+            w.usize(self.map.len());
+            for (key, (_, value)) in &self.map {
+                key.put(w);
+                put(value, w);
+            }
+        })
+    }
+
+    pub fn export_packed(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        if !self.map.is_empty() {
+            out(self::key(part, 0), self.packed(&put).as_slice());
+        }
+        true
+    }
+
+    pub fn import_packed(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        let mut seen = false;
+        for (low, record) in of(records, part) {
+            if low != 0 || seen {
+                return Err("the handed-over packed map holds unexpected records".to_owned());
+            }
+            seen = true;
+            let entries = read("packed map", record, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((K::take(r)?, take(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (key, value) in entries {
+                if self.map.contains_key(&key) {
+                    return Err(format!("the handed-over map holds entry {key:?} twice"));
+                }
+                self.insert(key, value);
+            }
+        }
+        self.settle();
+        self.told = None;
+        Ok(())
+    }
+
+    pub fn changed_packed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        let dirty = told.was.iter().any(|(key, was)| was.as_ref().map(|(_, value)| value) != self.map.get(key).map(|(_, value)| value));
+        if dirty {
+            let packed = (!self.map.is_empty()).then(|| self.packed(&put));
+            out(self::key(part, 0), packed.as_deref());
         }
         true
     }

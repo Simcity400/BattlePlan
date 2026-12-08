@@ -7,8 +7,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::air_missions::{MISSION_KEYS, MISSIONS as MISSION_COUNT};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Registered air wings of this country flying in this strategic region").label("Wings").unit("Wings");
 
@@ -331,6 +331,10 @@ impl Fold for AirMissions {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -340,6 +344,10 @@ impl Fold for AirMissions {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

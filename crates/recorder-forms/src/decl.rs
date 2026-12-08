@@ -32,7 +32,7 @@ pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's com
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 
 const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
-const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "can-refit", "can-convert"];
+const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "reworks"];
 
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
@@ -70,6 +70,8 @@ pub const DECLS: &[Decl] = &[
     decl("politics.power-spending", Shape::Total, Carry::None, &[]),
     decl("production.losses", Shape::Total, Carry::None, CATEGORY_DISPLAY),
     decl("production.repairs", Shape::Total, Carry::None, CATEGORY_DISPLAY),
+    decl("economy.trade-totals", Shape::Points, Carry::None, &[]),
+    decl("economy.licence-totals", Shape::Points, Carry::None, &[]),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),

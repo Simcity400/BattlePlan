@@ -81,6 +81,18 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
 }
 
 #[test]
+fn a_settings_location_keeps_its_map_page_and_an_older_map_location_opens_graphics() {
+    use crate::app::{MapPage, Section};
+    let layers = Location::Settings(Section::Map(MapPage::Layers));
+    let written = serde_json::to_value(layers).unwrap();
+    assert_eq!(written, serde_json::json!({ "Settings": { "Map": "Layers" } }));
+    assert_eq!(serde_json::from_value::<Location>(written).unwrap(), layers);
+    assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Map" })).unwrap(), Location::Settings(Section::Map(MapPage::Graphics)));
+    assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Folders" })).unwrap(), Location::Settings(Section::Folders));
+    assert!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": { "Map": "Charts" } })).is_err(), "an unknown page is refused, never guessed");
+}
+
+#[test]
 fn the_change_count_moves_with_every_applied_or_refused_event_and_not_with_a_tick_that_only_moved_the_playhead() {
     let mut app = start();
     open(&mut app, 0);
@@ -1178,7 +1190,7 @@ fn scripted_edits_obey_the_same_checks() {
     let id = app.pages().placements()[0].id;
     let mut reading = app.pages().placements()[0].clone();
     reading.reads = Reads::Role(Role(9));
-    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(Box::new(reading))))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
     let mut next = app.settings().value().clone();
     next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), ..crate::look::built_in_theme(crate::look::reference()) });
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
@@ -1255,7 +1267,7 @@ fn a_whole_placement_is_checked_like_each_of_its_fields() {
     let refused = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(0))));
     assert!(matches!(refused, Outcome::Refused(_)), "{refused:?}");
     let whole = crate::layout::Placement { zoom: 0, ..app.pages().placements()[0].clone() };
-    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(whole)))), refused, "the same zoom through the whole placement is refused the same way");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(Box::new(whole))))), refused, "the same zoom through the whole placement is refused the same way");
     assert_ne!(app.pages().placements()[0].zoom, 0);
     let mut document = app.pages().document().clone();
     document.pages[0].layouts[0].placements[0].zoom = 0;
@@ -1653,7 +1665,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false, when: None };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: None };
     let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false, when: None };
-    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
+    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
     catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
@@ -1717,7 +1729,7 @@ fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its
     let split = OptionEntry { name: "split".into(), label: "Split Bars By Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
     let names = OptionEntry { name: "names".into(), label: "Names in bars".into(), kind: OptionKind::Toggle { default: true }, single_country: false, when: Some(When { option: "split".into(), is: Is::Toggle(true) }) };
     let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["ships".into(), "convoys".into()]) }) };
-    let entry = ViewEntry { view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
+    let entry = ViewEntry { totals: None, view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry.clone());
     catalogue.pages[0].views.push((losses.clone(), Cell { x: 0, y: 8, w: 4, h: 4 }));

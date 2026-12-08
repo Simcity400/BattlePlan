@@ -1,16 +1,15 @@
-mod draw;
-mod facts;
+pub mod draw;
 mod family;
 mod layout;
 mod marks;
-mod model;
+
+pub(crate) use widget_models::card::{facts, model};
 
 #[cfg(test)]
 mod tests;
 
 pub use draw::{DrawnRow, Field, HeroDrawn, Mark, Spoken};
-pub use facts::{CHANGE_PARTIAL, CHANGE_TOO_LARGE, Change, Cols, DateFact, HeroFacts, ItemFacts, ListFacts, MeterRowFacts, RowFacts, SectionFacts, Way, change_of, compose, hero};
 pub use family::{Card, HEAD, hero_subject, tooltip};
 pub use layout::{CardLayout, CardState, CardTarget, Geo, Head, Placed, PlacedHero};
 pub use marks::list_key;
-pub use model::{ArtShape, BuildError, CardBuilder, CardDelta, CardModel, CardSpec, Hero, HeroMut, ItemMut, RowKind, SectionMut, StateMark, col, named};
+pub use widget_models::card::{ArtShape, BuildError, CHANGE_PARTIAL, CHANGE_TOO_LARGE, CardBuilder, CardDelta, CardModel, CardSpec, Change, Cols, DateFact, Hero, HeroFacts, HeroLook, HeroMut, ItemFacts, ItemLook, ItemMut, ListFacts, MeterRowFacts, ProfileMut, RowFacts, RowKind, SUB_JOIN, SectionFacts, SectionMut, StateMark, Way, change_of, col, compose, hero, named, profile, tip, tip_rows_of};

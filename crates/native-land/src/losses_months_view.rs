@@ -2,9 +2,9 @@ use views::common::COUNTRY;
 use views::months::{MonthTable, month_bars};
 use views::series::HOLDERS;
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::equipment_losses_months::{EQUIPMENT_LOSSES_MONTHS, LEDGER as EQUIPMENT_LEDGER, STACK as EQUIPMENT_STACK_PARAM};
 use crate::losses_month_totals::{LOSSES_MONTH_TOTALS, STACK};
@@ -24,7 +24,7 @@ pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: None, nothing: "No manpower lost at this date.", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No manpower lost at this date.", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
@@ -32,7 +32,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let spec = if options.choice(MANPOWER_STACK.name) == "army-group" { &BY_GROUP } else { &MANPOWER };
     let chart = month_bars(spec, options, slice, beside, hour)?;
     match options.country(COUNTRY.name) {
-        Some(tag) => widget_time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
+        Some(tag) => widget_models::time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
         None => Ok(chart),
     }
 }
@@ -50,7 +50,7 @@ pub static DEFAULT: View = View {
     label: "Manpower",
     family: Family::TimeChart,
     reads: &[Read { dataset: &LOSSES_MONTHS, params: &[] }, HOLDERS, Read { dataset: &LOSSES_MONTH_TOTALS, params: &[(STACK.name, Param::Option(MANPOWER_STACK.name))] }],
-    options: &[COUNTRY, MANPOWER_STACK, WINDOW, COLUMNS, TIME_AXIS],
+    options: &[COUNTRY, MANPOWER_STACK, WINDOW, COLUMNS, TIME_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
@@ -75,10 +75,10 @@ const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
-    ("combat", equipment("Lost in combat", "Nothing lost in combat at this date.")),
-    ("attrition", equipment("Lost to attrition", "Nothing lost to attrition at this date.")),
+    ("combat", equipment("Lost In Combat", "Nothing lost in combat at this date.")),
+    ("attrition", equipment("Lost To Attrition", "Nothing lost to attrition at this date.")),
     ("recovered", equipment("Recovered", "Nothing recovered at this date.")),
-    ("enemy", equipment("Enemy losses dealt", "No enemy losses dealt at this date.")),
+    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -104,7 +104,7 @@ pub static EQUIPMENT: View = View {
         HOLDERS,
         Read { dataset: &EQUIPMENT_LOSSES_MONTHS, params: &[(EQUIPMENT_LEDGER.name, Param::Option(LEDGER.name)), (EQUIPMENT_STACK_PARAM.name, Param::Option(EQUIPMENT_STACK.name))] },
     ],
-    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, WINDOW, COLUMNS, TIME_AXIS],
+    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, WINDOW, COLUMNS, TIME_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project: project_equipment, step: step_equipment, trailing: views::chart::trailing }),
 };

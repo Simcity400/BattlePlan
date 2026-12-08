@@ -13,9 +13,9 @@ use native_politics::power_balance::{ABSENT, DATASET, LEFT, MAX, MIN, POWER_BALA
 use replay_data::rows::{PowerBalanceMemberRow, PowerBalanceRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue, Value};
-use widget_time_chart::{Answer, Form};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue, Value};
+use widget_models::time_chart::{Answer, Form};
 
 
 struct BalanceDefs;

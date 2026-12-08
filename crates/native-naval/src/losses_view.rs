@@ -3,10 +3,10 @@ use std::sync::Arc;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View, When};
-use widget_bars::{Bind, Parts};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_models::bars::{Bind, Parts};
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::losses::{ABSENT, BOTH, LOSSES, LOST, PERIOD_PARAM, SUNK_BY, part};
 use crate::sunk_classes::{self, ATTRIBUTION_PARAM, SUNK_CLASSES};
@@ -36,9 +36,9 @@ pub const SPLIT: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: false }.shown_when(When::equal(KIND.name, "both")),
 };
 
-const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
-const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT];
-const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
+const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 const LINES_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }, HOLDERS];
 const RACE_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }];
@@ -106,6 +106,7 @@ fn race_bind(options: &Options) -> Bind {
     let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
     Bind {
         ranks: true,
+        summed: true,
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
         ..countries(bind, options)
@@ -121,6 +122,7 @@ fn mix_bind(options: &Options) -> Bind {
     };
     let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
     Bind {
+        summed: true,
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
         ..views::common::mixed(Bind::shares(whole, parts), options)

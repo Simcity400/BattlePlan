@@ -98,7 +98,6 @@ fn remade(effects: &[AppEffect]) -> Token {
 
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
-    let empty_art = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
@@ -114,7 +113,6 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         semantics: &[],
         spots: &[],
         tooltips: &[],
-        tooltip_art: &empty_art,
         row_choices: None,
         cells: None,
         unavailable: &empty_unavailable,
@@ -127,7 +125,8 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         map_access: None,
         icon_menu: None,
         fonts: None,
-        inks: &[],
+        uses: &[],
+        inspected: None,
         pointer: None,
         details: &[],
         aircraft: None,
@@ -223,6 +222,7 @@ impl StubViewerGrab {
 
 #[test]
 fn focus_and_lost_key_up_release_held_keys_and_route_raw_mouse_look_to_focused_map() {
+    app_shell::install();
     let (mut app, _, _) = ready_map_app();
     let map_pos = egui::pos2(600.0, 400.0);
     let over = |at: egui::Pos2| if at.y >= 100.0 { Surface::Map(0) } else { Surface::Chrome };
@@ -272,6 +272,7 @@ fn focus_and_lost_key_up_release_held_keys_and_route_raw_mouse_look_to_focused_m
 
 #[test]
 fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_guard() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, token, g1) = ready_map_app();
     app.step(AppEvent::Note(NoteEdit::Aircraft(RecordingId("alpha".into()), Some("kestrel".into()))));
@@ -335,6 +336,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
 #[test]
 fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupting_the_clock() {
+    app_shell::install();
     let (mut app, token, _) = ready_map_app();
     let initial = app.sample().expect("open campaign has a sample");
     assert!(!initial.playing);
@@ -360,6 +362,7 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
 
 #[test]
 fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_loss() {
+    app_shell::install();
     let (mut app, _, _) = ready_map_app();
     let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
@@ -405,6 +408,7 @@ fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_
 
 #[test]
 fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, token, _) = ready_map_app();
     let fly = app.map().camera().with_mode(CameraMode::Fly);
@@ -442,6 +446,7 @@ fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
 
 #[test]
 fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, _, _) = ready_map_app();
     app.step(AppEvent::Go(Location::Analytics));
@@ -489,6 +494,7 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
 
 #[test]
 fn the_map_settings_gear_sets_this_campaigns_fog_and_the_map_is_given_it_with_its_other_options() {
+    app_shell::install();
     use app_shell::map_gear::{FOG_OF_WAR, MAP_SETTINGS};
     use app_state::map::ViewerOptions;
     use app_state::map_settings::{MapChange, MapScope};
@@ -534,6 +540,7 @@ fn map_choices(acts: &[Act]) -> Vec<(app_state::map_settings::MapScope, app_stat
 
 #[test]
 fn the_map_gear_opens_this_campaigns_settings_and_its_switches_write_the_campaign_scope() {
+    app_shell::install();
     use app_state::map_settings::{MapChange, MapScope, Switch};
     let (mut app, _, _) = ready_map_app();
     app.step(AppEvent::Go(Location::Map));
@@ -558,10 +565,11 @@ fn the_map_gear_opens_this_campaigns_settings_and_its_switches_write_the_campaig
 
 #[test]
 fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_again_writes_it_again() {
+    app_shell::install();
     use app_state::document::SaveEvent;
     use app_state::map_settings::{MapChange, MapScope, Switch};
     let (mut app, _, _) = ready_map_app();
-    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map)));
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))));
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
     let shadows = click_label(&chrome, "Shadows");
@@ -584,6 +592,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
 
 #[test]
 fn the_playback_strip_mutes_and_unmutes_the_map() {
+    app_shell::install();
     let (mut app, _, _) = ready_map_app();
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
@@ -604,6 +613,7 @@ fn labelled(chrome: &Chrome, text: &str) -> bool {
 
 #[test]
 fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate() {
+    app_shell::install();
     use app_shell::map::{BRING_BACK, CLOSE_POP_OUT, IN_POPOUT, NEXT_MONITOR, NOT_MOVED, POP_OUT, RESTART};
     use app_state::map::{PopOutEffect, PopOutEvent};
     let (mut app, map, _) = ready_map_app();
@@ -722,6 +732,7 @@ fn triangles(painted: &[egui::ClippedPrimitive]) -> Vec<(egui::Rect, egui::Textu
 
 #[test]
 fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_whatever_the_library_and_the_pages_hold() {
+    app_shell::install();
     let mut playhead = Vec::new();
     let mut full = Vec::new();
     for (entries, added) in [(5, 0), (500, 0), (5, 11), (500, 11)] {

@@ -2,9 +2,9 @@ use dataset::State;
 use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Form};
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
+use widget_models::breakdown::{BreakdownModel, Form};
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
 
 use crate::bombing::BOMBING;
 
@@ -16,7 +16,7 @@ pub const DIRECTION: OptionSpec = OptionSpec {
 
 const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, LABELS_ON_BAR];
 const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, LABELS_ON_RING];
-const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION];
+const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, views::chart::LEGEND, views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &BOMBING, params: &[("direction", Param::Option("direction"))] }];
 const CHOOSE: &str = "Choose a country to see its bombing damage.";
 const NONE: &str = "The recording holds no bombing damage for";

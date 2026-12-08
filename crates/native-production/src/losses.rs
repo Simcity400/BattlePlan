@@ -14,8 +14,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape
 use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::design_costs::{self, DesignCosts, priced};
 use crate::organisations::{known_text, spell_token};
@@ -271,33 +271,33 @@ impl Cause {
 fn destruction_label(cause: EquipmentDestructionCause) -> &'static str {
     use EquipmentDestructionCause::*;
     match cause {
-        Unknown => "Unrecognised destruction caller",
-        LandCombat => "Land combat losses",
-        NavalTransport => "Naval transport losses",
-        Immediate => "Immediate army damage",
+        Unknown => "Unrecognised Destruction Caller",
+        LandCombat => "Land Combat Losses",
+        NavalTransport => "Naval Transport Losses",
+        Immediate => "Immediate Army Damage",
         Attrition => "Attrition",
-        Garrison => "Resistance attacks on garrisons",
-        AirNuclear => "Nuclear air losses",
-        AirAccident => "Air accidents",
-        AirStrategic => "Strategic air losses",
-        AirMissionAa => "Air mission losses",
-        AirLandCombatCas => "Land combat anti-air",
-        AirRaid => "Raid air losses",
-        AirNavalAa => "Naval anti-air",
-        DivisionDestroyed => "Divisions destroyed in combat",
-        DivisionOverrun => "Divisions overrun",
-        DivisionDeleted => "Deleted divisions",
-        DivisionDisbanded => "Disconnected disbands",
-        DivisionCapitulation => "Divisions lost at capitulation",
-        DivisionScripted => "Scripted division removals",
-        DivisionTemplateRemoved => "Removed division templates",
-        ParadropDisruption => "Paradrop disruption",
-        DivisionMerged => "Unreturned equipment from division merges",
-        ExileEquipment => "Exile equipment reductions",
-        VolunteerReturnEquipment => "Volunteer return equipment reductions",
-        CapitulationEscapeEquipment => "Capitulation escape equipment reductions",
-        ScriptedEquipmentFraction => "Scripted equipment reductions",
-        ScriptedStockpileFraction => "Scripted stockpile reductions",
+        Garrison => "Resistance Attacks On Garrisons",
+        AirNuclear => "Nuclear Air Losses",
+        AirAccident => "Air Accidents",
+        AirStrategic => "Strategic Air Losses",
+        AirMissionAa => "Air Mission Losses",
+        AirLandCombatCas => "Land Combat Anti-Air",
+        AirRaid => "Raid Air Losses",
+        AirNavalAa => "Naval Anti-Air",
+        DivisionDestroyed => "Divisions Destroyed In Combat",
+        DivisionOverrun => "Divisions Overrun",
+        DivisionDeleted => "Deleted Divisions",
+        DivisionDisbanded => "Disconnected Disbands",
+        DivisionCapitulation => "Divisions Lost At Capitulation",
+        DivisionScripted => "Scripted Division Removals",
+        DivisionTemplateRemoved => "Removed Division Templates",
+        ParadropDisruption => "Paradrop Disruption",
+        DivisionMerged => "Unreturned Equipment From Division Merges",
+        ExileEquipment => "Exile Equipment Reductions",
+        VolunteerReturnEquipment => "Volunteer Return Equipment Reductions",
+        CapitulationEscapeEquipment => "Capitulation Escape Equipment Reductions",
+        ScriptedEquipmentFraction => "Scripted Equipment Reductions",
+        ScriptedStockpileFraction => "Scripted Stockpile Reductions",
     }
 }
 
@@ -339,17 +339,17 @@ fn default_drain_reason(state: u8) -> &'static str {
 fn cause_text(names: &Names, cause: Cause) -> TextValue {
     match cause {
         Cause::CombatLog(0) => names.text(IN_COMBAT),
-        Cause::CombatLog(1) => known_text("Lost for other reasons"),
-        Cause::CombatLog(2) => known_text("Lost in combat"),
-        Cause::CombatLog(_) => known_text("Lost in training"),
-        Cause::SunkShips => known_text("Sunk ships"),
-        Cause::SunkConvoys => known_text("Sunk convoys"),
-        Cause::LendLeaseSunk => known_text("Lend-lease equipment sunk"),
+        Cause::CombatLog(1) => known_text("Lost For Other Reasons"),
+        Cause::CombatLog(2) => known_text("Lost In Combat"),
+        Cause::CombatLog(_) => known_text("Lost In Training"),
+        Cause::SunkShips => known_text("Sunk Ships"),
+        Cause::SunkConvoys => known_text("Sunk Convoys"),
+        Cause::LendLeaseSunk => known_text("Lend-Lease Equipment Sunk"),
         Cause::Destruction(_) => match cause.destruction_cause() {
             Some(EquipmentDestructionCause::LandCombat) => names.text(IN_COMBAT),
             Some(EquipmentDestructionCause::Attrition) => names.text(BY_ATTRITION),
             Some(other) => known_text(destruction_label(other)),
-            None => known_text("Equipment destruction"),
+            None => known_text("Equipment Destruction"),
         },
     }
 }
@@ -615,6 +615,7 @@ pub struct Losses {
     costs: DesignCosts,
     convoys: BTreeSet<u32>,
     convoy_types: Option<BTreeSet<u32>>,
+    imported: bool,
     convoy_part_cache: Option<Arc<Part>>,
     type_parts: HashMap<u32, Arc<Part>>,
     no_type_part: Arc<Part>,
@@ -684,6 +685,7 @@ impl Losses {
             costs: DesignCosts::new(),
             convoys: BTreeSet::new(),
             convoy_types: None,
+            imported: false,
             convoy_part_cache: None,
             type_parts: HashMap::new(),
             no_type_part: Arc::new(Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None)),
@@ -774,6 +776,21 @@ impl Losses {
             }
         }
         entries
+    }
+
+    fn recount(&mut self, hour: i32) {
+        self.sunk.clear();
+        self.pending.clear();
+        for (&pair, by_sig) in &mut self.ships {
+            for (&listing, entry) in by_sig.iter_mut() {
+                entry.counted = entry.visible_hour <= hour;
+                if entry.counted {
+                    tally(&mut self.sunk, pair, entry, true);
+                } else {
+                    self.pending.insert((entry.visible_hour, pair, listing));
+                }
+            }
+        }
     }
 
     fn reset(&mut self) {
@@ -1799,6 +1816,9 @@ impl Fold for Losses {
         if at.fresh {
             self.reset();
         }
+        if std::mem::take(&mut self.imported) {
+            self.recount(at.hour);
+        }
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let design_changes = self.designs.changes(at, held);
@@ -1814,6 +1834,7 @@ impl Fold for Losses {
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
+            self.loss_bank.unread();
             return self.refuse(&why);
         }
         let totals = at.input(TOTALS);
@@ -1974,6 +1995,10 @@ impl Fold for Losses {
         self.shown.take_day(out)
     }
 
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
     fn fault(&self) -> Option<&str> {
         self.shown.fault()
     }
@@ -2016,6 +2041,7 @@ impl Fold for Losses {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
+        self.imported = true;
         Ok(())
     }
 
@@ -2031,6 +2057,50 @@ impl Fold for Losses {
             out(key, self.record(key).as_deref());
         }
         shown && keyed && banks
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(HEADER, &self.header());
+        for (&pair, coverage) in &self.country_cov {
+            out(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1), &Self::coverage_bytes(coverage));
+        }
+        for (&pair, by_sig) in &self.ships {
+            for (&listing, entry) in by_sig {
+                out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
+            }
+        }
+        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let banks: Vec<u8> = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2].into_iter().chain(COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        handover::claimed(records, &[&[handover::OWN, handover::OWN + 1, handover::OWN + 2][..], &banks[..]].concat())?;
+        self.reset();
+        self.loss_bank.import_kept(LOSS_BANK, records)?;
+        self.ship_bank.import_tally(SHIP_BANK, records)?;
+        self.costs.import_kept(COST_BANK, records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.records = Records::default();
+        self.imported = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let banks = self.loss_bank.changed_kept(LOSS_BANK, out) & self.ship_bank.changed_tally(SHIP_BANK, out) & self.costs.changed_kept(COST_BANK, out);
+        if std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            out(key, self.record(key).as_deref());
+        }
+        banks
     }
 
     fn keys(&self) -> Option<&Keyed> {

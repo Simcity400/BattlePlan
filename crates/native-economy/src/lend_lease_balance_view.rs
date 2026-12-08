@@ -1,6 +1,6 @@
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Program, Read, View};
-use widget_bars::{Bind, RatioTone};
+use widget_models::bars::{Bind, RatioTone};
 
 use crate::lend_lease_balance::{FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
 

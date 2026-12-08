@@ -26,8 +26,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Base, Beside, Gain, Program, Slice, Window};
-use widget_core::model::RowKey;
-use widget_core::{TextValue, Value};
+use widget_data::model::RowKey;
+use widget_data::{TextValue, Value};
 
 const REFERENCE: u32 = 7;
 const COUNTRY: u32 = 3000;
@@ -148,6 +148,7 @@ fn make_leader(id: u32, owner: u32, kind: u8, category: i32, character: u32, ski
         skill_level: skill,
         components: [4, 3, 2, 1],
         experience: exp,
+        visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)),
         ..Default::default()
     }
 }
@@ -407,7 +408,7 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
     assert_eq!(traits[0].name.text().map(|t| t.as_str()), Some("Korr Alpha Knack"));
     assert_eq!(traits[0].date, TraitDateRead::HeldBefore(0));
     assert!(!traits[0].date.short_label().contains("before"), "a trait held at the recording's first hour shows its earliest date plain: {}", traits[0].date.short_label());
-    assert_eq!(traits[0].date.detail_label(), format!("Held since {}", widget_core::date::format_day(0)), "held at the recording's first hour: no \"before\"");
+    assert_eq!(traits[0].date.detail_label(), format!("Held since {}", widget_data::date::format_day(0)), "held at the recording's first hour: no \"before\"");
     assert_eq!(traits[1].name.text().map(|t| t.as_str()), Some("Gamma Craft"));
     assert_eq!(traits[1].date, TraitDateRead::Gained(25));
 

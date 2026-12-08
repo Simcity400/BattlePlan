@@ -22,7 +22,7 @@ replay-recording.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 timeline.workspace = true
-widget-core.workspace = true
+widget-data.workspace = true
 proptest = { workspace = true, optional = true }
 replay-journal = { workspace = true, features = ["test-support"], optional = true }
 

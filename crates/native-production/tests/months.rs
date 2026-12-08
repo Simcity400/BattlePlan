@@ -15,8 +15,8 @@ use replay_data::rows::{
 use timeline::Span;
 use views::series::part_key;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Reason, TextValue};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Reason, TextValue};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -221,7 +221,7 @@ fn totals_instance(scope: &str) -> dataset::Instance {
     MONTH_TOTALS.instance(MONTH_TOTALS.params(vec![("scope", scope)]).unwrap())
 }
 
-fn amount(state: &State, key: &str) -> Option<widget_core::Value> {
+fn amount(state: &State, key: &str) -> Option<widget_data::Value> {
     let at = state.table.column("amount")?;
     state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().cloned()
 }
@@ -233,7 +233,7 @@ fn ic(state: &State, key: &str) -> Option<i128> {
 
 fn unknown(state: &State, key: &str) -> Option<String> {
     match amount(state, key)? {
-        widget_core::Value::NotRecorded(why) => Some(why.as_str().to_owned()),
+        widget_data::Value::NotRecorded(why) => Some(why.as_str().to_owned()),
         _ => None,
     }
 }
@@ -303,11 +303,11 @@ fn totals_slice(campaign: &Campaign, through: i32) -> Slice {
     Slice { window: Window::new(views::Base::Series(Box::new(read)), 735, through, gains), through }
 }
 
-type Chart = widget_core::model::Valid<widget_time_chart::TimeChartModel>;
+type Chart = widget_data::model::Valid<widget_models::time_chart::TimeChartModel>;
 
 fn bar(model: &Chart, key: &str, at: i32) -> Option<i128> {
     match model.answer(&RowKey::new(key.to_owned()), at) {
-        Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) => value.exact().map(|f| f.units() * 10i128.pow(u32::from(5 - f.scale()))),
+        Some(widget_models::time_chart::Answer::At { value, .. } | widget_models::time_chart::Answer::Listed { value, .. }) => value.exact().map(|f| f.units() * 10i128.pow(u32::from(5 - f.scale()))),
         other => panic!("{key} at {at}: {other:?}"),
     }
 }
@@ -339,7 +339,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
 
     let krr = || vec![("country", OptionValue::Country(Some(Arc::from("KRR"))))];
     let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, hour).unwrap();
-    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, false, Some(widget_time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
+    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_models::time_chart::Form::Stacked, false, Some(widget_models::time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["new", "repair"], "the parts the country spent on, in the dataset's order");
     let named: Vec<Option<&str>> = model.keys().map(|k| model.name(k).and_then(TextValue::text).map(|t| t.as_str())).collect();
@@ -350,7 +350,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert!(month_last_hour(jan) < month_last_hour(feb));
 
     let monthly = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("columns", OptionValue::Choice(Arc::from("month"))), ("time", OptionValue::Choice(Arc::from("true")))];
-    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice, &beside, hour).unwrap().spec().months, Some(widget_time_chart::Months { fold: false, yearly: false }));
+    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice, &beside, hour).unwrap().spec().months, Some(widget_models::time_chart::Months { fold: false, yearly: false }));
     let last_year = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("window", OptionValue::Choice(Arc::from("year")))];
     assert_eq!((stepping.trailing)(&options(&DOCKYARD_MONTHS, last_year)), Some(365 * 24), "the Lines time menu's windows reach the spending chart");
     let mut stepped = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, FEB_LAST).unwrap();

@@ -9,8 +9,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::series::part_key;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Text, TextValue};
 
 pub const UNNAMED_PART: u32 = 0;
 const FALLBACK_PART_BIT: u32 = 0x8000_0000;
@@ -383,6 +383,10 @@ impl Fold for Parties {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -392,6 +396,10 @@ impl Fold for Parties {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

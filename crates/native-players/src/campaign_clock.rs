@@ -1,8 +1,8 @@
 use dataset::State;
 use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_core::model::Valid;
-use widget_table::TableModel;
+use widget_data::model::Valid;
+use widget_models::table::TableModel;
 
 use crate::clock::{CLOCK, COVERAGE, PAUSED, PLAYING, RECORDED};
 

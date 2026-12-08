@@ -460,7 +460,7 @@ fn long_text_in_any_script_is_cut_at_its_column_and_never_overflows_the_card() {
         }
     }
     let d = draw(&kit, &m, 480.0, 600.0);
-    assert_eq!(d.layout.geo.meter, None, "a card without item meters reserves no meter column");
+    assert_eq!(d.layout.geo.meter_w, 0.0, "a card without item meters reserves no meter column");
     let list = placed(&d.layout, "l");
     let shown: Vec<String> = list.marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
     assert!(shown.iter().any(|s| s.contains("more")), "a long list names how many it leaves out: {shown:?}");
@@ -496,24 +496,29 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("goal:2"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Expiry" && matches!(&r.value, TipValue::NotRecorded(why) if why.contains("expiry"))), "{:?}", tip.rows);
-    assert!(tip.rows.iter().any(|r| r.label == "Place" && r.value == TipValue::Text("Invented state 4".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Place" && r.label != "State"), "a wide row draws its place and state, so its hover card does not repeat them: {:?}", tip.rows);
 }
 
 #[test]
-fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
+fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_to_the_hover_card() {
     let kit = Kit::new();
     let m = goals(true);
     let wide = draw(&kit, &m, 900.0, 400.0);
-    assert!(!wide.layout.geo.compact && wide.layout.geo.place.is_some() && wide.layout.geo.figure.is_some());
-    let narrow = draw(&kit, &m, 400.0, 400.0);
-    assert!(narrow.layout.geo.compact);
-    assert_eq!(narrow.layout.geo.place, None);
-    assert_eq!(narrow.layout.geo.figure, None);
-    assert!(narrow.layout.geo.state.is_some_and(|(_, w)| w > 0.0), "the state keeps its word at the minimum size");
-    assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
-    assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
-    let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
+    assert!(wide.layout.geo.size == crate::layout::Size::Wide && !wide.layout.geo.stacked && wide.layout.geo.place && wide.layout.geo.figure_w > 0.0);
+    assert_eq!(shown_as(&m, &wide.layout, "goal:1", "place"), Some(Shown::Exact), "the place is the row's data line");
+    let medium = draw(&kit, &m, 400.0, 400.0);
+    assert!(medium.layout.geo.size == crate::layout::Size::Medium && medium.layout.geo.stacked, "a medium card moves a meter's bar under its name");
+    assert!(placed(&medium.layout, "justify:11").slot.height > placed(&medium.layout, "goal:1").slot.height, "and the row grows to hold it");
+    let compressed = draw(&kit, &m, 260.0, 400.0);
+    assert_eq!(compressed.layout.geo.size, crate::layout::Size::Compressed);
+    assert!(!compressed.layout.geo.place && compressed.layout.geo.figure_w == 0.0, "data lines and rates go to the hover card");
+    assert!(compressed.layout.geo.state_w > 0.0, "the state keeps its word");
+    assert_eq!(shown_as(&m, &compressed.layout, "goal:1", "place"), None, "a place the compressed card does not draw is not claimed");
+    assert_eq!(shown_as(&m, &compressed.layout, "goal:2", "row figure"), None);
+    let tip = crate::tooltip(&m, &compressed.layout, &CardTarget::Row(RowKey::from("goal:1"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
+    let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {
@@ -579,8 +584,10 @@ fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 3);
     assert!(intents.contains(&Intent::Seek { hour: HOUR - 720 }), "{intents:?}");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 4);
-    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))), "the heading between is skipped");
-    let intents = p.key(&cx, Nav::Activate, Mods::default(), 5);
+    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("__undated"))), "the heading between is a stop, as it folds its section");
+    let _ = p.key(&cx, Nav::Down, Mods::default(), 5);
+    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))));
+    let intents = p.key(&cx, Nav::Activate, Mods::default(), 6);
     assert!(intents.is_empty(), "an undated row has no date of its own to act at: {intents:?}");
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.item("p", text("Project")).detail("project:p");
@@ -756,6 +763,7 @@ fn an_unchanged_step_patches_nothing_and_one_changed_value_patches_little() {
 }
 
 fn panel(size: (f32, f32)) -> Panel<Card> {
+    widget_frame::install();
     let mut p = Panel::new(frame(), subject(), size);
     p.set_body(Body::Picture);
     p
@@ -1012,7 +1020,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
 
 fn summary(l: &CardLayout) -> String {
     let heroes = l.head.heroes.iter().map(|h| format!("{} {:?} {:?}", h.key, h.rect, h.drawn)).collect::<Vec<_>>().join("\n");
-    let rows = l.visible.iter().map(|p| format!("{:?} {} {} {} {:?}", p.key, p.index, p.top, p.height, p.marks)).collect::<Vec<_>>().join("\n");
+    let rows = l.visible.iter().map(|p| format!("{:?} {} {} {} {:?}", p.key, p.index, p.slot.top, p.slot.height, p.marks)).collect::<Vec<_>>().join("\n");
     format!("{:?}\n{heroes}\n{rows}", l.head.flag_marks)
 }
 
@@ -1110,18 +1118,14 @@ proptest! {
         let d = draw(&kit, &m, w, 600.0);
         let top = d.layout.content_top();
         for p in d.layout.visible.iter() {
-            let y = top + p.top + p.height * 0.5;
+            let y = top + p.slot.top + p.slot.height * 0.5;
             if y >= d.layout.body.y1 || y <= d.layout.body.y0 {
                 continue;
             }
             let got = d.scene.hit(Point::new(w * fx, y)).and_then(|k| d.picture.target(k));
-            if p.kind == RowKind::Section {
-                prop_assert!(got.is_none(), "a heading is no target: {:?}", got);
-            } else {
-                match got {
-                    Some(Target::Body(CardTarget::Row(k))) => prop_assert_eq!(&k, &p.key),
-                    other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
-                }
+            match got {
+                Some(Target::Body(CardTarget::Row(k))) => prop_assert_eq!(&k, &p.key, "a heading is its section's fold control, a row its own target"),
+                other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
             }
         }
         for h in &d.layout.head.heroes {
@@ -1210,7 +1214,7 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
     let union = |a: Rect, b: Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
     match mark {
         crate::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => vec![Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)],
-        crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
+        crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } | crate::Mark::Emblem { rect, .. } => vec![*rect],
         crate::Mark::Line { from, to, .. } => vec![Rect::new(from.x.min(to.x), from.y.min(to.y), from.x.max(to.x), from.y.max(to.y))],
         crate::Mark::Wedge { area, .. } => vec![Rect::new(area.x0, area.top0.min(area.top1).min(area.bottom), area.x1, area.top0.max(area.top1).max(area.bottom))],
         crate::Mark::Meter(row) => row
@@ -1242,7 +1246,7 @@ fn outside_target(l: &CardLayout) -> Vec<String> {
         }
     }
     for p in l.visible.iter().filter(|p| p.kind != RowKind::Section) {
-        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.slot.height);
         for (n, m) in p.marks.iter().enumerate() {
             for r in mark_bounds(m).iter().filter(|r| !inside(r, &band)) {
                 out.push(format!("row {:?} mark {n} at {r:?} outside {band:?}", p.key));
@@ -1517,6 +1521,83 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
 }
 
 #[test]
+fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the_same_reading_redraws_at_once() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, keys: &[&str]| {
+        let mut b = CardBuilder::new(hour, "Progress", percent());
+        for key in keys {
+            b.item(key, text("Fall Gelb"));
+        }
+        b.build().unwrap()
+    };
+    let slot = |key: &str| crate::layout::Ids::row(&RowKey::from(key)).slot;
+    let run = |to_hour: i32, from: &[&str], to: &[&str], key: &str, reduced: bool| {
+        let mut p = panel((600.0, 400.0));
+        p.set_model(model(HOUR, from), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let before = p.scene().transform(slot(key)).map(|t| t.translate.y);
+        p.set_model(model(to_hour, to), None);
+        p.rebuild(&cx, Fades { enter: 0.0, exit: 1.0 });
+        let clock = Clock { dt: 0.01, fraction: 0.0, interval: 1.0, playing: true, reduced, reset: false };
+        let path = (0..60)
+            .map(|_| {
+                p.pose(&cx, &clock);
+                p.scene().transform(slot(key)).map_or(f32::NAN, |t| t.translate.y)
+            })
+            .collect::<Vec<f32>>();
+        (before, path)
+    };
+    let (_, path) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", false);
+    let (first, settled) = (path[0], path[59]);
+    assert!(first < settled - 1.0, "the newcomer starts above its row: {first} against {settled}");
+    let gap = |at: f32| (settled - at).abs() / (settled - first);
+    assert!(gap(path[19]) > 0.02 && (settled - path[29]).abs() <= 1.0, "the slide settles in about 260 ms, to the pixel: {path:?}");
+    let (_, reduced) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", true);
+    assert_eq!((reduced[0], reduced[59]), (settled, settled), "reduced motion places the newcomer at once");
+    let (_, same) = run(HOUR, &["focus"], &["focus", "new"], "new", false);
+    assert_eq!((same[0], same[59]), (settled, settled), "a new row at the same reading (another commander chosen) is drawn at once");
+    let (was, gone) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", false);
+    let was = was.expect("the row was drawn");
+    assert!(gone[5] > was + 1.0, "a row that leaves slides on towards the end: {was} then {gone:?}");
+    let (_, reduced) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", true);
+    assert!(reduced.iter().all(|y| y.is_nan() || *y == was), "with reduced motion a row that leaves does not slide: {reduced:?}");
+}
+
+#[test]
+fn rows_below_a_folded_section_close_up_over_the_fold_time() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("done", text("Completed"));
+    for i in 0..4 {
+        b.item(&format!("d{i}"), text("Done focus"));
+    }
+    b.section("next", text("Next"));
+    b.item("after", text("Fall Gelb"));
+    let mut p = panel((600.0, 500.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let slot = crate::layout::Ids::row(&RowKey::from("after")).slot;
+    let open = p.scene().transform(slot).unwrap().translate.y;
+    p.set_state(p.state().toggled(&RowKey::from("done")));
+    p.rebuild(&cx, Fades::NONE);
+    let clock = Clock { dt: 0.01, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let path: Vec<f32> = (0..80)
+        .map(|_| {
+            p.pose(&cx, &clock);
+            p.scene().transform(slot).unwrap().translate.y
+        })
+        .collect();
+    let shut = path[79];
+    assert!(shut < open - 1.0, "the row below moves up by the folded body: {open} to {shut}");
+    let gap = |at: f32| (at - shut).abs() / (open - shut);
+    assert!(gap(path[30]) > 0.02 && gap(path[43]) <= 0.02, "the fold closes up in about 400 ms: {path:?}");
+}
+
+#[test]
 fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -1538,11 +1619,11 @@ fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
 }
 
 #[test]
-fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis() {
+fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and_sets_the_icon_on_its_dark_plate() {
     let kit = Kit::new();
     let full = "5th Generation Stealth Fighter";
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
-    b.art_shape(ArtShape::Wide);
+    b.art_shape(ArtShape::Wide).plated_art();
     b.item("sp:1", text(full))
         .date(HOUR)
         .art(Art::new("project:stealth", "SP"))
@@ -1550,9 +1631,11 @@ fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis
         .state(StateMark::Done, text("Completed"));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 390.0, 260.0);
-    assert!(d.layout.geo.title.1 >= 100.0, "title column should reclaim slack from short columns, got {}", d.layout.geo.title.1);
+    let cx = kit.cx();
+    let title_w = crate::draw::title_width(&d.layout.geo, false, &cx);
+    assert!(title_w >= 100.0, "title column should reclaim slack from short columns, got {title_w}");
     let row = placed(&d.layout, "sp:1");
-    let title_x = d.layout.geo.title.0;
+    let title_x = d.layout.geo.title_x(&cx);
     let title_texts: Vec<String> = row
         .marks
         .iter()
@@ -1567,6 +1650,15 @@ fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis
     assert!(title_texts.iter().all(|s| s != "\u{2026}"), "project name must never collapse to a bare ellipsis: {title_texts:?}");
     assert!(title_texts[0].starts_with("5th"), "drawn title keeps its beginning: {title_texts:?}");
     assert_eq!(row.spoken.name, full);
+    let st = &cx.styles.card;
+    let plate = row.marks.iter().find_map(|mk| match mk {
+        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.art_plate) => Some(*rect),
+        _ => None,
+    });
+    let art = row.marks.iter().find_map(|mk| if let crate::Mark::Art { rect, .. } = mk { Some(*rect) } else { None });
+    let (plate, art) = (plate.expect("the icon sits on a plate"), art.expect("the icon is drawn"));
+    let pad = st.art_plate_pad;
+    assert_eq!(art, Rect::new(plate.x0 + pad, plate.y0 + pad, plate.x1 - pad, plate.y1 - pad), "inside the plate by its pad");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
     assert_eq!(tip.title, full);
 
@@ -1595,7 +1687,7 @@ fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_na
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 340.0, 260.0);
     let row = placed(&d.layout, "spirit:wto");
-    let title_x = d.layout.geo.title.0;
+    let title_x = d.layout.geo.title_x(&kit.cx());
     let title_lines: Vec<String> = row
         .marks
         .iter()
@@ -1607,7 +1699,7 @@ fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_na
         })
         .collect();
     assert_eq!(title_lines.len(), 2, "long national spirit should wrap onto two lines: {title_lines:?}");
-    assert!(row.height > kit.styles.card.item_short_height, "wrapped spirit row must grow vertically: {}", row.height);
+    assert!(row.slot.height > kit.styles.card.item_short_height, "wrapped spirit row must grow vertically: {}", row.slot.height);
     assert_eq!(row.spoken.name, full);
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("spirit:wto"))).unwrap();
     assert_eq!(tip.title, full);
@@ -1623,4 +1715,133 @@ fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
     let nodes = draw(&kit, &m, 400.0, 200.0).scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");
+}
+
+fn folding_card() -> CardModel {
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("done", text("Completed")).tally(text("2"));
+    b.item("a", text("Alpha")).date(HOUR).tip_row(text("Attack"), text("+25%"), widget_core::Tone::Positive);
+    b.item("b", text("Beta")).date(HOUR);
+    b.section("more", text("Other")).tally(text("1"));
+    b.item("c", text("Gamma")).date(HOUR);
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn a_section_folds_its_rows_from_a_click_or_a_key_and_the_fold_is_saved_and_restored() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = folding_card();
+    let body = Rect::new(0.0, 0.0, 480.0, 400.0);
+    let open = draw_with(&kit, &cx, &m, None, &CardState::default(), body);
+    assert!(open.layout.placed(&RowKey::from("a")).is_some());
+    let mut focused = CardState::default();
+    focused.list.focus = Some(CardTarget::Row(RowKey::from("done")));
+    focused.list.keyboard = true;
+    let (state, _) = Card::reduce(&m, &open.layout, &focused, &widget_core::Input::Key { nav: Nav::Activate, mods: Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(state.folded, [RowKey::from("done")], "activating a section head folds it");
+    let folded = draw_with(&kit, &cx, &m, None, &state, body);
+    assert!(folded.layout.placed(&RowKey::from("a")).is_none() && folded.layout.placed(&RowKey::from("b")).is_none(), "its rows are not drawn");
+    assert!(folded.layout.placed(&RowKey::from("c")).is_some(), "the next section's rows still are");
+    assert!(folded.layout.extent < open.layout.extent, "and the card closes up");
+    assert_eq!(state.saved(), ["done".to_owned()]);
+    assert_eq!(CardState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
+    assert!(state.toggled(&RowKey::from("done")).folded.is_empty(), "activating it again unfolds it");
+}
+
+#[test]
+fn a_rows_hover_card_carries_its_own_rows_in_the_games_colours() {
+    let kit = Kit::new();
+    let m = folding_card();
+    let d = draw(&kit, &m, 480.0, 400.0);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert_eq!(tip.hour, None, "a card's hover card adds no hour; the card is one reading");
+    let attack = tip.rows.iter().find(|r| r.label == "Attack").expect("the row's own value");
+    assert_eq!((&attack.value, attack.tone), (&TipValue::Text("+25%".into()), widget_core::Tone::Positive));
+    let other = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("b"))).unwrap();
+    assert!(other.rows.iter().all(|r| r.label != "Attack"), "and no other row's");
+    assert_eq!(Valid::<CardModel>::read(&m.to_bytes()).unwrap().into_model(), m, "the hover rows survive the codec");
+}
+
+#[test]
+fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_hover() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let named = || TextValue::Partial { text: Text::new("Fall Gelb").unwrap(), reason: reason("Scripted name"), bound: Bound::Partial };
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let _ = b.item("lead", named()).look(crate::model::ItemLook::Lead);
+    b.item("row", named()).date(HOUR);
+    b.item("plain", text("Fall Gelb")).date(HOUR);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 420.0, 300.0);
+    let st = &cx.styles.card;
+    let dots = |key: &str| -> Vec<(Rect, f32)> {
+        let marks = &placed(&d.layout, key).marks;
+        let name = marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.width)) } else { None }).min_by(|a, b| a.0.total_cmp(&b.0));
+        let end = name.map_or(f32::NAN, |(x, w)| x + w);
+        marks.iter().filter_map(|mk| match mk {
+            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.partial_mark) => Some((*rect, end)),
+            _ => None,
+        }).collect()
+    };
+    for key in ["lead", "row"] {
+        let found = dots(key);
+        assert_eq!(found.len(), 1, "{key}: one amber dot");
+        let (dot, end) = found[0];
+        assert!((dot.x0 - end - st.partial_dot_gap).abs() <= 1.0 && dot.width() == st.partial_dot, "{key}: the dot follows the name by its gap: {dot:?} after {end}");
+        let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from(key))).unwrap();
+        assert!(tip.rows.iter().any(|r| r.label == "Name" && matches!(&r.value, TipValue::Partial { reason, .. } if reason == "Scripted name")), "{key}: {:?}", tip.rows);
+    }
+    assert!(dots("plain").is_empty(), "a whole name has no dot");
+}
+
+#[test]
+fn a_hairline_rule_sits_above_every_section_that_follows_content_and_a_folded_section_keeps_it() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &cx.styles.card;
+    let rule = |l: &CardLayout, key: &str| -> Option<Rect> {
+        placed(l, key).marks.iter().find_map(|mk| match mk {
+            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.section_rule) => Some(*rect),
+            _ => None,
+        })
+    };
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("first", text("Traits"));
+    b.item("a", text("Brilliant Strategist"));
+    b.section("second", text("Trait Experience"));
+    b.item("b", text("Panzer Leader"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 420.0, 400.0);
+    assert_eq!(rule(&d.layout, "first"), None, "nothing above the first section, so no rule");
+    let below = rule(&d.layout, "second").expect("a rule between sections");
+    let slot = placed(&d.layout, "second").slot;
+    assert_eq!(below, Rect::new(slot.x0.round(), 0.0, slot.x1.round(), cx.hairline()), "one hairline across the content width, at the section's top, on whole pixels");
+
+    let headed = glance([known(412), known(1), known(2)], [known(400), known(1), known(2)]);
+    let d = draw(&kit, &headed, 640.0, 400.0);
+    let first = d.layout.visible.iter().find(|p| p.kind == RowKind::Section).expect("the glance holds a section");
+    assert!(rule(&d.layout, first.key.as_str()).is_some(), "the head counts as content above, so the first section is ruled off from it");
+
+    let folded = draw_with(&kit, &cx, &m, None, &CardState::default().toggled(&RowKey::from("second")), Rect::new(0.0, 0.0, 420.0, 400.0));
+    assert!(rule(&folded.layout, "second").is_some(), "a folded section keeps its rule");
+}
+
+#[test]
+fn the_badge_level_is_upright_text_centred_on_the_badge_on_whole_pixels_with_its_shadow_beneath() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&AllSprites);
+    let st = &cx.styles.card;
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let _ = b.hero("skill", "Skill", Format::Integer, known(8)).look(crate::model::HeroLook::Badge).art(Art::new("badge/1/sprite/1/0/GFX_zz_badge", "Skill"));
+    let m = b.build().unwrap().into_model();
+    let d = draw_with(&kit, &cx, &m, None, &CardState::default(), Rect::new(0.0, 0.0, 640.0, 400.0));
+    let hero = hero_of(&d.layout, "skill");
+    let badge = widget_core::art::fitted(hero.rect, &Art::new("badge/1/sprite/1/0/GFX_zz_badge", "Skill"), &cx).expect("the badge is drawn");
+    let texts: Vec<(Point, f32, scene_marks::Color)> = hero.drawn.marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, ink } = mk { Some((*origin, text.width, *ink)) } else { None }).collect();
+    let face = texts.iter().find(|(.., ink)| *ink == cx.ink(st.badge_face_ink)).expect("the level is drawn");
+    let shadow = texts.iter().find(|(.., ink)| *ink == cx.ink(st.badge_edge_ink)).expect("with its shadow");
+    assert_eq!((face.0.x.fract(), face.0.y.fract()), (0.0, 0.0), "on whole pixels");
+    assert!((face.0.x + face.1 / 2.0 - (badge.x0 + badge.width() * st.badge_centre_x_ratio)).abs() <= 0.5, "centred on the badge: {face:?} on {badge:?}");
+    assert_eq!((shadow.0.x - face.0.x, shadow.0.y - face.0.y), (cx.hairline(), cx.hairline()), "the shadow falls one pixel down and right, as the game's does");
 }

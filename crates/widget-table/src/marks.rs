@@ -147,7 +147,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
             let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
-            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
+            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down, lift: false });
             out.b.set_slot(slots.plate);
             let pane = &l.panes[p.pane];
             lift_plate(out, lift, Rect::new(pane.x, 0.0, pane.x + pane.width, p.height), cx);
@@ -156,7 +156,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
-        if let Some(keys) = cue.filter(|_| l.fit.markers) {
+        if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
@@ -271,7 +271,9 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             out.area(TableTarget::Edge(model.columns()[head.column].key.clone()), Rect::new(head.rect.x1 - grip, head.rect.y0, head.rect.x1 + grip, head.rect.y1));
         }
         out.b.set_clip(ClipId::WIDGET);
-        out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
+        if st.show_head_rule {
+            out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
+        }
     }
 
     if let Some(foot) = &l.foot {

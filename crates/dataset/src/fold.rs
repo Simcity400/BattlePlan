@@ -7,8 +7,8 @@ use replay_data::codec::invalid_static;
 use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
 use replay_columnar::store::Store;
 use scene_style::ColourRole;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Reason, Text, TextValue};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Reason, Text, TextValue};
 
 use crate::source::{Source, StoreInput};
 use crate::{Descriptor, Identities, Instance, State};
@@ -68,7 +68,7 @@ pub struct Facts {
 }
 
 impl Facts {
-    pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_core::TextValue {
+    pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_data::TextValue {
         self.names.text_in(key, &self.scripted, scope, hour)
     }
 }
@@ -117,6 +117,11 @@ pub trait Fold: Send {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn settle_day(&mut self) {
+        let mut bytes = Vec::new();
+        let _ = self.take_day(&mut bytes);
+    }
+
     fn fault(&self) -> Option<&str>;
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
@@ -144,6 +149,25 @@ pub trait Fold: Send {
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn reach(&self) -> Option<u32> {
+        None
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let _ = records;
+        Err("this fold is handed over only whole".to_owned())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let _ = out;
         false
     }
@@ -186,6 +210,10 @@ impl<'a> Hour<'a> {
 
     pub fn resuming(self) -> Self {
         Self { resumed: true, ..self }
+    }
+
+    pub fn whole(self) -> Self {
+        Self { fresh: true, ..self }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
@@ -830,6 +858,23 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.fold.changed(out)
+    }
+
+    fn reach(&self) -> Option<u32> {
+        self.fold.reach()
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.fold.export_kept(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.own = None;
+        self.fold.import_kept(records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.fold.changed_kept(out)
     }
 
     fn keys(&self) -> Option<&crate::keyed::Keyed> {

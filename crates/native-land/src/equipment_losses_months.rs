@@ -8,7 +8,7 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
 use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
-use widget_core::{Fixed, Value};
+use widget_data::{Fixed, Value};
 
 use crate::losses_month_totals::{ARMY_INPUTS, Armies, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
 use crate::template;
@@ -404,6 +404,10 @@ impl Fold for EquipmentMonths {
         self.carried.take(out)
     }
 
+    fn settle(&mut self) -> bool {
+        self.carried.settle()
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
     }
@@ -429,6 +433,25 @@ impl Fold for EquipmentMonths {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.carried.changed(out)
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.carried.export_kept(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.carried.import_kept(records)?;
+        self.refused = false;
+        self.stale = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.carried.changed_kept(out)
     }
 
     fn keys(&self) -> Option<&Keyed> {

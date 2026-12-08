@@ -44,7 +44,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Go(Location::Analytics),
         AppEvent::Go(Location::Settings(Section::Folders)),
         AppEvent::Go(Location::Settings(Section::Appearance)),
-        AppEvent::Go(Location::Settings(Section::Map)),
+        AppEvent::Go(Location::Settings(Section::Map(crate::app::MapPage::Layers))),
         AppEvent::Go(Location::Settings(Section::About)),
         AppEvent::Load(path.clone()),
         AppEvent::Open(path.clone()),
@@ -232,7 +232,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Name("Armies".into()),
             PagesEvent::Save(SaveAs::Update),
             PagesEvent::Save(SaveAs::New),
-            PagesEvent::AddBelow { source: id, view: view("chart") },
+            PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() },
         ]
         .map(AppEvent::Pages),
     );
@@ -270,7 +270,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             order: vec!["count".into(), "name".into()],
             columns: [("name".to_owned(), crate::table::ColumnChoice { shown: Some(false), names: Some(true), width: Some(120) })].into(),
         }),
-        Change::Settings(placement),
+        Change::Settings(Box::new(placement)),
     ];
     events.extend(changes.map(|change| AppEvent::Frames(FramesEvent::Set(id, change))));
     events.extend([Popover::Settings, Popover::Countries, Popover::Time, Popover::View].map(|popover| AppEvent::Frames(FramesEvent::Open(id, popover))));
