@@ -391,6 +391,19 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.0.as_ref()?.viewer.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.0.as_ref()?.viewer.camera_limits()
+    }
+
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         let held = self.held();
         held.viewer.set_interface_scale(scale);

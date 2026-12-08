@@ -190,6 +190,19 @@ impl MapView {
         }
     }
 
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.held.as_ref()?.map.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.held.as_ref()?.map.camera_limits()
+    }
+
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         if let Some(held) = self.held.as_mut() {
             held.map.interface_scale(scale);
