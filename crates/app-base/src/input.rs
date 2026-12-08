@@ -164,9 +164,41 @@ pub fn read_keybinds(game: Option<&std::path::Path>, user: Option<&std::path::Pa
     }
 }
 
+pub type ButtonRead = Result<Vec<(String, String)>, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampaignRead<T> {
+    held: Option<(String, T)>,
+}
+
+impl<T> Default for CampaignRead<T> {
+    fn default() -> Self {
+        CampaignRead { held: None }
+    }
+}
+
+impl<T> CampaignRead<T> {
+    pub fn held(&self) -> Option<&T> {
+        self.held.as_ref().map(|(_, read)| read)
+    }
+
+    pub fn follow(&mut self, campaign: Option<&str>, read: Option<T>) -> Option<&T> {
+        let Some(campaign) = campaign else {
+            self.held = None;
+            return None;
+        };
+        match read {
+            Some(read) => self.held = Some((campaign.to_owned(), read)),
+            None if self.held.as_ref().is_some_and(|(held, _)| held != campaign) => self.held = None,
+            None => {}
+        }
+        self.held.as_ref().map(|(_, read)| read)
+    }
+}
+
 pub const INTERFACE_FILES: &str = "The Game’s Interface Files";
 
-pub fn game_defaults(buttons: Option<&[(String, String)]>, keybinds: &Result<content_reader_settings::keybinds::Keybinds, String>) -> GameDefaults {
+pub fn game_defaults(buttons: Option<&Result<Vec<(String, String)>, String>>, keybinds: &Result<content_reader_settings::keybinds::Keybinds, String>) -> GameDefaults {
     let mut game = GameDefaults::new();
     for action in keymap::ACTIONS {
         let bound = match action.source() {
@@ -176,7 +208,8 @@ pub fn game_defaults(buttons: Option<&[(String, String)]>, keybinds: &Result<con
                 Err(why) => Bound::NotRead(why.clone()),
             },
             Source::Game(_) => match buttons {
-                Some(buttons) => buttons.iter().find(|(id, _)| id == action.id()).map_or(Bound::Keys(Vec::new()), |(_, text)| keymap::game_chords(INTERFACE_FILES, &[text.as_str()])),
+                Some(Ok(buttons)) => buttons.iter().find(|(id, _)| id == action.id()).map_or(Bound::Keys(Vec::new()), |(_, text)| keymap::game_chords(INTERFACE_FILES, &[text.as_str()])),
+                Some(Err(why)) => Bound::NotRead(why.clone()),
                 None => continue,
             },
         };
@@ -229,6 +262,17 @@ pub fn menu_key(key: &winit::keyboard::Key, pressed: bool) -> Option<egui::Event
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_map_s_button_shortcuts_stay_read_while_its_map_is_closed_and_go_with_its_campaign() {
+        let read: super::ButtonRead = Ok(vec![("map.find".to_owned(), "ctrl+f".to_owned())]);
+        let mut buttons = super::CampaignRead::default();
+        assert_eq!(buttons.follow(Some("spain"), None), None, "nothing is read before the map reads it");
+        assert_eq!(buttons.follow(Some("spain"), Some(read.clone())), Some(&read));
+        assert_eq!(buttons.follow(Some("spain"), None), Some(&read), "Settings over a closed map still knows the campaign's keys");
+        assert_eq!(buttons.follow(Some("poland"), None), None, "another campaign's mod stack may move them");
+        assert_eq!(buttons.follow(None, Some(read)), None, "with no campaign there are no campaign keys");
+    }
+
     use super::turn_end;
 
     #[test]

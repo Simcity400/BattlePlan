@@ -668,7 +668,7 @@ pub struct Viewer {
     diagnostics_open: bool,
     host_diagnostics: bool,
     pub(crate) keys: crate::keys::Keys,
-    pub(crate) game_buttons: Option<Vec<(String, String)>>,
+    pub(crate) game_buttons: Option<Result<Vec<(String, String)>, String>>,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -687,7 +687,7 @@ pub struct Viewer {
     combat: combat::Window,
     config: Config,
     options: Options,
-    document: Option<Document>,
+    pub(crate) document: Option<Document>,
     loading: Option<content_load::Load<LoadedReplay>>,
     early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
@@ -4879,7 +4879,8 @@ impl Viewer {
                 held,
             }
         }).unwrap_or_default());
-        if let Some(read) = self.authored_buttons(document, extent) {
+        let read = self.authored_buttons(document, extent);
+        if read.is_ok() || !self.game_buttons.as_ref().is_some_and(Result::is_ok) {
             self.game_buttons = Some(read);
         }
         if takes_keys && reaches {

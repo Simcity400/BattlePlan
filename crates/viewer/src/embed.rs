@@ -373,8 +373,12 @@ impl Map {
         }
     }
 
-    pub fn game_buttons(&mut self) -> Option<Vec<(String, String)>> {
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
         self.held().viewer.game_buttons.clone()
+    }
+
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held().viewer.document.as_ref().map(|document| document.content.game_keybinds.clone())
     }
 
     pub fn diagnostics(&mut self, shown: bool) {

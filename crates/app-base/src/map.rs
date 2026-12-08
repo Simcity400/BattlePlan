@@ -401,7 +401,11 @@ impl MapView {
         }
     }
 
-    pub fn game_buttons(&mut self) -> Option<Vec<(String, String)>> {
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held.as_mut().and_then(|held| held.map.game_keybinds())
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
         self.held.as_mut().and_then(|held| held.map.game_buttons())
     }
 
