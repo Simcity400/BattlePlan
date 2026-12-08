@@ -233,7 +233,7 @@ fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<M
             marks.push(Mark::Fill { key: key("legend swatch", &s.piece), rect: sw, colour: e.colour, radius, corners: Corners::ROUND });
         }
         let x = sw.x1 + l.swatch_gap;
-        let t = cx.fit_whole(&e.label, l.font, (place.x1 - x).max(0.0));
+        let t = cx.fit_whole(&e.label, l.font, (rect.x1 - x).max(0.0));
         let tw = t.width;
         marks.push(text_mark(key("legend name", &s.piece), x, y, row_h, t, if e.hidden { hidden_ink } else { ink }));
         if e.hidden {
