@@ -136,15 +136,47 @@ fn remove_run_value(key: &[u16], name: &str) -> u32 {
     }
 }
 
+pub const STARTUP: &str = "--startup";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    User,
+    Quiet,
+}
+
+pub fn launch(first: Option<&OsStr>) -> Launch {
+    match first {
+        Some(argument) if argument == STARTUP || argument == replay_settings::recorder_settings::STARTED_WITH_REPLAY => Launch::Quiet,
+        _ => Launch::User,
+    }
+}
+
+fn startup_command(executable: &OsStr) -> OsString {
+    let mut command = OsString::from("\"");
+    command.push(executable);
+    command.push("\" ");
+    command.push(STARTUP);
+    command
+}
+
+fn starts_quietly(value: &RunValue) -> bool {
+    let units: Vec<u16> = value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|unit| *unit != 0).collect();
+    String::from_utf16_lossy(&units).split_whitespace().any(|word| word == STARTUP)
+}
+
 pub fn set_start_with_windows(enabled: bool) -> Result<(), String> {
     if !enabled {
         return write_run_value(None);
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut command = OsString::from("\"");
-    command.push(executable.as_os_str());
-    command.push("\"");
-    write_run_value(Some(&RunValue::command(&command)))
+    write_run_value(Some(&RunValue::command(&startup_command(executable.as_os_str()))))
+}
+
+pub fn keep_startup_quiet() -> Result<bool, String> {
+    match run_value()? {
+        Some(value) if !starts_quietly(&value) => set_start_with_windows(true).map(|()| true),
+        _ => Ok(false),
+    }
 }
 
 pub fn light_taskbar() -> bool {
@@ -171,4 +203,26 @@ pub fn held_by_a_job() -> bool {
     let mut held = 1;
     let checked = unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &raw mut held) };
     checked == 0 || held != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_launch_opens_the_panel_and_windows_or_battleplan_starting_it_stays_quiet() {
+        assert_eq!(launch(None), Launch::User, "the Start menu, a shortcut or a double-click");
+        assert_eq!(launch(Some(OsStr::new(STARTUP))), Launch::Quiet, "Windows sign-in");
+        assert_eq!(launch(Some(OsStr::new(replay_settings::recorder_settings::STARTED_WITH_REPLAY))), Launch::Quiet, "started with BattlePlan");
+        assert_eq!(launch(Some(OsStr::new("--something-else"))), Launch::User);
+    }
+
+    #[test]
+    fn the_run_value_starts_the_recorder_quietly_and_an_installers_plain_value_is_rewritten() {
+        let command = startup_command(OsStr::new(r"C:\Program Files\BattlePlan\battleplan-recorder.exe"));
+        assert_eq!(command, OsStr::new(r#""C:\Program Files\BattlePlan\battleplan-recorder.exe" --startup"#));
+        assert!(starts_quietly(&RunValue::command(&command)));
+        assert!(!starts_quietly(&RunValue::command(OsStr::new(r#""C:\Program Files\BattlePlan\battleplan-recorder.exe""#))), "the installer's value is rewritten once");
+        assert!(!starts_quietly(&RunValue::command(OsStr::new(r#""C:\--startup-tools\battleplan-recorder.exe""#))), "only the argument counts, not a folder named like it");
+    }
 }

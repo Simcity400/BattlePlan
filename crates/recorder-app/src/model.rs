@@ -6,7 +6,7 @@ use crate::{
     snapshot::Snapshot,
     words::{self, Asked, EscapeStep, Screen},
 };
-use app_update::{Action, Channel, UpdateState};
+use app_update::{Action, UpdateState};
 use replay_settings::recorder_settings::NextLoad;
 use std::sync::Arc;
 
@@ -14,7 +14,6 @@ use std::sync::Arc;
 pub enum View {
     Main,
     Settings,
-    Record,
     Recordings,
 }
 
@@ -23,7 +22,6 @@ impl View {
         match self {
             View::Main => None,
             View::Settings | View::Recordings => Some(View::Main),
-            View::Record => Some(View::Settings),
         }
     }
 }
@@ -51,12 +49,13 @@ pub enum Act {
     UpdatePress,
     UpdateRestart,
     UpdateDismiss,
-    UpdateChannel(Channel),
     UpdateRetry,
-    OpenRelease(String),
     Retry(Retry),
     Escape,
     PromptSeen,
+    Minimise,
+    Close,
+    RowMenu(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +111,6 @@ pub enum Plain {
     ShowFiles,
     Folder,
     Reveal(String),
-    OpenRelease(String),
 }
 
 impl Plain {
@@ -124,7 +122,6 @@ impl Plain {
             Plain::ShowFiles => ("Session Files Unavailable", if lost { Fix::Dismiss } else { Fix::Again }),
             Plain::Folder => ("Recordings Folder Unavailable", if matches!(fault.cause, Cause::Missing | Cause::Denied) { Fix::ChooseFolder } else { Fix::Again }),
             Plain::Reveal(_) => ("Folder Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
-            Plain::OpenRelease(_) => ("Release Notes Couldn’t Open", Fix::Again),
         };
         Notice::of(title, fault).fix(fix)
     }
@@ -135,7 +132,6 @@ impl Plain {
             Plain::ShowFiles => Act::ShowFiles,
             Plain::Folder => Act::Folder,
             Plain::Reveal(path) => Act::Reveal(path.clone()),
-            Plain::OpenRelease(version) => Act::OpenRelease(version.clone()),
         }
     }
 }
@@ -145,7 +141,6 @@ pub enum UpdateWork {
     Check,
     Download { from: View },
     Install,
-    Channel(Channel),
 }
 
 impl Retry {
@@ -201,7 +196,6 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Plain::ShowFiles => commands::show_session_files(host),
                 Plain::Folder => commands::open_recordings_folder(),
                 Plain::Reveal(path) => commands::reveal_recording(path),
-                Plain::OpenRelease(version) => app_update::open_release(version).map_err(Fault::from),
             };
             Reply::Plain { result, plain }
         }
@@ -226,7 +220,6 @@ fn update_work(updates: &Arc<app_update::Updates>, work: UpdateWork) -> Result<O
         UpdateWork::Check => updates.check_now().map(Some),
         UpdateWork::Download { .. } => updates.download_now().map(Some),
         UpdateWork::Install => updates.install().map(|()| None),
-        UpdateWork::Channel(channel) => updates.choose_channel(channel).map(Some),
     }
 }
 
@@ -328,13 +321,17 @@ pub struct Model {
     pub update_pending: bool,
     pub update_ask: Option<UpdateAsk>,
     pub focus: Option<Focus>,
+    pub held_size: Option<u64>,
+    pub row_menu: Option<String>,
     asked_session: Option<u64>,
     shown_prompt: Option<u64>,
+    fresh: bool,
 }
 
 pub enum Effect {
     Run(Work),
     Close,
+    Minimise,
     PromptSeen(u64),
 }
 
@@ -369,11 +366,24 @@ impl Model {
             update_pending: false,
             update_ask: None,
             focus: None,
+            held_size: None,
+            row_menu: None,
             shown_prompt: None,
+            fresh: true,
         }
     }
 
-    pub fn first(&self) -> Vec<Effect> {
+    pub fn reopened(&mut self) {
+        self.fresh = true;
+        self.view = View::Main;
+        self.row_menu = None;
+    }
+
+    pub fn first_drawn(&mut self) -> Vec<Effect> {
+        if !std::mem::take(&mut self.fresh) {
+            return Vec::new();
+        }
+        self.list_wanted |= !self.compact;
         vec![Effect::Run(Work::ReadSettings { asked: self.queue.asked() })]
     }
 
@@ -411,6 +421,9 @@ impl Model {
         }
         let phase = self.snapshot.phase;
         let prompt = self.snapshot.prompt.map(|prompt| prompt.id);
+        if next.phase != crate::snapshot::Phase::Saving {
+            self.held_size = words::card_size(&next).or(self.held_size.filter(|_| next.phase == crate::snapshot::Phase::Recording));
+        }
         self.snapshot = next;
         if self.snapshot.session_key != self.asked_session {
             self.prompt_failure = None;
@@ -445,7 +458,7 @@ impl Model {
     }
 
     pub fn take_listing(&mut self) -> Option<Work> {
-        if !self.list_wanted || self.list_out || self.compact {
+        if !self.list_wanted || self.list_out || self.compact || self.fresh {
             return None;
         }
         self.list_wanted = false;
@@ -589,8 +602,16 @@ impl Model {
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
             Act::Folder => self.plain(Plain::Folder),
-            Act::Reveal(path) => self.plain(Plain::Reveal(path)),
-            Act::OpenRelease(version) => self.plain(Plain::OpenRelease(version)),
+            Act::Reveal(path) => {
+                self.row_menu = None;
+                self.plain(Plain::Reveal(path))
+            }
+            Act::RowMenu(path) => {
+                self.row_menu = path;
+                Vec::new()
+            }
+            Act::Minimise => vec![Effect::Minimise],
+            Act::Close => vec![Effect::Close],
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),
             Act::SaveFolder => self.save(Save::SaveFolder),
@@ -632,15 +653,6 @@ impl Model {
             Act::UpdateDismiss => {
                 self.dismiss_update();
                 Vec::new()
-            }
-            Act::UpdateChannel(channel) => {
-                let state = self.update.as_ref();
-                if state.is_none_or(|state| state.channel == channel) || words::channel_locked(state, self.update_pending) {
-                    return Vec::new();
-                }
-                self.clear_error();
-                self.update_pending = true;
-                vec![Effect::Run(Work::Update(UpdateWork::Channel(channel)))]
             }
             Act::UpdateRetry => {
                 self.update_read = None;
@@ -786,19 +798,13 @@ impl Model {
                         }
                     }
                     Err(fault) => {
-                        let tracked = !matches!(work, UpdateWork::Channel(_));
-                        if !(tracked && words::update_failure(self.update.as_ref()).is_some()) {
+                        if words::update_failure(self.update.as_ref()).is_none() {
                             let title = match work {
                                 UpdateWork::Check => words::UPDATE_CHECK_FAILED,
                                 UpdateWork::Download { .. } => "Update Not Downloaded",
                                 UpdateWork::Install => "Update Not Installed",
-                                UpdateWork::Channel(_) => "Channel Not Changed",
                             };
-                            let again = match work {
-                                UpdateWork::Channel(channel) => Act::UpdateChannel(channel),
-                                _ => Act::UpdatePress,
-                            };
-                            self.fail(Notice::of(title, &fault).fix(Fix::Again), again);
+                            self.fail(Notice::of(title, &fault).fix(Fix::Again), Act::UpdatePress);
                         }
                     }
                 }
@@ -881,6 +887,7 @@ mod tests {
     fn a_compact_prompt_closes_itself_once_answered_and_only_reports_a_prompt_the_user_acted_on() {
         let asked = Prompt { id: 9, quitting: true, discarding: false, session_key: 2 };
         let mut model = Model::new("a".into(), Snapshot::default(), true, None);
+        model.first_drawn();
         model.status(Snapshot { prompt: Some(asked), revision: 3, ..live(2) });
         assert_eq!(model.view, View::Main);
         assert!(!model.closes_itself(), "a prompt still asked keeps the panel open");
@@ -896,8 +903,48 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_panel_reads_and_lists_nothing_until_its_first_frame_is_drawn() {
+        let mut model = Model::new("a".into(), live(3), false, None);
+        assert_eq!(model.take_listing(), None, "no listing before the first draw");
+        assert!(model.status(Snapshot { revision: 2, ..live(3) }).is_empty(), "a status arriving before the first draw changes the picture only");
+        assert_eq!(work(&model.first_drawn()), [Work::ReadSettings { asked: 0 }], "fresh data is asked for after the first frame");
+        assert!(model.first_drawn().is_empty(), "once per opening");
+        assert!(matches!(model.take_listing(), Some(Work::List { .. })));
+        model.reply(Reply::Listed(Ok(Recordings::default())));
+        model.view = View::Settings;
+        model.reopened();
+        assert_eq!((model.view, model.take_listing()), (View::Main, None), "a reopened panel starts on Main from what it already holds");
+        assert_eq!(work(&model.first_drawn()), [Work::ReadSettings { asked: 0 }]);
+    }
+
+    #[test]
+    fn the_size_holds_its_last_live_value_while_saving_and_takes_the_published_size_after() {
+        use crate::snapshot::Phase;
+        let mb = 1 << 20;
+        let mut model = Model::new("a".into(), live(3), false, None);
+        model.status(Snapshot { spool_bytes: Some(900 * mb), revision: 2, ..live(3) });
+        assert_eq!(model.held_size, Some(900 * mb));
+        model.status(Snapshot { phase: Phase::Saving, spool_bytes: None, revision: 3, ..live(3) });
+        assert_eq!(words::card(&Snapshot { name: Some("Spain 1936 (Recording)".into()), ..model.snapshot.clone() }, model.held_size).and_then(|card| card.size), Some(900 * mb));
+        model.status(Snapshot { phase: Phase::Saved, saved_bytes: Some(850 * mb), revision: 4, ..live(3) });
+        assert_eq!(model.held_size, Some(850 * mb));
+    }
+
+    #[test]
+    fn the_header_minimises_and_closes_and_the_row_menu_opens_for_one_recording() {
+        let mut model = Model::new("a".into(), Snapshot::default(), false, None);
+        assert!(matches!(model.act(Act::Minimise, 0).as_slice(), [Effect::Minimise]));
+        assert!(matches!(model.act(Act::Close, 0).as_slice(), [Effect::Close]));
+        model.act(Act::RowMenu(Some("x".into())), 0);
+        assert_eq!(model.row_menu.as_deref(), Some("x"));
+        assert_eq!(work(&model.act(Act::Reveal("x".into()), 0)), [Work::Plain(Plain::Reveal("x".into()))]);
+        assert_eq!(model.row_menu, None, "choosing a row action closes its menu");
+    }
+
+    #[test]
     fn the_recordings_list_is_read_one_at_a_time_and_each_visit_is_counted_once() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
+        model.first_drawn();
         assert_eq!(model.take_listing(), Some(Work::List { panel: "a".into(), visit: 0, open: false }));
         model.act(Act::View(View::Recordings), 0);
         assert_eq!(model.take_listing(), None, "one read at a time");
@@ -955,7 +1002,7 @@ mod tests {
         };
         for fault in faults() {
             let mut model = Model::new("a".into(), live(3), false, None);
-            for plain in [Plain::Open(Some("x".into())), Plain::Open(None), Plain::ShowFiles, Plain::Folder, Plain::Reveal("x".into()), Plain::OpenRelease("0.1.418".into())] {
+            for plain in [Plain::Open(Some("x".into())), Plain::Open(None), Plain::ShowFiles, Plain::Folder, Plain::Reveal("x".into())] {
                 model.reply(Reply::Plain { result: Err(fault.clone()), plain });
                 take(&mut model);
             }
@@ -974,7 +1021,7 @@ mod tests {
                 model.reply(Reply::Waiting { result: Err(fault.clone()), session: "s".into(), campaign: "c".into(), discard });
                 take(&mut model);
             }
-            for work in [UpdateWork::Check, UpdateWork::Download { from: View::Main }, UpdateWork::Install, UpdateWork::Channel(Channel::Stable)] {
+            for work in [UpdateWork::Check, UpdateWork::Download { from: View::Main }, UpdateWork::Install] {
                 model.reply(Reply::Update { work, result: Err(fault.clone()) });
                 take(&mut model);
             }
