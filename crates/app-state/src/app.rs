@@ -150,7 +150,7 @@ pub enum AppEvent {
     Leave(Leave),
     Leaving(LeavingEvent),
     Settings(Settings),
-    MapChoice(crate::map_settings::MapScope, crate::map_settings::MapChange),
+    MapChoice(crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
@@ -606,16 +606,7 @@ impl App {
         self.headers.iter().map(|(role, (_, header))| (*role, header))
     }
 
-    pub fn map_toggles(&self, surface: MapSurface) -> crate::map::Shown {
-        let campaign = self.campaigns.shown().and_then(|(recording, _)| self.notes.value().of(&recording.id)).map(|notes| &notes.map);
-        let widget = match surface {
-            MapSurface::Widget(id) => self.pages.placement(id).map(|placement| &placement.map),
-            _ => None,
-        };
-        crate::map::resolve(&self.settings.value().map, campaign, widget)
-    }
-
-    pub fn map_options(&self, surface: MapSurface) -> ViewerOptions {
+    pub fn map_options(&self) -> ViewerOptions {
         let kept = self.map.kept().options.clone().unwrap_or_default();
         let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {
             Some(Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
@@ -623,50 +614,16 @@ impl App {
             Some(Followed::Player) | None => (None, None),
         };
         let observed = self.map.feedback().observed.as_ref().map(|observed| observed.sequence);
-        ViewerOptions { country, country_slot, fog: self.map_toggles(surface).fog, observed, ..kept }
+        ViewerOptions { country, country_slot, fog: self.settings.value().map.fog, observed, ..kept }
     }
 
-    fn map_fog(&self, recording: &RecordingId, fog: bool) -> CampaignNotes {
-        self.notes.value().edited(NoteEdit::MapChoice(recording.clone(), crate::map_settings::MapChange::Fog(Some(fog))))
-    }
-
-    pub fn map_scopes(&self, surface: MapSurface) -> crate::map::MapScopes<'_> {
-        let campaign = self.campaigns.shown().and_then(|(recording, _)| self.notes.value().of(&recording.id)).map(|notes| &*notes.map.choices);
-        let tile = match surface {
-            MapSurface::Widget(id) => self.pages.placement(id).map(|placement| &*placement.map.choices),
+    pub fn map_write(&self) -> MapWrite {
+        use crate::document::Save;
+        let why = match self.settings.state() {
+            Save::Failed { why, .. } => Some(why.clone()),
             _ => None,
         };
-        crate::map::MapScopes { global: &self.settings.value().map.choices, campaign, tile }
-    }
-
-    pub fn map_scope(&self, surface: MapSurface) -> Option<crate::map_settings::MapScope> {
-        match surface {
-            MapSurface::Widget(id) => Some(crate::map_settings::MapScope::Tile(id)),
-            MapSurface::Page | MapSurface::PopOut | MapSurface::Battle => self.campaigns.shown().map(|(recording, _)| crate::map_settings::MapScope::Campaign(recording.id.clone())),
-        }
-    }
-
-    pub fn map_write(&self, scope: &crate::map_settings::MapScope) -> MapWrite {
-        use crate::document::Save;
-        use crate::map_settings::MapScope;
-        let unsaved = |value: &crate::map_settings::MapChoices, disk: &crate::map_settings::MapChoices| value.differing(disk);
-        let (status, why, choices) = match scope {
-            MapScope::Global => {
-                let why = match self.settings.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
-                (self.settings.status(), why, unsaved(&self.settings.value().map.choices, &self.settings.disk().map.choices))
-            }
-            MapScope::Campaign(recording) => {
-                let why = match self.notes.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
-                let of = |notes: &CampaignNotes| notes.of(recording).map(|notes| (*notes.map.choices).clone()).unwrap_or_default();
-                (self.notes.status(), why, unsaved(&of(self.notes.value()), &of(self.notes.disk())))
-            }
-            MapScope::Tile(id) => {
-                let why = match self.layouts.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
-                let _ = id;
-                (self.layouts.status(), why, Vec::new())
-            }
-        };
-        MapWrite { status, why, unsaved: choices }
+        MapWrite { status: self.settings.status(), why, unsaved: self.settings.value().map.choices.differing(&self.settings.disk().map.choices) }
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
@@ -973,13 +930,13 @@ impl App {
                 let mut map = self.map.clone();
                 let notes = match (&event, self.campaigns.shown()) {
                     (MapEvent::Camera(camera), Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
-                    (MapEvent::Changed { change: ViewerChange::Toggle(MapSetting::Fog), .. }, Some((recording, _))) if matches!(key, MapSurface::Page | MapSurface::PopOut) => Some(self.map_fog(&recording.id, !self.map_toggles(key).fog)),
                     _ => None,
                 };
                 let observed = match (&event, self.campaigns.shown_role()) {
                     (MapEvent::Changed { change: ViewerChange::Observe(country), .. }, Some(role)) if matches!(key, MapSurface::Page | MapSurface::PopOut) => Some((role, country.tag.clone(), country.slot)),
                     _ => None,
                 };
+                let fog = matches!(event, MapEvent::Changed { change: ViewerChange::Toggle(MapSetting::Fog), .. }).then(|| crate::map_settings::MapChange::Fog(!self.settings.value().map.fog));
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
                     return Outcome::Refused(refusal);
                 }
@@ -990,6 +947,13 @@ impl App {
                 let outcome = match (outcome, notes) {
                     (Outcome::Applied(mut effects), Some(next)) => {
                         effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                        Outcome::Applied(effects)
+                    }
+                    (outcome, _) => outcome,
+                };
+                let outcome = match (outcome, fog) {
+                    (Outcome::Applied(mut effects), Some(fog)) => {
+                        effects.extend(self.apply(AppEvent::MapChoice(fog)).effects());
                         Outcome::Applied(effects)
                     }
                     (outcome, _) => outcome,
@@ -1154,7 +1118,7 @@ impl App {
                 let hour = self.playhead(branch.extent);
                 let map = matches!(target, crate::export::Target::Map);
                 let place = map.then(|| self.map.kept().place).flatten();
-                let options = if map { self.map_options(MapSurface::Page) } else { ViewerOptions::default() };
+                let options = if map { self.map_options() } else { ViewerOptions::default() };
                 let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: options };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
@@ -1216,18 +1180,14 @@ impl App {
                     (_, outcome) => outcome,
                 }
             }
-            AppEvent::MapChoice(scope, change) => match scope {
-                crate::map_settings::MapScope::Global => {
-                    let mut next = self.settings.value().clone();
-                    match &change {
-                        crate::map_settings::MapChange::Fog(fog) => next.map.fog = fog.unwrap_or(Settings::default().map.fog),
-                        change => next.map.choices = next.map.choices.changed(change),
-                    }
-                    self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+            AppEvent::MapChoice(change) => {
+                let mut next = self.settings.value().clone();
+                match &change {
+                    crate::map_settings::MapChange::Fog(fog) => next.map.fog = *fog,
+                    change => next.map.choices = next.map.choices.changed(change),
                 }
-                crate::map_settings::MapScope::Campaign(recording) => self.route(AppEvent::Note(NoteEdit::MapChoice(recording, change))),
-                crate::map_settings::MapScope::Tile(id) => self.route(AppEvent::Frames(FramesEvent::Set(id, crate::layout::Change::MapChoice(change)))),
-            },
+                self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+            }
             AppEvent::FoldersChecked { token, refused } => {
                 let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
                 if let Some(why) = refused {
