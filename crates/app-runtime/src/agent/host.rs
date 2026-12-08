@@ -244,7 +244,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     let config = chosen.config().map_err(|error| error.to_string())?;
     let saved = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
     let detected = if saved.game.is_none() || saved.user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
-    let args = crate::args::Args { data: Some(data.clone()), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user: saved.user.is_none().then_some(detected.user).flatten(), ..crate::args::Args::default() };
+    let args = crate::args::Args { data: Some(data), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user: saved.user.is_none().then_some(detected.user).flatten(), ..crate::args::Args::default() };
     let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     viewer_runtime::parallel::name_shared_pool();
@@ -254,7 +254,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
     let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
-    let driver = Driver::new(&shell, options.size, options.scale, woken, instance.clone());
+    let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
     if let Some(scheme) = &options.scheme {
         let chosen = match scheme.as_str() {
             "light" => app_state::settings::Scheme::Light,
@@ -277,14 +277,14 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let (asks, stop, keep, cancel) = (asks.clone(), Arc::clone(&stop), Arc::clone(keep), Arc::clone(&cancel));
+        let (asks, stop, keep, cancel) = (asks, Arc::clone(&stop), Arc::clone(keep), Arc::clone(&cancel));
         std::thread::Builder::new().name("battleplan session pipe".into()).spawn(move || serve(listener, asks, stop, keep, cancel)).map_err(|error| error.to_string())?;
     }
     let folder = sessions::folder(&options.agent, &options.id);
     let record = Record {
         id: options.id.clone(),
         pid: std::process::id(),
-        pipe: pipe.clone(),
+        pipe: pipe,
         build: super::build_id(),
         schema_version: SCHEMA_VERSION,
         started: sessions::now(),
