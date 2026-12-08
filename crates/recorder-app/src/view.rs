@@ -285,17 +285,14 @@ impl Draw<'_> {
     }
 
     fn top(&mut self, ui: &mut Ui, back: View, title: &str) {
-        let response = ui
-            .horizontal(|ui| {
-                let back_button = kit::button(ui, self.kit, Kind::Quiet, "‹ Back", true);
-                back_button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
-                if back_button.clicked() {
-                    self.act(Act::View(back));
-                }
-                kit::heading(ui, self.kit, title);
-            })
-            .response;
-        self.drag_from(ui, response.rect, "drag-top");
+        ui.horizontal(|ui| {
+            let back_button = kit::button(ui, self.kit, Kind::Quiet, "‹ Back", true);
+            back_button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
+            if back_button.clicked() {
+                self.act(Act::View(back));
+            }
+            kit::heading(ui, self.kit, title);
+        });
     }
 
     fn footer(&mut self, ui: &mut Ui, more: impl FnOnce(&mut Self, &mut Ui)) {
@@ -627,8 +624,7 @@ impl Draw<'_> {
     fn head(&mut self, ui: &mut Ui, shown: &Head) {
         let model = self.model;
         let dark = self.kit.tokens.mode == scene_style::Mode::Dark;
-        let response = ui
-            .horizontal(|ui| {
+        ui.horizontal(|ui| {
                 if shown.glyph {
                     let glyph = self.pictures.glyph(ui.ctx(), model.snapshot.light(), dark);
                     ui.add(egui::Image::new((glyph, Vec2::splat(28.0))));
@@ -679,9 +675,7 @@ impl Draw<'_> {
                     }
                     None => {}
                 });
-            })
-            .response;
-        self.drag_from(ui, response.rect, "drag-head");
+            });
     }
 
     fn main(&mut self, ui: &mut Ui) {
@@ -793,12 +787,7 @@ impl Draw<'_> {
         });
         let mut free = row.response.rect;
         free.max.x = row.inner;
-        self.drag_from(ui, free, "drag-window");
-    }
-
-    fn drag_from(&mut self, ui: &Ui, rect: egui::Rect, tag: &str) {
-        let response = ui.interact(rect, ui.id().with(tag), Sense::drag());
-        if response.dragged() && response.drag_delta() != Vec2::ZERO {
+        if ui.interact(free, ui.id().with("drag-window"), Sense::drag()).drag_started() {
             self.out.drag = true;
         }
     }
