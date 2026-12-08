@@ -88,6 +88,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
         "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "cornerScale": shell.tokens.appearance.corners.scale },
         "themeInUse": { "id": shell.look.theme.id, "name": shell.look.theme.name, "mode": format!("{:?}", shell.look.mode) },
+        "colourUsage": { "asked": shell.usage.asked.as_ref().map(Vec::len), "uses": shell.usage.uses.len(), "spotlight": shell.spotlight_shown(), "inspectBox": shell.inspect_shown(), "inspected": shell.usage.inspected.map(|inspected| inspected.found.is_some()) },
         "pagesSent": shell.paged,
         "repaintCauses": shell.chrome.causes(),
         "dueFor": shell.due_why,

@@ -8,6 +8,7 @@ Tasks:
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
   scratch     the scratch folder's size; --clean deletes it
+  shot        build the app as `app` does and write PNGs of it without a window, once (shot --help for the steps)
 
 Folders: --scratch or BATTLEPLAN_DEV_SCRATCH (recording copies, the recorder's cache; never inside the repository or
 %LOCALAPPDATA%\\BattlePlan) and --results or BATTLEPLAN_DEV_RESULTS (one folder per run and runs.jsonl). Nothing
@@ -29,6 +30,11 @@ design/tokens.json or design/family-styles.json restyles the running app; a save
 succeeds replaces the app, which reopens at the recording, page, scroll, playhead, play state and widget menu it had
 (<scratch>/app/session.json). A failed build leaves the app running. Closing the window ends the run. Without --data the
 app uses the user's own settings and pages, as an installed BattlePlan does.
+
+The shot: `python tools/dev.py shot [--script FILE] [--out DIR] [--scheme dark|light|both] [--recording NAME]` builds as
+`app` does, runs a copy once with --headless and exits with the app's exit code. Each run has its own folder under
+<scratch>/shot and a fresh settings folder and profile, so nothing reaches the user's data and runs from several
+worktrees share nothing. Agents use it to see a visual change while working.
 
 Exit 0 when the task succeeded and every run it made was accepted, 1 when a run was refused, 2 when the task could not run.
 """
@@ -163,6 +169,134 @@ def app_task(args):
     return app_loop.run(folder, [*arguments, *extra], first)
 
 
+SHOT_HELP = """Builds the app through the fast dev-app profile, as `dev.py app` does, then runs a copy once with --headless and
+no window, and exits with the app's exit code (2 when the build fails). A no-op or one-crate rebuild takes seconds.
+
+    python tools/dev.py recordings --add C:\\path\\to\\Spain.battleplan      once: a scratch copy named Spain
+    python tools/dev.py shot --recording Spain --script menu.json --scheme both -- --size 1280x800
+
+with menu.json, a JSON list of steps:
+
+    [{"app": {"Go": "Analytics"}}, {"app": {"Playback": {"Seek": 60800000}}}, "settle", {"shot": "dashboard.png"},
+     {"press": "Configure Event Feed"}, {"frames": {"count": 30, "dt": 0.016}}, {"shot": "menu.png"},
+     {"key": {"name": "Escape"}}, {"move": {"x": 1100, "y": 600}}, {"frames": {"count": 30, "dt": 0.016}}, {"shot": "hover.png"},
+     {"press": "Settings"}, {"frames": {"count": 60, "dt": 0.016}}, {"shot": "settings.png"}]
+
+(a seek takes a game hour: end.json's app.campaigns lists each history's first and last; an opening menu or page
+animates, so give it frames before its shot)
+
+Every run writes into its picture folder (--out inside scratch, or a new <scratch>/shot/<run>, printed at the end):
+each {"shot": NAME} of the script, end.png and end.json (the app when the script ends: its accessibility tree with every
+label and box, and each widget's state), script.json (what was played) and app.log. With --scheme both the script runs
+twice, into dark/ and light/.
+
+Steps (crates/app-runtime/src/script.rs holds them all):
+  "settle"                                 let loads and layout finish; {"frames": {"count": N, "dt": 0.016}} runs N frames
+  {"shot": "a.png"}  {"snapshot": "a.json"}  a picture or the state now, relative to the picture folder
+  {"app": EVENT}                           an app event: {"Go": "Map"}, {"Go": "Analytics"}, {"Go": {"Settings": "Appearance"}},
+                                           {"Pages": "Picker"}, {"Playback": {"Seek": HOUR}}, {"Playback": "Play"}
+  {"press": "Label"}                       click what the accessibility tree labels so (end.json lists the labels)
+  {"until": {"label": "Label", "frames": 300}}  wait until it appears
+  {"until-pictured": {"name": "map", "seconds": 60}}  wait until the map and widgets are drawn (prints a measure to app.log)
+  {"move": {"x": X, "y": Y}}               hover there; {"click": {"x": X, "y": Y, "button": "secondary"}} right-clicks
+  {"wheel": {"x": X, "y": Y, "dy": -120}}  scroll; {"key": {"name": "Escape"}}, {"text": "abc"} type
+  {"resize": [W, H]}                       a new window size; -- --size WxH --scale S set the first
+  {"scheme": "Light"}                      the colour scheme (Light, Dark or System), as Settings > Appearance sets it
+
+The app opens --recording (a name from `dev.py recordings`) at its start, or at -- --hour H --branch N --camera X,Z,H.
+A fresh settings folder names no game folders, so it opens on Settings > Folders and draws the map, flags and portraits
+as placeholders: go to a page in the script, and pass -- --game DIR --user DIR (only read) when the art matters.
+--data uses a settings and pages folder inside scratch instead of a fresh one; a run holds it, so give concurrent runs
+their own. --theme shows a theme file as the chosen theme. Design files are read live (--dev-styles design), so a token
+edit shows without a rebuild. A run is stopped after 10 min."""
+SCHEMES = {None: [(None, None)], "dark": [("dark", "Dark")], "light": [("light", "Light")], "both": [("dark", "Dark"), ("light", "Light")]}
+SHOT_MINUTES = 10
+SETTLE = [{"frames": {"count": 3, "dt": 1 / 60}}, "settle"]
+
+
+def shot_script(steps, out, scheme):
+    """The script one shot run plays: scratch is the picture folder, so the steps' relative shot paths land there; the
+    colour scheme is the one asked for, if any; the given steps run on a settled app and the end picture is settled too."""
+    if not isinstance(steps, list):
+        raise ValueError("a shot script is a JSON list of steps")
+    if steps and isinstance(steps[0], dict) and "scratch" in steps[0]:
+        raise ValueError("leave the scratch step out: dev.py shot names the picture folder as the script's scratch")
+    return [{"scratch": str(out)}, *([{"scheme": scheme}] if scheme else []), *SETTLE, *steps, "settle"]
+
+
+def shot_plan(args, work):
+    """Each run's scheme, picture folder and the folder only that run uses (its app copy, settings and profile), and the
+    settings folder given instead, all inside scratch. Each run gets a new folder, so runs from several worktrees or at
+    once share nothing."""
+    run = record.new_id("shot", f"{ROOT.name}-{os.getpid()}")
+    out = scratch.within(Path(args.out), work) if args.out else work / "shot" / run
+    data = scratch.within(Path(args.data), work) if args.data else None
+    schemes = SCHEMES[args.scheme]
+    runs = [(name, scheme, out / name if len(schemes) > 1 else out, work / "shot" / "runs" / f"{run}-{name or 'as-saved'}") for name, scheme in schemes]
+    return runs, data
+
+
+def shot_once(staged_from, sysroot, folder, out, arguments):
+    """Runs the app once, headless, from a copy in `folder`, writing into `out`; returns its exit code (None at the limit)."""
+    exe = app_loop.stage(staged_from, folder / "app", sysroot)
+    profile = folder / "profile"
+    profile.mkdir()
+    environment = app_loop.environment(exe.parent, {**os.environ, "APPDATA": str(profile), "LOCALAPPDATA": str(profile)})
+    job = machine.OwnedJob()
+    try:
+        job.configure(affinity=0, priority=0x20, kill_on_close=True)
+        with open(out / "app.log", "wb") as log:
+            process = job.start([str(exe), *arguments], cwd=out, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment)
+            try:
+                return process.wait(timeout=SHOT_MINUTES * 60)
+            except subprocess.TimeoutExpired:
+                job.terminate()
+                process.wait()
+                return None
+    finally:
+        job.close()
+
+
+def shot_task(args):
+    work = scratch.root(args.scratch)
+    plan, data = shot_plan(args, work)
+    recording = recordings.get(work, args.recording)["path"] if args.recording else None
+    steps = json.loads(Path(args.script).read_text(encoding="utf-8")) if args.script else []
+    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+    scripts = [shot_script(steps, out, scheme) for _, scheme, out, _ in plan]
+    scratch.require_free(work)
+    started = time.monotonic()
+    built, seconds = app_loop.build(app_loop.load_cargo_scheduler())
+    if not built:
+        print(f"dev.py shot: the build failed after {seconds:.1f} s", file=sys.stderr)
+        return 2
+    sysroot = app_loop.rust_sysroot_libs()
+    worst = 0
+    for (name, _, out, folder), script in zip(plan, scripts):
+        out.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=True)
+        (out / "script.json").write_text(json.dumps(script, indent=1) + "\n", encoding="utf-8")
+        arguments = ["--headless", "--script", str(out / "script.json"), "--shot", str(out / "end.png"), "--snapshot", str(out / "end.json"),
+                     "--data", str(data or folder / "data"), "--dev-styles", str(ROOT / "design"),
+                     *(["--dev-theme", str(Path(args.theme).resolve())] if args.theme else []), *(["--recording", recording] if recording else []), *extra]
+        ran, since = time.monotonic(), time.time() - 1
+        try:
+            code = shot_once(app_loop.built(), sysroot, folder, out, arguments)
+        finally:
+            scratch.clean(folder)
+        said = f"stopped at the {SHOT_MINUTES} min limit" if code is None else f"exit {code}"
+        pictures = sorted(path.name for path in out.glob("*.png") if path.stat().st_mtime >= since)
+        print(f"{name or 'shot'}: {said} in {time.monotonic() - ran:.1f} s; {out}: {', '.join(pictures) or 'no pictures'}")
+        if code:
+            print((out / "app.log").read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+        worst = worst or (1 if code is None else code)
+    if recording and not recordings.unchanged(work, args.recording):
+        print(f"dev.py shot: the scratch copy of {args.recording} changed during the run", file=sys.stderr)
+        worst = worst or 1
+    print(f"built in {seconds:.1f} s; {time.monotonic() - started:.1f} s in all")
+    return worst
+
+
 def runs_task(args):
     found = record.read(record.results_dir(args.results))
     found = [run for run in found if (not args.only_task or run["task"] == args.only_task) and (not args.label or args.label in run["label"])
@@ -202,6 +336,17 @@ def parse(argv):
     one.add_argument("--theme", help="a theme file the app follows live, as --dev-theme")
     one.add_argument("--scratch")
     one.add_argument("extra", nargs=argparse.REMAINDER, help="-- then more battleplan arguments")
+    one = tasks.add_parser("shot", help="build through the fast profile and write PNGs of the app without a window, once",
+                           description=SHOT_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    one.add_argument("--script", help="a JSON list of steps; without it, the app as it opens")
+    one.add_argument("--out", help="the picture folder, inside scratch (default a new <scratch>/shot/<run>)")
+    one.add_argument("--scheme", choices=("dark", "light", "both"), help="the colour scheme to show; both runs the script once in "
+                     "each, into dark/ and light/ under the picture folder (default the saved one: dark in a fresh settings folder)")
+    one.add_argument("--recording", help="open this recording, by the name `dev.py recordings --add` gave its scratch copy")
+    one.add_argument("--data", help="the app's settings and pages folder, inside scratch (default a new one per run)")
+    one.add_argument("--theme", help="a theme file shown as the chosen theme, as --dev-theme")
+    one.add_argument("--scratch")
+    one.add_argument("extra", nargs=argparse.REMAINDER, help="-- then more battleplan arguments (--size WxH, --scale S, --hour H, ...)")
     one = tasks.add_parser("recordings", help="copy recordings into scratch, hashed")
     one.add_argument("--add", nargs="+", metavar="FILE")
     one.add_argument("--name", help="name of the single recording added (default its file name)")
@@ -228,7 +373,7 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"app": app_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task}
+TASKS = {"app": app_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
 
 
 def main(argv):

@@ -23,7 +23,7 @@ pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};
 pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e};
 pub use scale::{ByDensity, Density, Scale, ScaleError};
 pub use theme::{FloorTarget, Mode, Theme, ThemeError, ThemeInputs};
-pub use tokens::Tokens;
+pub use tokens::{PROBE, PROBE_ALTERNATE, Tokens};
 pub use type_scale::{TypeFamily, TypeStyle, Typography};
 
 #[cfg(test)]

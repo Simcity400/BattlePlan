@@ -3883,25 +3883,29 @@ fn reach_span_extends_only_its_axis_and_later_mark_wins_on_overlap() {
 }
 
 #[test]
-fn inks_name_where_each_solid_colour_is_painted_through_slots_and_clips_and_skip_ramps() {
-    let (fill, line, other) = (Color::hex(0x3d8bf0), Color::hex(0xe0e4ea), Color::hex(0x101214));
-    let mut b = SceneBuilder::new();
-    let s = b.slot(Key::of("moved"), Transform::translate(30.0, 40.0));
-    b.set_slot(s);
-    b.rect(Key::of("framed"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(fill).stroke(1.0, line));
-    b.set_slot(SlotId::NONE);
-    let clip = b.clip(Rect::new(0.0, 0.0, 15.0, 100.0));
-    b.set_clip(clip);
-    b.rect(Key::of("cut"), Rect::new(10.0, 0.0, 30.0, 10.0), &RectStyle::fill(other));
-    b.set_clip(ClipId::WIDGET);
-    b.rect(Key::of("unseen"), Rect::new(0.0, 60.0, 10.0, 70.0), &RectStyle::fill(Color::TRANSPARENT));
-    let mut scene = Scene::new();
-    scene.reconcile(b.finish(), Fades::NONE);
-    let inks = scene.inks();
-    let framed = inks.iter().find(|(_, colours)| colours.contains(&fill)).expect("the framed rect is listed");
-    assert_eq!(framed.0, Rect::new(30.0, 40.0, 50.0, 50.0), "bounds follow the slot's move");
-    assert!(framed.1.contains(&line), "a stroked rect names its stroke colour too");
-    let cut = inks.iter().find(|(_, colours)| colours.contains(&other)).expect("the clipped rect is listed");
-    assert_eq!(cut.0, Rect::new(10.0, 0.0, 15.0, 10.0), "bounds stop at the clip");
-    assert_eq!(inks.len(), 2, "a transparent mark paints nothing: {inks:?}");
+fn a_repaint_names_only_marks_whose_ink_changed_and_reads_their_bounds_through_slots_and_clips() {
+    let (fill, line, other, probe) = (Color::hex(0x3d8bf0), Color::hex(0xe0e4ea), Color::hex(0x101214), Color::hex(0x01fea7));
+    let build = |selected: Color| {
+        let mut b = SceneBuilder::new();
+        let s = b.slot(Key::of("moved"), Transform::translate(30.0, 40.0));
+        b.set_slot(s);
+        b.rect(Key::of("framed"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(selected).radius(4.0).stroke(1.0, line));
+        b.set_slot(SlotId::NONE);
+        let clip = b.clip(Rect::new(0.0, 0.0, 15.0, 100.0));
+        b.set_clip(clip);
+        b.rect(Key::of("cut"), Rect::new(10.0, 0.0, 30.0, 10.0), &RectStyle::fill(other).stroke(1.0, selected));
+        b.set_clip(ClipId::WIDGET);
+        b.rect(Key::of("twin"), Rect::new(0.0, 60.0, 10.0, 70.0), &RectStyle::fill(fill));
+        let mut scene = Scene::new();
+        scene.reconcile(b.finish(), Fades::NONE);
+        scene
+    };
+    let (live, probed) = (build(fill), build(probe));
+    let used = repainted(&live.painted(), &probed.painted());
+    let mut wanted = vec![Key::of("framed"), Key::of("cut")];
+    wanted.sort_unstable_by_key(|key| key.0);
+    assert_eq!(used, wanted, "a mark painting the probed colour as fill or stroke is a use; one that only shares its value is not");
+    assert_eq!(live.painted_bounds(Key::of("framed")), Some((Rect::new(30.0, 40.0, 50.0, 50.0), 4.0)), "bounds follow the slot's move and carry the corner radius");
+    assert_eq!(live.painted_bounds(Key::of("cut")).map(|(rect, _)| rect), Some(Rect::new(10.0, 0.0, 15.0, 10.0)), "bounds stop at the clip");
+    assert_eq!(live.painted_bounds(Key::of("absent")), None);
 }

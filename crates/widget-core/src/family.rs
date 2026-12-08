@@ -83,8 +83,8 @@ pub trait Family {
         None
     }
 
-    fn total(model: &Self::Model) -> Option<&crate::frame::Total> {
-        let _ = model;
+    fn total(model: &Self::Model, state: &Self::State) -> Option<crate::frame::Total> {
+        let _ = (model, state);
         None
     }
 
@@ -121,9 +121,9 @@ pub trait Family {
         state.clone()
     }
 
-    fn holding(state: &Self::State, drill: &[String]) -> Self::State {
-        let _ = drill;
-        state.clone()
+    fn holding(state: &Self::State, drill: &[String]) -> Option<Self::State> {
+        let _ = (state, drill);
+        None
     }
 
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {

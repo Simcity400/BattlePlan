@@ -50,6 +50,14 @@ pub fn closed(ctx: &egui::Context, id: Id) {
     kit_ui::record_active_popover(ctx, id, false);
 }
 
+pub fn fade_out(ctx: &egui::Context, kit: &Kit, id: Id) {
+    let open = ctx.data(|data| data.get_temp::<Session>(session_key(id))).is_some();
+    closed(ctx, id);
+    if open {
+        super::host::ghost(ctx, kit, id);
+    }
+}
+
 pub fn fitted(ctx: &egui::Context, kit: &Kit, most: Vec2) -> Vec2 {
     let edge = kit.c.popover_edge;
     let room = ctx.content_rect().size() - Vec2::splat(edge + edge);

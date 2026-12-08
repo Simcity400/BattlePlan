@@ -11,9 +11,29 @@ use crate::icons::Icon;
 
 pub const CLEAR_SEARCH: &str = "Clear Search";
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Marks<'a> {
+    pub rules: &'a [usize],
+    pub warn: &'a [(usize, &'a str)],
+    pub find: Option<&'a str>,
+}
+
 pub struct Search {
     pub field: Response,
     pub cleared: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldExtras<'a> {
+    pub icon: Option<Icon>,
+    pub unit: Option<&'a str>,
+    pub refused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticePress {
+    Action,
+    Dismiss,
 }
 
 pub struct Menu<'u> {
@@ -208,7 +228,7 @@ impl<'u> Menu<'u> {
         let c = self.kit.c;
         let (lo, hi) = (*range.start(), *range.end());
         let span = (hi - lo).max(f64::EPSILON);
-        let thumb = c.bar_zoom_thumb_size;
+        let thumb = c.slider_thumb_size;
         let before = *value;
         let (mut response, ()) = self.hit(id, Look::Slider, Sense::click_and_drag(), fixed(width, c.switch_height), |m, response| {
             let snap = |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
@@ -329,6 +349,11 @@ impl<'u> Menu<'u> {
         self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
     }
 
+    pub fn mono(&mut self, text: &str, ink: ColourRole, wrap: bool) {
+        let at = self.add(Style { min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Mono { text: text.to_owned(), ink, wrap });
+        self.speak(at, text);
+    }
+
     pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
         let dim = dim || self.quiet > 0;
         self.add(fixed(size, size), Kind::Icon { icon, ink, dim });
@@ -347,7 +372,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
-        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Span { from, to, height, role, round });
+        self.add(Style { position: Position::Absolute, ..Default::default() }, Kind::Span { from, to, height, role, round });
     }
 
     pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
@@ -449,12 +474,10 @@ impl<'u> Menu<'u> {
                 None => {}
             }
             let title = if item.danger { c.negative_ink } else { c.row_ink };
-            m.boxed(grow(column(c.menu_item_gap)), |m| {
-                m.label(item.label, TypeRole::Body, title, item.disabled);
-                if let Some(hint) = shown {
-                    m.label(hint, TypeRole::Label, c.overlay_quiet_ink, false);
-                }
-            });
+            m.label(item.label, TypeRole::Body, title, item.disabled);
+            if let Some(hint) = shown {
+                m.text(hint, TypeRole::Label, c.overlay_quiet_ink);
+            }
             if item.checked {
                 m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
             }
@@ -464,6 +487,9 @@ impl<'u> Menu<'u> {
             info.selected = item.checked.then_some(true);
             info
         });
+        if let Some(hint) = shown {
+            self.ctx().accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(hint));
+        }
         match held {
             Some(why) => {
                 self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
@@ -593,10 +619,15 @@ impl<'u> Menu<'u> {
     }
 
     pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
+        self.field_with(id, text, name, placeholder, FieldExtras { icon, unit: None, refused: false })
+    }
+
+    pub fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
+        let FieldExtras { icon, unit, refused } = extras;
         let c = self.kit.c;
         let hit = id.with("field");
         let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
-        let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Field, live: Live::default() });
+        let at = self.put(hit, style, Kind::Hit { id: hit, look: if refused { Look::Refused } else { Look::Field }, live: Live::default() });
         let font = self.kit.font(c.field_font);
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
@@ -615,6 +646,12 @@ impl<'u> Menu<'u> {
             }
             let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.field_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
             m.inside(leaf, |_| {});
+            if refused {
+                m.icon(Icon::Alert, c.picker_icon_size, c.negative_ink, false);
+            }
+            if let Some(unit) = unit {
+                m.text(unit, c.speed_unit_font, c.overlay_quiet_ink);
+            }
         });
         response
     }
@@ -736,6 +773,32 @@ impl<'u> Menu<'u> {
         })
     }
 
+    pub fn notice_row(&mut self, id: Id, tone: kit_ui::Severity, text: &str, action: Option<&str>, dismissible: bool) -> Option<NoticePress> {
+        let c = self.kit.c;
+        let ink = match tone {
+            kit_ui::Severity::Warning => c.warning_mark,
+            kit_ui::Severity::Error => c.negative_ink,
+        };
+        let mut pressed = None;
+        self.boxed(Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), align_items: AlignItems::FLEX_START, ..row(c.menu_row_gap) }, |m| {
+            m.icon(Icon::Alert, c.menu_icon_size, ink, false);
+            m.boxed(grow(column(c.menu_item_gap)), |m| {
+                m.said(text, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
+                if let Some(action) = action {
+                    m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| {
+                        if m.button_as(id.with("action"), ButtonKind::Secondary, ButtonSize::Small, None, action, true).clicked() {
+                            pressed = Some(NoticePress::Action);
+                        }
+                    });
+                }
+            });
+            if dismissible && m.ghost(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, c.popover_action_size, c.menu_icon_size).clicked() {
+                pressed = Some(NoticePress::Dismiss);
+            }
+        });
+        pressed
+    }
+
     pub fn accent_note(&mut self, icon: Icon, text: &str) {
         let c = self.kit.c;
         let radius = self.kit.tokens.radius.get(c.control_radius);
@@ -757,6 +820,10 @@ impl<'u> Menu<'u> {
     }
 
     pub fn select<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32) -> Option<T> {
+        self.select_marked(id, label, current, options, width, &Marks::default())
+    }
+
+    pub fn select_marked<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32, marks: &Marks<'_>) -> Option<T> {
         let c = self.kit.c;
         let shown = options.iter().find(|(value, _)| value == current).map_or("", |(_, name)| name.as_str());
         let trigger_id = id.with("trigger");
@@ -778,11 +845,24 @@ impl<'u> Menu<'u> {
             return None;
         }
         let mut chosen = None;
-        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width()).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width().max(c.widget_menu_min_width)).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
         let out = super::popover(&ctx, &self.kit, config, |m| {
+            let query_id = id.with("find");
+            let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+            if let Some(name) = marks.find {
+                let field = m.field(query_id.with("field"), &mut query, name, name, Some(Icon::Search));
+                m.scope.autofocus(&field);
+                ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+                m.space(c.menu_item_gap);
+            }
+            let wanted = query.trim().to_lowercase();
             let mut ids = Vec::new();
             for (at, (value, name)) in options.iter().enumerate() {
-                let response = m.choice(id.with(("option", at)), name, value == current);
+                if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
+                    continue;
+                }
+                let warn = marks.warn.iter().find(|(held, _)| *held == at).map(|(_, why)| *why);
+                let response = m.option_row(id.with(("option", at)), name, value == current, warn);
                 if value == current {
                     m.scope.autofocus(&response);
                 }
@@ -793,13 +873,50 @@ impl<'u> Menu<'u> {
                     }
                     m.scope.close();
                 }
+                if wanted.is_empty() && marks.rules.contains(&at) {
+                    m.rule();
+                }
             }
             kit_ui::menu_keys(&m.ctx(), &ids);
         });
         if out.closed {
+            ctx.data_mut(|data| data.remove::<String>(id.with("find")));
             kit_ui::popover_close(&ctx, id, true);
         }
         chosen
+    }
+
+    fn option_row(&mut self, id: Id, label: &str, checked: bool, warn: Option<&str>) -> Response {
+        let c = self.kit.c;
+        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+        let (response, ()) = self.hit(id, Look::Row { checked: false, danger: false }, Sense::click(), style, |m, _| {
+            m.label(label, TypeRole::Body, c.row_ink, false);
+            if warn.is_some() {
+                let dot = c.calendar_dot_size;
+                m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+            }
+            if checked {
+                m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            } else {
+                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
+            }
+        });
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
+            info.selected = checked.then_some(true);
+            info
+        });
+        match warn {
+            Some(why) => {
+                self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+                kit_ui::on_hover_tooltip(response, &self.kit, why, false)
+            }
+            None => response,
+        }
+    }
+
+    pub fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
+        self.prev.scroll(id).map(|scrolled| (scrolled.offset, scrolled.content, scrolled.view.height()))
     }
 
     pub fn buttons<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -813,7 +930,9 @@ impl<'u> Menu<'u> {
         let mut choice = ConfirmChoice::Pending;
         self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(c.popover_compact_pad) }, |m| {
             m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
-            m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
+            if !confirmation.detail.is_empty() {
+                m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
+            }
             m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
                 let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
                 if just_entered {

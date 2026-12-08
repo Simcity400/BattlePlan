@@ -534,6 +534,7 @@ fn map_entry() -> ViewEntry {
         size: Size { w: 7, h: 11 },
         options: Vec::new(),
         times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+        totals: None,
         map: true,
     }
 }
@@ -551,6 +552,7 @@ pub fn build() -> Catalogue {
             size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
             options: view.options.iter().map(option).collect(),
             times: time_kinds(view),
+            totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
             map: false,
         }))
         .collect();
@@ -609,7 +611,7 @@ fn spans_time(program: views::Program) -> bool {
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
-    if view.ranked() || view.family == views::Family::Breakdown {
+    if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
         return vec![TimeKind::Follow, TimeKind::Pin];
     }
     let kind = old_kind(view);
@@ -650,19 +652,41 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     catalogue::view(&view.kind, &view.view)
 }
 
-pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
-    let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
+pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode, last: i32) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    let given = periods(given, time, last);
+    match given {
+        std::borrow::Cow::Borrowed(given) => followed(given, time),
+        std::borrow::Cow::Owned(owned) => std::borrow::Cow::Owned(followed(&owned, time).into_owned()),
+    }
+}
+
+fn periods(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode, last: i32) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    use app_state::layout::TimeMode;
+    let (period, since, until) = match time {
+        TimeMode::Campaign => (views::flow::TOTAL, None, Some(i64::from(last))),
+        TimeMode::Range { from, to } => (views::flow::TOTAL, Some(i64::from(from)), Some(i64::from(to.min(last)))),
+        TimeMode::Follow | TimeMode::Pin(_) => (views::flow::RATE, None, None),
+    };
+    let held = matches!(given.get(views::flow::PERIOD.name), Some(OptionValue::Choice(chosen)) if chosen == period)
+        && given.get(views::flow::SINCE.name) == Some(&OptionValue::Number(since))
+        && given.get(views::flow::UNTIL.name) == Some(&OptionValue::Number(until));
+    if held || (period == views::flow::RATE && !given.contains_key(views::flow::PERIOD.name)) {
+        return std::borrow::Cow::Borrowed(given);
+    }
+    let mut owned = given.clone();
+    owned.insert(views::flow::PERIOD.name.to_owned(), OptionValue::Choice(period.to_owned()));
+    owned.insert(views::flow::SINCE.name.to_owned(), OptionValue::Number(since));
+    owned.insert(views::flow::UNTIL.name.to_owned(), OptionValue::Number(until));
+    std::borrow::Cow::Owned(owned)
+}
+
+fn followed(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
     let windowed = matches!(given.get(views::chart::WINDOW.name), Some(OptionValue::Choice(window)) if window != views::chart::START);
-    if !(recent || windowed) || time == app_state::layout::TimeMode::Follow {
+    if !windowed || time == app_state::layout::TimeMode::Follow {
         return std::borrow::Cow::Borrowed(given);
     }
     let mut grown = given.clone();
-    if recent {
-        grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
-    }
-    if windowed {
-        grown.insert(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::START.to_owned()));
-    }
+    grown.insert(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::START.to_owned()));
     std::borrow::Cow::Owned(grown)
 }
 
@@ -706,34 +730,19 @@ mod tests {
     }
 
     #[test]
-    fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
-        use app_state::layout::{OptionKind, OptionValue, TimeMode};
-        let recent: std::collections::BTreeMap<String, OptionValue> = [(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::RECENT.to_owned()))].into();
-        assert_eq!(*super::while_following(&recent, TimeMode::Follow), recent, "following playback keeps the recent window");
-        for time in [TimeMode::Campaign, TimeMode::Pin(40), TimeMode::Range { from: 10, to: 40 }] {
-            assert_eq!(super::while_following(&recent, time)[views::chart::PLAYBACK], OptionValue::Choice(views::chart::GROW.to_owned()), "{time:?} shows every hour, as the old app did");
-        }
-        let built = super::build();
-        let mut offered = 0;
-        for entry in &built.views {
+    fn no_view_offers_the_old_follow_mode_or_window_length_and_value_axis_bounds_are_numbers() {
+        use app_state::layout::OptionKind;
+        for entry in &super::build().views {
             let named = |name: &str| entry.options.iter().find(|option| option.name == name);
             let names: std::collections::BTreeSet<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
             assert_eq!(names.len(), entry.options.len(), "{:?} names each of its options once", entry.view);
-            if let Some(follow) = named(views::chart::PLAYBACK) {
-                offered += 1;
-                assert!(matches!(&follow.kind, OptionKind::Choice { choices, .. } if choices.len() == 2), "{:?}", entry.view);
-                assert!(matches!(named("days").map(|days| &days.kind), Some(OptionKind::Count { min: 7, max: 3650, default: Some(_) })), "{:?} names its window length", entry.view);
-                let view = super::find(&entry.view).unwrap();
-                let options = super::options(view, &std::collections::BTreeMap::new()).unwrap();
-                assert_eq!(view.program.trailing(&options).flatten().is_some(), options.choice(views::chart::PLAYBACK) == views::chart::RECENT, "{:?} reads its recent window from its own options", entry.view);
-            }
+            assert!(named("playback").is_none() && named("days").is_none(), "{:?}: While Following Playback and Window Length In Days left for the Live windows", entry.view);
             for bound in [views::chart::FROM.name, views::chart::TO.name] {
                 if let Some(option) = named(bound) {
                     assert!(matches!(option.kind, OptionKind::Number { .. }), "{:?} {bound}", entry.view);
                 }
             }
         }
-        assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
     }
 
     #[test]
@@ -750,7 +759,7 @@ mod tests {
         let built = super::build();
         let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
         let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
-        let lined = ["air-force-size", "army-size", "factories", "territory"];
+        let lined = ["air-force-size", "air-kills-losses", "army-size", "command-power", "equipment-produced", "factories", "naval-losses", "navy-size", "nuclear-arsenal", "occupation-trend", "political-power", "raid-tally", "ships-produced", "stability", "territory"];
         let areas = ["ruling-party", "supply-health", "world-tension"];
         let timelines = ["factions", "idea-timeline", "research", "spirit-history", "wars"];
         let months = ["army-losses-by-month", "dockyard-spending", "military-factory-spending"];
@@ -761,14 +770,22 @@ mod tests {
             let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();
             let opens = if entry.view.kind == "weather-by-region" { "month" } else { "start" };
             assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: opens.into() }, "{:?}: a new line chart grows from the campaign start, and Weather By Region opens on the last month", entry.view);
-            assert!(!entry.options.iter().any(|option| option.name == views::chart::PLAYBACK || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
+            assert!(!entry.options.iter().any(|option| option.name == "playback" || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
         }
         let year = std::collections::BTreeMap::from([(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::YEAR.to_owned()))]);
         let view = app_state::layout::ViewRef { kind: "army-size".into(), view: "lines".into() };
         assert_eq!(super::window_label(&view, &year, TimeMode::Follow).as_deref(), Some("Year"), "the time chip reads Live · Year");
         assert_eq!(super::window_label(&view, &year, TimeMode::Campaign), None);
-        assert_eq!(super::while_following(&year, TimeMode::Campaign)[views::chart::WINDOW.name], OptionValue::Choice(views::chart::START.to_owned()), "a fixed time mode draws every hour");
-        assert_eq!(*super::while_following(&year, TimeMode::Follow), year);
+        assert_eq!(super::while_following(&year, TimeMode::Campaign, i32::MAX)[views::chart::WINDOW.name], OptionValue::Choice(views::chart::START.to_owned()), "a fixed time mode draws every hour");
+        assert_eq!(*super::while_following(&year, TimeMode::Follow, i32::MAX), year);
+        let period = |time: TimeMode| {
+            let given = super::while_following(&year, time, 900);
+            [views::flow::PERIOD.name, views::flow::SINCE.name, views::flow::UNTIL.name].map(|name| given.get(name).cloned())
+        };
+        let number = |n: Option<i64>| Some(OptionValue::Number(n));
+        assert_eq!(period(TimeMode::Campaign), [Some(OptionValue::Choice(views::flow::TOTAL.to_owned())), number(None), number(Some(900))], "Whole Campaign totals the branch up to its last hour");
+        assert_eq!(period(TimeMode::Range { from: 10, to: 2_000 }), [Some(OptionValue::Choice(views::flow::TOTAL.to_owned())), number(Some(10)), number(Some(900))], "a range totals from its start to its end, no later than the recording");
+        assert_eq!(period(TimeMode::Pin(40)), [None, None, None], "a pinned date reads the rate and adds nothing");
     }
 
     #[test]

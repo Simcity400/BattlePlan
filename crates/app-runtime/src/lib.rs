@@ -10,6 +10,7 @@ pub mod linux_update;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;
+#[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
 pub mod reveal;
@@ -55,6 +56,6 @@ pub(crate) mod popovers {
     pub use app_base::ui_types::IconMenu;
 }
 pub(crate) mod settings_page {
-    pub use app_base::chrome_host::{EXPORT_THEME, FFMPEG_PATH, IMPORT_THEME, STORE_IMAGE, encoders_note};
+    pub use app_base::chrome_host::{EXPORT_THEME, FFMPEG_PATH, IMPORT_THEME, STORE_IMAGE, encoders};
     pub use app_base::ui_types::{DraftRefused, Folder};
 }

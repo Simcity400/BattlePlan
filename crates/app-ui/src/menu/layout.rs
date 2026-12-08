@@ -107,6 +107,20 @@ impl Text<'_> {
         lines
     }
 
+    fn mono(&self, text: &str, wrap: bool, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
+        let style = &self.tokens.diagnostics;
+        let measure = |line: &str| self.measure.width(line, style).ceil();
+        let widest = text.split('\n').map(measure).fold(0.0, f32::max);
+        let room = match available.width {
+            AvailableSpace::Definite(w) => w,
+            AvailableSpace::MinContent if wrap => 0.0,
+            AvailableSpace::MinContent | AvailableSpace::MaxContent => widest,
+        };
+        let width = known.width.unwrap_or_else(|| widest.min(room.max(0.0)));
+        let lines = mono_lines(text, wrap, width.max(1.0), &measure).len().max(1);
+        Size { width, height: known.height.unwrap_or(lines as f32 * style.line_height) }
+    }
+
     fn size(&self, text: &str, role: TypeRole, lines: Lines, known: Size<Option<f32>>, available: Size<AvailableSpace>, wrap_at: f32) -> Size<f32> {
         let full = self.width(text, role);
         let line = self.line_height(role);
@@ -125,12 +139,33 @@ impl Text<'_> {
     }
 }
 
+pub fn mono_lines(text: &str, wrap: bool, room: f32, width: &dyn Fn(&str) -> f32) -> Vec<String> {
+    if !wrap {
+        return text.split('\n').map(str::to_owned).collect();
+    }
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let indent: String = paragraph.chars().take_while(|ch| ch.is_whitespace()).collect();
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let candidate = if line.is_empty() { format!("{indent}{word}") } else { format!("{line} {word}") };
+            if !line.is_empty() && width(&candidate) > room {
+                lines.push(std::mem::replace(&mut line, format!("{indent}{word}")));
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn(Id) -> f32) -> Laid {
     let mut tree: TaffyTree<usize> = TaffyTree::new();
     let mut ids: Vec<NodeId> = Vec::with_capacity(nodes.len());
     let mut children: Vec<Vec<NodeId>> = vec![Vec::new(); nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
-        let made = if matches!(node.kind, Kind::Text { .. }) { tree.new_leaf_with_context(node.style.clone(), at) } else { tree.new_leaf(node.style.clone()) };
+        let made = if matches!(node.kind, Kind::Text { .. } | Kind::Mono { .. }) { tree.new_leaf_with_context(node.style.clone(), at) } else { tree.new_leaf(node.style.clone()) };
         let Ok(id) = made else { return Laid::default() };
         ids.push(id);
         if let Some(parent) = node.parent {
@@ -154,6 +189,7 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
         let at = context.map(|at| *at);
         taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
             Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
+            Some(Kind::Mono { text: words, wrap, .. }) => text.mono(words, *wrap, known, available),
             _ => Size::ZERO,
         })
     });
@@ -166,7 +202,10 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
     for (at, node) in nodes.iter().enumerate() {
         let Ok(l) = tree.layout(ids[at]) else { continue };
         let (ox, oy) = node.parent.map_or((0.0, 0.0), |p| (laid.items[p].rect.x0, laid.items[p].rect.y0 + shift[p]));
-        let rect = Rect::new(ox + l.location.x, oy + l.location.y, ox + l.location.x + l.size.width, oy + l.location.y + l.size.height);
+        let rect = match (&node.kind, node.parent) {
+            (Kind::Span { .. }, Some(p)) => laid.items[p].rect.translate(0.0, shift[p]),
+            _ => Rect::new(ox + l.location.x, oy + l.location.y, ox + l.location.x + l.size.width, oy + l.location.y + l.size.height),
+        };
         let clip = node.parent.and_then(|p| clips[p]);
         if let Kind::Scroll { id } = node.kind {
             let content = children[at].first().and_then(|&inner| tree.layout(inner).ok()).map_or(l.size.height, |inner| inner.size.height);

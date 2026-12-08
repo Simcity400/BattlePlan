@@ -1,0 +1,11 @@
+# 1417. Find a theme colour's uses by redrawing with it swapped, as T3 Code does
+
+The theme editor shows where a selected colour is used: a count in its header and a spotlight that dims the window except each use. Comparing final colours, as it first did, counted any mark whose colour happened to equal the selected one, and outlined whole layers. A use is now a mark that changes when the colour changes.
+
+To probe, the shell resolves the live tokens with the selected roles replaced by a sentinel, `#01FEA7`, or `#FE01A7` when a role already holds it, and rebuilds every visible scene with them: the frame planes and the menus into throwaway scenes, and each dashboard widget in place, rebuilt with the probe tokens and at once again with the live ones before anything is presented, with the restoring patch applied straight away. Nothing is derived again, so only the selected roles change. Marks pair between the live and the probe scene by key and their order under it, and a mark whose fill, second colour or glyph ink differs is a use; its laid bounds are read from the live scene every frame, so cut-outs follow moving marks without a new probe. Probes run on select, when the selected roles change, and at most every `usageRefreshMs` while the scenes change. A widget rebuilt for a probe loses any enter or exit fade in flight, which is why the probe is throttled rather than run each frame.
+
+Inspect resolves the mark under the pointer to a role the same way: the roles whose colour equals the mark's ink are its candidates, one wins at once, and among several the first whose swap changes that mark wins, fill before stroke, as T3 Code orders them.
+
+The spotlight's dimmer is the `fill-shade` role at 54%, the nearest family colour to T3 Code's rgb(2, 3, 8): family styles bind roles, not literals. It is drawn on the menu layer as strips around the cut-outs plus each cut-out's corners as arcs clipped to the corner, since the mark renderer has no mask; the editor and the menus it opens draw above it.
+
+[Probe](../../crates/app-runtime/src/shell.rs) · [Pairing](../../crates/scene-marks/src/scene.rs) · [Spotlight](../../crates/app-ui/src/spotlight.rs) · [Roles and resolution](../../crates/app-base/src/usage.rs)

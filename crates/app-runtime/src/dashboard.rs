@@ -320,7 +320,7 @@ fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
 fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
     let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
     let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time))));
+    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, content.extent.last))));
     let elsewhere = matches!(part_of(content, placement), Some(None));
     let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
@@ -979,18 +979,79 @@ impl Dashboard {
         }
     }
 
-    pub fn inks(&self) -> Vec<(Rect, Vec<scene_marks::Color>)> {
+    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Vec<(WidgetId, scene_marks::Key)> {
         let mut out = Vec::new();
-        for (at, widget) in self.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden) {
-            let scene = match &widget.drawn {
-                Drawn::Alone(panel) => Some(panel.scene()),
-                _ => self.hosted(at).map(|hosted| hosted.scene()),
+        for at in 0..self.widgets.len() {
+            if self.widgets[at].hidden {
+                continue;
+            }
+            let Some(before) = self.scene(at).map(scene_marks::Scene::painted) else { continue };
+            let id = self.widgets[at].id;
+            let repainted = match &mut self.widgets[at].drawn {
+                Drawn::Alone(panel) => {
+                    panel.rebuild(probe, Fades::NONE);
+                    let painted = panel.scene().painted();
+                    panel.rebuild(live, Fades::NONE);
+                    Some((painted, panel.patch()))
+                }
+                drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live)),
             };
-            let Some(scene) = scene else { continue };
-            let shown = self.shown_rect(widget);
-            out.extend(scene.inks().into_iter().map(|(rect, colours)| (rect.translate(shown.x0, shown.y0), colours)).filter(|(rect, _)| rect.x1 > shown.x0 && rect.x0 < shown.x1 && rect.y1 > shown.y0 && rect.y0 < shown.y1));
+            let Some((after, patch)) = repainted else { continue };
+            if !patch.is_empty() {
+                let _ = renderer.apply(id, &patch);
+            }
+            out.extend(app_base::usage::used(&before, &after).into_iter().map(|key| (id, key)));
         }
         out
+    }
+
+    pub fn probe_one(&mut self, id: WidgetId, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Option<(Vec<scene_marks::Painted>, Vec<scene_marks::Painted>)> {
+        let at = self.widgets.iter().position(|widget| widget.id == id)?;
+        let before = self.scene(at)?.painted();
+        let (after, patch) = match &mut self.widgets[at].drawn {
+            Drawn::Alone(panel) => {
+                panel.rebuild(probe, Fades::NONE);
+                let painted = panel.scene().painted();
+                panel.rebuild(live, Fades::NONE);
+                (painted, panel.patch())
+            }
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live))?,
+        };
+        if !patch.is_empty() {
+            let _ = renderer.apply(id, &patch);
+        }
+        Some((before, after))
+    }
+
+    fn scene(&self, at: usize) -> Option<&scene_marks::Scene> {
+        match &self.widgets.get(at)?.drawn {
+            Drawn::Alone(panel) => Some(panel.scene()),
+            _ => self.hosted(at).map(|hosted| hosted.scene()),
+        }
+    }
+
+    pub fn painted_bounds(&self, id: WidgetId, key: scene_marks::Key) -> Option<(Rect, f32)> {
+        let at = self.widgets.iter().position(|widget| widget.id == id && !widget.hidden)?;
+        let shown = self.shown_rect(&self.widgets[at]);
+        let (rect, radius) = self.scene(at)?.painted_bounds(key)?;
+        let rect = rect.translate(shown.x0, shown.y0);
+        let clipped = Rect::new(rect.x0.max(shown.x0), rect.y0.max(shown.y0), rect.x1.min(shown.x1), rect.y1.min(shown.y1));
+        (clipped.x1 > clipped.x0 && clipped.y1 > clipped.y0).then_some((rect, radius))
+    }
+
+    pub fn widget_id(&self, at: usize) -> Option<WidgetId> {
+        self.widgets.get(at).filter(|widget| !widget.hidden).map(|widget| widget.id)
+    }
+
+    pub fn painted_of(&self, id: WidgetId) -> Option<(Vec<scene_marks::Painted>, Rect)> {
+        let at = self.widgets.iter().position(|widget| widget.id == id)?;
+        Some((self.scene(at)?.painted(), self.shown_rect(&self.widgets[at])))
+    }
+
+    pub fn bounds_in(&self, id: WidgetId, key: scene_marks::Key) -> Option<(Rect, f32)> {
+        let at = self.widgets.iter().position(|widget| widget.id == id)?;
+        let shown = self.shown_rect(&self.widgets[at]);
+        self.scene(at)?.painted_bounds(key).map(|(rect, radius)| (rect.translate(shown.x0, shown.y0), radius))
     }
 
     pub fn faults(&self, at: usize) -> Option<String> {

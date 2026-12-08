@@ -10,7 +10,7 @@ pub fn view(kind: &str) -> ViewRef {
 }
 
 pub fn catalogue() -> Catalogue {
-    let entry = |kind: &str, min: Size, size: Size, options: Vec<OptionEntry>, times: Vec<TimeKind>| ViewEntry {
+    let entry = |kind: &str, min: Size, size: Size, options: Vec<OptionEntry>, times: Vec<TimeKind>| ViewEntry { totals: None,
         view: view(kind),
         title: kind.to_uppercase(),
         category: "Army".into(),
@@ -806,6 +806,80 @@ fn placements_saved_before_version_15_drop_their_map_overrides_once() {
 }
 
 #[test]
+fn line_views_saved_before_version_14_trade_the_old_follow_mode_for_the_nearest_live_window_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let (recent, grow) = (choice("Recent window"), choice("Grow to now"));
+    let days = |n: u32| OptionValue::Count(Some(n));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("naval-losses", "lines", 1, &[("playback", recent.clone()), ("days", days(14)), ("log", OptionValue::Toggle(true))]),
+        at("political-power", "default", 2, &[("playback", recent.clone()), ("days", days(120))]),
+        at("stability", "default", 3, &[("playback", recent), ("days", days(400))]),
+        at("raid-tally", "lines", 4, &[("playback", grow), ("days", days(30))]),
+        at("stability", "default", 5, &[]),
+        at("command-power", "default", 6, &[]),
+        at("army-size", "race", 7, &[("days", days(30))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":12", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
+    let window = |w: &str| ("window".to_owned(), choice(w));
+    assert_eq!(got, [
+        vec![("log".to_owned(), OptionValue::Toggle(true)), window("month")],
+        vec![window("quarter")],
+        vec![window("year")],
+        vec![window("start")],
+        vec![window("month")],
+        vec![window("start")],
+        vec![("days".to_owned(), days(30))],
+    ], "a recent window becomes the nearest Live window, growing to now becomes From Campaign Start, an unset mode keeps the view's old default, and other views keep what they hold");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 14 is read as it is");
+}
+
+#[test]
+fn flows_saved_before_version_13_show_ten_countries_and_a_rate_only_measure_leaves_whole_campaign_and_ranges_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)], time: TimeMode| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        time,
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let top = |n: Option<u32>| ("top", OptionValue::Count(n));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("trade-flows", "flow", 1, &[top(None)], TimeMode::Campaign),
+        at("trade-flows", "flow", 2, &[top(Some(15)), ("measure", choice("ic"))], TimeMode::Range { from: 10, to: 40 }),
+        at("volunteers", "default", 3, &[("follow", OptionValue::Country(Some("ITA".into())))], TimeMode::Range { from: 10, to: 40 }),
+        at("production-licences", "default", 4, &[top(None)], TimeMode::Pin(30)),
+        at("trade-flows", "matrix", 5, &[top(None)], TimeMode::Campaign),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":12", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(Vec<(String, OptionValue)>, TimeMode)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.options.clone().into_iter().collect(), p.time)).collect();
+    let want = |options: &[(&str, OptionValue)], time: TimeMode| (options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>(), time);
+    assert_eq!(got, [
+        want(&[top(Some(10))], TimeMode::Follow),
+        want(&[("measure", choice("ic")), top(Some(15))], TimeMode::Range { from: 10, to: 40 }),
+        want(&[("follow", OptionValue::Country(Some("ITA".into()))), top(Some(10))], TimeMode::Pin(40)),
+        want(&[top(Some(10))], TimeMode::Pin(30)),
+        want(&[top(None)], TimeMode::Campaign),
+    ], "an unset count shows ten, a chosen count and Always Show stay, and a measure counted only as a rate leaves Whole Campaign for Live and a range for its end; the IC measure keeps its range as a total; other views stay");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 13 is read as it is");
+}
+
+#[test]
 fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();
@@ -822,4 +896,30 @@ fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reload
     let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
     assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+}
+
+#[test]
+fn a_flow_measure_counted_as_a_total_offers_whole_campaign_and_ranges_and_a_rate_only_one_leaves_them() {
+    let measure = OptionEntry { name: "measure".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["units".into(), "ic".into()], default: "units".into() }, single_country: false, when: None };
+    let period = OptionEntry {
+        name: "flow-period".into(),
+        label: "Period".into(),
+        kind: OptionKind::Choice { choices: vec!["rate".into(), "total".into()], default: "rate".into() },
+        single_country: false,
+        when: Some(layout::When { option: "measure".into(), is: layout::Is::Choices(vec!["ic".into()]) }),
+    };
+    let entry = ViewEntry { totals: Some("flow-period".into()), view: view("flows"), title: "Flows".into(), category: "Economy".into(), min: Size { w: 3, h: 4 }, size: Size { w: 6, h: 8 }, options: vec![measure, period], times: vec![TimeKind::Follow, TimeKind::Pin], map: false };
+    let catalogue = Catalogue { views: vec![entry.clone()], presets: Vec::new(), pages: Vec::new() };
+    let placement = catalogue.placement(&view("flows"), PlacementId(1), None).unwrap();
+    let ic = BTreeMap::from([("measure".to_owned(), OptionValue::Choice("ic".into()))]);
+    assert_eq!(entry.times_for(&placement.options), [TimeKind::Follow, TimeKind::Pin], "units are a rate: Live and Pin only");
+    assert_eq!(entry.times_for(&ic), [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "IC is also counted over a period");
+    assert!(catalogue.changed(&placement, Change::Time(TimeMode::Campaign)).is_err(), "Whole Campaign is refused for a rate");
+    let totalled = catalogue.changed(&placement, Change::Option("measure".into(), OptionValue::Choice("ic".into()))).unwrap();
+    let ranged = catalogue.changed(&totalled, Change::Time(TimeMode::Range { from: 10, to: 40 })).unwrap();
+    assert_eq!(ranged.time, TimeMode::Range { from: 10, to: 40 });
+    let back = catalogue.changed(&ranged, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap();
+    assert_eq!(back.time, TimeMode::Pin(40), "a rate-only measure keeps the range's end as a pinned date");
+    let whole = catalogue.changed(&totalled, Change::Time(TimeMode::Campaign)).unwrap();
+    assert_eq!(catalogue.changed(&whole, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap().time, TimeMode::Follow, "and Whole Campaign becomes Live");
 }

@@ -63,6 +63,7 @@ pub enum Param {
     Rows(&'static str),
     Toggle { option: &'static str, on: &'static str, off: &'static str },
     Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
+    RangeStart,
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -289,7 +290,7 @@ impl fmt::Display for ViewError {
             ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
-            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
+            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead or a window of a log or history: {dataset} is a series, or the view's program takes nothing beside its first read"),
             ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
             ViewError::Shown { view, option, why } => write!(f, "{view} shows the option {option} only while another option holds a value, and {why}"),
         }
@@ -359,6 +360,10 @@ impl View {
         sides
     }
 
+    pub fn starts(&self) -> Vec<bool> {
+        self.sides().iter().map(|read| read.params.iter().any(|(_, param)| matches!(param, Param::RangeStart))).collect()
+    }
+
     pub fn hosted(&self) -> Result<(), ViewError> {
         let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
         let max_beside = match self.program {
@@ -369,11 +374,7 @@ impl View {
         if let Some(read) = self.beside().get(max_beside) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
-        let allowed_beside = |shape: dataset::Shape| match self.program {
-            Program::TimeChart(_) => matches!(shape, dataset::Shape::Table | dataset::Shape::Log | dataset::Shape::History),
-            _ => shape == dataset::Shape::Table,
-        };
-        if let Some(read) = self.beside().iter().find(|read| !allowed_beside(read.dataset.shape)) {
+        if let Some(read) = self.beside().iter().find(|read| read.dataset.shape == dataset::Shape::Series) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
         for option in self.options {
@@ -396,8 +397,10 @@ impl View {
                 let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
                     .params
                     .iter()
+                    .filter(|(_, param)| !matches!(param, Param::RangeStart))
                     .map(|(name, param)| {
                         let value = match param {
+                            Param::RangeStart => unreachable!("a range-start mark is no dataset parameter"),
                             Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),

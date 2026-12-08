@@ -286,6 +286,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
             }
             Action::Visible(on) => window.minimised = !on,
+            Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
             Action::PopOutLost => {
                 if let Some((token, _)) = popout.borrow().as_ref() {

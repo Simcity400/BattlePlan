@@ -113,7 +113,7 @@ fn race(options: &Options) -> Bind {
     } else {
         Bind::race(PLANES.key)
     };
-    Bind { ranks: true, label: Some(Arc::from(counted.label)), unit: Some(Arc::from(counted.unit)), ..views::common::countries(base, options) }
+    Bind { ranks: true, summed: true, label: Some(Arc::from(counted.label)), unit: Some(Arc::from(counted.unit)), ..views::common::countries(base, options) }
 }
 
 pub static RACE: View = View {

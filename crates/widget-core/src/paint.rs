@@ -62,6 +62,15 @@ pub fn clipped_lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rec
     });
 }
 
+pub fn lift_plate_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let radius = cx.radius(st.lift_radius);
+    let layers = cx.tokens.elevation.get(st.lift_shadow);
+    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+    shadow(out, key.child("shadow"), rect, radius, &layers);
+    out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+}
+
 pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
     let st = &cx.styles.bars;
     let (up_ink, down_ink) = (cx.ink(st.rank_up_mark), cx.ink(st.rank_down_mark));
@@ -149,11 +158,16 @@ pub struct LegendEntry {
     pub pattern: Pattern,
     pub id: Option<Arc<str>>,
     pub hidden: bool,
+    pub art: Option<crate::Art>,
 }
 
 impl LegendEntry {
     pub fn new(label: impl Into<String>, colour: Color) -> Self {
         Self { label: label.into(), colour, ..Self::default() }
+    }
+
+    pub fn art(self, art: Option<crate::Art>) -> Self {
+        Self { art, ..self }
     }
 
     pub fn toggles(self, id: Arc<str>, hidden: &[Arc<str>]) -> Self {
@@ -176,7 +190,8 @@ pub const FEWER: &str = "Fewer";
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
+    let art = if e.art.is_some() { l.art_width + l.swatch_gap } else { 0.0 };
+    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap + art }
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
@@ -330,8 +345,13 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             } else {
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
-            let tx = sw.x1 + l.swatch_gap;
-            x = match cx.fit_words(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)) {
+            let mut tx = sw.x1 + l.swatch_gap;
+            if let Some(art) = &e.art {
+                let place = Rect::from_size(tx, (top + f32::midpoint(row_h, -l.art_height)).round(), l.art_width, l.art_height);
+                crate::art::art(out, k.child("art"), place, art, 0.0, cx);
+                tx = place.x1 + l.swatch_gap;
+            }
+            x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
                     tx + t.width + l.entry_gap
@@ -348,6 +368,25 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 out.node(scene_marks::Node::new(key.child("note"), scene_marks::Role::Label, Rect::new(x, top, x + t.width, top + row_h)).name(n.to_owned()));
             }
         }
+    }
+}
+
+pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
+    let colour = paint.resolve(cx.tokens);
+    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
+        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
+    } else {
+        colour
+    }
+}
+
+pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
+    let colour = lifted(paint, cx);
+    if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
+        let st = &cx.styles.time_chart;
+        crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
+    } else {
+        colour
     }
 }
 

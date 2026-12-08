@@ -25,12 +25,54 @@ use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Cam
 use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MapPage {
+    #[default]
+    Graphics,
+    Layers,
+    Sound,
+    VisualMods,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "SectionWire")]
 pub enum Section {
     Folders,
     Appearance,
-    Map,
+    Map(MapPage),
     About,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SectionWire {
+    Paged(PagedSection),
+    Plain(PlainSection),
+}
+
+#[derive(Deserialize)]
+enum PagedSection {
+    Folders,
+    Appearance,
+    Map(MapPage),
+    About,
+}
+
+#[derive(Deserialize)]
+enum PlainSection {
+    Map,
+}
+
+impl From<SectionWire> for Section {
+    fn from(wire: SectionWire) -> Self {
+        match wire {
+            SectionWire::Paged(PagedSection::Folders) => Section::Folders,
+            SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
+            SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
+            SectionWire::Paged(PagedSection::About) => Section::About,
+            SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
