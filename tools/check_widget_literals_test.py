@@ -131,5 +131,69 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(self.run_in(Path(ROOT))[0], 0)
 
 
+CONTROLS = """use egui::Ui;
+
+pub fn row(ui: &mut Ui, m: &mut Menu<'_>, c: &ChromeStyle) {
+    let mut on = true;
+    ui.checkbox(&mut on, "Auto Record");
+    let tall = c.field_height + c.popover_action_size;
+    m.hit(id, Look::Segment { selected: true }, sense, style, |_, _| {});
+    m.add(style, Kind::Switch { value, live });
+    let quoted = "ui.checkbox( and Look::Row";
+    // ui.checkbox(&mut on, "in a comment") and c.field_height
+    m.hit(id, Look::Bare, sense, style, |_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    fn drawn(ui: &mut Ui) {
+        ui.checkbox(&mut true, "in a test");
+    }
+}
+"""
+
+
+class Controls(unittest.TestCase):
+    def test_controls_drawn_outside_the_kit_are_found_where_comments_strings_tests_and_bare_hits_are_not(self):
+        self.assertEqual(wl.control_findings(CONTROLS), [
+            (5, "egui control ui.checkbox"),
+            (6, "control size .field_height"),
+            (6, "control size .popover_action_size"),
+            (7, "control look Look::Segment"),
+            (8, "control look Kind::Switch"),
+        ])
+
+    def test_the_kit_and_tests_are_left_out_and_every_ui_crate_is_read(self):
+        self.assertFalse(wl.control_checked(Path("crates/app-ui/src/menu/controls.rs")))
+        self.assertFalse(wl.control_checked(Path("crates/app-ui/src/menu/paint.rs")))
+        self.assertFalse(wl.control_checked(Path("crates/app-ui/src/menu/tests.rs")))
+        self.assertFalse(wl.control_checked(Path("crates/chrome-controls/src/switch.rs")))
+        self.assertFalse(wl.control_checked(Path("crates/scene-style/src/generated.rs")))
+        for name in ["crates/app-ui/src/popovers.rs", "crates/recorder-app/src/view.rs", "crates/app-details-ui/src/battle_paint.rs", "crates/app-details/src/details/army.rs", "crates/widget-frame/src/lib.rs"]:
+            self.assertTrue(wl.control_checked(Path(name)), name)
+
+    def test_a_new_control_outside_the_kit_fails_and_the_baseline_only_falls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates" / "recorder-app" / "src"
+            source.mkdir(parents=True)
+            (source / "view.rs").write_text(CONTROLS, encoding="utf-8")
+            (root / "tools").mkdir()
+            (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
+            run = lambda *args: Ratchet.run_in(self, root, *args)
+            code, out = run()
+            self.assertEqual(code, 1)
+            self.assertIn("crates/recorder-app/src/view.rs:5: egui control ui.checkbox", out)
+            self.assertIn("5 found, the ratchet allows 0", out)
+            self.assertEqual(run("--write")[0], 1, "--write never raises the baseline")
+            (root / "tools" / "controls-ratchet.json").write_text(json.dumps({"crates/recorder-app/src/view.rs": 6}), encoding="utf-8")
+            code, out = run()
+            self.assertEqual(code, 1)
+            self.assertIn("below the ratchet's 6", out)
+            self.assertEqual(run("--write")[0], 0)
+            self.assertEqual(json.loads((root / "tools" / "controls-ratchet.json").read_text()), {"crates/recorder-app/src/view.rs": 5})
+            self.assertEqual(run()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
