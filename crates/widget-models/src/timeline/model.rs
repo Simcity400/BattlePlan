@@ -864,7 +864,7 @@ impl RunMut<'_> {
     }
 }
 
-pub const NOTHING_YET: &str = "Not Recorded";
+pub const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
