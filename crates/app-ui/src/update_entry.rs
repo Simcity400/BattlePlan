@@ -104,7 +104,7 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let availability = if shown.step.is_some() { chrome_controls::Availability::Open } else { chrome_controls::Availability::Held(shown.tip()) };
     let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::icon_button(ui, c, &kit.tokens, size, shown.glyph.icon(), &shown.name, availability));
     let button = kit_ui::on_hover_tooltip(button, kit, shown.tip(), false);
-    chrome_controls::update::marks(ui, c, &kit.frame, &kit.tokens, button.rect, shown.glyph, shown.failed, kit.reduced);
+    crate::update_marks::marks(ui, c, &kit.frame, &kit.tokens, button.rect, shown.glyph, shown.failed, kit.reduced);
     if button.clicked()
         && let Some(step) = shown.step
     {
