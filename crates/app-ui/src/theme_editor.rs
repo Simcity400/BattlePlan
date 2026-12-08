@@ -12,6 +12,7 @@ use crate::menu::{Kind as Mark, Look, Menu, build};
 use crate::settings_page::{DraftRefused, eased, since};
 
 pub const EDIT_THEME: &str = "Edit Theme";
+pub const THEME_NOT_USABLE: &str = "Theme Not Usable";
 pub const CREATE_THEME: &str = "Create Theme";
 pub const SAVE_CHANGES: &str = "Save Changes";
 pub const CANCEL: &str = "Cancel";
@@ -532,14 +533,15 @@ fn strip(m: &mut Menu<'_>, colours: &[scene_marks::Color]) {
     m.space(m.kit.space(SpaceRole::Xs));
 }
 
-fn gate(m: &mut Menu<'_>, refused: Option<&str>) {
+fn gate(m: &mut Menu<'_>, refused: Option<&str>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Xs);
     m.space(gap);
     m.row(gap, |m| match refused {
         Some(why) => {
-            m.icon(Icon::Alert, c.popover_small_icon_size, c.error_ink, false);
-            m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(why, TypeRole::Label, c.error_ink));
+            let shown = chrome_controls::status::failure(THEME_NOT_USABLE, "", why);
+            let press = m.boxed(build::grow(build::column(0.0)), |m| m.status(egui::Id::new("theme editor refused"), &shown));
+            acts.extend(crate::components::status_act(press, &shown, || None));
         }
         None => {
             let (safe, ()) = m.hit(egui::Id::new("theme editor gate"), Look::Bare, Sense::hover(), build::row(gap), |m, _| {
@@ -591,7 +593,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
         strip(m, &derived);
         let series: Vec<scene_marks::Color> = (0..shown_series()).filter_map(|slot| m.kit.tokens.series.slot(slot)).map(ink_of).collect();
         strip(m, &series);
-        gate(m, refused);
+        gate(m, refused, acts);
         return;
     }
     let filter_id = egui::Id::new("theme editor filter");
@@ -639,7 +641,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
             row(m, state, Pick::Series(slot), acts, "");
         }
     }
-    gate(m, refused);
+    gate(m, refused, acts);
 }
 
 fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {

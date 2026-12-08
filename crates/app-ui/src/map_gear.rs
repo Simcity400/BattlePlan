@@ -33,6 +33,7 @@ pub const REVERT: &str = "Revert";
 pub const RESET: &str = "Reset";
 pub const CANCEL: &str = "Cancel";
 pub const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
+pub const GAME_SETTINGS_UNREADABLE: &str = "Game Settings Unreadable";
 pub const NO_CAMPAIGN: &str = "Load a campaign to configure its map graphics and visual mods.";
 pub const ALL_COUNTRIES: &str = "All Countries";
 pub const PLAYERS_ONLY: &str = "Players Only";
@@ -208,10 +209,7 @@ pub fn failure_text(write: &MapWrite) -> Option<String> {
     } else {
         format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named(&labels))
     };
-    Some(match &write.why {
-        Some(why) => format!("{text} {why}"),
-        None => text,
-    })
+    Some(text)
 }
 
 pub fn retry(scope: &MapScope) -> AppEvent {
@@ -476,15 +474,31 @@ pub fn volume_row(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, 
     line(m, &scoped.label(label, Choice::Volume(sound)), TypeRole::Body, |m| volume_control(m, scoped, sound, label, acts));
 }
 
-pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
-    m.notice(kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
+pub const MAP_SETTINGS_NOT_SAVED: &str = "Map Settings Not Saved";
+pub const MODS_UNAVAILABLE: &str = "Mods Unavailable";
+pub const FOLDERS_UNSET: &str = "Folders Not Set";
+
+pub fn failure(m: &mut Menu<'_>, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
+    let press = m.status(id, shown);
+    acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
+}
+
+pub fn unsaved_status<'a>(write: &'a MapWrite, reason: &'a str) -> kit_ui::Status<'a> {
+    kit_ui::Status::failed(MAP_SETTINGS_NOT_SAVED).action(crate::chrome::TRY_AGAIN).reason(reason).details(write.why.as_deref().unwrap_or_default())
+}
+
+pub fn mods_failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
+    failure(m, egui::Id::new("visual mods failed"), &chrome_controls::status::failure(MODS_UNAVAILABLE, crate::chrome::TRY_AGAIN, why), Act::RefreshVisualMods, acts);
+}
+
+pub fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, FOLDERS_UNSET).action(crate::chrome::OPEN_FOLDER_SETTINGS).reason(crate::map_mods::NO_FOLDERS);
+    failure(m, egui::Id::new("visual mods folders unset"), &shown, Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), acts);
 }
 
 pub fn failure_line(m: &mut Menu<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
-    if let Some(text) = failure_text(&scoped.write)
-        && failure(m, &text)
-    {
-        acts.push(Act::app(retry(&scoped.scope)));
+    if let Some(reason) = failure_text(&scoped.write) {
+        failure(m, egui::Id::new("map settings not saved"), &unsaved_status(&scoped.write, &reason), Act::app(retry(&scoped.scope)), acts);
     }
 }
 

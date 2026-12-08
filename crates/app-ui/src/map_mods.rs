@@ -10,14 +10,19 @@ use crate::map_gear::{Inputs, Scoped};
 use crate::chrome::Act;
 
 pub const VISUAL_MODS: &str = "Visual Mods";
+pub const VISUAL_MODS_HELP: &str = "Installed mods supply artwork, fonts and interface text. The recording supplies the map and campaign data.";
 pub const SEARCH: &str = "Find A Mod";
 pub const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading…";
-pub const UNREAD: &str = "Couldn’t refresh installed mods.";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
 pub const NONE_FOUND: &str = "No Installed Mods Found.";
 pub const NONE_MATCH: &str = "No Matching Installed Mods.";
 pub const GONE: &str = "No Longer Installed";
+pub const MOD_UNREADABLE: &str = "Mod Unreadable";
+
+pub fn problem_status(problem: &str) -> crate::components::Status<'_> {
+    if problem == GONE { crate::components::Status::new(crate::components::StatusTone::Warning, GONE) } else { crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(problem) }
+}
 pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";
@@ -61,19 +66,15 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
     let c = m.kit.c;
     let chosen = chosen(scoped);
     m.row(c.menu_row_gap, |m| {
-        m.group(VISUAL_MODS);
+        let (heading, ()) = m.hit(egui::Id::new(("visual mods heading", format!("{:?}", scoped.scope))), crate::menu::Look::Bare, egui::Sense::hover(), crate::menu::build::row(0.0), |m, _| m.group(VISUAL_MODS));
+        heading.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, VISUAL_MODS));
+        crate::components::reason_tip(heading, &m.kit, VISUAL_MODS_HELP);
         m.filler();
         m.text(&count(chosen.len()), TypeRole::Label, c.quiet_ink);
     });
-    let reach = match scoped.scope {
-        MapScope::Global => "every campaign’s maps and widgets",
-        MapScope::Campaign(_) => "this recording’s maps and widgets",
-        MapScope::Tile(_) => "this map only",
-    };
-    m.note(&format!("Use installed mods for artwork, fonts and interface text on {reach}. The recording supplies the map geometry and campaign data."));
     let installed = match inputs.mods {
         Mods::Unread => {
-            m.note(NO_FOLDERS);
+            crate::map_gear::folders_unset(m, acts);
             return;
         }
         Mods::Reading { .. } => {
@@ -81,9 +82,7 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
             return;
         }
         Mods::Failed { why, .. } => {
-            if crate::map_gear::failure(m, &format!("{UNREAD} {why}")) {
-                acts.push(Act::RefreshVisualMods);
-            }
+            crate::map_gear::mods_failed(m, why, acts);
             return;
         }
         Mods::Read { mods, .. } => mods,
@@ -109,7 +108,9 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
             }
         });
         if let Some(problem) = &row.problem {
-            m.note(problem);
+            let shown = problem_status(problem);
+            let press = m.status(egui::Id::new(("visual mod problem", row.id.as_str())), &shown);
+            acts.extend(crate::components::status_act(press, &shown, || None));
         }
     }
     if shown.is_empty() {
