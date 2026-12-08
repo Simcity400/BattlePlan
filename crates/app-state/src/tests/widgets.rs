@@ -203,7 +203,7 @@ fn from_version_16_a_widget_writes_no_bound_default_and_a_change_to_the_default_
     assert!(!used.options.contains_key("top"), "Use Default clears the override");
     let reset = catalogue.placement(&five.view, five.id, Some(five.cell)).unwrap();
     assert!(!reset.options.contains_key("top"), "Reset Widget returns every bound option to following");
-    let pasted = catalogue.changed(&five, Change::Settings(Box::new(race.clone()))).unwrap();
+    let pasted = catalogue.changed(&five, Change::Settings(Box::new(race))).unwrap();
     assert!(!pasted.options.contains_key("top"), "pasting settings copies overrides only, so a following source leaves the target following");
 }
 
