@@ -21,6 +21,7 @@ pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
+pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
@@ -46,6 +47,13 @@ pub fn loading_parts(parts: &[&str]) -> String {
     line.join(", ")
 }
 
+pub fn battle_unavailable(map: &app_state::map::MapView, why: String) -> String {
+    match map {
+        app_state::map::MapView::Failed { why: failure, .. } => format!("{BATTLE_MAP_FAILED}: {failure}"),
+        _ => why,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -56,6 +64,17 @@ mod tests {
         assert_eq!(super::loading_parts(&six), "A, B, C, D, E, F", "six fit");
         let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         assert_eq!(super::loading_parts(&nine), "A, B, C, D, E, +4 More", "more than six show the first five and how many more");
+    }
+
+    #[test]
+    fn a_battle_window_names_a_failed_map_instead_of_waiting_for_it() {
+        use app_state::map::{Camera, MapView, Showing};
+        let showing = Showing { recording: app_state::session::RecordingId("r1".into()), path: "r1.battleplan".into(), branch: 1, revision: String::new(), joins: Default::default() };
+        let waits = || viewer::embed::BATTLE_WAITS.to_owned();
+        assert_eq!(super::battle_unavailable(&MapView::Closed { camera: Camera::default(), showing: Some(showing.clone()) }, waits()), waits(), "a map not yet open is waited for");
+        let failed = MapView::Failed { camera: Camera::default(), showing, why: "The game folder isn’t set.".into() };
+        let note = super::battle_unavailable(&failed, waits());
+        assert!(note != waits() && note.contains("The game folder isn’t set."), "a failed map is named with its reason, never waited for: {note}");
     }
 }
 

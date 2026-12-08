@@ -3542,7 +3542,7 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
-                        held.note = Some(why);
+                        held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
                         continue;
                     }
                 }
