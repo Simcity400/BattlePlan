@@ -5160,3 +5160,57 @@ fn a_profile_held_without_an_endpoint_refuses_by_name() {
     assert_eq!(refused.status.code(), Some(1), "{}", spoken(&refused.stderr));
     assert!(spoken(&refused.stderr).contains(app_shell::io::IN_USE), "{}", spoken(&refused.stderr));
 }
+
+fn resolved_widgets(snapshot: &Value, key: &str) -> Vec<(u64, Value)> {
+    snapshot["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| !w["resolved"][key].is_null()).map(|w| (w["placement"].as_u64().unwrap(), w["resolved"][key].clone())).collect()
+}
+
+#[test]
+fn highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset() {
+    app_shell::install();
+    let run = Run::new("widget-highlight");
+    let recording = run.recording("campaign");
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["widgets"] = json!({ "highlight": false });
+    let settle = || vec![frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([vec![frames(1), app(json!({ "Settings": saved.clone() }))], opened(&recording), settle()]), &[]);
+    let following = resolved_widgets(&first, "highlight");
+    assert!(!following.is_empty(), "the shown page holds a widget with a followed row");
+    assert!(following.iter().all(|(_, on)| *on == json!({ "Toggle": false })), "every following widget draws Settings › Widgets: {following:?}");
+    let chosen = following[0].0;
+    let steps = script([
+        vec![frames(1), app(json!({ "Settings": saved }))],
+        opened(&recording),
+        settle(),
+        vec![app(json!({ "Frames": { "Set": [chosen, { "Option": ["highlight", { "Toggle": true }] }] } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("overridden.json") })],
+        vec![app(json!({ "Go": { "Settings": "Widgets" } })), frames(3), json!({ "snapshot": run.path("page.json") })],
+        vec![app(json!({ "Pages": { "ResetOverrides": "Highlight" } })), frames(2), json!("settle"), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    let overridden = run.snapshot("overridden.json");
+    assert!(resolved_widgets(&overridden, "highlight").contains(&(chosen, json!({ "Toggle": true }))), "the gear's change is the widget's own value");
+    let layouts = serde_json::to_string(&overridden["documents"]["layouts"]).unwrap();
+    assert!(layouts.contains("\"highlight\":{\"Toggle\":true}"), "the override is saved with the widget");
+    assert!(find(&run.snapshot("page.json"), "1 Widget").is_some(), "the Widgets page counts the override in its pill");
+    assert!(find(&end, "1 Widget").is_none(), "Reset Overrides leaves no pill");
+    assert!(resolved_widgets(&end, "highlight").iter().all(|(_, on)| *on == json!({ "Toggle": false })), "after the reset the widget follows the global again");
+}
+
+#[test]
+fn countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept() {
+    app_shell::install();
+    let run = Run::new("widget-top");
+    let recording = run.recording("campaign");
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["widgets"] = json!({ "top": "Fifteen" });
+    let settle = || vec![frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([vec![frames(1), app(json!({ "Settings": saved.clone() }))], opened(&recording), settle()]), &[]);
+    let ranked = resolved_widgets(&first, "top");
+    assert!(!ranked.is_empty(), "the shown page holds a ranked widget");
+    assert!(ranked.iter().all(|(_, top)| *top == json!({ "Count": 15 })), "every following ranked widget shows 15: {ranked:?}");
+    let chosen = ranked[0].0;
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved }))], opened(&recording), settle(), vec![app(json!({ "Frames": { "Set": [chosen, { "Option": ["top", { "Count": 5 }] }] } })), frames(2), json!("settle"), frames(2)]]), &[]);
+    let after = resolved_widgets(&end, "top");
+    assert!(after.contains(&(chosen, json!({ "Count": 5 }))), "a widget's own 5 is kept over the global 15: {after:?}");
+    assert!(after.iter().filter(|(placement, _)| *placement != chosen).all(|(_, top)| *top == json!({ "Count": 15 })), "the others keep following");
+}
