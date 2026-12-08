@@ -6,7 +6,7 @@ The geometry is the frame's: rows of `footRowHeight` after a `footGap` from the 
 
 A path that does not fit keeps the current level first, then the parent, then the frame title, and collapses the ancestors between into one `…` crumb that steps back to the nearest hidden level and names the whole path on hover and to assistive technology. The independent Path and Total export switches apply to the frame's foot for every family.
 
-A hidden legend key shows a hollow swatch and its name struck through, as Flow's signed design asked, in every family's legend.
+A hidden legend key shows a hollow swatch and its name struck through, as Flow's signed design asked, in every family's legend. Every family's legend uses the legend tokens for its rows, swatches and side column, and folds through one rule (`paint::legend_fold`): a band keeps `foldRowCount` rows once the body is `wrapMinHeight` tall and one row below that, a side column keeps the rows its height holds, at least one key stays before the +N More control, and an opened legend lists every key with Fewer last. The narrow month chart's short legend is a cap on that rule, not a second one.
 
 ## The header folds in one order, with one width exception
 
