@@ -632,7 +632,7 @@ class UserPath(unittest.TestCase):
         return None if out == "UNCHANGED" else out[1:-1]
 
     def test_a_long_path_keeps_every_entry_and_gains_or_loses_only_the_install_folder(self):
-        folder = "C:/Users/someone/AppData/Local/Programs/BattlePlan".replace("/", os.sep)
+        folder = "D:/Apps/Programs/BattlePlan".replace("/", os.sep)
         long = ";".join(f"C:/Tools/tool-{n:03}/bin".replace("/", os.sep) for n in range(70))
         self.assertGreater(len(long), 1024, "longer than an NSIS string")
         added = self.entry("Add-PathEntry", long, folder)
