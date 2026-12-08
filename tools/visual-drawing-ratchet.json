@@ -7,9 +7,9 @@
   },
   "crates/app-base/src/details_layout.rs": {
     "&mutSceneBuilder": 1,
-    ".rect(Key::": 4,
-    ".text(Key::": 3,
     "RectStyle::fill": 6,
+    "SceneBuilder.rect(": 6,
+    "SceneBuilder.text(": 7,
     "SceneBuilder::new": 1,
     "tokens.colour": 2,
     "tokens.space": 4,
@@ -36,9 +36,10 @@
   },
   "crates/app-details/src/details/army.rs": {
     "&mutSceneBuilder": 2,
-    ".rect(Key::": 7,
-    ".text(Key::": 18,
     "RectStyle::fill": 9,
+    "SceneBuilder.art(": 1,
+    "SceneBuilder.rect(": 9,
+    "SceneBuilder.text(": 21,
     "SceneBuilder::new": 1,
     "styles.chrome": 23,
     "tokens.colour": 5,
@@ -48,11 +49,11 @@
   },
   "crates/app-details/src/details/land_battle.rs": {
     "&mutSceneBuilder": 5,
-    ".hatch(Key::": 1,
-    ".line(Key::": 3,
-    ".rect(Key::": 10,
-    ".text(Key::": 22,
     "RectStyle::fill": 10,
+    "SceneBuilder.hatch(": 1,
+    "SceneBuilder.line(": 3,
+    "SceneBuilder.rect(": 10,
+    "SceneBuilder.text(": 22,
     "styles.chrome": 2,
     "tokens.colour": 7,
     "tokens.space": 6,
@@ -60,9 +61,10 @@
   },
   "crates/app-details/src/details/leaders.rs": {
     "&mutSceneBuilder": 3,
-    ".rect(Key::": 8,
-    ".text(Key::": 33,
     "RectStyle::fill": 12,
+    "SceneBuilder.art(": 1,
+    "SceneBuilder.rect(": 12,
+    "SceneBuilder.text(": 39,
     "SceneBuilder::new": 1,
     "styles.chrome": 3,
     "tokens.colour": 6,
@@ -72,13 +74,14 @@
   "crates/app-details/src/details/mod.rs": {
     "&mutscene_marks::SceneBuilder": 1,
     "RectStyle::fill": 2,
+    "SceneBuilder.rect(": 2,
     "tokens.colour": 1
   },
   "crates/app-details/src/details/naval_battle.rs": {
     "&mutSceneBuilder": 5,
-    ".rect(Key::": 9,
-    ".text(Key::": 26,
     "RectStyle::fill": 9,
+    "SceneBuilder.rect(": 9,
+    "SceneBuilder.text(": 26,
     "styles.chrome": 3,
     "tokens.colour": 7,
     "tokens.space": 6,
@@ -86,9 +89,9 @@
   },
   "crates/app-details/src/details/production.rs": {
     "&mutSceneBuilder": 4,
-    ".rect(Key::": 10,
-    ".text(Key::": 13,
     "RectStyle::fill": 10,
+    "SceneBuilder.rect(": 10,
+    "SceneBuilder.text(": 18,
     "SceneBuilder::new": 1,
     "tokens.colour": 5,
     "tokens.radius": 2,
@@ -97,8 +100,10 @@
   },
   "crates/app-details/src/details/research.rs": {
     "&'amutSceneBuilder": 1,
-    ".rect(Key::": 4,
     "RectStyle::fill": 11,
+    "SceneBuilder.art(": 1,
+    "SceneBuilder.rect(": 11,
+    "SceneBuilder.text(": 13,
     "SceneBuilder::new": 1,
     "tokens.colour": 2,
     "tokens.radius": 5,
@@ -120,25 +125,30 @@
   },
   "crates/app-harness/src/bin/glass-shot.rs": {
     "&mutSceneBuilder": 1,
-    ".glass(Key::": 1,
-    ".line(Key::": 1,
-    ".rect(Key::": 6,
-    ".text(Key::": 7,
     "RectStyle::fill": 6,
+    "SceneBuilder.art(": 1,
+    "SceneBuilder.glass(": 1,
+    "SceneBuilder.line(": 1,
+    "SceneBuilder.rect(": 6,
+    "SceneBuilder.text(": 7,
     "SceneBuilder::new": 7
   },
   "crates/app-harness/src/bin/heat-bench.rs": {
     "FamilyStyles::at": 1
   },
   "crates/app-harness/src/bin/scene-shot.rs": {
-    ".rect(Key::": 1,
-    ".text(Key::": 2,
     "RectStyle::fill": 1,
+    "SceneBuilder.rect(": 1,
+    "SceneBuilder.text(": 2,
     "SceneBuilder::new": 1
   },
   "crates/app-harness/src/bin/shell-shot/icons.rs": {
     "&mutSceneBuilder": 2,
-    "RectStyle::fill": 1
+    "RectStyle::fill": 1,
+    "SceneBuilder.band(": 1,
+    "SceneBuilder.line(": 1,
+    "SceneBuilder.rect(": 1,
+    "SceneBuilder.sector(": 1
   },
   "crates/app-harness/src/bin/shell-shot/layout.rs": {
     ".compute_layout(": 1,
@@ -157,10 +167,12 @@
   },
   "crates/app-harness/src/bin/shell-shot/paint.rs": {
     "&mutSceneBuilder": 8,
-    ".hatch(Key::": 1,
-    ".rect(Key::": 9,
-    ".text(Key::": 3,
     "RectStyle::fill": 12,
+    "SceneBuilder.art(": 3,
+    "SceneBuilder.hatch(": 1,
+    "SceneBuilder.rect(": 12,
+    "SceneBuilder.shadow(": 5,
+    "SceneBuilder.text(": 4,
     "SceneBuilder::new": 4
   },
   "crates/app-harness/src/breakdown_page.rs": {
@@ -187,13 +199,16 @@
   },
   "crates/app-harness/src/page.rs": {
     "&mutSceneBuilder": 1,
-    ".glass(Key::": 1,
-    ".hatch(Key::": 2,
-    ".line(Key::": 3,
-    ".rect(Key::": 10,
-    ".text(Key::": 18,
     "FamilyStyles::at": 1,
     "RectStyle::fill": 9,
+    "SceneBuilder.art(": 1,
+    "SceneBuilder.glass(": 1,
+    "SceneBuilder.hatch(": 2,
+    "SceneBuilder.line(": 3,
+    "SceneBuilder.rect(": 10,
+    "SceneBuilder.sector(": 1,
+    "SceneBuilder.shadow(": 1,
+    "SceneBuilder.text(": 18,
     "SceneBuilder::new": 5,
     "styles.table": 1,
     "tokens.motion": 2
@@ -359,6 +374,8 @@
   },
   "crates/widget-core/src/art.rs": {
     "RectStyle::fill": 2,
+    "out.b.art(": 2,
+    "out.b.art_lifted(": 1,
     "out.b.hatch(": 1,
     "out.b.rect(": 3,
     "styles.frame": 2,
@@ -374,7 +391,8 @@
     "RectStyle::fill": 3,
     "out.b.area(": 2,
     "out.b.line(": 5,
-    "out.b.rect(": 3
+    "out.b.rect(": 3,
+    "out.b.sector(": 2
   },
   "crates/widget-core/src/list.rs": {
     "styles.frame": 1
@@ -385,9 +403,11 @@
   "crates/widget-core/src/paint.rs": {
     "RectStyle::fill": 5,
     "out.b.area(": 2,
+    "out.b.dashed(": 1,
     "out.b.hatch(": 2,
     "out.b.line(": 4,
     "out.b.rect(": 6,
+    "out.b.shadow(": 1,
     "out.b.text(": 5,
     "styles.bars": 2,
     "styles.frame": 4,

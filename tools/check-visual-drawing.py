@@ -15,12 +15,14 @@ from dev_visual import production_source, visual_crates
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "tools/visual-drawing-ratchet.json"
+MARK = (r"(?:rect|gradient|radial|text|art(?:_lifted)?|line|dashed|area|tiled_area|band|sector|"
+        r"turning_arc|arc|image|hatch|shadow|glass|group)")
 SIGNALS = {
     "scene": r"\b(?:SceneBuilder|RectStyle)\s*::\s*(?:new|default|fill|stroke)\b|"
              r"&\s*(?:'\w+\s+)?mut\s+(?:scene_marks\s*::\s*)?SceneBuilder\b|"
              r"\bimpl\s+(?:widget_core\s*::\s*)?Family\s+for\b|"
-             r"\bout\s*\.\s*b\s*\.\s*(?:rect|text|area|glass|line|image|group|arc|hatch)\s*\(|"
-             r"\.\s*(?:rect|text|area|glass|line|image|group|arc|hatch)\s*\(\s*(?:scene_marks\s*::\s*)?Key\s*::",
+             rf"\bout\s*\.\s*b\s*\.\s*{MARK}\s*\(|"
+             rf"\.\s*{MARK}\s*\(\s*(?:scene_marks\s*::\s*)?Key\s*::",
     "layout": r"\b(?:TaffyTree|LayoutJob)\s*::|\.\s*(?:new_leaf(?:_with_context)?|new_with_children|compute_layout(?:_with_measure)?)\s*\(|"
               r"\bStyle\s*\{\s*(?:display|position|size|padding|flex_direction|align_items)\s*:",
     "style": r"\b(?:FamilyStyles|Tokens)\s*::\s*(?:at|new)\b|\bstyles\s*\.\s*(?:chrome|frame|legend|bars|table|card|meter|heat_matrix|heat_lanes|breakdown|flow|timeline|time_chart|missing)\b|"
@@ -33,6 +35,8 @@ SIGNALS = {
             r"\b(?:m|menu)\s*\.\s*(?:button_as|field_with|search|boxed|keyed|button|add)\s*\(",
 }
 SITE = re.compile("|".join(f"(?P<{kind}>{expr})" for kind, expr in SIGNALS.items()))
+BUILDER = re.compile(r"\b(\w+)\s*(?::\s*&\s*(?:'\w+\s+)?mut\s+|=\s*)"
+                     r"(?:scene_marks\s*::\s*)?SceneBuilder\b")
 TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DELIMITER = re.compile(r"[{};]")
 
@@ -63,7 +67,18 @@ def test_items(text):
 def sites(text):
     code = mask_rust(text)
     code = mask(code, test_items(code))
-    return [(m.lastgroup, code.count("\n", 0, m.start()) + 1, m[0]) for m in SITE.finditer(code)]
+    names = sorted(set(BUILDER.findall(code)))
+    pattern = SITE
+    if names:
+        call = rf"\b(?:{'|'.join(names)})\s*\.\s*{MARK}\s*\("
+        pattern = re.compile(SITE.pattern + rf"|(?P<builder>{call})")
+    found = []
+    for match in pattern.finditer(code):
+        kind, operation = match.lastgroup, match[0]
+        if kind == "builder":
+            kind, operation = "scene", "SceneBuilder." + operation.split(".", 1)[1].lstrip()
+        found.append((kind, code.count("\n", 0, match.start()) + 1, operation))
+    return found
 
 
 def candidates(root):
