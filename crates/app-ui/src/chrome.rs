@@ -1505,8 +1505,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
         expanded: app.expanded().filter(|_| app.page() == Location::Analytics),
     };
-    frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
-    frame.motion.step(dt);
+    frame.motion.frame(&goals, &kit.tokens.motion, kit.reduced, dt);
     let float = if peek {
         Float::Peek
     } else if narrow {

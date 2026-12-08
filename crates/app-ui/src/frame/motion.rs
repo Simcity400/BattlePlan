@@ -45,8 +45,9 @@ impl Tween {
     }
 
     pub fn aim_after(&mut self, to: f32, curve: Curve, delay: f32, reduced: bool) {
+        let started = (to - self.to).abs() > f32::EPSILON;
         self.aim(to, curve, reduced);
-        if self.moving() {
+        if started && self.moving() {
             self.elapsed = -delay;
         }
     }
@@ -96,6 +97,11 @@ pub struct Motion {
 }
 
 impl Motion {
+    pub fn frame(&mut self, goals: &Goals, m: &Motions, reduced: bool, dt: f32) {
+        self.step(dt);
+        self.aim(goals, m, reduced);
+    }
+
     pub fn aim(&mut self, goals: &Goals, m: &Motions, reduced: bool) {
         let snap = reduced || !self.started;
         self.started = true;
@@ -286,6 +292,12 @@ mod tests {
         motion.step(0.010);
         let back = motion.expansion().expect("the widget is lying back");
         assert!(back.grow < 1.0 && back.others == 0.0, "the others wait a beat before they return: {back:?}");
+        for _ in 0..6 {
+            motion.aim(&goals(), &motions, false);
+            motion.step(1.0 / 60.0);
+        }
+        let returning = motion.expansion().expect("the widget is still lying back");
+        assert!(returning.others > 0.0, "a beat later the others are fading back in, however often the goal is aimed again: {returning:?}");
         for _ in 0..30 {
             motion.aim(&goals(), &motions, false);
             motion.step(1.0 / 60.0);
@@ -296,6 +308,19 @@ mod tests {
         motion.aim(&goals(), &motions, true);
         motion.step(0.0);
         assert_eq!(motion.expansion(), None, "and restores at once");
+    }
+
+    #[test]
+    fn a_motion_asked_for_on_the_first_frame_after_a_long_rest_starts_there_rather_than_finishing_in_the_gap() {
+        let motions = motions();
+        let mut motion = Motion::default();
+        motion.frame(&goals(), &motions, false, 1.0 / 60.0);
+        motion.frame(&Goals { expanded: Some(PlacementId(4)), side: 0.0, ..goals() }, &motions, false, 5.0);
+        assert_eq!(motion.expansion().map(|e| e.grow), Some(0.0), "five idle seconds do not count towards a motion asked for after them");
+        assert!(motion.side.moving());
+        motion.frame(&Goals { expanded: Some(PlacementId(4)), side: 0.0, ..goals() }, &motions, false, 1.0 / 60.0);
+        let grow = motion.expansion().map_or(0.0, |e| e.grow);
+        assert!(grow > 0.0 && grow < 1.0 && motion.side.moving(), "the widget grows and the sidebar hides over the frames that follow: {grow}");
     }
 
     #[test]

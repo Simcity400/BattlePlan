@@ -832,7 +832,7 @@ fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone
         vec![frames(30), header.clone(), frames(1), ctrl_enter.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("expanded.json") })],
         vec![export, frames(3), json!({ "snapshot": run.path("expanded-export.json") }), app(json!({ "Export": "Dismiss" })), frames(2)],
         vec![json!({ "press": format!("Configure {title}") }), frames(10), json!({ "snapshot": run.path("menu.json") }), escape.clone(), frames(10), json!({ "snapshot": run.path("menu-closed.json") })],
-        vec![escape.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("restored.json") })],
+        vec![escape, frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("restored.json") })],
         vec![header.clone(), header.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("double.json") })],
         vec![ctrl_enter.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("toggled.json") })],
         vec![header.clone(), frames(1), ctrl_enter.clone(), frames(5), app(json!({ "Pages": "Edit" })), frames(30), json!("settle"), frames(2), ctrl_enter, header.clone(), header, frames(30)],
