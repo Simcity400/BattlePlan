@@ -525,6 +525,8 @@ pub struct Shell {
     renderer_size: Pixels,
     maximised: bool,
     pub(crate) full_screen: Option<FullScreen>,
+    pub agent: Option<String>,
+    pub agent_stop: bool,
     overlaying: Option<Overlaying>,
     popout_central: egui::Rect,
     popout_menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
@@ -865,6 +867,8 @@ impl Shell {
             renderer_size: [0, 0],
             maximised: false,
             full_screen: None,
+            agent: None,
+            agent_stop: false,
             overlaying: None,
             popout_central: egui::Rect::ZERO,
             popout_menu_scene: None,
@@ -1710,6 +1714,7 @@ impl Shell {
             brand: self.brand_art,
             maximised: self.maximised,
             full_screen: self.full_screen == Some(FullScreen::Main),
+            agent: self.agent.as_deref(),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1743,6 +1748,10 @@ impl Shell {
         for act in out.acts {
             match act {
                 Act::App(event) => self.act(*event),
+                Act::AgentStop => {
+                    self.agent_stop = true;
+                    self.agent = None;
+                }
                 Act::RetryMap => self.act(AppEvent::Map(self.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry)),
                 Act::RetryCountries => {
                     if let Some(role) = self.app.campaigns().shown_role() {

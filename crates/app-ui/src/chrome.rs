@@ -1645,6 +1645,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
+        agent: shown.agent.map(str::to_owned),
         tools: frame_tools(shown),
         notices: {
             let lines = notice_lines(app);
