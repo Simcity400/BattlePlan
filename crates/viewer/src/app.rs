@@ -420,6 +420,10 @@ impl Viewer {
         std::mem::take(&mut self.apart_shapes)
     }
 
+    fn shows_own_loading(&self) -> bool {
+        !self.dashboard_map && !self.embedded
+    }
+
     fn loading_cover(&self, visuals: &egui::Visuals) -> egui::Color32 {
         loading_cover(self.host_canvas, visuals)
     }
@@ -768,6 +772,7 @@ pub struct Viewer {
     overlay_style: hud::OverlayStyle,
     pub(crate) chrome_apart: bool,
     pub(crate) host_canvas: Option<egui::Color32>,
+    pub(crate) embedded: bool,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -1356,6 +1361,7 @@ impl Viewer {
             overlay_style: hud::OverlayStyle::default(),
             chrome_apart: false,
             host_canvas: None,
+            embedded: false,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -4590,7 +4596,7 @@ impl Viewer {
                 &mut self.scene_target,
                 &mut self.placed,
             );
-            if !painted_early && !self.dashboard_map {
+            if !painted_early && self.shows_own_loading() {
                 ui.centered_and_justified(|ui| {
                     ui.spinner();
                 });
@@ -5511,7 +5517,7 @@ impl Viewer {
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
             ui.ctx().request_repaint();
-            if !self.dashboard_map {
+            if self.shows_own_loading() {
                 ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
             }
             return Ok(());
@@ -7008,7 +7014,7 @@ impl Viewer {
             None => ui,
         };
         let diagnostics = self.diagnostics_shown();
-        if (loading_art && !self.dashboard_map) || diagnostics {
+        if (loading_art && self.shows_own_loading()) || diagnostics {
             let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;
             map_overlay(
@@ -7018,7 +7024,7 @@ impl Viewer {
                 self.interface_points,
                 &overlay_style,
                 |ui, height| {
-                    if loading_art && !self.dashboard_map {
+                    if loading_art && self.shows_own_loading() {
                         ui.spinner();
                     }
                     if diagnostics {
@@ -7133,8 +7139,10 @@ impl Viewer {
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
             map_painter.rect_filled(cover, 0.0, self.loading_cover(ui.visuals()));
-            if !self.dashboard_map {
+            if self.shows_own_loading() {
                 ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            }
+            if !self.dashboard_map {
                 self.scene_target.request = None;
                 self.rendered = None;
                 return Ok(());
@@ -7752,7 +7760,7 @@ impl Viewer {
                         return true;
                     }
                     if self.loading.is_some() {
-                        if !self.dashboard_map {
+                        if self.shows_own_loading() {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(100.0);
                                 ui.spinner();
@@ -7760,7 +7768,7 @@ impl Viewer {
                         }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                     } else if self.building_scene() || !self.document_fallback_current() {
-                        if !self.dashboard_map {
+                        if self.shows_own_loading() {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(100.0);
                                 ui.spinner();
