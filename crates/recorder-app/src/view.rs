@@ -24,6 +24,8 @@ const BODY_GAP: f32 = 10.0;
 const CARD_RADIUS: u8 = 10;
 const ROW_HEIGHT: f32 = 36.0;
 const DIMMED: f32 = 0.45;
+const CARD_GAP: f32 = 10.0;
+const CARD_LINE_GAP: f32 = 2.0;
 const STRONG_FIT: f32 = 0.9;
 
 const KEPT_FRAMES: u64 = 60;
@@ -259,10 +261,10 @@ impl Draw<'_> {
         ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
         let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
         let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
-        if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, "Minimise", false).clicked() {
+        if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, words::MINIMISE, false).clicked() {
             self.act(Act::Minimise);
         }
-        if kit::caption(ui, self.kit, close, Icon::Close, "Close", true).clicked() {
+        if kit::caption(ui, self.kit, close, Icon::Close, words::CLOSE, true).clicked() {
             self.act(Act::Close);
         }
         let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
@@ -351,56 +353,71 @@ impl Draw<'_> {
         let country = words::name_parts(&card.name).0.to_owned();
         self.card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                self.flag(ui, card.flag.as_ref(), &card.name, &country, FLAG);
-                let text_room = (ui.available_width() - 80.0).max(60.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.set_width(text_room);
-                    self.card_name(ui, &card.name, card.temporary, text_room);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        self.dot(ui, card.dot);
-                        ui.label(self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary));
-                        if let Some(when) = &card.when {
-                            ui.label(self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
-                        }
-                    });
-                });
-                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    match card.action {
-                        Some(CardAction::Stop) => {
-                            let stop = kit::button(ui, self.kit, if asking { Kind::Primary } else { Kind::Secondary }, "\u{25a0} Stop", true);
-                            stop.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, asking, "Stop"));
-                            self.focus(&stop, Focus::Stop);
-                            if stop.clicked() {
-                                self.act(Act::ToggleAsk);
-                            }
-                        }
-                        Some(CardAction::Record) => {
-                            if kit::record_button(ui, self.kit).clicked() {
-                                self.act(Act::Record);
-                            }
-                        }
-                        Some(CardAction::Open) => {
-                            if self.button(ui, Kind::Primary, "Open", true) {
-                                self.act(Act::Open(model.snapshot.recording.clone()));
-                            }
-                        }
-                        None => {}
-                    }
-                    if let Some(bytes) = card.size {
-                        ui.label(self.kit.text(words::size(bytes), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(words::SIZE_ON_DISK);
-                    }
-                });
-            });
+            self.card_row(ui, &card, &country, asking);
             if asking {
                 self.rule(ui);
                 self.question(ui);
             }
         });
+    }
+
+    fn card_row(&mut self, ui: &mut Ui, card: &words::Card, country: &str, asking: bool) {
+        let model = self.model;
+        let block = ui.id().with("card text block");
+        let height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(FLAG.y);
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let flag_rect = egui::Rect::from_min_size(egui::pos2(row.left(), row.center().y - FLAG.y / 2.0), FLAG);
+        let mut flag_ui = ui.new_child(egui::UiBuilder::new().max_rect(flag_rect));
+        self.flag(&mut flag_ui, card.flag.as_ref(), &card.name, country, FLAG);
+        let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let action = match card.action {
+            Some(CardAction::Stop) => {
+                let stop = kit::button(&mut action_ui, self.kit, if asking { Kind::Primary } else { Kind::Secondary }, "\u{25a0} Stop", true);
+                stop.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, asking, "Stop"));
+                self.focus(&stop, Focus::Stop);
+                if stop.clicked() {
+                    self.act(Act::ToggleAsk);
+                }
+                Some(stop.rect)
+            }
+            Some(CardAction::Record) => {
+                let record = kit::record_button(&mut action_ui, self.kit);
+                if record.clicked() {
+                    self.act(Act::Record);
+                }
+                Some(record.rect)
+            }
+            Some(CardAction::Open) => {
+                let open = kit::button(&mut action_ui, self.kit, Kind::Primary, "Open", true);
+                if open.clicked() {
+                    self.act(Act::Open(model.snapshot.recording.clone()));
+                }
+                Some(open.rect)
+            }
+            None => None,
+        };
+        let right = action.map_or(row.right(), |rect| rect.left() - CARD_GAP);
+        let text_rect = egui::Rect::from_min_max(egui::pos2(flag_rect.right() + CARD_GAP, row.top()), egui::pos2(right.max(flag_rect.right() + CARD_GAP), row.bottom()));
+        let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        let room = text_rect.width();
+        self.card_name(&mut text_ui, &card.name, card.temporary, room);
+        text_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+            self.dot(ui, card.dot);
+            ui.label(self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary));
+            if let Some(when) = &card.when {
+                ui.label(self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+            }
+        });
+        if let Some(bytes) = card.size {
+            text_ui.label(self.kit.text(format!("On Disk {}", words::size(bytes)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(words::SIZE_ON_DISK);
+        }
+        let measured = text_ui.min_rect().height().max(FLAG.y).ceil();
+        if (measured - height).abs() >= 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(block, measured));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn waiting_row(&mut self, ui: &mut Ui) {

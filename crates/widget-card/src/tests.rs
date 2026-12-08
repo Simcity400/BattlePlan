@@ -8,7 +8,7 @@ use widget_core::testing::{Expected, KeptKit, MonoMeasure, Names, Poke, Refused,
 use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, ArtAtlas, Body, Clock, Ctx, Family, Fixed, Format, FrameContent, Intent, Mods, Nav, NumberFormat, Out, Panel, Percent, Picture, Pose, Shown, Target, TextValue, Value};
-use widget_meter::Who;
+use crate::meter::Who;
 
 use crate::facts::{CHANGE_PARTIAL, Way, change_of};
 use crate::model::{FLAG_KEY, then_key};
@@ -183,7 +183,7 @@ fn refused_models() -> Vec<RefusedCase> {
     words_flag.head.set(FLAG_KEY, Cell::Text(text("ARV")));
     let mut unplaced = base.clone();
     unplaced.meters = {
-        let mut b = widget_meter::MeterBuilder::new(HOUR, "Progress", percent());
+        let mut b = crate::meter::MeterBuilder::new(HOUR, "Progress", percent());
         b.meter("focus", Who::named("Fall Gelb"), fraction(450), known(1));
         b.meter("xp", Who::named("Experience"), known(40), known(100));
         b.meter("orphan", Who::named("Nobody places me"), known(1), known(2));
@@ -352,7 +352,7 @@ fn a_narrow_card_cuts_text_only_after_a_whole_word() {
         for mk in d.layout.head.heroes.iter().flat_map(|h| h.drawn.marks.iter()).chain(d.layout.visible.iter().flat_map(|p| p.marks.iter())) {
             match mk {
                 crate::Mark::Text { text, .. } => push(text),
-                crate::Mark::Meter(row) => row.marks.iter().for_each(|m| if let widget_meter::row::Mark::Text { text, .. } = m { push(text) }),
+                crate::Mark::Meter(row) => row.marks.iter().for_each(|m| if let crate::meter::row::Mark::Text { text, .. } = m { push(text) }),
                 _ => {}
             }
         }
@@ -425,7 +425,7 @@ fn text_ends(marks: &[crate::Mark]) -> Vec<f32> {
             crate::Mark::Text { origin, text, .. } => ends.push(origin.x + text.width),
             crate::Mark::Meter(row) => {
                 for m in &row.marks {
-                    if let widget_meter::row::Mark::Text { origin, text, .. } = m {
+                    if let crate::meter::row::Mark::Text { origin, text, .. } = m {
                         ends.push(origin.x + text.width);
                     }
                 }
@@ -637,7 +637,7 @@ fn a_meter_fill_moves_between_proven_readings_holds_an_unread_end_and_keeps_its_
         let d = draw_with(&kit, &kit.cx(), m, Some(next), &CardState::default(), Rect::new(0.0, 0.0, 640.0, 600.0));
         let p = placed(&d.layout, "experience");
         let row = p.marks.iter().find_map(|mk| if let crate::Mark::Meter(r) = mk { Some(r.clone()) } else { None }).unwrap();
-        let rect = row.marks.iter().find_map(|mk| if let widget_meter::row::Mark::Fill { rect, .. } = mk { Some(*rect) } else { None });
+        let rect = row.marks.iter().find_map(|mk| if let crate::meter::row::Mark::Fill { rect, .. } = mk { Some(*rect) } else { None });
         (rect, row.spoken.printed)
     };
     let (moving, printed) = fill(&dossier(known(190), false), &dossier(known(200), false));
@@ -1221,10 +1221,10 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
             .marks
             .iter()
             .filter_map(|m| match m {
-                widget_meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
-                widget_meter::row::Mark::Track { rect, .. } | widget_meter::row::Mark::Art { rect, .. } => Some(*rect),
-                widget_meter::row::Mark::Fill { rect, .. } => Some(union(rect.from, rect.to)),
-                widget_meter::row::Mark::Line { ends, .. } => {
+                crate::meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
+                crate::meter::row::Mark::Track { rect, .. } | crate::meter::row::Mark::Art { rect, .. } => Some(*rect),
+                crate::meter::row::Mark::Fill { rect, .. } => Some(union(rect.from, rect.to)),
+                crate::meter::row::Mark::Line { ends, .. } => {
                     let (a, b) = (ends.from, ends.to);
                     Some(Rect::new(a.0.x.min(a.1.x).min(b.0.x).min(b.1.x), a.0.y.min(a.1.y).min(b.0.y).min(b.1.y), a.0.x.max(a.1.x).max(b.0.x).max(b.1.x), a.0.y.max(a.1.y).max(b.0.y).max(b.1.y)))
                 }
@@ -1312,7 +1312,7 @@ fn next_meter_schema_invalidates_tween() {
     let (now, next) = (card(), card());
     let mut swapped = card();
     let mut columns = swapped.meters.rows.columns().to_vec();
-    let (vi, mi) = (swapped.meters.rows.column(widget_meter::col::VALUE).unwrap(), swapped.meters.rows.column(widget_meter::col::MAX).unwrap());
+    let (vi, mi) = (swapped.meters.rows.column(crate::meter::col::VALUE).unwrap(), swapped.meters.rows.column(crate::meter::col::MAX).unwrap());
     let (vk, mk) = (columns[vi].key.clone(), columns[mi].key.clone());
     columns[vi].key = mk;
     columns[mi].key = vk;
@@ -1329,7 +1329,7 @@ fn next_meter_schema_invalidates_tween() {
     let fresh = Card::layout(&now, Some(&swapped), &state, body, &cx);
     let fill = |l: &CardLayout| {
         placed(l, "m").marks.iter().find_map(|mk| match mk {
-            crate::Mark::Meter(row) => row.marks.iter().find_map(|m| if let widget_meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }),
+            crate::Mark::Meter(row) => row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }),
             _ => None,
         })
     };
@@ -1351,13 +1351,13 @@ fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
     assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
 }
 
-fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (widget_meter::MeterModel, widget_meter::MeterLayout) {
-    let mut b = widget_meter::MeterBuilder::new(HOUR, "Progress", Format::Integer);
+fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (crate::meter::MeterModel, crate::meter::MeterLayout) {
+    let mut b = crate::meter::MeterBuilder::new(HOUR, "Progress", Format::Integer);
     let r = b.meter("m", row.who(), row.value.clone(), row.max.clone());
     let _ = row.extras(r);
     let m = b.build().unwrap().into_model();
     let _ = kit;
-    let l = widget_meter::Meters::layout(&m, None, &widget_meter::MeterState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
+    let l = crate::meter::Meters::layout(&m, None, &crate::meter::MeterState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
     (m, l)
 }
 
@@ -1390,7 +1390,7 @@ impl MeterRowGen {
         }
     }
 
-    fn extras<'a>(&self, mut r: widget_meter::MeterMut<'a>) -> widget_meter::MeterMut<'a> {
+    fn extras<'a>(&self, mut r: crate::meter::MeterMut<'a>) -> crate::meter::MeterMut<'a> {
         for t in &self.ticks {
             r = r.threshold(t.clone(), Some(text("Mark")));
         }
@@ -1417,13 +1417,13 @@ fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String
     if mp.row.spoken.spoken != cp.spoken.spoken {
         return Err(format!("spoken {:?} against {:?}", mp.row.spoken.spoken, cp.spoken.spoken));
     }
-    let mt = widget_meter::tooltip(&mm, &ml, &widget_meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
+    let mt = crate::meter::tooltip(&mm, &ml, &crate::meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
     let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
     if mt.rows != ct.rows {
         return Err(format!("tooltip {:?} against {:?}", mt.rows, ct.rows));
     }
     let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
-    let mut a: Vec<(String, Shown)> = widget_meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
+    let mut a: Vec<(String, Shown)> = crate::meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
     let mut b: Vec<(String, Shown)> = Card::drawn(&cm, &cl).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
     a.sort();
     b.sort();
@@ -1442,7 +1442,7 @@ fn embedded_meter_preserves_missing_art() {
     let cp = placed(&cl, "m");
     assert_eq!(shown_as(&cm, &cl, "m", "art"), Some(Shown::Missing), "the card reports the missing flag");
     assert!(!cp.spoken.spoken.contains("picture not available"), "{}", cp.spoken.spoken);
-    assert!(cp.marks.iter().any(|mk| matches!(mk, crate::Mark::Meter(r) if r.marks.iter().any(|m| matches!(m, widget_meter::row::Mark::Art { .. })))), "the card draws the named placeholder");
+    assert!(cp.marks.iter().any(|mk| matches!(mk, crate::Mark::Meter(r) if r.marks.iter().any(|m| matches!(m, crate::meter::row::Mark::Art { .. })))), "the card draws the named placeholder");
     assert_eq!(seam(&cx, &kit, &row, 640.0), Ok(()));
 }
 

@@ -119,6 +119,7 @@ mod warning_lines_tests;
 mod spine_tests;
 
 const MAP_INPUT_OWNER: &str = "map camera input owner";
+pub const MAP_COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 
 const SETTLES: u32 = 8;
 
@@ -780,6 +781,7 @@ pub struct Viewer {
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
+    status_look: Option<Box<(scene_style::Tokens, scene_style::FamilyStyles)>>,
     pub(crate) chrome_apart: bool,
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
@@ -1373,6 +1375,7 @@ impl Viewer {
             mode_handover: None,
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
+            status_look: None,
             chrome_apart: false,
             host_canvas: None,
             embedded: false,
@@ -2035,8 +2038,10 @@ impl Viewer {
         &mut self,
         tokens: &scene_style::Tokens,
         styles: &scene_style::FamilyStyles,
+        reduced: bool,
     ) {
-        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles);
+        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles, reduced);
+        self.status_look = Some(Box::new((tokens.clone(), *styles)));
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
@@ -2979,11 +2984,12 @@ impl Viewer {
         if self.map_warnings.is_empty() {
             return;
         }
-        if ui
-            .small_button(format!("{} data limitations", self.map_warnings.len()))
-            .clicked()
-        {
+        let (limits, copy) = ui.horizontal(|ui| (ui.small_button(format!("{} Data Limitations", self.map_warnings.len())).clicked(), ui.small_button(chrome_controls::status::COPY_DETAILS).clicked())).inner;
+        if limits {
             self.diagnostics_open = !self.diagnostics_open;
+        }
+        if copy {
+            ui.ctx().copy_text(self.map_warnings.join("\n"));
         }
         if self.diagnostics_open {
             viewer_runtime::diagnostics_panel::warning_list(ui, &self.map_warnings, max_height);
@@ -7824,13 +7830,16 @@ impl Viewer {
                             });
                         }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    } else if let Some(error) = self.reported_error() {
-                        let error_ink = self.overlay_style.error_ink;
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.heading("The map could not open");
-                            ui.colored_label(error_ink, error);
-                        });
+                    } else if let Some(error) = self.reported_error().map(str::to_owned) {
+                        let reduced = self.overlay_style.reduced;
+                        let held = self.status_look.get_or_insert_with(|| Box::new(hud::default_look()));
+                        let (tokens, styles) = (&held.0, &held.1);
+                        let shown = chrome_controls::status::failure(MAP_COULD_NOT_OPEN, "", &error);
+                        let hooks = chrome_controls::status::Hooks { reduced, ..chrome_controls::status::Hooks::plain() };
+                        let press = chrome_controls::status::status(ui, chrome_controls::status::Theme::of(styles, tokens), egui::Id::new("viewer map failed"), &shown, chrome_controls::status::Layout::Plate, &hooks);
+                        if let (Some(chrome_controls::status::Press::Copy), Some(details)) = (press, shown.details) {
+                            ui.ctx().copy_text(details.to_owned());
+                        }
                     }
                     false
                 })

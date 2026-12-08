@@ -3,9 +3,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use scene_marks::{Key, Point, Rect};
 
-use crate::facts;
-use crate::layout::{self, BreakdownLayout, Cx, Ink, Mark, Size, colour_of, dimmed, key, on_fill};
-use crate::level::{Colour, Piece, Shown};
+use crate::breakdown::facts;
+use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, Size, colour_of, dimmed, key, on_fill};
+use crate::breakdown::level::{Colour, Piece, Shown};
 
 const START: f32 = -FRAC_PI_2;
 
@@ -134,10 +134,10 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let mut anchors = HashMap::new();
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    let detail_h = crate::detail::heights(c, &details, content.width(), content.height(), !has_parts);
+    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {
-        crate::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
+        crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
     if has_parts {
         let cols = layout::columns(c.size, c.model.spec.0.form);

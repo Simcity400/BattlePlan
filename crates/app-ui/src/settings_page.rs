@@ -4,12 +4,11 @@ use std::path::PathBuf;
 use app_state::app::{App, AppEvent, Location, MapPage, Section};
 use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent};
-use egui::Sense;
 use scene_style::{Mode, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Severity, Size};
+use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Size};
 use crate::icons::Icon;
 pub use crate::menu::{eased, since};
 use crate::components::Availability;
@@ -552,9 +551,9 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
         m.boxed(inner, |m| {
             if let Save::Failed { why, .. } = app.settings().state() {
-                if m.notice(Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN)) {
-                    acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
-                }
+                let shown = chrome_controls::status::failure(crate::chrome::SETTINGS_NOT_SAVED, crate::chrome::TRY_AGAIN, why);
+                let press = m.status(egui::Id::new("settings not saved"), &shown);
+                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)))));
                 m.space(c.settings_row_pad_x);
             }
             let compact = compact(&c, window);
@@ -568,9 +567,10 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
     });
 }
 
-pub fn for_this_session(path: &std::path::Path) -> String {
-    format!("This session uses “{}”, given when BattlePlan was started. The folder saved here is used the next time.", path.display())
-}
+pub const IN_USE_THIS_SESSION: &str = "In Use This Session";
+pub const THEME_NOT_IMPORTED: &str = "Theme Not Imported";
+pub const THEME_NOT_EXPORTED: &str = "Theme Not Exported";
+pub const IMAGE_NOT_ADDED: &str = "Image Not Added";
 
 fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
@@ -581,7 +581,6 @@ fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: 
         Folder::Recordings => session.recordings.as_ref(),
     };
     lined(m, folder.search_id(), first, Height::Row, folder.label(), |m| {
-        let c = m.kit.c;
         let saved = folder.get(settings).map(|path| path.display().to_string()).unwrap_or_default();
         let id = egui::Id::new(("folder", folder));
         let focused = m.ctx().memory(|memory| memory.has_focus(id));
@@ -597,17 +596,22 @@ fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: 
         if !focused && !saved.is_empty() {
             held_tip(m, response, &saved);
         }
-        if let Some(path) = given {
-            let size = m.kit.icon_button();
-            let (clock, ()) = m.hit(id.with("session"), crate::menu::Look::Bare, Sense::hover(), build::centred(build::fixed(size.hit, size.hit)), |m, _| m.icon(Icon::Clock, size.glyph, c.warning_ink, false));
-            clock.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, for_this_session(path)));
-            held_tip(m, clock, &for_this_session(path));
-        }
         let choose = m.button_as(id.with("choose"), Kind::Secondary, Size::Small, None, CHOOSE, true);
         if kit_ui::on_hover_tooltip(choose, &m.kit, &format!("Choose the {}", folder.label().to_lowercase()), false).clicked() {
             acts.push(Act::PickFolder(folder));
         }
     });
+    if let Some(path) = given {
+        let shown = path.display().to_string();
+        lined(m, folder.search_id(), false, Height::Row, IN_USE_THIS_SESSION, |m| {
+            let (c, field) = (m.kit.c, m.kit.field());
+            let style = Style { size: taffy::Size { width: length(c.settings_path_width), height: length(field.height) }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, padding: build::pad(field.pad_x, 0.0), align_items: AlignItems::CENTER, ..build::row(0.0) };
+            let id = egui::Id::new(("folder in use", folder));
+            let held = m.field_face(id, false, style, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
+            held.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{IN_USE_THIS_SESSION}: {shown}")));
+            held_tip(m, held, &shown);
+        });
+    }
 }
 
 fn folders(m: &mut Menu<'_>, app: &App, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
@@ -774,8 +778,16 @@ fn files_status(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {
                 }
             });
         }),
-        Files::Failed { why, .. } => settings_row(m, "appearance.file_status", false, Height::Row, |m| {
-            if m.notice(Severity::Error, why, Some(crate::chrome::DISMISS)) {
+        Files::Failed { job, why } => settings_row(m, "appearance.file_status", false, Height::Row, |m| {
+            let title = match job {
+                app_state::files::Job::ImportTheme { .. } => THEME_NOT_IMPORTED,
+                app_state::files::Job::ExportTheme { .. } => THEME_NOT_EXPORTED,
+                app_state::files::Job::StoreImage { .. } => IMAGE_NOT_ADDED,
+            };
+            let shown = chrome_controls::status::failure(title, crate::chrome::TRY_AGAIN, why);
+            let press = m.status(egui::Id::new("file job failed"), &shown);
+            acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(AppEvent::Files(app_state::files::FilesEvent::Retry)))));
+            if m.button_as(egui::Id::new("file job dismiss"), Kind::Quiet, Size::Small, None, crate::chrome::DISMISS, true).clicked() {
                 acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
             }
         }),

@@ -10,8 +10,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowAttributesExtWindows, WindowExtWindows},
-    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
     window::{Icon, Window, WindowLevel},
 };
 
@@ -31,13 +30,13 @@ impl Gpu {
         let ask = |fallback: bool| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(&surface), apply_limit_buckets: false }))
         };
-        let adapter = ask(false).or_else(|_| ask(true)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
+        let adapter = ask(true).or_else(|_| ask(false)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
         let descriptor = wgpu::DeviceDescriptor { label: Some("recorder panel"), required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
         let format = egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&adapter).formats).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;
         let size = window.inner_size();
         let config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("The graphics adapter can’t draw in this window.")?;
-        let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoVsync, view_formats: Vec::new(), ..config };
+        let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoNoVsync, desired_maximum_frame_latency: 1, view_formats: Vec::new(), ..config };
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
         Ok(Self { surface, device, queue, config, renderer })
@@ -103,6 +102,7 @@ impl Gpu {
 
 pub struct PanelWindow {
     pub window: Arc<Window>,
+    pub instance: u64,
     gpu: Gpu,
     ctx: egui::Context,
     state: egui_winit::State,
@@ -139,7 +139,7 @@ fn work_area(bounds: Area) -> Option<Area> {
 }
 
 impl PanelWindow {
-    pub fn build(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>) -> Result<Self, String> {
+    pub fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, instance: u64) -> Result<Self, String> {
         let attributes = Window::default_attributes()
             .with_title(app_update::recorder_name())
             .with_decorations(false)
@@ -162,7 +162,7 @@ impl PanelWindow {
         ctx.set_global_style(kit.style());
         let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, proxy.clone());
-        Ok(Self { window, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
+        Ok(Self { window, instance, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
     }
 
     pub fn event(&mut self, event: &WindowEvent) -> bool {
@@ -206,8 +206,9 @@ impl PanelWindow {
             let frame = kit.panel();
             let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                out = view::draw(ui, kit, model, now, pictures);
-                ui.min_rect().height()
+                let content = ui.vertical(|ui| view::draw(ui, kit, model, now, pictures));
+                out = content.inner;
+                content.response.rect.height()
             });
             kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
             let margins = frame.total_margin().sum().y;
@@ -240,74 +241,45 @@ impl PanelWindow {
         f64::from(self.height)
     }
 
+    pub fn show(&self, activate: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNOACTIVATE};
+        if activate {
+            self.show_window(SW_SHOW);
+            self.focus();
+        } else {
+            self.show_window(SW_SHOWNOACTIVATE);
+        }
+        self.window.request_redraw();
+    }
+
+    pub fn hide(&self) {
+        self.show_window(windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE);
+    }
+
+    pub fn focus(&self) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd) };
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        // SAFETY: the handle names this live window, owned by this thread.
+        self.hwnd().is_some_and(|hwnd| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) } != 0)
+    }
+
+    fn show_window(&self, how: windows_sys::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, how) };
+        }
+    }
+
     fn hwnd(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match self.window.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as windows_sys::Win32::Foundation::HWND),
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
             _ => None,
         }
-    }
-
-    pub fn show(&self) {
-        self.no_activate(false);
-        self.window.set_window_level(WindowLevel::AlwaysOnTop);
-        self.window.set_visible(true);
-        self.window.focus_window();
-        self.window.request_redraw();
-    }
-
-    pub fn show_quietly(&self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow};
-        let Some(hwnd) = self.hwnd() else {
-            self.show();
-            return;
-        };
-        self.no_activate(true);
-        // SAFETY: the handle is this live window's own; neither call activates it.
-        unsafe {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-        }
-        self.window.request_redraw();
-    }
-
-    pub fn no_activate(&self, on: bool) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
-        let Some(hwnd) = self.hwnd() else { return };
-        // SAFETY: the handle is this live window's own; only its extended style bit changes.
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = if on { style | WS_EX_NOACTIVATE as isize } else { style & !(WS_EX_NOACTIVATE as isize) };
-            if next != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-            }
-        }
-    }
-
-    pub fn settle(&self) {
-        self.no_activate(false);
-        self.window.set_window_level(WindowLevel::Normal);
-    }
-
-    pub fn minimise(&self) {
-        self.window.set_skip_taskbar(false);
-        self.window.set_minimized(true);
-    }
-
-    pub fn restored(&self) -> bool {
-        if self.window.is_minimized() == Some(true) {
-            return false;
-        }
-        self.window.set_skip_taskbar(true);
-        true
-    }
-
-    pub fn restore(&self) {
-        self.window.set_minimized(false);
-        self.window.set_skip_taskbar(true);
-        self.window.focus_window();
-    }
-
-    pub fn minimised(&self) -> bool {
-        self.window.is_minimized() == Some(true)
     }
 }

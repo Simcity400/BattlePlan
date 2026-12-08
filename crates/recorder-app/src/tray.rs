@@ -16,7 +16,7 @@ use windows_sys::Win32::{
             NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GWLP_USERDATA, GetWindowLongPtrW, HICON,
+            AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GWLP_USERDATA, GetMessageTime, GetWindowLongPtrW, HICON,
             HMENU, ICONINFO, MENUINFO, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIM_STYLE, MNS_NOCHECK, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
             SetMenuDefaultItem, SetMenuInfo, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NULL, WM_SETTINGCHANGE,
             WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -236,19 +236,19 @@ impl NotifyIcon {
         anchor(self.hwnd)
     }
 
-    pub fn notify(&self, title: &str, text: &str) {
+    pub fn notify(&self, text: &str) {
         let mut shown = data(self.hwnd);
         shown.uFlags = NIF_INFO;
-        let fill = |into: &mut [u16], text: &str| {
-            let units: Vec<u16> = text.encode_utf16().take(into.len() - 1).collect();
-            into[..units.len()].copy_from_slice(&units);
+        let fill = |to: &mut [u16], text: &str| {
+            let units: Vec<u16> = text.encode_utf16().take(to.len() - 1).collect();
+            to[..units.len()].copy_from_slice(&units);
         };
-        fill(&mut shown.szInfoTitle, title);
+        fill(&mut shown.szInfoTitle, app_update::recorder_name());
         fill(&mut shown.szInfo, text);
         shown.dwInfoFlags = NIIF_ERROR;
         // SAFETY: the structure is fully initialised and sized for the call.
         if unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const shown) } == 0 {
-            eprintln!("The recording error notification couldn’t show: {}", std::io::Error::last_os_error());
+            eprintln!("Windows didn’t show the recorder’s notification: {}", std::io::Error::last_os_error());
         }
     }
 }
@@ -362,7 +362,9 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
             if event == NIN_BALLOONUSERCLICK {
                 (context.send)(AppEvent::Open { prompted: false });
             } else if event == NIN_SELECT {
-                (context.send)(AppEvent::Toggle(anchor(hwnd)));
+                // SAFETY: reads when the message being handled was posted; no arguments.
+                let clicked = unsafe { GetMessageTime() } as u32;
+                (context.send)(AppEvent::Toggle(anchor(hwnd), clicked));
             } else if event == NIN_SELECT | NINF_KEY {
                 (context.send)(AppEvent::Menu(Item::Show));
             } else if event == WM_CONTEXTMENU {

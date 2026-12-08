@@ -268,7 +268,7 @@ pub fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Res
 
 pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
     let glyph = icon_size(kit).glyph;
-    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "    Record");
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "     Record");
     let response = chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button);
     let pad = chrome_controls::metrics::button(&kit.c, chrome_controls::Density::Regular, chrome_controls::Size::Small).pad_x;
     ui.painter().circle_filled(egui::pos2(response.rect.left() + pad + glyph / 2.0, response.rect.center().y), glyph / 3.0, kit.ink(ColourRole::TextNegative));

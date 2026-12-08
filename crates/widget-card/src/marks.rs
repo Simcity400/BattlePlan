@@ -49,7 +49,7 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
             Mark::Flip(None) => {
                 out.b.select_slot(within);
             }
-            Mark::Meter(row) => widget_meter::row::draw(out, k, row, Some(within), cx),
+            Mark::Meter(row) => crate::meter::row::draw(out, k, row, Some(within), cx),
             Mark::Shown { .. } => {}
         }
     }

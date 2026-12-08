@@ -53,8 +53,8 @@ pub enum Act {
     Retry(Retry),
     Escape,
     PromptSeen,
-    Minimise,
     Close,
+    Minimise,
     RowMenu(Option<String>),
 }
 
@@ -326,14 +326,12 @@ pub struct Model {
     pub row_menu: Option<String>,
     asked_session: Option<u64>,
     shown_prompt: Option<u64>,
-    fresh: bool,
 }
 
 pub enum Effect {
     Run(Work),
     Close,
-    Dismiss,
-    Minimise,
+    Hide { keep: bool },
     PromptSeen(u64),
 }
 
@@ -372,21 +370,10 @@ impl Model {
             held_size: None,
             row_menu: None,
             shown_prompt: None,
-            fresh: true,
         }
     }
 
-    pub fn reopened(&mut self) {
-        self.fresh = true;
-        self.view = View::Main;
-        self.row_menu = None;
-    }
-
-    pub fn first_drawn(&mut self) -> Vec<Effect> {
-        if !std::mem::take(&mut self.fresh) {
-            return Vec::new();
-        }
-        self.list_wanted |= !self.compact;
+    pub fn first(&self) -> Vec<Effect> {
         vec![Effect::Run(Work::ReadSettings { asked: self.queue.asked() })]
     }
 
@@ -461,7 +448,7 @@ impl Model {
     }
 
     pub fn take_listing(&mut self) -> Option<Work> {
-        if !self.list_wanted || self.list_out || self.compact || self.fresh {
+        if !self.list_wanted || self.list_out || self.compact {
             return None;
         }
         self.list_wanted = false;
@@ -613,8 +600,6 @@ impl Model {
                 self.row_menu = path;
                 Vec::new()
             }
-            Act::Minimise => vec![Effect::Minimise],
-            Act::Close => vec![Effect::Dismiss],
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),
             Act::SaveFolder => self.save(Save::SaveFolder),
@@ -663,6 +648,8 @@ impl Model {
                 Vec::new()
             }
             Act::PromptSeen => self.shown_prompt.map(Effect::PromptSeen).into_iter().collect(),
+            Act::Close => vec![Effect::Hide { keep: false }],
+            Act::Minimise => vec![Effect::Hide { keep: true }],
             Act::Escape => {
                 let screen = Screen {
                     update_asked: self.update_asked(),
@@ -891,7 +878,6 @@ mod tests {
     fn a_compact_prompt_closes_itself_once_answered_and_only_reports_a_prompt_the_user_acted_on() {
         let asked = Prompt { id: 9, quitting: true, discarding: false, session_key: 2 };
         let mut model = Model::new("a".into(), Snapshot::default(), true, None);
-        model.first_drawn();
         model.status(Snapshot { prompt: Some(asked), revision: 3, ..live(2) });
         assert_eq!(model.view, View::Main);
         assert!(!model.closes_itself(), "a prompt still asked keeps the panel open");
@@ -907,38 +893,21 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_panel_reads_and_lists_nothing_until_its_first_frame_is_drawn() {
-        let mut model = Model::new("a".into(), live(3), false, None);
-        assert_eq!(model.take_listing(), None, "no listing before the first draw");
-        assert!(model.status(Snapshot { revision: 2, ..live(3) }).is_empty(), "a status arriving before the first draw changes the picture only");
-        assert_eq!(work(&model.first_drawn()), [Work::ReadSettings { asked: 0 }], "fresh data is asked for after the first frame");
-        assert!(model.first_drawn().is_empty(), "once per opening");
-        assert!(matches!(model.take_listing(), Some(Work::List { .. })));
-        model.reply(Reply::Listed(Ok(Recordings::default())));
-        model.view = View::Settings;
-        model.reopened();
-        assert_eq!((model.view, model.take_listing()), (View::Main, None), "a reopened panel starts on Main from what it already holds");
-        assert_eq!(work(&model.first_drawn()), [Work::ReadSettings { asked: 0 }]);
-    }
-
-    #[test]
     fn the_size_holds_its_last_live_value_while_saving_and_takes_the_published_size_after() {
         use crate::snapshot::Phase;
         let mb = 1 << 20;
         let mut model = Model::new("a".into(), live(3), false, None);
-        model.status(Snapshot { spool_bytes: Some(900 * mb), revision: 2, ..live(3) });
+        model.status(Snapshot { size_bytes: Some(900 * mb), revision: 2, ..live(3) });
         assert_eq!(model.held_size, Some(900 * mb));
-        model.status(Snapshot { phase: Phase::Saving, spool_bytes: None, revision: 3, ..live(3) });
+        model.status(Snapshot { phase: Phase::Saving, size_bytes: None, revision: 3, ..live(3) });
         assert_eq!(words::card(&Snapshot { name: Some("Spain 1936 (Recording)".into()), ..model.snapshot.clone() }, model.held_size).and_then(|card| card.size), Some(900 * mb));
         model.status(Snapshot { phase: Phase::Saved, saved_bytes: Some(850 * mb), revision: 4, ..live(3) });
         assert_eq!(model.held_size, Some(850 * mb));
     }
 
     #[test]
-    fn the_header_minimises_and_closes_and_the_row_menu_opens_for_one_recording() {
+    fn the_row_menu_opens_for_one_recording_and_closes_on_its_choice() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
-        assert!(matches!(model.act(Act::Minimise, 0).as_slice(), [Effect::Minimise]));
-        assert!(matches!(model.act(Act::Close, 0).as_slice(), [Effect::Dismiss]), "Close is the user dismissing the panel, so its prompt waits in the tray");
         model.act(Act::RowMenu(Some("x".into())), 0);
         assert_eq!(model.row_menu.as_deref(), Some("x"));
         assert_eq!(work(&model.act(Act::Reveal("x".into()), 0)), [Work::Plain(Plain::Reveal("x".into()))]);
@@ -948,7 +917,6 @@ mod tests {
     #[test]
     fn the_recordings_list_is_read_one_at_a_time_and_each_visit_is_counted_once() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
-        model.first_drawn();
         assert_eq!(model.take_listing(), Some(Work::List { panel: "a".into(), visit: 0, open: false }));
         model.act(Act::View(View::Recordings), 0);
         assert_eq!(model.take_listing(), None, "one read at a time");
