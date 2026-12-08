@@ -246,12 +246,21 @@ impl Draw<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.header_strip(ui);
+            kit::divider(ui, self.kit);
+        });
+    }
+
+    fn header_strip(&mut self, ui: &mut Ui) {
         let c = &self.kit.c;
         let width = ui.available_width();
-        let (rect, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height), Sense::drag());
+        let (above, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height - c.control_stroke), Sense::drag());
         if drag.drag_started() {
             self.out.drag = true;
         }
+        let rect = above.with_max_y(above.bottom() + c.control_stroke);
         let glyph = self.pictures.glyph(ui.ctx(), self.model.snapshot.light(), self.dark());
         let left = rect.left() + f32::from(BODY_PAD);
         let glyph_rect = egui::Rect::from_center_size(egui::pos2(left + GLYPH / 2.0, rect.center().y), Vec2::splat(GLYPH));
@@ -259,16 +268,15 @@ impl Draw<'_> {
         let ink = self.kit.ink(ColourRole::TextSecondary);
         let galley = ui.painter().layout_no_wrap("BattlePlan Recorder".to_owned(), self.kit.font(TypeRole::Label), ink);
         ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
-        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
-        let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
+        let caption = kit::caption_width(self.kit);
+        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - caption, rect.top()), Vec2::new(caption, rect.height()));
+        let minimise = close.translate(Vec2::new(-caption, 0.0));
         if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, words::MINIMISE, false).clicked() {
             self.act(Act::Minimise);
         }
         if kit::caption(ui, self.kit, close, Icon::Close, words::CLOSE, true).clicked() {
             self.act(Act::Close);
         }
-        let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
-        ui.painter().rect_filled(line, egui::CornerRadius::ZERO, self.kit.ink(ColourRole::Hairline));
     }
 
     fn body(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
