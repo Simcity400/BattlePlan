@@ -160,16 +160,6 @@ pub fn button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, kind: K
     }
 }
 
-pub fn pill(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, open: bool, live: Live) {
-    let c = p.c;
-    let radius = f32::midpoint(rect.height(), 0.0);
-    let fill = if live.pressed || live.active() || open { c.button_press_band } else { c.row_hover_band };
-    b.rect(key, rect, &RectStyle::fill(p.held(live).ink(fill)).radius(radius));
-    if live.ring || open {
-        ring(b, p, key, rect, radius, false);
-    }
-}
-
 pub fn icon_button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, danger: bool, live: Live) {
     icon_face(b, p, key, rect, p.chip(), danger, live);
 }
