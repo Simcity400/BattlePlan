@@ -2617,6 +2617,7 @@ pub(super) fn copy_roster_entries(
     let expected_vtable = engine_sites::at(base, ccharacter::VTABLE_RVA).map(|addr| addr as u64);
     let mut roster_index = 0usize;
     let mut fused_ok = role_census.is_some();
+    let mut fused_attempted = false;
     for array in arrays.iter() {
         let mut ordinal = 0u32;
         while ordinal < array.count {
@@ -2695,6 +2696,9 @@ pub(super) fn copy_roster_entries(
                     let run_len = end - pos;
                     let run_ptrs = &ptrs[pos..end];
                     let use_fused = fused_ok && role_census.is_some();
+                    if use_fused {
+                        fused_attempted = true;
+                    }
                     let (read_layout, read_stride) = match (carried, use_fused) {
                         (true, true) => (&CARRIED_FUSED_LAYOUT, CARRIED_FUSED_STRIDE),
                         (false, true) => (&FRESH_FUSED_LAYOUT, FRESH_FUSED_STRIDE),
@@ -3052,19 +3056,26 @@ pub(super) fn copy_roster_entries(
         let total = arrays[0].count as usize + arrays[1].count as usize;
         census.finish(total);
         job.census_current = census.rows(base, game_state).is_some();
-        if fused_ok
-            && job.census_current
+        if job.census_current
             && let Some(roles) = role_census
         {
-            let admitted = roles.finish_fused(total);
-            let stamp = census.stamp();
-            let counts = job.census_carry.accept_fused(census_token, stamp, admitted);
-            job.role_census_current = admitted;
-            if admitted {
-                job.log.raw_bytes[0] += (total * (census::ROW - 4)) as u64;
+            if fused_ok {
+                let admitted = roles.finish_fused(total);
+                let stamp = census.stamp();
+                let counts = job.census_carry.accept_fused(census_token, stamp, admitted);
+                job.role_census_current = admitted;
+                if admitted {
+                    job.log.raw_bytes[0] += (total * (census::ROW - 4)) as u64;
+                    job.roster.gathered = true;
+                }
+                collector_observers::census_changes::record(&counts);
+            } else if fused_attempted {
+                let stamp = census.stamp();
+                let counts = job.census_carry.accept_fused(census_token, stamp, false);
+                job.role_census_current = false;
                 job.roster.gathered = true;
+                collector_observers::census_changes::record(&counts);
             }
-            collector_observers::census_changes::record(&counts);
         }
     }
 }
