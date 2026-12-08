@@ -378,7 +378,8 @@
     "egui::Frame": 3,
     "egui::Layout": 1,
     "egui::Ui": 12,
-    "ui.allocate_exact_size(": 1
+    "ui.allocate_exact_size(": 1,
+    "ui.horizontal(": 1
   },
   "crates/viewer/src/app/air_orders.rs": {
     "egui::Ui": 1
@@ -392,13 +393,14 @@
   },
   "crates/viewer/src/app/hud.rs": {
     ".circle_filled(": 3,
-    ".line_segment(": 1,
     ".painter(": 1,
     "FamilyStyles::at": 1,
     "egui::Painter": 5,
     "egui::Ui": 1,
     "styles.chrome": 1,
     "tokens.colour": 1,
+    "tokens.motion": 2,
+    "tokens.radius": 1,
     "tokens.type_scale": 3
   },
   "crates/viewer/src/app/minimap.rs": {

@@ -1408,8 +1408,6 @@ fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
         }
     }
     if !light.is_empty() {
-        // Cluster light forms by their primary non-holder input table so each worker maintains a small Store
-        // with high shared-table locality instead of mixing unrelated tables round-robin.
         fn light_key(d: &Recorded) -> (usize, usize, &str) {
             let primary = d
                 .registration
