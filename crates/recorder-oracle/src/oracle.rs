@@ -102,7 +102,7 @@ use self::report::recorded_table_counts;
 
 use self::report::{Report, is_load_hour, last_read_hours};
 
-pub const USAGE: &str = "recorder oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change.";
+pub const USAGE: &str = "battleplan-recorder-cli oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change.";
 
 pub fn command(args: Vec<OsString>) -> io::Result<()> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {

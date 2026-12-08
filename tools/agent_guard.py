@@ -95,7 +95,10 @@ def check_segment(words, text):
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
         if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
-    if name in ("recorder", "battleplan-recorder") and any(word in ("record", "attach") for word in lowered[1:2]) and "--out" not in lowered:
+    records = lowered[1:2] in (["record"], ["attach"])
+    if name in ("battleplan-recorder-cli", "recorder"):
+        records = records or lowered[1:2] == [] or lowered[1].startswith("-") and not {"--help", "-h"} & set(lowered)
+    if name in ("battleplan-recorder-cli", "recorder", "battleplan-recorder") and records and "--out" not in lowered:
         refusals.append(("recorder-out", "Pass your own --out: the default writes into the user's replay library."))
     if name in WRITERS and USER_DATA.search(text):
         target = words[-1] if name in COPIERS else text
