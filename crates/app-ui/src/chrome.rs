@@ -804,6 +804,12 @@ impl app_base::draw_pass::PreparedPass for Chrome {
 }
 
 impl app_base::chrome_host::ChromeHost for Chrome {
+    fn timeline_span(&self) -> Option<playback_clock::Extent> {
+        let timeline = self.model.as_ref()?.timeline.as_ref()?;
+        let view = self.frame.goal(timeline);
+        Some(playback_clock::Extent { first: view.from.floor() as i32, last: view.to.ceil() as i32 })
+    }
+
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         Chrome::replace_device(self, device, format);
     }

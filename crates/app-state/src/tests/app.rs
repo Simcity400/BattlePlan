@@ -1149,12 +1149,14 @@ fn clearing_the_folder_invalidates_its_listing() {
 fn an_export_identifies_its_branch() {
     let mut app = start();
     let role = open(&mut app, 0);
+    app.step(AppEvent::TimelineSpan(Some(playback_clock::Extent { first: 110, last: 130 })));
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    assert_eq!((job.config.from, job.config.to), (110, 130), "the export opens on the timeline's visible span");
     let live = app.map_options();
     assert!(live.fog, "the live map draws its fog");
-    assert_eq!(job.framed.map, live, "the map is exported with the options the live map shows");
+    assert_eq!(*job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
