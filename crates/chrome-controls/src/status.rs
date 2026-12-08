@@ -82,18 +82,28 @@ impl<'a> Status<'a> {
     }
 }
 
-pub fn short_reason(technical: &str) -> (&str, bool) {
+fn plain(text: &str) -> bool {
+    let bare = text.trim().trim_end_matches(['.', '!', '?']);
+    let dotted = bare.as_bytes().windows(2).any(|pair| pair[0] == b'.' && pair[1].is_ascii_alphanumeric());
+    bare.chars().next().is_some_and(char::is_uppercase) && bare.contains(' ') && !bare.contains(['\\', '/', ':', '(', ')', '[', ']']) && !dotted
+}
+
+pub fn short_reason(technical: &str) -> Option<&str> {
     let first = technical.lines().next().unwrap_or(technical).trim();
-    match first.split_once(": ") {
-        Some((head, _)) if head.contains(' ') => (head, true),
-        _ => (first, first.len() != technical.trim().len()),
+    if plain(first) {
+        return Some(first);
     }
+    first.split_once(": ").map(|(head, _)| head.trim()).filter(|head| plain(head))
 }
 
 pub fn failure<'a>(title: &'a str, action: &'a str, technical: &'a str) -> Status<'a> {
-    let (reason, more) = short_reason(technical);
-    let shown = Status::failed(title).action(action).reason(reason);
-    if more { shown.details(technical) } else { shown }
+    let reason = short_reason(technical);
+    let shown = Status::failed(title).action(action);
+    let shown = match reason {
+        Some(reason) => shown.reason(reason),
+        None => shown,
+    };
+    if reason == Some(technical.trim()) { shown } else { shown.details(technical) }
 }
 
 pub type Tip<'a> = &'a dyn Fn(Response, &str) -> Response;
@@ -417,14 +427,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_keeps_its_first_clause_as_the_reason_and_the_whole_text_as_details_only_when_there_is_more() {
-        assert_eq!(short_reason("The encoder stopped."), ("The encoder stopped.", false));
-        assert_eq!(short_reason("The encoder stopped: ffmpeg exited with code 1"), ("The encoder stopped", true));
-        assert_eq!(short_reason("Disk full\nos error 112"), ("Disk full", true));
+    fn a_reason_is_only_a_plain_sentence_and_paths_urls_and_os_text_stay_in_details() {
+        assert_eq!(short_reason("The encoder stopped."), Some("The encoder stopped."));
+        assert_eq!(short_reason("The encoder stopped: ffmpeg exited with code 1"), Some("The encoder stopped"));
+        assert_eq!(short_reason("Disk full\nos error 112"), Some("Disk full"));
+        for technical in [r"C:\Users\Player\Recordings: Access is denied. (os error 5)", r"C:\Users\Player\My Recordings: Access is denied", "error sending request for url (https://example.invalid/feed.json): connection refused", "Couldn’t write Army.mp4", r"Couldn’t write C:\out\Army.mp4: Access is denied. (os error 5)"] {
+            assert_eq!(short_reason(technical), None, "{technical}");
+            let shown = failure("Export Failed", "Try Again", technical);
+            assert_eq!((shown.reason, shown.details), (None, Some(technical)), "{technical}");
+        }
         let plain = failure("Export Failed", "Try Again", "The encoder stopped.");
         assert_eq!((plain.reason, plain.details), (Some("The encoder stopped."), None));
-        let technical = failure("Export Failed", "Try Again", "Couldn’t write C:\\out\\Army.mp4: Access is denied. (os error 5)");
-        assert_eq!((technical.reason, technical.details), (Some("Couldn’t write C:\\out\\Army.mp4"), Some("Couldn’t write C:\\out\\Army.mp4: Access is denied. (os error 5)")));
+        let headed = failure("Export Failed", "Try Again", "The encoder stopped: ffmpeg exited with code 1");
+        assert_eq!((headed.reason, headed.details), (Some("The encoder stopped"), Some("The encoder stopped: ffmpeg exited with code 1")));
     }
 
     #[test]
