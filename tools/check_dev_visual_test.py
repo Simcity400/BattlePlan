@@ -28,11 +28,13 @@ class DevVisual(unittest.TestCase):
 
     def test_production_drawing_signals_survive_line_breaks_but_ignore_input_comments_strings_and_tests(self):
         source = '''
-        fn draw(ui: &mut egui::Ui) {
+        fn draw(ui: &mut egui::Ui, b: &mut SceneBuilder) {
             let _ = r##"MenuItem::new() /* literal */"##;
             /* SceneBuilder::new() /* nested */ */
             out.b
                 .rect(key, bounds, fill);
+            b.gradient(key, bounds, fill);
+            scene.sector(Key::of(i), center, radii, angles, gap, ink);
             tree.new_leaf(style);
             let ink = cx.styles.frame;
             MenuItem :: new(name);
@@ -43,7 +45,7 @@ class DevVisual(unittest.TestCase):
         fn route(e: egui::Event, bounds: scene_marks::Rect) { send(e, bounds); }
         '''
         kinds = [kind for kind, _, _ in drawing["sites"](source)]
-        self.assertCountEqual(kinds, ["scene", "layout", "style", "egui", "egui", "menu"])
+        self.assertCountEqual(kinds, ["scene", "scene", "scene", "scene", "layout", "style", "egui", "egui", "menu"])
 
     def test_existing_runtime_sites_do_not_grant_a_file_an_exemption(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -105,13 +107,19 @@ class DevVisual(unittest.TestCase):
             group = root / "crates/dev-dylib-runtime/Cargo.toml"
             app.write_text('[features]\nlink=["dep:group"]\n[dependencies]\ngroup={workspace=true,optional=true}\n')
             group.write_text('[lib]\ncrate-type=["dylib"]\n[features]\nlink=[]\n[dependencies]\nheavy={optional=true}\n')
-            check = lambda: build["dylib_links"](root, {"app-dev", "dev-dylib-runtime"})
+            check = lambda visual=(): build["dylib_links"](root, {"app-dev", "dev-dylib-runtime"}, visual)
             errors = "\n".join(check())
             self.assertIn("enable group/link", errors)
             self.assertIn("enable dep:heavy", errors)
             app.write_text(app.read_text().replace("dep:group", "group/link"))
             group.write_text(group.read_text().replace("link=[]", 'link=["members"]\nmembers=["dep:heavy"]'))
             self.assertEqual(check(), [])
+            app.write_text(app.read_text() + 'painter={package="leaf", optional=true}\n')
+            self.assertIn("enable dep:painter", "\n".join(check({"leaf"})))
+            app.write_text(app.read_text().replace('["group/link"]', '["group/link", "dep:painter"]'))
+            self.assertEqual(check({"leaf"}), [])
+            app.write_text(app.read_text().replace("painter={", "[build-dependencies]\npainter={"))
+            self.assertIn("declare a normal dependency", "\n".join(check({"leaf"})))
 
 
 if __name__ == "__main__":

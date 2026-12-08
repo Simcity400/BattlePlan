@@ -282,7 +282,7 @@ def visual_boundaries(normal, visual, profile):
     return failures
 
 
-def dylib_links(root, normal):
+def dylib_links(root, normal, visual):
     failures = []
     shared = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"].get("dependencies", {})
     for name in sorted(n for n in normal if n == "app-dev" or n.startswith("dev-dylib-")):
@@ -297,21 +297,28 @@ def dylib_links(root, normal):
             if entry not in active:
                 active.add(entry)
                 pending.extend(features.get(entry, ()))
+        linked = set()
         for scope in (manifest, *manifest.get("target", {}).values()):
             for alias, spec in scope.get("dependencies", {}).items():
                 if not isinstance(spec, dict):
+                    linked.add(alias)
                     continue
                 if spec.get("workspace") and isinstance(shared.get(alias), dict):
                     spec = {**shared[alias], **spec}
                 package = spec.get("package", alias)
+                linked.add(package)
                 if package.startswith("dev-dylib-") and not (
                     {f"{alias}/link", f"{alias}?/link"} & active or "link" in spec.get("features", ())
                 ):
                     failures.append(f"{name}: enable {alias}/link so the dev build links the {package} group")
-                if spec.get("optional") and (name != "app-dev" or package.startswith("dev-dylib-")) and not (
+                required = name != "app-dev" or package in visual or package.startswith("dev-dylib-")
+                if required and spec.get("optional") and not (
                     alias in active or f"dep:{alias}" in active or any(f.startswith(alias + "/") for f in active)
                 ):
-                    failures.append(f"{name}: enable dep:{alias} in the link feature to put {package} inside the dylib")
+                    failures.append(f"{name}: enable dep:{alias} in the link feature so the dev build links {package}")
+        if name == "app-dev":
+            for leaf in sorted(set(visual) - linked):
+                failures.append(f"{leaf}: declare a normal dependency in {name} so the dev binary links this visual crate")
     return failures
 
 
@@ -324,7 +331,7 @@ def main():
     profile = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8")).get("profile", {}).get("dev-app", {}).get("package", {})
     visual = visual_crates(ROOT)
     failures += visual_boundaries(normal, visual, profile)
-    failures += dylib_links(ROOT, normal)
+    failures += dylib_links(ROOT, normal, visual)
     ratcheted, notes = ratchets(normal, all_targets, ROOT)
     failures += ratcheted
     for note in notes:
