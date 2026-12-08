@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+from check_support import blank_keep_newlines, mask_rust
 from dev_visual import production_source, visual_crates
 
 
@@ -32,8 +33,6 @@ SIGNALS = {
             r"\b(?:m|menu)\s*\.\s*(?:button_as|field_with|search|boxed|keyed|button|add)\s*\(",
 }
 SITE = re.compile("|".join(f"(?P<{kind}>{expr})" for kind, expr in SIGNALS.items()))
-TRIVIA = re.compile(r'''//[^\n]*|/\*|(?:b|c)?r(?P<hash>[#]{0,255})"[\s\S]*?"(?P=hash)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[\da-fA-F_]+\}|\\.|[^'\\\n])' ''', re.X)
-BLOCK = re.compile(r"/\*|\*/")
 TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DELIMITER = re.compile(r"[{};]")
 
@@ -42,24 +41,9 @@ def mask(text, spans):
     parts = []
     start = 0
     for left, right in spans:
-        parts.extend((text[start:left], re.sub(r"[^\n]", " ", text[left:right])))
+        parts.extend((text[start:left], blank_keep_newlines(text[left:right])))
         start = right
     return "".join(parts) + text[start:]
-
-
-def trivia_spans(text):
-    start = 0
-    while match := TRIVIA.search(text, start):
-        start = match.end()
-        if match[0] == "/*":
-            depth = 1
-            start = len(text)
-            for token in BLOCK.finditer(text, match.end()):
-                depth += 1 if token[0] == "/*" else -1
-                if not depth:
-                    start = token.end()
-                    break
-        yield match.start(), start
 
 
 def test_items(text):
@@ -77,7 +61,7 @@ def test_items(text):
 
 
 def sites(text):
-    code = mask(text, trivia_spans(text))
+    code = mask_rust(text)
     code = mask(code, test_items(code))
     return [(m.lastgroup, code.count("\n", 0, m.start()) + 1, m[0]) for m in SITE.finditer(code)]
 
