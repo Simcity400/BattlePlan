@@ -1,4 +1,4 @@
-# 1421. One date tick ladder, and ranked rows on shared slots
+# 1424. One date tick ladder, and ranked rows on shared slots
 
 Time charts, timelines, heat lanes and the top bar's timeline each chose date ticks their own way, so equal spans at equal widths got different densities, and Race and ranked tables put the same rank, flag and country at different places. The consistency audit's findings 34, 35 and 45 were signed off on a before/after mock.
 

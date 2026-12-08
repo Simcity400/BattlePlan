@@ -1,4 +1,4 @@
-# 1420. One controls kit draws every control
+# 1423. One controls kit draws every control
 
 Each kind of control has one definition, in `chrome-controls`. It owns the control's held state and reason, its value (a switch is On, Off or Unknown, and Unknown never reads as Off), its sizes resolved from the design tokens, the focus ring rule, its accessible role, value and actions, and its paint. Surfaces reach it through three adapters: the retained menu builder's controls in `app-ui/src/menu/controls.rs`, the scene painter that detail windows share in `app-details/src/details/controls.rs`, and the egui functions the tray app calls. A surface describes what to show; it never paints a control's face, sizes one, or speaks for one.
 
