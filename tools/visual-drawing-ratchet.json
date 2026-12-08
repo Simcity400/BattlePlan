@@ -246,8 +246,9 @@
     "tokens.space": 2
   },
   "crates/chrome-controls/src/button.rs": {
-    ".painter(": 2,
-    ".rect_filled(": 3,
+    ".circle_filled(": 2,
+    ".painter(": 4,
+    ".rect_filled(": 4,
     ".rect_stroke(": 1,
     "ui.allocate_exact_size(": 2
   },
@@ -260,6 +261,14 @@
     ".rect_filled(": 1,
     ".rect_stroke(": 1,
     "FamilyStyles::at": 1
+  },
+  "crates/chrome-controls/src/menu.rs": {
+    ".painter(": 1,
+    ".rect_filled(": 1,
+    "egui::Area": 1,
+    "egui::Frame": 1,
+    "tokens.colour": 2,
+    "ui.allocate_exact_size(": 1
   },
   "crates/chrome-controls/src/radio.rs": {
     ".circle_filled(": 1,
