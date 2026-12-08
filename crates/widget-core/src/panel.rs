@@ -513,11 +513,15 @@ impl<F: Family> Panel<F> {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
         };
-        self.placed = frame::FootPlaced::default();
         if foot_h > 0.0 && !empty {
-            let mut placed = frame::FootPlaced::default();
-            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| placed = frame::foot(out, &content, full, hover, cx).1);
-            self.placed = placed;
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover));
+            let mut drawn = None;
+            self.out.group(Key::of("crumbs"), stamp, |out| drawn = Some(frame::foot(out, &content, full, hover, cx).1));
+            if let Some(placed) = drawn {
+                self.placed = placed;
+            }
+        } else {
+            self.placed = frame::FootPlaced::default();
         }
         drop(presented);
         self.out.begin_body(states::opacity(state_body, held, &body_cx));
