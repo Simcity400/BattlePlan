@@ -902,7 +902,6 @@ struct Options {
     alloc_fault: Option<AllocationFault>,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AllocationFault {
     phase: String,
@@ -910,7 +909,6 @@ pub(crate) struct AllocationFault {
     after_hours: u64,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn allocation_fault(value: &std::ffi::OsStr) -> Result<AllocationFault, String> {
     let (phase, ordinal) = value
         .to_str()
@@ -941,7 +939,6 @@ fn allocation_fault(value: &std::ffi::OsStr) -> Result<AllocationFault, String> 
     })
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn fault_config(mut config: Value, fault: Option<&AllocationFault>) -> Value {
     if let Some(fault) = fault {
         let mut requested = json!({"phase":fault.phase,"ordinal":fault.ordinal});
@@ -961,20 +958,17 @@ fn worker_sampler_config(mut config: Value, requested: Option<String>) -> Value 
 }
 
 fn usage() -> String {
-    #[cfg(feature = "alloc-fault-injection")]
     let fault_option = " [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]";
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    let fault_option = "";
     format!(
         "BattlePlan command-line recorder
 
-battleplan-recorder-cli [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
-battleplan-recorder-cli detach [--out <directory>]
-battleplan-recorder-cli refresh [--out <directory>]
-battleplan-recorder-cli finalize <session-directory> [--out <directory>]
-battleplan-recorder-cli inspect <campaign.battleplan>
-battleplan-recorder-cli commands <recording.battleplan> [--branch <id>] [--events]
-battleplan-recorder-cli inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
+battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
+battleplan-cli dev detach [--out <directory>]
+battleplan-cli dev refresh [--out <directory>]
+battleplan-cli dev finalize <session-directory> [--out <directory>]
+battleplan-cli dev inspect <campaign.battleplan>
+battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]
+battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
 {}
 {}
@@ -1042,13 +1036,8 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
             Some("--disable-politics-capture") if command == "record" => {
                 options.politics_capture = false
             }
-            #[cfg(feature = "alloc-fault-injection")]
             Some("--alloc-fault") if command == "record" && options.alloc_fault.is_none() => {
                 options.alloc_fault = Some(allocation_fault(&args.next().ok_or_else(usage)?)?);
-            }
-            #[cfg(not(feature = "alloc-fault-injection"))]
-            Some("--alloc-fault") if command == "record" => {
-                return Err("--alloc-fault requires recorder feature alloc-fault-injection".into());
             }
             _ => return Err(usage()),
         }
@@ -1747,7 +1736,6 @@ pub(crate) struct CaptureOptions<'a> {
     pub opening: Option<(&'a str, i64)>,
     pub auto_save: Option<&'a dyn Fn() -> bool>,
     pub names_wanted: Option<&'a dyn Fn() -> bool>,
-    #[cfg(feature = "alloc-fault-injection")]
     pub alloc_fault: Option<&'a AllocationFault>,
 }
 
@@ -1854,7 +1842,6 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         opening: None,
         auto_save: None,
         names_wanted: None,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: options.alloc_fault.as_ref(),
     }
 }
@@ -2021,7 +2008,6 @@ pub(crate) fn capture(
         opening,
         auto_save,
         names_wanted,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault,
     } = *options;
     stage(Stage::Preparing);
@@ -2251,7 +2237,6 @@ pub(crate) fn capture(
                     return Err("BATTLEPLAN_MAP_EVENTS is not valid Unicode".into());
                 }
             };
-            #[cfg(feature = "alloc-fault-injection")]
             let config = fault_config(config, alloc_fault);
             write_json(&bin.join("collector.json"), &config)?;
             (directory, session, events, config, game_facts)
@@ -2928,7 +2913,7 @@ pub(crate) fn capture(
         );
         match auto_save {
             None => println!(
-                "; `battleplan-recorder-cli finalize \"{}\" --out \"{}\"` saves them.",
+                "; `battleplan-cli dev finalize \"{}\" --out \"{}\"` saves them.",
                 directory.display(),
                 target.display()
             ),
@@ -4644,7 +4629,7 @@ fn ensure_finalizable(directory: &Path) -> Result<(Option<Process>, SessionStart
         Err(error) => return Err(error),
     };
     if collector_loaded != Some(false) && !done {
-        return Err("collector is still loaded without done; its spool may still change; use battleplan-recorder-cli detach or quit the game before finalizing".into());
+        return Err("collector is still loaded without done; its spool may still change; use battleplan-cli dev detach or quit the game before finalizing".into());
     }
     let process_exited = process.handle.signaled()?;
     HistoryRequest::retire_session(directory, collector_loaded == Some(false), process_exited);
@@ -4881,7 +4866,7 @@ fn end_session(
     );
     if !terminal.recovery_allowed {
         return Ok(Abandoned::Refused(format!(
-            "{}; recover it with battleplan-recorder-cli finalize",
+            "{}; recover it with battleplan-cli dev finalize",
             terminal.issues.join("; ")
         )));
     }
@@ -6535,7 +6520,6 @@ mod tests {
         for command in ["detach", "refresh", "finalize"] {
             assert!(parse_options(command, vec![option.clone()]).is_err());
         }
-        #[cfg(feature = "alloc-fault-injection")]
         {
             let options = parse_options(
                 "record",
@@ -6558,7 +6542,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     fn allocation_fault_cli_requires_a_named_phase_and_positive_ordinal() {
         assert_eq!(
@@ -6595,21 +6578,6 @@ mod tests {
         ] {
             assert!(allocation_fault(OsStr::new(value)).is_err(), "{value}");
         }
-    }
-
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    #[test]
-    fn allocation_fault_cli_refuses_feature_option_in_default_build() {
-        assert!(!usage().contains("--alloc-fault"));
-        assert_eq!(
-            command(vec![
-                "record".into(),
-                "--alloc-fault".into(),
-                "spool:1".into()
-            ])
-            .unwrap_err(),
-            "--alloc-fault requires recorder feature alloc-fault-injection"
-        );
     }
 
     #[test]

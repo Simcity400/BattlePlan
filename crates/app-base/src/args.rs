@@ -169,6 +169,8 @@ pub struct Export {
     pub follow: Option<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>)>,
     pub country: Option<String>,
     pub follow_zoom: f32,
+    pub game: Option<PathBuf>,
+    pub user: Option<PathBuf>,
 }
 
 fn preset(text: &str) -> Result<app_state::export::Shape, String> {
@@ -374,6 +376,8 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         follow: followed,
         country,
         follow_zoom: zoom,
+        game: None,
+        user: None,
         branch,
         joins,
         overwrite,

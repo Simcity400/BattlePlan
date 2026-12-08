@@ -67,6 +67,7 @@
     "allowed_paths": [
       "$PLUGINSDIR/System.dll",
       "$PLUGINSDIR/nsDialogs.dll",
+      "$PLUGINSDIR/nsExec.dll",
       "$PLUGINSDIR/modern-wizard.bmp"
     ]
   },
@@ -183,6 +184,19 @@
       "target": "battleplan-recorder.exe",
       "startable": false,
       "pe": false
+    },
+    {
+      "id": "W11",
+      "path": "battleplan-cli.exe",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "cargo",
+      "cargo_package": "app-shell",
+      "cargo_target": "battleplan-cli",
+      "cargo_kind": "bin",
+      "startable": true,
+      "pe": true,
+      "expected_machine": "x86_64"
     }
   ],
   "notices": {

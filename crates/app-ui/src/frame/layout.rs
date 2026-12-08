@@ -647,6 +647,11 @@ impl Builder<'_> {
             chip.style.flex_shrink = 0.0;
             right.push(chip);
         }
+        if bar.agent.is_some() {
+            let mut chip = self.chip(Ctl::Agent, vec![self.fill_text(super::input::AGENT_CHIP, c.bar_chip_font, Ink::Tint)]);
+            chip.style.flex_shrink = 0.0;
+            right.push(chip);
+        }
         if let Some((worst, _)) = bar.notices {
             right.push(self.inked_ghost(Ctl::Notices, c.bar_ghost_size, false, (Icon::Alert, Ink::Notice(worst)), c.bar_icon_size));
         }
@@ -1035,6 +1040,7 @@ mod tests {
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
+                agent: None,
                 notices: None,
                 actions_shown: 1.0,
                 actions_was: None,
