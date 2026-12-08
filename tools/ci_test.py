@@ -830,6 +830,29 @@ class Local(unittest.TestCase):
         compiles = [job.name for job in runs_here if "cargo" in job.command]
         self.assertEqual(compiles, [])
 
+    def test_write_snapshot_records_tree_and_diff_and_runner_passes_env(self):
+        ctx = context(["src/a.rs"])
+        ctx.tracked = {"src/a.rs", "src/b.rs"}
+        ctx.untracked = {"new.rs"}
+        ctx.diff_no_renames = {"src/a.rs"}
+        job = next(j for j in ctx.pipeline.jobs if j.name == "scan")
+        with tempfile.TemporaryDirectory() as folder:
+            snap = ci.write_snapshot(Path(folder), ctx, {"base": "abc"}, [ci.Decision(job, "run")], "abc")
+            self.assertIsNotNone(snap)
+            data = ci.json.loads(snap.read_text(encoding="utf-8"))
+            self.assertEqual(data["tracked"], ["src/a.rs", "src/b.rs"])
+            self.assertEqual(data["untracked"], ["new.rs"])
+            self.assertEqual(data["changed_no_renames"], ["src/a.rs"])
+            self.assertEqual(data["ratchet_base"], "abc")
+            runner = ci.Runner(Path(folder), {}, {}, local=True, snapshot=snap)
+            seen = {}
+            def fake_run(cmd, **kwargs):
+                seen["env"] = kwargs["env"]
+                return subprocess.CompletedProcess(cmd, 0)
+            with patch.object(ci.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(runner.execute(["echo"], Path(folder) / "out.log"), 0)
+            self.assertEqual(seen["env"][ci.check_support.SNAPSHOT_ENV], str(snap))
+
 
 class Pipeline(unittest.TestCase):
     def test_the_pipeline_loads_and_runs_every_repo_check(self):
