@@ -274,7 +274,7 @@ mod tests {
         other.damage_entries = vec![NavalCombatDamage { source: 11, country: 68, damage: 250_000 }];
         let mut ships = NavalShips::default();
         ships.push(10, Ok(&[first.clone(), other.clone()]));
-        let mut gone = sunk(other.clone(), "USS Ward");
+        let mut gone = sunk(other, "USS Ward");
         gone.received_damage = [0, 50_000, 900_000, 0, 0, 0];
         first.received_damage = [300_000, 0, 0, 0, 0, 0];
         ships.push(11, Ok(&[first, gone]));
