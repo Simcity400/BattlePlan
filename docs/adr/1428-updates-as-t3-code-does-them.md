@@ -2,7 +2,7 @@
 
 Both apps update the way T3 Code's desktop app does. T3 Code checks 15 seconds after launch and every 4 minutes after that, skips a check while a download runs, never downloads or installs by itself, and keeps one round update button at the right end of its sidebar's bottom row. It asks before the restart, and it shows nothing after the restart. BattlePlan keeps those times and that order: the user clicks to download, then clicks to restart and install. Its channels and feeds are ADR 0001's, and its shared state is ADR 0801's.
 
-The desktop app's button sits at the bottom right of the sidebar, beside Settings. It shows whenever updates are on and hides in builds where they are off. The controls kit (`chrome-controls::update`) names each stage and its icon. The sidebar and the tray panel's footer each paint its marks the same way, in their own crates, because ADR 1416 keeps new drawing out of the kit:
+The desktop app's button sits at the bottom right of the sidebar, beside Settings. It shows whenever updates are on and hides in builds where they are off. The controls kit (`chrome-controls::update`) names each stage, its icon and the shapes of its marks; the sidebar and the tray panel's footer paint them, since ADR 1416 keeps new drawing in their crates:
 - **Up to date, idle or after a failed background check:** the refresh glyph, named Check For Updates; a click checks.
 - **Checking:** a quarter arc turns around the glyph, and the button is held.
 - **Available:** the download glyph with an accent dot, named Download Update X, or Download X for the other channel's older release; a click downloads.
@@ -20,4 +20,4 @@ Switching channel in Settings saves the shared channel and checks it at once. Th
 
 A development build, one with no compiled feed, reads a loopback test feed and its key from `BATTLEPLAN_TEST_UPDATE_FEED` and `BATTLEPLAN_TEST_UPDATE_KEY`, and only then are its updates on. That lets the whole flow run headless against a scratch feed. A release build compiles its feed in and ignores both variables.
 
-[Desktop button](../../crates/app-ui/src/update_entry.rs) · [Update states](../../crates/app-state/src/update.rs) · [Stages](../../crates/chrome-controls/src/update.rs) · [Sidebar marks](../../crates/app-ui/src/update_marks.rs) · [Tray words](../../crates/recorder-app/src/words.rs) · [Updater](../../crates/app-update/src/lib.rs) · [Release channels](0001-release-channels.md) · [Shared update state](0801-shared-update-state.md)
+[Desktop button](../../crates/app-ui/src/update_entry.rs) · [Update states](../../crates/app-state/src/update.rs) · [Stages and marks](../../crates/chrome-controls/src/update.rs) · [Tray words](../../crates/recorder-app/src/words.rs) · [Updater](../../crates/app-update/src/lib.rs) · [Release channels](0001-release-channels.md) · [Shared update state](0801-shared-update-state.md)
