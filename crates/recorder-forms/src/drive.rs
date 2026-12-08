@@ -160,6 +160,14 @@ pub(crate) struct Driver {
 
 impl Driver {
     pub(crate) fn new(registrations: &[Registration], facts: &Facts) -> Driver {
+        Self::build(registrations, facts, true)
+    }
+
+    pub(crate) fn new_serial(registrations: &[Registration], facts: &Facts) -> Driver {
+        Self::build(registrations, facts, false)
+    }
+
+    fn build(registrations: &[Registration], facts: &Facts, parallel: bool) -> Driver {
         let mut tables: Vec<(TableId, Vec<usize>, bool)> = Vec::new();
         for input in registrations.iter().flat_map(|registration| registration.inputs()) {
             let columns = input.columns.iter().map(|name| fold::column(input.table, name));
@@ -187,7 +195,7 @@ impl Driver {
         let lends: Vec<bool> = registrations.iter().map(|registration| HOLDER_TABLES.iter().all(|holder| declares(registration, holder))).collect();
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
         let threads = std::thread::available_parallelism().map_or(1, usize::from).min(6);
-        let pool = (threads > 1 && registrations.len() >= 16).then(|| {
+        let pool = (parallel && threads > 1 && registrations.len() >= 16).then(|| {
             rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()
         }).flatten();
         Driver {

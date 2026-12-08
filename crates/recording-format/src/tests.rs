@@ -705,7 +705,7 @@ const CELLS: usize = 2;
 
 fn form_writer(kind: FormKind, carry: Carry) -> (FileWriter<Vec<u8>>, FormId) {
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_rules(rules(CloseRule { r: 2, floor: 1, ceiling: 7 }));
-    let form = writer.form(FormDecl { name: format!("test.{kind:?}"), kind, carry, seed: Seed::Run, carry_table: false });
+    let form = writer.form(FormDecl::derived(format!("test.{kind:?}"), kind, carry, Seed::Run, false, 1));
     (writer, form)
 }
 
@@ -926,4 +926,106 @@ proptest! {
             prop_assert_eq!(dir.tables[0].standings.at(hour) == Some(Standing::Complete), want.light);
         }
     }
+}
+
+#[test]
+fn format_19_round_trips_form_cache_metadata_and_refuses_older_format_18() {
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let fact_id = writer.form(FormDecl::fact("recorder.reads".into(), FormKind::Log, Carry::None, Seed::Run, false));
+    let derived_id = writer.form(FormDecl::derived("world.countries".into(), FormKind::Points, Carry::Local, Seed::Run, false, 7));
+    {
+        let run = writer.begin_run(RUN, start(10)).expect("run begins");
+        let raw_idx = run.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        let form_idx = run.declare(TableSpec::state(TableId::Form(derived_id), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]));
+        let fact_idx = run.declare(TableSpec::log(TableId::Carry(fact_id), &[ColumnKind::Number]));
+        let o = run.state(raw_idx).expect("raw").born(1);
+        run.state(raw_idx).expect("raw").set(o, 0, Cell::number(42));
+        let o = run.state(form_idx).expect("form").born(1);
+        run.state(form_idx).expect("form").set(o, 0, Cell::number(99));
+        run.log(fact_idx).expect("fact").born(1, &[Cell::number(1)]);
+    }
+    writer.end_hour(RUN, 10).expect("hour ends");
+    writer.finish_run(RUN).expect("run finishes");
+    let bytes = writer.into_sink();
+
+    let file = RecordingFile::open(Arc::new(bytes.clone())).expect("format 19 opens");
+    assert_eq!(file.format(), crate::FORMAT);
+    assert_eq!(file.root().forms.len(), 2);
+    assert!(!file.root().forms[0].derived);
+    assert_eq!(file.root().forms[0].version, 0);
+    assert!(file.root().forms[1].derived);
+    assert_eq!(file.root().forms[1].version, 7);
+
+    let mut v18_header = bytes;
+    v18_header[8..12].copy_from_slice(&18u32.to_le_bytes());
+    let err = match RecordingFile::open(Arc::new(v18_header)) {
+        Ok(_) => panic!("format 18 must be refused"),
+        Err(err) => err,
+    };
+    assert_eq!(err, Refused::OlderFormat { format: Some(18) });
+}
+
+#[test]
+fn shard_writer_and_write_rebuilt_run_preserve_facts_fresh_forms_and_shared_lexicon() {
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let fresh_form = writer.form(FormDecl::derived("fresh.form".into(), FormKind::Points, Carry::Local, Seed::Run, false, 3));
+    let stale_form = writer.form(FormDecl::derived("stale.form".into(), FormKind::Points, Carry::Local, Seed::Run, false, 1));
+    let raw_idx;
+    let fresh_idx;
+    let stale_idx;
+    {
+        let run = writer.begin_run(RUN, start(0)).expect("run begins");
+        raw_idx = run.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        fresh_idx = run.declare(TableSpec::state(TableId::Form(fresh_form), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]));
+        stale_idx = run.declare(TableSpec::state(TableId::Form(stale_form), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]));
+        let r = run.lexicon().id("initial reason");
+        run.state(raw_idx).expect("raw").standing(Standing::Unavailable(r));
+        let o = run.state(raw_idx).expect("raw").born(10);
+        run.state(raw_idx).expect("raw").set(o, 0, Cell::number(55));
+        let o = run.state(fresh_idx).expect("fresh").born(10);
+        run.state(fresh_idx).expect("fresh").set(o, 0, Cell::number(77));
+        let o = run.state(stale_idx).expect("stale").born(10);
+        run.state(stale_idx).expect("stale").set(o, 0, Cell::number(11));
+    }
+    writer.end_hour(RUN, 0).expect("hour ends");
+    writer.finish_run(RUN).expect("run finishes");
+    let src = RecordingFile::open(Arc::new(writer.into_sink())).expect("src opens");
+    let src_dir = src.run_dir(RUN).expect("src run dir");
+    let src_lex = src.lexicon(&src_dir).expect("src lex");
+    let shared_lex = Arc::new(std::sync::Mutex::new(crate::LexiconWriter::resumed(&src_lex)));
+
+    let mut shard = crate::ShardWriter::new(RUN, src_dir.start.clone(), Arc::clone(&shared_lex));
+    {
+        let (mut reg, run) = shard.run_with_forms();
+        let rebuilt_id = reg.form(FormDecl::derived("stale.form".into(), FormKind::Points, Carry::Local, Seed::Run, false, 2));
+        let idx = run.declare(TableSpec::state(TableId::Form(rebuilt_id), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]));
+        let new_reason = run.lexicon().id("rebuilt reason");
+        let o = run.state(idx).expect("rebuilt").born(10);
+        run.state(idx).expect("rebuilt").set(o, 0, Cell::Missing(new_reason));
+    }
+    shard.end_hour(0).expect("shard hour ends");
+    let finished_shard = shard.finish(0).expect("shard finishes");
+    let extra_lex = shared_lex.lock().unwrap().take_block();
+
+    let mut out = FileWriter::create(Vec::new()).expect("dst writer");
+    out.write_rebuilt_run(&src, &src_dir, |decl| decl.name == "fresh.form", vec![finished_shard], extra_lex).expect("rebuilt run written");
+    let dst = RecordingFile::open(Arc::new(out.into_sink())).expect("dst opens");
+    let dst_dir = dst.run_dir(RUN).expect("dst dir");
+    let dst_lex = dst.lexicon(&dst_dir).expect("dst lex");
+    assert_eq!(dst_lex.get(StringId(0)), Some("initial reason"));
+    assert_eq!(dst_lex.get(StringId(1)), Some("rebuilt reason"));
+
+    let fresh_decl = dst.root().forms.iter().find(|f| f.name == "fresh.form").expect("fresh present");
+    assert_eq!(fresh_decl.version, 3);
+    let rebuilt_decl = dst.root().forms.iter().find(|f| f.name == "stale.form").expect("rebuilt present");
+    assert_eq!(rebuilt_decl.version, 2);
+
+    let raw_pos = dst_dir.tables.iter().position(|t| t.spec.table == STATE).expect("raw copied");
+    assert_eq!(column_at(&dst, &dst_dir, raw_pos, 1, 0).expect("raw reads"), Some(vec![OwnedCell::Number(55)]));
+    let fresh_fid = dst.root().forms.iter().position(|f| f.name == "fresh.form").unwrap() as u16;
+    let fresh_pos = dst_dir.tables.iter().position(|t| t.spec.table == TableId::Form(FormId(fresh_fid))).expect("fresh copied");
+    assert_eq!(column_at(&dst, &dst_dir, fresh_pos, 1, 0).expect("fresh reads"), Some(vec![OwnedCell::Number(77)]));
+    let rebuilt_fid = dst.root().forms.iter().position(|f| f.name == "stale.form").unwrap() as u16;
+    let rebuilt_pos = dst_dir.tables.iter().position(|t| t.spec.table == TableId::Form(FormId(rebuilt_fid))).expect("rebuilt present");
+    assert_eq!(column_at(&dst, &dst_dir, rebuilt_pos, 1, 0).expect("rebuilt reads"), Some(vec![OwnedCell::Missing(StringId(1))]));
 }

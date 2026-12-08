@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -190,9 +190,14 @@ struct Linked {
 
 pub struct Licences {
     shown: Shown<Id>,
+    shown_ids: BTreeSet<Id>,
     keyed: Keyed,
     designs: Designs,
     speed: Result<CivilianSpeed, Arc<str>>,
+    mod_licensed: HashMap<u128, Option<bool>>,
+    mod_licensed_loaded: bool,
+    raw_outputs: HashMap<u32, Output>,
+    raw_outputs_loaded: bool,
     link: usize,
     giver: usize,
     lended: usize,
@@ -229,9 +234,14 @@ impl Licences {
         let c = fold::column;
         Self {
             shown: Shown::new(columns()),
+            shown_ids: BTreeSet::new(),
             keyed: Keyed::default(),
             designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), FIRST),
             speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            mod_licensed: HashMap::new(),
+            mod_licensed_loaded: false,
+            raw_outputs: HashMap::new(),
+            raw_outputs_loaded: false,
             link: c(TableId::CountryLinks, "canonical_slot"),
             giver: c(TableId::ProductionLicenseRecords, "giver"),
             lended: c(TableId::ProductionLicenseRecords, "lended_cic"),
@@ -253,25 +263,95 @@ impl Licences {
             return;
         }
         self.shown.clear();
+        self.shown_ids.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.designs.forget();
         self.keyed.clear();
+        self.mod_licensed.clear();
+        self.mod_licensed_loaded = false;
+        self.raw_outputs.clear();
+        self.raw_outputs_loaded = false;
         self.refused = Some(why);
     }
 
-    fn output(&self, mods: &In<'_>, owner: u32) -> Output {
+    fn sync_line_mods(&mut self, mods: &In<'_>) -> bool {
+        if !mods.complete() {
+            let was = self.mod_licensed_loaded;
+            self.mod_licensed.clear();
+            self.mod_licensed_loaded = false;
+            return was;
+        }
+        if !self.mod_licensed_loaded || mods.whole || mods.moved {
+            self.mod_licensed.clear();
+            for (slot, key) in mods.rows() {
+                let flag = mods.number(self.licensed, slot).map(|v| v != 0);
+                self.mod_licensed.insert(key, flag);
+            }
+            self.mod_licensed_loaded = true;
+            return true;
+        }
+        if mods.quiet() {
+            return false;
+        }
+        let mut relevant = false;
+        for &(_, key) in mods.deleted() {
+            if let Some(prev) = self.mod_licensed.remove(&key)
+                && prev != Some(false)
+            {
+                relevant = true;
+            }
+        }
+        for (slot, key) in mods.touched() {
+            let flag = mods.number(self.licensed, slot).map(|v| v != 0);
+            let prev = self.mod_licensed.insert(key, flag);
+            if prev != Some(flag) && (prev != Some(Some(false)) || flag != Some(false)) {
+                relevant = true;
+            }
+        }
+        relevant
+    }
+
+    fn sync_outputs(&mut self, mods: &In<'_>) {
+        if !mods.complete() {
+            self.raw_outputs.clear();
+            self.raw_outputs_loaded = false;
+            return;
+        }
+        if !self.raw_outputs_loaded || mods.whole || mods.moved {
+            self.raw_outputs.clear();
+            self.raw_outputs_loaded = true;
+            return;
+        }
+        if mods.quiet() {
+            return;
+        }
+        for &(_, key) in mods.deleted() {
+            self.raw_outputs.remove(&(key as u32));
+        }
+        for (_, key) in mods.touched() {
+            self.raw_outputs.remove(&(key as u32));
+        }
+    }
+
+    fn output(&mut self, mods: &In<'_>, owner: u32) -> Output {
         if !mods.complete() {
             return Err(Arc::from(mods.refusal(TableId::CountryProductionModifiers)));
         }
-        let slot = mods.find(u128::from(owner)).ok_or_else(|| Arc::from("CountryProductionModifiers holds no row for the licensee at this hour, so its civilian factory output is not known"))?;
-        civilian_output(&self.speed, mods, slot, (self.power, self.trees), "licensee")
+        if let Some(cached) = self.raw_outputs.get(&owner) {
+            return cached.clone();
+        }
+        let res = match mods.find(u128::from(owner)) {
+            Some(slot) => civilian_output(&self.speed, mods, slot, (self.power, self.trees), "licensee"),
+            None => Err(Arc::from("CountryProductionModifiers holds no row for the licensee at this hour, so its civilian factory output is not known")),
+        };
+        self.raw_outputs.insert(owner, res.clone());
+        res
     }
 
-    fn licences(&self, at: &Hour<'_>, out: &mut Linked) -> Vec<Licence> {
+    fn licences(&mut self, at: &Hour<'_>, out: &mut Linked) -> Vec<Licence> {
         let (records, links, mods) = (at.input(RECORDS), at.input(LINKS), at.input(MODIFIERS));
         let mut held = Vec::new();
-        let mut outputs: BTreeMap<u32, Output> = BTreeMap::new();
         for (row, key) in records.rows() {
             let owner = (key >> 32) as u32;
             let giver = records.number(self.giver, row).and_then(|raw| u32::try_from(raw).ok()).and_then(|raw| slot_of(&links, self.link, raw));
@@ -289,8 +369,12 @@ impl Licences {
             pair.licences += 1;
             pair.required += records.number(self.required, row).unwrap_or(0);
             pair.paid += lended;
-            let output = outputs.entry(owner).or_insert_with(|| self.output(&mods, owner)).clone();
-            add(&mut pair.paid_ic, if lended == 0 { Ok(0) } else { output.map(|o| i128::from(lended) * i128::from(o)) });
+            if lended == 0 {
+                add(&mut pair.paid_ic, Ok(0));
+            } else {
+                let output = self.output(&mods, owner);
+                add(&mut pair.paid_ic, output.map(|o| i128::from(lended) * i128::from(o)));
+            }
             held.push(Licence { owner, from, to, parent, equipment });
         }
         held
@@ -361,7 +445,7 @@ impl Licences {
         let mut linked = Linked::default();
         let held = self.licences(at, &mut linked);
         self.link_lines(at, &held, &mut linked);
-        self.shown.clear();
+        let mut next_ids: BTreeSet<Id> = BTreeSet::new();
         let mut keys: Vec<(RowKey, NameKey)> = Vec::new();
         for (&(to, from, design), pair) in &linked.pairs {
             if pair.licences == 0 {
@@ -386,8 +470,10 @@ impl Licences {
                 Cell::Value(self.production(pair.production, to, &linked)),
                 Cell::Empty,
             ];
+            let id = Id::Licensed { to, from, design };
             keys.push((row_key.clone(), name_key));
-            self.shown.set(Id::Licensed { to, from, design }, row_key, cells);
+            self.shown.set(id, row_key, cells);
+            next_ids.insert(id);
         }
         for (&(to, design), &(raw, why)) in &linked.unlinked {
             let (named, name_key) = self.designs.design_keyed(at, holders, design);
@@ -408,9 +494,15 @@ impl Licences {
                 Cell::Value(self.production(raw, to, &linked)),
                 Cell::Text(Text::new(said).map_or_else(|_| TextValue::NotRecorded(reason(said)), TextValue::Known)),
             ];
+            let id = Id::Unlinked { to, design };
             keys.push((row_key.clone(), name_key));
-            self.shown.set(Id::Unlinked { to, design }, row_key, cells);
+            self.shown.set(id, row_key, cells);
+            next_ids.insert(id);
         }
+        for id in self.shown_ids.difference(&next_ids) {
+            self.shown.remove(*id);
+        }
+        self.shown_ids = next_ids;
         let kept: std::collections::BTreeSet<&str> = keys.iter().map(|(row, _)| row.as_str()).collect();
         self.keyed.retain(|row| kept.contains(row));
         for (row, key) in keys {
@@ -440,10 +532,24 @@ impl Fold for Licences {
             self.refuse(why);
             return;
         }
-        let stirred = [RECORDS, LINES, LINE_MODS, MODIFIERS, LINKS].iter().any(|&i| {
+        let line_mods = at.input(LINE_MODS);
+        let mods = at.input(MODIFIERS);
+        let lines = at.input(LINES);
+        let mod_relevant = self.sync_line_mods(&line_mods);
+        self.sync_outputs(&mods);
+        let lines_relevant = if !lines.complete() || !line_mods.complete() || lines.whole || lines.moved {
+            !lines.quiet() || lines.whole || lines.moved
+        } else if lines.quiet() {
+            false
+        } else {
+            lines.deleted().iter().any(|&(_, k)| self.mod_licensed.get(&k) != Some(&Some(false)))
+                || lines.touched().into_iter().any(|(_, k)| self.mod_licensed.get(&k) != Some(&Some(false)))
+        };
+        let other_stirred = [RECORDS, MODIFIERS, LINKS].iter().any(|&i| {
             let input = at.input(i);
             !input.quiet() || input.whole || input.moved
         });
+        let stirred = other_stirred || mod_relevant || lines_relevant;
         let was_refused = self.refused.take().is_some();
         if was_refused {
             self.shown.refuse(None);

@@ -144,7 +144,7 @@ fn cached_frame(
 }
 
 pub fn declare(tables: &mut FormTables<'_>) -> u32 {
-    let form = tables.form(FormDecl { name: form::NAME.to_owned(), kind: FormKind::Points, carry: Carry::Local, seed: Seed::Run, carry_table: false });
+    let form = tables.form(FormDecl::derived(form::NAME.to_owned(), FormKind::Points, Carry::Local, Seed::Run, false, form::VERSION));
     tables.declare(TableSpec::state(TableId::Form(form), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]))
 }
 
