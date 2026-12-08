@@ -97,6 +97,10 @@ fn remade(effects: &[AppEffect]) -> Token {
 }
 
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
+    run_chrome_full(chrome, app, detail, events, false)
+}
+
+fn run_chrome_full(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool) -> Vec<Act> {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
@@ -137,7 +141,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         text: &text,
         brand: None,
         maximised: false,
-        full_screen: false,
+        full_screen,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -778,4 +782,37 @@ fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_w
     assert!(playhead.windows(2).all(|pair| pair[0] == pair[1]), "the same work at 5 and 500 library entries and with 11 more pages: {playhead:?}");
     assert_eq!(full[2].tessellated, full[0].tessellated, "the sidebar is drawn as marks, so not even a full pass grows with the pages listed: {full:?}");
     assert!(playhead[0].shaped <= 2 && playhead[0].tessellated < full[0].tessellated / 10, "{playhead:?} against a full pass {full:?}");
+}
+
+#[test]
+fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_edge_with_exit() {
+    app_shell::install();
+    use app_shell::chrome::WindowAsk;
+    use app_shell::frame::input::{EXIT_FULL_SCREEN, FULL_SCREEN};
+    let (app, _, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let enter = click_node(&chrome, FULL_SCREEN);
+    let acts = run_chrome(&mut chrome, &app, None, vec![enter]);
+    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(true))), "the top bar's Full Screen enters: {acts:?}");
+    let acts = run_chrome(&mut chrome, &app, None, vec![key(egui::Key::F11)]);
+    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(true))), "F11 on the map enters: {acts:?}");
+    let mut chrome = offscreen_chrome();
+    run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
+    assert!(button_id(&chrome, FULL_SCREEN).is_none() && button_id(&chrome, app_shell::map_gear::MAP_SETTINGS).is_none(), "full screen hides the top bar and its tools");
+    assert!(button_id(&chrome, EXIT_FULL_SCREEN).is_none(), "the overlay waits for the pointer");
+    run_chrome_full(&mut chrome, &app, None, vec![egui::Event::PointerMoved(egui::pos2(640.0, 1.0))], true);
+    run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
+    run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
+    let exit = button_id(&chrome, EXIT_FULL_SCREEN).expect("the top edge brings the overlay with Exit Full Screen");
+    for label in [app_shell::chrome::PLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::MUTE] {
+        assert!(button_id(&chrome, label).is_some(), "the overlay holds {label}");
+    }
+    assert!(chrome.tree().iter().any(|node| node.role == "Slider" && node.label.as_deref() == Some(app_shell::overlay::CAMPAIGN_TIMELINE)), "and the compact scrubber, a slider named Campaign Timeline");
+    assert!(button_id(&chrome, app_shell::map::BRING_BACK).is_none(), "Bring Map Back is only in the pop-out's overlay");
+    let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: exit, data: None });
+    let acts = run_chrome_full(&mut chrome, &app, None, vec![click], true);
+    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "Exit Full Screen leaves: {acts:?}");
+    let acts = run_chrome_full(&mut chrome, &app, None, vec![key(egui::Key::F11)], true);
+    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "F11 leaves: {acts:?}");
 }
