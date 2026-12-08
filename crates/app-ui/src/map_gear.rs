@@ -1,10 +1,10 @@
-use app_state::app::{App, AppEvent, Location, Section};
+use app_state::app::{App, AppEvent, Location, MapPage, Section};
 use app_state::map_settings::{MapChange, Switch};
 use scene_style::TypeRole;
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem, PopoverAlign, PopoverConfig};
-use crate::settings_map::{Global, line, set};
+use crate::map_rows::{Global, line, set};
 
 pub const MAP_SETTINGS: &str = "Map Settings";
 pub const FOG_OF_WAR: &str = "Fog Of War";
@@ -57,7 +57,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
                 acts.push(set(MapChange::Fog(fog)));
             }
             for (switch, label) in SWITCHES {
-                crate::settings_map::switch_row_as(m, &global, *switch, label, switch_id(*switch), acts);
+                crate::map_rows::switch_row_as(m, &global, *switch, label, switch_id(*switch), acts);
             }
         });
         m.rule();
@@ -68,7 +68,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
         kit_ui::menu_keys(&m.ctx(), &row_ids());
     });
     if all {
-        acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map))));
+        acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(MapPage::Graphics)))));
     }
     if out.closed {
         kit_ui::popover_close(ctx, id, !all);

@@ -567,10 +567,10 @@ impl Scrub<'_> {
 
     pub fn tip(&self, timeline: &crate::frame::Timeline, hour: f64, x: f32, held: bool) -> String {
         let reach = f64::from(self.c.line_mark_width.max(KNOB) / 2.0) / f64::from(self.rect.width().max(1.0)) * self.extent.span();
-        let mark = timeline.marks.iter().find(|(a, _, _)| (a - hour).abs() <= reach && (self.x_of(*a) - x).abs() <= KNOB);
+        let mark = timeline.loads.iter().find(|(a, _)| (a - hour).abs() <= reach && (self.x_of(*a) - x).abs() <= KNOB);
         let hour = hour.floor() as i32;
         match mark {
-            Some((a, ..)) if !held => format!("{} · {LOADED_A_SAVE}", widget_core::date::date_parts(*a as i32).map_or_else(String::new, |parts| parts.full)),
+            Some((_, label)) if !held => label.clone(),
             _ if held => widget_core::date::format_date_time(hour),
             _ => widget_core::date::date_parts(hour).map_or_else(String::new, |parts| parts.full),
         }
@@ -590,7 +590,7 @@ impl Scrub<'_> {
         let played = kit.ink(c.shell_quiet_ink).gamma_multiply(c.line_played_opacity);
         painter.rect_filled(Rect::from_min_max(egui::pos2(x0, y - thin), egui::pos2(x1, y + thin)), thin, track);
         painter.rect_filled(Rect::from_min_max(egui::pos2(x0, y - thin), egui::pos2(px, y + thin)), thin, played);
-        for (a, _, _) in &timeline.marks {
+        for (a, _) in &timeline.loads {
             let x = self.x_of(*a).clamp(x0, x1);
             painter.circle_filled(egui::pos2(x, y), c.line_gap_height / 2.0, kit.ink(c.warning_mark));
         }

@@ -440,22 +440,7 @@ fn rule_inks(fills: &[(f32, f32, Color)], (top, bottom): (f32, f32), bare: Color
 }
 
 pub fn softened(paint: Paint, soft: bool, cx: &Ctx<'_>) -> Color {
-    let colour = lifted(paint, cx);
-    if soft && matches!(paint, Paint::Recorded(_)) {
-        let st = &cx.styles.time_chart;
-        widget_core::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
-    } else {
-        colour
-    }
-}
-
-pub fn lifted(paint: Paint, cx: &Ctx<'_>) -> Color {
-    let colour = paint.resolve(cx.tokens);
-    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, Paint::Recorded(_)) {
-        widget_core::ctx::mix(colour, cx.ink(scene_style::ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
-    } else {
-        colour
-    }
+    widget_core::paint::softened(paint, soft, cx)
 }
 
 pub fn jumped(before: &TimeChartModel, now: &TimeChartModel, hours: u32) -> bool {

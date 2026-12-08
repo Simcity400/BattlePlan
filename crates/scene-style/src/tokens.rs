@@ -1,5 +1,5 @@
 use crate::appearance::Appearance;
-use crate::colour::Colour;
+use crate::colour::{Colour, Srgb8};
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GATE, GLASS_LEGIBLE, GLASS_SATURATION, GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space,
@@ -11,6 +11,9 @@ use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, Theme};
 use crate::type_scale::{TypeStyle, Typography};
+
+pub const PROBE: Srgb8 = Srgb8::new(0x01, 0xfe, 0xa7);
+pub const PROBE_ALTERNATE: Srgb8 = Srgb8::new(0xfe, 0x01, 0xa7);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -108,6 +111,21 @@ impl Tokens {
             diagnostics: typography.diagnostics(&base),
             ..self
         }
+    }
+
+    pub fn probing(&self, roles: &[ColourRole], series: &[usize]) -> Tokens {
+        let mut out = self.clone();
+        let sentinel = |held: Colour| Colour { srgb: if held.srgb == PROBE { PROBE_ALTERNATE } else { PROBE }, ..held };
+        for &role in roles {
+            let held = out.colour.get_mut(role);
+            *held = sentinel(*held);
+        }
+        for &slot in series {
+            if let Some(held) = out.series.slot_mut(slot) {
+                *held = sentinel(*held);
+            }
+        }
+        out
     }
 
     pub fn colour(&self, role: ColourRole) -> Colour {

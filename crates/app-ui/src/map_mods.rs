@@ -6,18 +6,18 @@ use scene_style::TypeRole;
 use crate::components::{Kind, Size};
 use crate::menu::Menu;
 use crate::icons::Icon;
-use crate::settings_map::{Global, Inputs};
+use crate::map_rows::{Global, Inputs};
 use crate::chrome::Act;
 
 pub const VISUAL_MODS: &str = "Visual Mods";
-pub const SEARCH: &str = "Search installed mods";
+pub const SEARCH: &str = "Find A Mod";
 pub const REFRESH: &str = "Refresh";
-pub const READING: &str = "Reading installed mods…";
+pub const READING: &str = "Reading…";
 pub const UNREAD: &str = "Couldn’t refresh installed mods.";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
-pub const NONE_FOUND: &str = "No installed mods found.";
-pub const NONE_MATCH: &str = "No matching installed mods.";
-pub const GONE: &str = "No longer installed";
+pub const NONE_FOUND: &str = "No Installed Mods Found.";
+pub const NONE_MATCH: &str = "No Matching Installed Mods.";
+pub const GONE: &str = "No Longer Installed";
 pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";
@@ -53,7 +53,7 @@ pub fn chosen(global: &Global) -> Vec<VisualMod> {
 }
 
 pub fn count(chosen: usize) -> String {
-    if chosen == 0 { "None enabled".to_owned() } else { format!("{chosen} enabled") }
+    if chosen == 0 { "None Enabled".to_owned() } else { format!("{chosen} Enabled") }
 }
 
 pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, global: &Global, acts: &mut Vec<Act>) {
@@ -75,7 +75,7 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, global: &Global, acts: &mu
             return;
         }
         Mods::Failed { why, .. } => {
-            if crate::settings_map::failure(m, &format!("{UNREAD} {why}")) {
+            if crate::map_rows::failure(m, &format!("{UNREAD} {why}")) {
                 acts.push(Act::RefreshVisualMods);
             }
             return;
@@ -95,10 +95,10 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, global: &Global, acts: &mu
     });
     let shown = rows(installed, &chosen, &query);
     for row in &shown {
-        crate::settings_map::line(m, &row.name, TypeRole::Body, |m| {
+        crate::map_rows::line(m, &row.name, TypeRole::Body, |m| {
             let mut on = row.chosen;
             if m.switch(egui::Id::new(("visual mod", row.id.as_str())), &mut on, &row.name).changed() {
-                acts.push(crate::settings_map::set(MapChange::VisualMods(Some(toggled(&chosen, row)))));
+                acts.push(crate::map_rows::set(MapChange::VisualMods(Some(toggled(&chosen, row)))));
             }
         });
         if let Some(problem) = &row.problem {
@@ -115,13 +115,13 @@ fn show_none(m: &mut Menu<'_>, global: &Global, chosen: &[VisualMod], acts: &mut
     if global.own.visual_mods.is_none() {
         return;
     }
-    let clear = || crate::settings_map::set(MapChange::VisualMods(None));
+    let clear = || crate::map_rows::set(MapChange::VisualMods(None));
     let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
     let detail = format!("{} {} showing over every campaign’s maps and widgets.", names.join(", "), if names.len() == 1 { "stops" } else { "stop" });
-    let asked = (!chosen.is_empty()).then_some(crate::settings_map::Ask { title: SHOW_NONE_TITLE, detail: &detail, action: SHOW_NONE_ACTION });
-    match crate::settings_map::ask(m, egui::Id::new("visual mods reset"), SHOW_NONE, None, asked) {
-        Some(crate::settings_map::Asked::Confirmed) => acts.push(clear()),
-        Some(crate::settings_map::Asked::Pressed) if chosen.is_empty() => acts.push(clear()),
+    let asked = (!chosen.is_empty()).then_some(crate::map_rows::Ask { title: SHOW_NONE_TITLE, detail: &detail, action: SHOW_NONE_ACTION });
+    match crate::map_rows::ask(m, egui::Id::new("visual mods reset"), SHOW_NONE, None, asked) {
+        Some(crate::map_rows::Asked::Confirmed) => acts.push(clear()),
+        Some(crate::map_rows::Asked::Pressed) if chosen.is_empty() => acts.push(clear()),
         _ => {}
     }
 }

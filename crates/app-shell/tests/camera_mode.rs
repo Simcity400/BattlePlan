@@ -125,7 +125,8 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         map_access: None,
         icon_menu: None,
         fonts: None,
-        inks: &[],
+        uses: &[],
+        inspected: None,
         pointer: None,
         details: &[],
         aircraft: None,
@@ -528,7 +529,7 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "the popover stays open after a switch");
     let all = click_node(&chrome, ALL_MAP_SETTINGS);
     let acts = run_chrome(&mut chrome, &app, None, vec![all]);
-    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map)))), "All Map Settings… opens Settings on Map: {acts:?}");
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))))), "All Map Settings… opens Settings on Map: {acts:?}");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_none(), "and closes the popover");
 }
@@ -590,7 +591,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
     use app_state::document::SaveEvent;
     use app_state::map_settings::{MapChange, Switch};
     let (mut app, _, _) = ready_map_app();
-    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map)));
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))));
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
     let shadows = click_label(&chrome, "Shadows");
@@ -605,7 +606,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
         .expect("the choice is written");
     app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(token, "Access is denied.".into())));
     run_chrome(&mut chrome, &app, None, Vec::new());
-    assert_eq!(app_shell::settings_map::failure_text(&app.map_write()).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
+    assert_eq!(app_shell::map_rows::failure_text(&app.map_write()).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
     let retry = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
     let acts = run_chrome(&mut chrome, &app, None, vec![retry]);
     assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::SettingsWrite(SaveEvent::Retry))), "Try again writes the settings again");

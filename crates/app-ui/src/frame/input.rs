@@ -14,9 +14,10 @@ use crate::components::{self as kit_ui, AnchorRect, Kit};
 
 pub const SEARCH_KEY: &str = "/";
 pub const SHOW_SIDEBAR: &str = "Show Sidebar";
+pub const OPEN_SIDEBAR: &str = "Open Sidebar";
+pub const CLOSE_SIDEBAR: &str = "Close Sidebar";
 pub const ZOOM_IN: &str = "Zoom In";
 pub const ZOOM_OUT: &str = "Zoom Out";
-pub const ZOOM: &str = "Timeline Zoom";
 pub const MINIMISE: &str = "Minimise";
 pub const MAXIMISE: &str = "Maximise";
 pub const RESTORE: &str = "Restore Down";
@@ -79,6 +80,24 @@ fn page_menu_id() -> egui::Id {
     egui::Id::new("sidebar page menu")
 }
 
+fn over_id() -> egui::Id {
+    egui::Id::new("sidebar over the page")
+}
+
+pub fn sidebar_over(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(over_id())).unwrap_or(false)
+}
+
+pub fn set_sidebar_over(ctx: &egui::Context, open: bool) {
+    if sidebar_over(ctx) == open {
+        return;
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(over_id(), open);
+        data.insert_temp(over_id().with("focus"), true);
+    });
+}
+
 fn analytics_open_id() -> egui::Id {
     egui::Id::new("sidebar analytics open")
 }
@@ -116,8 +135,18 @@ impl Named {
     }
 }
 
+fn collapse_name(model: &Model, laid: &Laid) -> &'static str {
+    let over = model.side.as_ref().is_some_and(|side| side.float == super::Float::Over);
+    match (model.narrow, over, model.bar.sidebar_shown, laid.peeking) {
+        (true, true, ..) => CLOSE_SIDEBAR,
+        (true, false, ..) => OPEN_SIDEBAR,
+        (false, _, true, _) => crate::chrome::HIDE_SIDEBAR,
+        (false, _, false, true) => crate::chrome::KEEP_SIDEBAR,
+        (false, _, false, false) => SHOW_SIDEBAR,
+    }
+}
+
 fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
-    let least = frame.least;
     let side = model.side.as_ref();
     let bar = &model.bar;
     match ctl {
@@ -157,7 +186,8 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.role = Role::Splitter;
             n.numeric = laid.side.map(|side| (f64::from(side.width()), f64::from(crate::chrome::sidebar_widths().0), f64::from(crate::chrome::sidebar_widths().1)));
         }),
-        Ctl::Collapse => Named::button(if bar.sidebar_shown { crate::chrome::HIDE_SIDEBAR } else if laid.peeking { crate::chrome::KEEP_SIDEBAR } else { SHOW_SIDEBAR }),
+        Ctl::Collapse => Named::button(collapse_name(model, laid)),
+        Ctl::Scrim => Named::button(CLOSE_SIDEBAR).with(|n| n.role = Role::GenericContainer),
         Ctl::Country => match &bar.country {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| {
                 n.role = Role::ComboBox;
@@ -184,24 +214,17 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
         Ctl::More => Named::button(MORE_TOOLS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, more_id()))),
-        Ctl::Notices => Named::button(crate::chrome::NOTICES).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()))),
+        Ctl::Notices => Named::button(crate::chrome::NOTICES).with(|n| {
+            n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()));
+            n.value = bar.notices.map(|(worst, count)| format!("{count} · {}", severity_name(worst)));
+        }),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Aircraft => match &bar.aircraft {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
             None => Named::button(String::new()),
         },
-        Ctl::ZoomOut => Named::button(ZOOM_OUT),
-        Ctl::ZoomIn => Named::button(ZOOM_IN),
-        Ctl::Zoom => {
-            let span = model.timeline.as_ref().map(|t| (frame.view(t).span(), t.extent));
-            Named::button(ZOOM).with(|n| {
-                n.role = Role::Slider;
-                if let Some((span, extent)) = span {
-                    n.value = Some(line::span_label(span));
-                    n.numeric = Some((line::zoom_position(span, extent, least), 0.0, 1.0));
-                }
-            })
-        }
+        Ctl::ZoomOut => Named::button(ZOOM_OUT).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.view(t).span()))),
+        Ctl::ZoomIn => Named::button(ZOOM_IN).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.view(t).span()))),
         Ctl::Timeline => Named::button(crate::chrome::TIMELINE).with(|n| {
             n.role = Role::Slider;
             if let Some(t) = &model.timeline {
@@ -224,6 +247,13 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
     }
 }
 
+pub fn severity_name(severity: crate::components::Severity) -> &'static str {
+    match severity {
+        crate::components::Severity::Warning => "Warning",
+        crate::components::Severity::Error => "Error",
+    }
+}
+
 pub fn tool_name(tool: Tool) -> &'static str {
     match tool {
         Tool::Settings => crate::map_gear::MAP_SETTINGS,
@@ -238,7 +268,7 @@ pub fn tool_name(tool: Tool) -> &'static str {
 }
 
 pub fn timeline_value(timeline: &super::Timeline) -> String {
-    let marks: Vec<(i32, i32, String, bool)> = timeline.marks.iter().map(|(a, z, text)| (*a as i32, *z as i32, text.clone(), false)).chain(timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32, format!("{} · {}–{}", crate::missing::RECORDING_GAP, widget_core::date::format_date_time(a.ceil() as i32), widget_core::date::format_date_time(z.floor() as i32)), true))).collect();
+    let marks: Vec<(i32, i32, String, bool)> = timeline.loads.iter().map(|(at, text)| (*at as i32, *at as i32, text.clone(), false)).chain(timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32, format!("{} · {}–{}", crate::missing::RECORDING_GAP, widget_core::date::format_date_time(a.ceil() as i32), widget_core::date::format_date_time(z.floor() as i32)), true))).collect();
     crate::kept::slider_text(Some(timeline.position.floor() as i32), &marks)
 }
 
@@ -291,7 +321,7 @@ fn tooltip(ctl: Ctl) -> bool {
 
 fn sense(ctl: Ctl) -> egui::Sense {
     match ctl {
-        Ctl::Timeline | Ctl::Zoom | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
+        Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         _ => egui::Sense::click(),
     }
 }
@@ -343,15 +373,24 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         (group, camera, overlays)
     });
-    for (_, ctl, skin, rect, clip) in laid.controls() {
+    let over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
+        let id = egui::Id::new("frame sidebar over");
+        let covered = egui_rect(covered);
+        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(covered.min).show(&ctx, |area| {
+            area.allocate_space(covered.size());
+        });
+        ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, id)).max_rect(ui.max_rect()))
+    });
+    for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
         if shown_rect.width() < 1.0 || shown_rect.height() < 1.0 {
             continue;
         }
-        let owner = match (ctl, &tools) {
-            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _))) => camera,
-            (Ctl::Tool(Tool::Overlays), Some((.., overlays))) => overlays,
-            (Ctl::Tool(_) | Ctl::More, Some((group, ..))) => group,
+        let owner = match (ctl, &tools, &over) {
+            (_, _, Some(over)) if laid.items[at].zone == super::layout::Zone::Side => over,
+            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _)), _) => camera,
+            (Ctl::Tool(Tool::Overlays), Some((.., overlays)), _) => overlays,
+            (Ctl::Tool(_) | Ctl::More, Some((group, ..)), _) => group,
             _ => &*ui,
         };
         let response = owner.interact(egui_rect(shown_rect), id_of(ctl), sense(ctl));
@@ -364,7 +403,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if let Kind::Hidden(ctl) = placed.kind {
             let rect = placed.clip.map_or(placed.rect, |clip| super::layout::intersect(placed.rect, clip));
             if rect.width() >= 1.0 && rect.height() >= 1.0 {
-                responses.push((ctl, ui.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
+                let owner = over.as_ref().filter(|_| placed.zone == super::layout::Zone::Side).unwrap_or(&*ui);
+                responses.push((ctl, owner.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
             }
         }
     }
@@ -372,7 +412,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let geometry = Geometry::of(c, tl, frame.view(timeline), timeline.position);
         let knob = geometry.knob_rect(c, tl, 1.0);
         responses.push((Ctl::Date, ui.interact(egui_rect(knob), id_of(Ctl::Date), sense(Ctl::Date))));
-        timeline_marks(ui, kit, timeline, tl, &geometry);
+        timeline_loads(ui, kit, timeline, tl, &geometry);
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
         responses.push((Ctl::Rail, ui.interact(egui_rect(rail), id_of(Ctl::Rail), sense(Ctl::Rail)).on_hover_cursor(egui::CursorIcon::ResizeHorizontal)));
@@ -387,7 +427,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if response.has_focus() && kit_ui::keyboard_led(&ctx) {
             look.focused = Some(*ctl);
         }
-        if *ctl == Ctl::Search {
+        if matches!(*ctl, Ctl::Search | Ctl::Scrim) {
             ctx.accesskit_node_builder(response.id, |node| node.set_role(Role::GenericContainer));
             continue;
         }
@@ -431,6 +471,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::MapLoading => model.bar.map_loading.as_ref().map(|parts| if parts.is_empty() { crate::map::LOADING_MAP.to_owned() } else { format!("{}\n{parts}", crate::map::LOADING_MAP) }),
+            Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
         }
         .filter(|_| !opened);
@@ -447,7 +488,17 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some(Ctl::Close(at) | Ctl::Retry(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
-    slots(ui, &laid, model, shown, kit, search, acts, &mut look);
+    if kit_ui::popover_is_open(&ctx, page_menu_id())
+        && let Some((page, _)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(page_menu_id().with("page")))
+        && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
+    {
+        look.focused = Some(Ctl::Page(at));
+    }
+    sidebar_over_keys(ui, model, &laid);
+    match over {
+        Some(mut over) => slots(&mut over, &laid, model, shown, kit, search, acts, &mut look),
+        None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
+    }
     map_settings(&ctx, kit, shown, acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
@@ -457,18 +508,36 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     frame.look = look;
 }
 
-fn timeline_marks(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect, geometry: &Geometry) {
+fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
+    let ctx = ui.ctx().clone();
+    if !model.narrow && sidebar_over(&ctx) {
+        ctx.data_mut(|data| data.remove_temp::<bool>(over_id()));
+    }
+    let over = laid.scrim.is_some();
+    if over && ctx.memory(|memory| memory.focused()).is_none_or(|id| egui::text_edit::TextEditState::load(&ctx, id).is_none()) && !kit_ui::any_popover_open(&ctx) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        set_sidebar_over(&ctx, false);
+    }
+    if over == sidebar_over(&ctx) && ctx.data_mut(|data| data.remove_temp::<bool>(over_id().with("focus"))).is_some() {
+        let first = laid.controls().find(|&(at, ctl, ..)| ctl != Ctl::Scrim && laid.items[at].zone == super::layout::Zone::Side).map(|(_, ctl, ..)| ctl);
+        let target = if over { first } else { Some(Ctl::Collapse) };
+        if let Some(ctl) = target {
+            ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
+        }
+    }
+}
+
+fn timeline_loads(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect, geometry: &Geometry) {
     let c = &kit.c;
     let (left, right) = (geometry.left, geometry.right);
-    let reach = super::half(c.line_gap_height.max(c.line_mark_width));
-    for (k, (a, z, text)) in timeline.marks.iter().enumerate() {
-        let (x0, x1) = (geometry.scale.x(*a), geometry.scale.x(*z));
-        if x1 < left || x0 > right {
+    let reach = c.line_load_dot_size;
+    for (k, (hour, text)) in timeline.loads.iter().enumerate() {
+        let x = geometry.scale.x(*hour);
+        if x < left || x > right {
             continue;
         }
-        let (x0, x1) = (x0.clamp(left, right), x1.clamp(left, right));
-        let at = Rect::new(tl.x0 + x0 - reach, tl.y0 + c.line_base_y - reach, tl.x0 + x1 + reach, tl.y0 + c.line_base_y + reach);
-        let response = ui.interact(egui_rect(at), egui::Id::new(("frame timeline mark", k)), egui::Sense::hover());
+        let y = tl.y0 + c.line_base_y - c.line_load_dot_rise;
+        let at = Rect::new(tl.x0 + x - reach, y - reach, tl.x0 + x + reach, y + reach);
+        let response = ui.interact(egui_rect(at), egui::Id::new(("frame timeline load", k)), egui::Sense::hover());
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(Role::Label);
             node.set_label(text.as_str());
@@ -482,8 +551,8 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
     match ctl {
         Ctl::Play => transport.is_some_and(|t| t.can_play),
         Ctl::Speed => transport.is_some_and(|t| t.open),
-        Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Zoom | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
-        Ctl::ResetLayout => model.bar.page_actions == PageActions::Arranging { reset: true },
+        Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
+        Ctl::ResetLayout => matches!(model.bar.page_actions, PageActions::Arranging { reset: true, .. }),
         _ => model.bar.page_actions.held_back(ctl).is_none(),
     }
 }
@@ -549,17 +618,29 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
             if kit_ui::popover_is_open(&ctx, recording_details_id()) {
                 let notices = app_ref.campaigns().shown().map(|(recording, _)| recording.notices.as_slice()).unwrap_or_default();
-                let config = kit_ui::PopoverConfig::new(recording_details_id(), AnchorRect::of(response.rect), crate::chrome::RECORDING_DETAILS).align(kit_ui::PopoverAlign::Start).width(c.notice_max_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(&ctx, recording_details_id()));
-                let out = crate::menu::popover(&ctx, kit, config, |m| {
-                    let most = c.picker_height;
-                    m.scroll(recording_details_id().with("scroll"), most, |m| crate::chrome::recording_details_body(m, notices, shown.recording.as_ref()));
+                let chip = model.side.as_ref().and_then(|side| side.campaign.as_ref());
+                let span = app_ref.campaigns().shown().and_then(|(recording, _)| {
+                    let first = recording.branches.iter().map(|branch| branch.extent.first).min()?;
+                    let last = recording.branches.iter().map(|branch| branch.extent.last).max()?;
+                    Some(format!("{} to {}", widget_core::date::format_date_time(first), widget_core::date::format_date_time(last)))
+                });
+                let head = crate::chrome::DetailsHead { flag: chip.and_then(|chip| chip.flag.clone()), name: chip.map_or("", |chip| chip.title.as_str()), span };
+                let kit = kit.compact();
+                let c = &kit.c;
+                let config = kit_ui::PopoverConfig::new(recording_details_id(), AnchorRect::of(response.rect), crate::chrome::RECORDING_DETAILS).align(kit_ui::PopoverAlign::Start).width(c.recording_details_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(&ctx, recording_details_id()));
+                let out = crate::menu::popover(&ctx, &kit, config, |m| {
+                    let most = m.kit.c.picker_height;
+                    m.scroll(recording_details_id().with("scroll"), most, |m| crate::chrome::recording_details_body(m, &head, notices, shown.recording.as_ref()));
                 });
                 if out.closed {
                     kit_ui::popover_close(&ctx, recording_details_id(), false);
                 }
             }
         }
-        Ctl::Map if clicked => app(acts, AppEvent::Go(Location::Map)),
+        Ctl::Map if clicked => {
+            set_sidebar_over(&ctx, false);
+            app(acts, AppEvent::Go(Location::Map));
+        }
         Ctl::Analytics if clicked => {
             let open = analytics_open(&ctx);
             ctx.data_mut(|data| data.insert_persisted(analytics_open_id(), !open));
@@ -585,7 +666,9 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::Settings if clicked => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Ctl::Rail => rail_input(ui, laid, kit, response, acts, app_ref),
+        Ctl::Collapse if clicked && model.narrow => set_sidebar_over(&ctx, !sidebar_over(&ctx)),
         Ctl::Collapse if clicked => acts.push(crate::chrome::sidebar_shown(app_ref, !model.bar.sidebar_shown)),
+        Ctl::Scrim if clicked => set_sidebar_over(&ctx, false),
         Ctl::Country => {
             if clicked && let Some(header) = shown.header {
                 kit_ui::popover_toggle(&ctx, crate::chrome::header_country_popover_id(header.role), Some(response.id));
@@ -609,7 +692,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, speed_id(), Some(response.id));
             }
             if transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
-                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::End, acts);
+                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
             } else if !transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }
@@ -657,7 +740,6 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::ZoomOut if clicked => view_step(frame, model, f64::from(c.line_zoom_out_ratio), None),
         Ctl::ZoomIn if clicked => view_step(frame, model, f64::from(c.line_zoom_in_ratio), None),
-        Ctl::Zoom => zoom_slider(ui, frame, model, kit, response),
         Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Date => date_chip(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Tool(tool) => map_tool(ui, shown, tool, response, clicked, acts),
@@ -764,6 +846,7 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&M
     let menu = page_menu_id();
     if row.clicked() {
         row.request_focus();
+        set_sidebar_over(&ctx, false);
         app(acts, AppEvent::Go(Location::Analytics));
         if !page.current {
             app(acts, AppEvent::Pages(PagesEvent::Show(page.id.clone())));
@@ -773,7 +856,7 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&M
     if row.secondary_clicked() {
         anchor = Some(egui::Rect::from_min_size(row.interact_pointer_pos().unwrap_or(row.rect.left_bottom()), egui::Vec2::ZERO));
     }
-    if row.has_focus() {
+    if row.has_focus() && !page.renaming {
         let (keyed, rename, up, down) = ui.input_mut(|input| {
             (
                 input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10),
@@ -912,46 +995,6 @@ fn pressed_keys(ui: &egui::Ui) -> Vec<(egui::Key, bool)> {
     })
 }
 
-fn zoom_slider(ui: &mut egui::Ui, frame: &mut Frame, model: &Model, kit: &Kit, response: &egui::Response) {
-    let Some(timeline) = &model.timeline else { return };
-    if !timeline.enabled {
-        return;
-    }
-    let rect = response.rect;
-    if (response.dragged() || response.clicked())
-        && let Some(at) = ui.input(|input| input.pointer.interact_pos())
-    {
-        let position = f64::from(((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
-        let span = line::span_at(position, timeline.extent, frame.least);
-        let goal = frame.goal(timeline).spanning(span, timeline.position, f64::from(kit.c.line_zoom_anchor_ratio), timeline.extent, frame.least);
-        frame.set_goal(timeline, goal);
-        response.request_focus();
-    }
-    let step = |frame: &mut Frame, by: f64| {
-        let goal = frame.goal(timeline);
-        let position = (line::zoom_position(goal.span(), timeline.extent, frame.least) + by).clamp(0.0, 1.0);
-        let span = line::span_at(position, timeline.extent, frame.least);
-        let next = goal.spanning(span, timeline.position, f64::from(kit.c.line_zoom_anchor_ratio), timeline.extent, frame.least);
-        frame.set_goal(timeline, next);
-    };
-    let by = f64::from(kit.c.line_zoom_step_ratio);
-    if let Some(stepped) = crate::access::stepped(ui, response.id) {
-        step(frame, f64::from(stepped) * by);
-    }
-    if response.has_focus() {
-        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
-        for (key, _) in pressed_keys(ui) {
-            match key {
-                egui::Key::ArrowRight | egui::Key::ArrowUp => step(frame, by),
-                egui::Key::ArrowLeft | egui::Key::ArrowDown => step(frame, -by),
-                egui::Key::Home => step(frame, -1.0),
-                egui::Key::End => step(frame, 1.0),
-                _ => {}
-            }
-        }
-    }
-}
-
 fn scrub_state() -> egui::Id {
     egui::Id::new("frame scrub grab")
 }
@@ -1078,7 +1121,7 @@ fn date_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, k
         timeline_from_chip(ui, frame, laid, model, kit, response, acts, look);
         return;
     }
-    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(timeline.marks.iter().map(|&(at, ..)| at as i32)));
+    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(timeline.loads.iter().map(|&(at, _)| at as i32)));
     if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(timeline.position.floor() as i32), bounds.as_ref()) {
         app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour)));
     }
@@ -1148,14 +1191,46 @@ fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: 
         crate::update_entry::draw(ui, kit, egui_rect(rect), app_ref, acts);
     }
     for placed in &laid.items {
-        if let Kind::Slot(Slot::Rename(_)) = placed.kind {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(egui_rect(placed.rect)).id_salt(("frame rename", placed.rect.y0.to_bits())), |ui| crate::library_controls::rename_field(ui, kit, acts));
+        match placed.kind {
+            Kind::Slot(Slot::Rename(_)) => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(egui_rect(placed.rect)).id_salt(("frame rename", placed.rect.y0.to_bits())), |ui| crate::library_controls::rename_field(ui, kit, acts));
+            }
+            Kind::Slot(Slot::PageName(_)) => page_name_field(ui, kit, app_ref, egui_rect(placed.rect), acts),
+            _ => {}
         }
     }
     if let Some(header) = shown.header.filter(|_| model.side.is_some()) {
         crate::library_controls::menus(ui.ctx(), kit, app_ref, &header.list, acts);
     } else if model.side.is_some() {
         crate::library_controls::menus(ui.ctx(), kit, app_ref, &[], acts);
+    }
+}
+
+pub fn page_name_id() -> egui::Id {
+    egui::Id::new("sidebar page name")
+}
+
+fn page_name_field(ui: &mut egui::Ui, kit: &Kit, app_ref: &app_state::app::App, rect: egui::Rect, acts: &mut Vec<Act>) {
+    let app_state::pages::PageTask::Renaming { label, .. } = app_ref.pages().task() else { return };
+    let c = &kit.c;
+    let mut text = label.clone();
+    let id = page_name_id();
+    let (enter, escape) = ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+    let field = ui.put(
+        rect,
+        egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(kit.font(c.nav_child_current_font)).text_color(kit.ink(c.row_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width()),
+    );
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, crate::popovers::RENAME_PAGE));
+    if !field.has_focus() && !field.lost_focus() {
+        field.request_focus();
+    }
+    if field.changed() {
+        app(acts, AppEvent::Pages(PagesEvent::Name(text)));
+    }
+    if escape {
+        app(acts, AppEvent::Pages(PagesEvent::Back));
+    } else if enter && field.lost_focus() {
+        app(acts, AppEvent::Pages(PagesEvent::Confirm));
     }
 }
 

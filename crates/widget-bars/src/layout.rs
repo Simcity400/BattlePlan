@@ -929,7 +929,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden)
+                let art = spec.part_art.iter().find(|(key, _)| *key == column.key).map(|(_, art)| art.clone());
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art)
             })
             .chain(other)
             .collect()
@@ -953,7 +954,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } else {
         legend_height(band, plot_body.width(), h, note, cx)
     };
-    let foot_h = if mixed && unit_said.is_some() {
+    let foot_h = if (mixed || spec.tracks) && unit_said.is_some() {
         st.share_unit_height
     } else if headed && (spec.foot.is_some() || spec.unit.is_some()) {
         st.foot_height
@@ -1680,8 +1681,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                 if plot(g.gutter_right, g.name_w) < usable {
                     g.name_w = g.name_w.min((right - g.gutter_right - usable - st.name_gap - name_x).max(st.race_name_min)).round();
                 }
+                let room = (right - g.gutter_right - st.name_gap - name_x).max(0.0);
+                if g.name_w + st.min_plot > room {
+                    g.name_w = g.name_w.min((room * (1.0 - st.race_plot_ratio)).floor());
+                }
                 g.plot_left = name_x + g.name_w + st.name_gap;
-                g.plot_right = (right - g.gutter_right).max(g.plot_left + st.min_plot);
+                g.plot_right = (right - g.gutter_right).max(g.plot_left);
             }
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
@@ -1859,9 +1864,8 @@ fn place(
             let spoken_name = match who_name {
                 Some(f) => {
                     if g.name_w > 0.0 {
-                        if let Some(shaped) = cx.fit_words(&f.drawn, st.name_font, g.name_w) {
-                            r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
-                        }
+                        let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
+                        r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     }
                     f.spoken
@@ -1908,6 +1912,9 @@ fn place(
                 let min = f64::from(a.data(st.min_bar));
                 let len = |x: f64| if x > 0.0 { x.max(min) } else { 0.0 };
                 let by = r.bar_y(bar_h);
+                if spec.tracks {
+                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, a.target, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
+                }
                 if !parts.is_empty() && facts.withheld.is_none() {
                     let of = |total: f64| move |p: &Part<'_>| p.count.amount().map(|m| if total > 0.0 { (m.max(0.0) / total).clamp(0.0, 1.0) } else { 0.0 });
                     let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, of(now)(p))).collect();

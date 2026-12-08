@@ -4,8 +4,7 @@ use std::sync::Arc;
 use widget_data::TextValue;
 
 pub const FOLLOW_PLAYER: &str = "Follow The Player";
-pub const FIND_COUNTRY: &str = "Find a country";
-pub const SEARCH_COUNTRIES: &str = "Search countries or tags";
+pub const FIND_COUNTRY: &str = "Find A Country";
 pub const FIND_A_COUNTRY: &str = "Find A Country…";
 pub const LOADING_COUNTRIES: &str = "Loading countries…";
 pub const NO_CAMPAIGN_HEADER: &str = "No campaign";

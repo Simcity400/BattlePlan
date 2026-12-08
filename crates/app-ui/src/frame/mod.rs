@@ -1,6 +1,7 @@
 pub mod input;
 pub mod layout;
 pub mod line;
+pub mod motion;
 pub mod paint;
 
 use std::path::PathBuf;
@@ -30,6 +31,7 @@ pub enum Ctl {
     Settings,
     Update,
     Rail,
+    Scrim,
     Collapse,
     Country,
     Play,
@@ -48,7 +50,6 @@ pub enum Ctl {
     Notices,
     More,
     ZoomOut,
-    Zoom,
     ZoomIn,
     Timeline,
     Date,
@@ -134,6 +135,7 @@ pub struct PageRow {
     pub label: String,
     pub count: usize,
     pub current: bool,
+    pub renaming: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,14 +148,30 @@ pub struct CampaignChip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Side {
     pub width: f32,
-    pub peeking: bool,
+    pub shown: f32,
+    pub float: Float,
     pub campaign: Option<CampaignChip>,
+    pub nav: bool,
+    pub tint_at: Option<f32>,
     pub map_current: bool,
     pub analytics_open: bool,
     pub pages: Vec<PageRow>,
     pub library: Vec<LibLine>,
     pub settings_current: bool,
     pub update: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Float {
+    Docked,
+    Peek,
+    Over,
+}
+
+impl Side {
+    pub fn floating(&self) -> bool {
+        self.float != Float::Docked
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +190,8 @@ pub struct Transport {
     pub open: bool,
     pub speed: String,
     pub speed_open: bool,
+    pub paused_by: f32,
+    pub speed_was: Option<(String, f32)>,
 }
 
 pub use app_base::chrome_host::{AircraftChip, Dot};
@@ -180,6 +200,7 @@ pub use app_base::chrome_host::{AircraftChip, Dot};
 pub struct ExportChip {
     pub title: String,
     pub spoken: String,
+    pub progress: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,14 +215,14 @@ pub struct Bar {
     pub exporting: Option<ExportChip>,
     pub map_loading: Option<String>,
     pub tools: Option<Tools>,
-    pub notices: Option<crate::components::Severity>,
+    pub notices: Option<(crate::components::Severity, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageActions {
     None,
     View { narrow: bool },
-    Arranging { reset: bool },
+    Arranging { reset: bool, dirty: bool },
 }
 
 impl PageActions {
@@ -218,10 +239,12 @@ impl PageActions {
 pub struct Timeline {
     pub extent: line::Extent,
     pub position: f64,
+    pub drawn: f64,
     pub gaps: Vec<(f64, f64)>,
-    pub marks: Vec<(f64, f64, String)>,
+    pub loads: Vec<(f64, String)>,
     pub enabled: bool,
     pub playing: bool,
+    pub dim: f32,
     pub key: u64,
 }
 
@@ -291,6 +314,7 @@ pub fn tool_icon(tool: Tool) -> Icon {
 pub struct Model {
     pub location: Location,
     pub side: Option<Side>,
+    pub narrow: bool,
     pub bar: Bar,
     pub timeline: Option<Timeline>,
     pub maximised: bool,
@@ -341,6 +365,7 @@ pub struct Scroll {
 #[derive(Default)]
 pub struct Frame {
     pub laid: Option<Arc<Laid>>,
+    pub motion: motion::Motion,
     pub look: Look,
     pub scroll: Scroll,
     pub current_page: Option<usize>,

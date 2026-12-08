@@ -20,6 +20,7 @@ pub mod lend_lease_balance;
 pub mod lend_lease_balance_view;
 pub mod licences;
 pub mod licences_view;
+pub mod totals;
 pub mod resource_series;
 pub mod resource_names;
 pub mod resource_time_view;
@@ -41,10 +42,12 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&contracts::DATASET),
     dataset::Registration::Chain(&lend_lease::DATASET),
     dataset::Registration::Chain(&trade::DATASET),
+    dataset::Registration::Chain(&trade::TOTALS_DATASET),
     dataset::Registration::Chain(&resources::DATASET),
     dataset::Registration::Stream(&ledger::DATASET),
     dataset::Registration::Chain(&lend_lease_balance::DATASET),
     dataset::Registration::Chain(&licences::DATASET),
+    dataset::Registration::Chain(&licences::TOTALS_DATASET),
     dataset::Registration::Stream(&resource_series::DATASET),
     dataset::Registration::Chain(&resource_names::DATASET),
     dataset::Registration::Stream(&fuel_branches::DATASET),

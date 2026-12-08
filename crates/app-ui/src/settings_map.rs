@@ -1,386 +1,472 @@
-use app_state::app::{App, AppEvent, MapWrite};
-use app_state::document::{SaveEvent, WriteStatus};
-use app_state::map_settings::{Choice, MapChange, MapChoices, Sound, Switch, Texture};
-use dashboard_core::protocol::ResolvedMapSettings;
-use scene_style::TypeRole;
+use app_state::app::{App, AppEvent, MapPage};
+use app_state::map_settings::{Choice, MapChange, Switch};
+use app_state::settings::Settings;
+use egui::Sense;
+use scene_style::{SpaceRole, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Size};
 use crate::icons::Icon;
-use crate::menu::{Menu, build};
+use crate::map_rows::{self as gear, Global, Inputs, Item};
+use crate::menu::{Kind as Mark, Look, Menu, build};
+use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, confirm_from, held_tip, lined, row_label, section, settings_row, settings_row_in, trailing};
 
-pub const ANTI_ALIASING: &str = "Anti-Aliasing";
-pub const TEXTURE_QUALITY: &str = "Texture Quality";
-pub const PARTS_NOTE: &str = "Each part shows only while its main switch is on.";
-pub const SOUND: &str = "Sound";
-pub const NOT_SAVED: &str = "Not Saved";
-pub const GAME_SETTINGS: &str = "Game Settings";
-pub const REVERT_TO_GAME: &str = "Revert To Game Settings";
-pub const REVERT_TITLE: &str = "Revert to your game settings?";
-pub const REVERT: &str = "Revert";
-pub const CANCEL: &str = "Cancel";
-pub const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
+pub const DETAILS: &str = "Details";
+pub const DISPLAY: &str = "Display";
+pub const SCALE: &str = "Scale";
+pub const QUALITY: &str = "Quality";
+pub const MAP_VIEW: &str = "Map View";
+pub const MUTE: &str = "Mute Map Audio";
+pub const TECHNICAL_OVERLAY: &str = "Technical Overlay";
+pub const VERTICAL_SYNC: &str = "Vertical Sync";
+pub const INTERFACE_SCALE: &str = "Interface Scale";
+pub const MAP_SCALE: &str = "Map Interface Scale";
+pub const PARTS: &str = "Parts";
 
-pub const QUALITY: &[(Switch, &str)] = &[
-    (Switch::FullResolution, "Full Map Resolution"),
-    (Switch::HighGfxShaders, "High-Quality Shaders"),
-    (Switch::WaterReflections, "Water Reflections"),
-    (Switch::Shadows, "Shadows"),
-    (Switch::DayNight, "Day/Night Cycle"),
-];
-
-pub struct Item {
-    pub switch: Switch,
-    pub label: &'static str,
-    pub parts: &'static [(Switch, &'static str)],
+pub fn on_count(on: usize, all: usize) -> String {
+    format!("{on} Of {all} On")
 }
 
-const fn item(switch: Switch, label: &'static str) -> Item {
-    Item { switch, label, parts: &[] }
+pub fn parts_count(on: usize, all: usize) -> String {
+    format!("{on} Of {all}")
 }
 
-pub const GROUPS: &[(&str, &[Item])] = &[
-    ("World", &[
-        item(Switch::Water, "Water"),
-        Item { switch: Switch::Borders, label: "Borders", parts: &[(Switch::LandBorders, "Land Borders"), (Switch::SeaBorders, "Sea Borders"), (Switch::DemilitarizedZones, "Demilitarised Zones"), (Switch::StraitCrossings, "Strait Crossings")] },
-        item(Switch::Rivers, "Rivers"),
-        item(Switch::Trees, "Trees"),
-        Item { switch: Switch::Railways, label: "Railways", parts: &[(Switch::Rails, "Rails"), (Switch::RailwayBridges, "Railway Bridges"), (Switch::SupplyTrains, "Supply Trains")] },
-        item(Switch::CitySprawl, "City Sprawl"),
-        item(Switch::Buildings, "3D Buildings"),
-        item(Switch::MapTable, "Map Table"),
-        item(Switch::NuclearStrikes, "Nuclear Strikes"),
-        item(Switch::BombardmentExplosions, "Bombardment Explosions"),
-        item(Switch::MissileExplosions, "Missile Explosions"),
-        item(Switch::Weather, "Weather Effects"),
-        item(Switch::Sky, "Sky"),
-    ]),
-    ("Labels And Tooltips", &[
-        item(Switch::CountryNames, "Country Names"),
-        item(Switch::CityNames, "City Names"),
-        Item {
-            switch: Switch::MapText,
-            label: "Floating Map Text",
-            parts: &[
-                (Switch::TextFakeDivisions, "Fake Divisions Revealed"),
-                (Switch::TextRailwayGuns, "Railway Guns Overrun"),
-                (Switch::TextBombardments, "Shore Bombardments"),
-                (Switch::TextGenerals, "Generals Captured"),
-                (Switch::TextParadrops, "Paradrop Landings"),
-                (Switch::TextResistance, "Resistance Activity"),
-                (Switch::TextBuildings, "Building Damage"),
-            ],
-        },
-        item(Switch::Tooltips, "Tooltips"),
-    ]),
-    ("Units", &[
-        Item { switch: Switch::Units, label: "3D Units", parts: &[(Switch::UnitFigures, "Unit Figures"), (Switch::Aircraft, "Aircraft")] },
-        Item {
-            switch: Switch::Counters,
-            label: "Counters And Icons",
-            parts: &[
-                (Switch::LandCounters, "Division Counters"),
-                (Switch::RailwayGunCounters, "Railway-Gun Counters"),
-                (Switch::NavalCounters, "Naval Counters"),
-                (Switch::PortCounters, "Ships In Port"),
-                (Switch::BaseIcons, "Base Icons"),
-                (Switch::TheatrePins, "Theatre Pins"),
-                (Switch::LandCombatMarkers, "Land Combat Markers"),
-                (Switch::NavalMarkers, "Naval Combat Markers"),
-                (Switch::RaidIcons, "Raid Icons"),
-            ],
-        },
-        item(Switch::NatoCounters, "NATO Counters"),
-        item(Switch::MovementArrows, "Selected Unit Arrows"),
-    ]),
-    ("Plans", &[
-        Item {
-            switch: Switch::BattlePlans,
-            label: "Battle Plans",
-            parts: &[
-                (Switch::FrontLines, "Front Lines"),
-                (Switch::OffensiveLines, "Offensive Lines"),
-                (Switch::PlannedMovement, "Planned Movement"),
-                (Switch::NavalInvasions, "Naval Invasions"),
-                (Switch::Paradrops, "Paradrops"),
-                (Switch::RaidPaths, "Raid Paths"),
-                (Switch::PlanLabels, "Plan Labels"),
-            ],
-        },
-        item(Switch::ShowAlliedPlans, "Allied Battle Plans"),
-    ]),
-];
-
-pub const AIR_MISSIONS_TITLE: &str = "Aircraft Missions";
-pub const AIR_MISSIONS: &[(Switch, &str)] = &[
-    (Switch::AirPatrols, "Patrol Flights"),
-    (Switch::AirReconnaissance, "Reconnaissance Flights"),
-    (Switch::AirSupport, "Close Air Support Flights"),
-    (Switch::AirBombing, "Bombing Flights"),
-    (Switch::AirCombat, "Air Combat"),
-    (Switch::AirKamikaze, "Kamikaze Strikes"),
-    (Switch::AirSupply, "Air Supply Flights"),
-    (Switch::AirMissiles, "Missiles"),
-];
-
-pub const SOUNDS: &[(Sound, &str)] = &[
-    (Sound::Master, "Master Volume"),
-    (Sound::Ambient, "Ambient Volume"),
-    (Sound::Units, "Unit Volume"),
-    (Sound::Combat, "Combat Volume"),
-    (Sound::Interface, "Interface Volume"),
-    (Sound::Voice, "Voice Volume"),
-    (Sound::Music, "Music Volume"),
-];
-
-pub const TEXTURES: &[(Texture, &str)] = &[(Texture::High, "High"), (Texture::Medium, "Medium"), (Texture::Low, "Low")];
-
-pub fn parts() -> impl Iterator<Item = (&'static str, &'static [(Switch, &'static str)])> {
-    GROUPS.iter().flat_map(|(_, items)| items.iter()).filter(|item| !item.parts.is_empty()).map(|item| (item.label, item.parts)).chain(std::iter::once((AIR_MISSIONS_TITLE, AIR_MISSIONS)))
+pub fn held_reason(item: &str) -> String {
+    format!("Shows Only While {item} Is On")
 }
 
-pub fn switch_label(switch: Switch) -> &'static str {
-    let groups = GROUPS.iter().flat_map(|(_, items)| items.iter()).flat_map(|item| std::iter::once((item.switch, item.label)).chain(item.parts.iter().copied()));
-    QUALITY.iter().copied().chain(groups).chain(AIR_MISSIONS.iter().copied()).find(|(held, _)| *held == switch).map_or("", |(_, label)| label)
-}
-
-pub fn choice_label(choice: Choice) -> &'static str {
-    match choice {
-        Choice::Switch(switch) => switch_label(switch),
-        Choice::Samples => ANTI_ALIASING,
-        Choice::Texture => TEXTURE_QUALITY,
-        Choice::Volume(sound) => SOUNDS.iter().find(|(held, _)| *held == sound).map_or("", |(_, label)| label),
-        Choice::VisualMods => crate::map_mods::VISUAL_MODS,
-    }
-}
-
-pub fn sentence(label: &str) -> String {
-    let mut words = label.split(' ').map(|word| {
-        let mut chars = word.chars();
-        match (chars.next(), chars.next()) {
-            (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first.to_lowercase().chain(word.chars().skip(1)).collect(),
-            _ => word.to_owned(),
-        }
-    });
-    let first = words.next().unwrap_or_default();
-    std::iter::once(first).chain(words).collect::<Vec<_>>().join(" ")
-}
-
-fn named(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] if names.len() <= 3 => format!("{} and {last}", rest.join(", ")),
-        [first, second, rest @ ..] => format!("{first}, {second} and {} others", rest.len()),
-    }
-}
-
-pub fn failure_text(write: &MapWrite) -> Option<String> {
-    if write.status != WriteStatus::Failed {
-        return None;
-    }
-    let labels: Vec<String> = write.unsaved.iter().map(|choice| sentence(choice_label(*choice))).collect();
-    let text = if labels.is_empty() || labels.len() > 3 {
-        "Couldn’t save that change.".to_owned()
-    } else {
-        format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named(&labels))
-    };
-    Some(match &write.why {
-        Some(why) => format!("{text} {why}"),
-        None => text,
-    })
-}
-
-pub fn samples_label(samples: u32) -> String {
-    if samples <= 1 { "Off".to_owned() } else { format!("{samples}× MSAA") }
-}
-
-pub use app_base::ui_types::MapGearInputs as Inputs;
-
-pub struct Global {
-    pub own: MapChoices,
-    pub parent: ResolvedMapSettings,
-    pub write: MapWrite,
-}
-
-impl Global {
-    pub fn of(app: &App, inputs: &Inputs<'_>) -> Self {
-        Self { own: app.settings().value().map.choices.clone(), parent: crate::map_settings::root(&inputs.game.game), write: app.map_write() }
-    }
-
-    pub fn shown(&self, switch: Switch) -> Option<bool> {
-        self.own.switches.get(&switch).copied().or_else(|| crate::map_settings::shown(&self.parent.graphics, switch))
-    }
-
-    fn unsaved(&self, choice: Choice) -> bool {
-        self.write.status == WriteStatus::Failed && self.write.unsaved.contains(&choice)
-    }
-
-    pub fn label(&self, label: &str, choice: Choice) -> String {
-        if self.unsaved(choice) { format!("{label} · {NOT_SAVED}") } else { label.to_owned() }
-    }
-}
-
-pub fn set(change: MapChange) -> Act {
+fn global(change: MapChange) -> Act {
     Act::app(AppEvent::MapChoice(change))
 }
 
-pub fn line<R>(m: &mut Menu<'_>, label: &str, role: TypeRole, trailing: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    let c = m.kit.c;
-    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.widget_settings_row_height) }, ..build::row(c.menu_row_gap) }, |m| {
-        m.label(label, role, c.overlay_ink, false);
-        m.row(c.button_gap, trailing)
-    })
-}
-
-pub fn switch_row(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, acts: &mut Vec<Act>) {
-    switch_row_as(m, global, switch, label, egui::Id::new(("map switch", switch)), acts);
-}
-
-pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, acts: &mut Vec<Act>) {
-    line(m, &global.label(label, Choice::Switch(switch)), TypeRole::Body, |m| match global.shown(switch) {
-        Some(mut on) => {
-            if m.switch(id, &mut on, label).changed() {
-                acts.push(set(MapChange::Switch(switch, Some(on))));
-            }
-        }
-        None => {
-            let held = m.switch_held(id, label);
-            let _ = kit_ui::on_hover_tooltip(held, &m.kit, GAME_UNREAD, false);
-        }
-    });
-}
-
-fn tabs_row<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str, current: &T, options: &[(T, String)], mut set: impl FnMut(T)) {
-    let c = m.kit.c;
-    let style = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.menu_row_gap), height: length(c.popover_compact_pad) }, min_size: taffy::Size { width: auto(), height: length(c.widget_settings_row_height) }, ..build::row(c.menu_row_gap) };
-    m.boxed(style, |m| {
-        m.text(label, TypeRole::Body, c.overlay_ink);
-        m.filler();
-        let labels: Vec<&str> = options.iter().map(|(_, name)| name.as_str()).collect();
-        let selected = options.iter().position(|(value, _)| value == current);
-        if let Some(at) = m.segments(id, &labels, &[], selected, false)
-            && let Some((value, _)) = options.get(at)
-            && value != current
-        {
-            set(value.clone());
-        }
-    });
-}
-
-pub fn samples_row(m: &mut Menu<'_>, global: &Global, supported: Option<&[u32]>, acts: &mut Vec<Act>) {
-    let parent = format!("Default ({})", samples_label(global.parent.graphics.samples));
-    let mut options = vec![(None, parent)];
-    options.extend(app_state::map_settings::SAMPLE_COUNTS.iter().filter(|count| supported.is_none_or(|supported| supported.contains(&u32::from(**count)))).map(|count| (Some(*count), samples_label(u32::from(*count)))));
-    let label = global.label(ANTI_ALIASING, Choice::Samples);
-    tabs_row(m, egui::Id::new("map samples"), &label, &global.own.samples, &options, |samples| acts.push(set(MapChange::Samples(samples))));
-}
-
-pub fn texture_row(m: &mut Menu<'_>, global: &Global, acts: &mut Vec<Act>) {
-    let shown = crate::map_settings::texture(global.parent.graphics.texture_quality);
-    let parent = TEXTURES.iter().find(|(texture, _)| *texture == shown).map_or("", |(_, name)| name);
-    let mut options = vec![(None, format!("Default ({parent})"))];
-    options.extend(TEXTURES.iter().map(|(texture, name)| (Some(*texture), (*name).to_owned())));
-    let label = global.label(TEXTURE_QUALITY, Choice::Texture);
-    tabs_row(m, egui::Id::new("map texture"), &label, &global.own.texture, &options, |texture| acts.push(set(MapChange::Texture(texture))));
-}
-
-pub fn volume_row(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &str, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
-    let value = global.own.volumes.get(&sound).copied().map_or_else(|| crate::map_settings::volume(&global.parent.audio, sound), f32::from);
-    let id = egui::Id::new(("map volume", sound));
-    let ctx = m.ctx();
-    let mut moving = f64::from(ctx.data(|data| data.get_temp::<f32>(id)).unwrap_or(value));
-    line(m, &global.label(label, Choice::Volume(sound)), TypeRole::Body, |m| {
-        let loudest = f64::from(app_state::map_settings::LOUDEST);
-        let response = m.slider(id.with("slider"), &mut moving, 0.0..=loudest, 1.0, c.settings_slider_width, label);
-        let readout = Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
-        m.boxed(readout, |m| m.text(&format!("{}", moving.round()), TypeRole::Data, c.overlay_ink));
-        if response.dragged() {
-            ctx.data_mut(|data| data.insert_temp(id, moving as f32));
-        } else {
-            ctx.data_mut(|data| data.remove::<f32>(id));
-        }
-        let settled = response.drag_stopped() || (response.changed() && !response.dragged());
-        if settled && (moving.round() as f32 - value.round()).abs() > f32::EPSILON {
-            acts.push(set(MapChange::Volume(sound, Some(moving.round().clamp(0.0, loudest) as u8))));
-        }
-    });
-}
-
-pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
-    m.notice(kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
-}
-
-pub fn failure_line(m: &mut Menu<'_>, global: &Global, acts: &mut Vec<Act>) {
-    if let Some(text) = failure_text(&global.write)
-        && failure(m, &text)
-    {
-        acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
+pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, at: MapPage, compact: bool, acts: &mut Vec<Act>) {
+    let scoped = Global::of(app, inputs);
+    let mut out = Vec::new();
+    match at {
+        MapPage::Graphics => graphics(m, settings, inputs, &scoped, &mut out, acts),
+        MapPage::Layers => layers(m, settings, &scoped, compact, acts),
+        MapPage::Sound => sound(m, settings, &scoped, &mut out, acts),
+        MapPage::VisualMods => visual_mods(m, inputs, &scoped, acts),
+    }
+    for next in out {
+        page::change(acts, next);
     }
 }
 
-pub struct Ask<'a> {
-    pub title: &'a str,
-    pub detail: &'a str,
-    pub action: &'a str,
+fn edited(settings: &Settings, edit: impl FnOnce(&mut Settings)) -> Settings {
+    let mut next = settings.clone();
+    edit(&mut next);
+    next
 }
 
-pub enum Asked {
-    Pressed,
-    Confirmed,
-}
-
-pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, asked: Option<Ask<'_>>) -> Option<Asked> {
-    let c = m.kit.c;
-    let ctx = m.ctx();
-    let confirming = asked.is_some() && ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    let Some(Ask { title, detail, action }) = asked.filter(|_| confirming) else {
-        let pressed = m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..build::row(0.0) }, |m| m.button_as(key.with("open"), Kind::Secondary, Size::Small, icon, opener, true).clicked());
-        if pressed {
-            ctx.data_mut(|data| data.insert_temp(key, true));
+fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: &Global, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+    let map = &settings.map;
+    section(m, gear::GAME_SETTINGS, None, |_| {}, |m| {
+        let following = !scoped.own.overrides();
+        let mut revert = false;
+        lined(m, "map.game", true, Height::Row, MATCH_GAME, |m| {
+            let id = egui::Id::new("settings match game");
+            let mut on = following;
+            let response = m.dimmed(following, |m| m.switch(id, &mut on, MATCH_GAME));
+            let asked = response.changed() && on && !following;
+            revert = confirm_from(m, id.with("confirm"), &response, asked, gear::REVERT_TITLE, gear::REVERT);
+        });
+        if revert {
+            acts.push(global(MapChange::Inherit));
         }
-        return pressed.then_some(Asked::Pressed);
-    };
-    let mut chosen = None;
-    m.column(c.popover_compact_pad, |m| {
-        m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
-        m.note(detail);
-        m.row(c.button_gap, |m| {
-            if m.button_as(key.with("confirm"), Kind::Primary, Size::Small, None, action, true).clicked() {
-                chosen = Some(Asked::Confirmed);
-                ctx.data_mut(|data| data.remove::<bool>(key));
+        if let Some(text) = gear::failure_text(&scoped.write) {
+            settings_row(m, "map.game_failed", false, Height::Row, |m| {
+                if gear::failure(m, &text) {
+                    acts.push(Act::app(gear::retry()));
+                }
+            });
+        }
+        if let Some(why) = &inputs.game.why {
+            unread(m, why);
+        }
+    });
+    section(m, DISPLAY, None, |_| {}, |m| {
+        let width = m.kit.c.settings_select_width;
+        lined(m, "map.anti_aliasing", true, Height::Row, &scoped.label(gear::ANTI_ALIASING, Choice::Samples), |m| {
+            let options = gear::samples_options(scoped, dashboard_core::map_settings::sample_counts().as_deref());
+            if let Some(samples) = m.select_marked(egui::Id::new("settings anti-aliasing"), gear::ANTI_ALIASING, &scoped.own.samples, &options, width, &build::Marks { rules: &[0], ..Default::default() }) {
+                acts.push(global(MapChange::Samples(samples)));
             }
-            let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-            if escaped {
-                m.scope.consume_escape();
+        });
+        lined(m, "map.texture", false, Height::Row, &scoped.label(gear::TEXTURE_QUALITY, Choice::Texture), |m| {
+            let options = gear::texture_options(scoped);
+            if let Some(texture) = m.select_marked(egui::Id::new("settings texture"), gear::TEXTURE_QUALITY, &scoped.own.texture, &options, width, &build::Marks { rules: &[0], ..Default::default() }) {
+                acts.push(global(MapChange::Texture(texture)));
             }
-            if m.button_as(key.with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() || escaped {
-                ctx.data_mut(|data| data.remove::<bool>(key));
+        });
+        lined(m, "map.vsync", false, Height::Row, VERTICAL_SYNC, |m| {
+            if let Some(vsync) = page::switch(m, "vsync", map.vsync, VERTICAL_SYNC) {
+                out.push(edited(settings, |s| s.map.vsync = vsync));
+            }
+        });
+        frame_limit_row(m, settings, out);
+        lined(m, "map.diagnostics", false, Height::Row, TECHNICAL_OVERLAY, |m| {
+            if let Some(on) = page::switch(m, "map.diagnostics", map.diagnostics, TECHNICAL_OVERLAY) {
+                out.push(edited(settings, |s| s.map.diagnostics = on));
             }
         });
     });
-    chosen
+    section(m, SCALE, None, |_| {}, |m| {
+        lined(m, "map.interface_scale", true, Height::Row, INTERFACE_SCALE, |m| {
+            if let Some(picked) = page::slider(m, egui::Id::new(("settings scale", "map.interface_scale")), INTERFACE_SCALE, map.interface_scale, app_state::settings::INTERFACE_SCALE) {
+                out.push(edited(settings, |s| s.map.interface_scale = picked));
+            }
+        });
+        lined(m, "map.map_scale", false, Height::Row, MAP_SCALE, |m| match map.map_scale {
+            Some(scale) => {
+                if let Some(picked) = page::slider(m, egui::Id::new(("settings scale", "map.map_scale")), MAP_SCALE, scale, app_state::settings::MAP_SCALE) {
+                    out.push(edited(settings, |s| s.map.map_scale = Some(picked)));
+                }
+            }
+            None => {
+                let game = app_state::settings::map_percent(inputs.game.map_scale);
+                let held = m.dimmed(true, |m| {
+                    let c = m.kit.c;
+                    let mut shown = f64::from(game);
+                    let range = app_state::settings::MAP_SCALE;
+                    let response = m.slider(egui::Id::new(("settings scale", "map.map_scale")), &mut shown, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, MAP_SCALE);
+                    page::readout(m, &page::percent_readout(f64::from(game)));
+                    response
+                });
+                held_tip(m, held, &format!("{}: {game}%", gear::FOLLOWING_GAME));
+            }
+        });
+        lined(m, "map.map_scale", false, Height::Row, MATCH_GAME_SCALE, |m| {
+            if let Some(matched) = page::switch(m, "match map scale", map.map_scale.is_none(), MATCH_GAME_SCALE) {
+                out.push(edited(settings, |s| s.map.map_scale = (!matched).then(|| app_state::settings::map_percent(inputs.game.map_scale))));
+            }
+        });
+    });
+    let (on, all) = counted(scoped, gear::QUALITY.iter().map(|(switch, _)| *switch));
+    section(m, QUALITY, Some(&on_count(on, all)), |_| {}, |m| {
+        for (index, pair) in gear::QUALITY.chunks(2).enumerate() {
+            if index > 0 {
+                page::hairline(m, true);
+            }
+            let gap = m.kit.c.menu_row_gap;
+            m.boxed(Style { align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {
+                for (at, (switch, label)) in pair.iter().enumerate() {
+                    if at > 0 {
+                        page::hairline(m, false);
+                    }
+                    m.boxed(build::grow(build::column(0.0)), |m| {
+                        settings_row(m, "map.quality", true, Height::Tight, |m| {
+                            m.row(gap, |m| {
+                                row_label(m, &scoped.label(label, Choice::Switch(*switch)));
+                                trailing(m, |m| {
+                                    gear::switch_control(m, scoped, *switch, label, acts);
+                                });
+                            });
+                        });
+                    });
+                }
+                if pair.len() == 1 {
+                    page::hairline(m, false);
+                    m.add(build::grow(Style::default()), Mark::Box);
+                }
+            });
+        }
+    });
 }
 
-pub fn revert(m: &mut Menu<'_>, global: &Global, acts: &mut Vec<Act>) {
-    if !global.own.overrides() {
+fn unread(m: &mut Menu<'_>, why: &str) {
+    let c = m.kit.c;
+    page::hairline(m, true);
+    let at = m.add(Style { padding: build::pad(c.settings_row_pad_x, m.kit.space(SpaceRole::Sm)), ..build::row(c.notice_gap) }, Mark::Fill { role: c.notice_band, radius: 0.0, opacity: c.notice_opacity });
+    m.inside(at, |m| {
+        m.icon(Icon::Alert, c.menu_icon_size, c.warning_ink, false);
+        m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) }, |m| m.wrapped(gear::GAME_UNREAD, TypeRole::Body, c.overlay_ink));
+        let id = egui::Id::new("settings game unread details");
+        let details = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, DETAILS, true);
+        let ctx = m.ctx();
+        if details.clicked() {
+            kit_ui::popover_toggle(&ctx, id, Some(details.id));
+        }
+        if kit_ui::popover_is_open(&ctx, id) {
+            let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(details.rect), DETAILS).align(kit_ui::PopoverAlign::End).width(c.confirm_width).opener(kit_ui::popover_opener(&ctx, id));
+            let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
+                let c = m.kit.c;
+                m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| m.wrapped(why, TypeRole::Body, c.overlay_ink));
+            });
+            if out.closed {
+                kit_ui::popover_close(&ctx, id, true);
+            }
+        }
+    });
+}
+
+fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
+    let saved = settings.map.frame_limit.map(|limit| limit.to_string()).unwrap_or_default();
+    let id = egui::Id::new("map frame limit");
+    lined(m, "map.frame_limit", false, Height::Row, FRAME_LIMIT, |m| {
+        let c = m.kit.c;
+        let ctx = m.ctx();
+        let focused = ctx.memory(|memory| memory.has_focus(id));
+        let mut draft = if focused { ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone()) } else { saved.clone() };
+        let response = m.boxed(Style { size: taffy::Size { width: length(c.settings_frame_limit_width), height: auto() }, ..build::row(0.0) }, |m| {
+            let response = m.field(id, &mut draft, FRAME_LIMIT, NO_LIMIT, None);
+            let unit = m.width(FPS, TypeRole::Label);
+            let left = c.settings_frame_limit_width - c.field_pad_x - unit;
+            m.boxed(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: auto() }, size: taffy::Size { width: length(unit), height: length(c.field_height) }, ..build::row(0.0) }, |m| m.text(FPS, TypeRole::Label, c.quiet_ink));
+            response
+        });
+        if focused {
+            ctx.data_mut(|data| data.insert_temp(id, draft.clone()));
+        } else {
+            ctx.data_mut(|data| data.remove::<String>(id));
+        }
+        if response.lost_focus()
+            && let Some(limit) = page::frame_limit(&draft)
+            && limit != settings.map.frame_limit
+        {
+            out.push(edited(settings, |s| s.map.frame_limit = limit));
+        }
+    });
+}
+
+fn counted(scoped: &Global, switches: impl Iterator<Item = Switch>) -> (usize, usize) {
+    switches.fold((0, 0), |(on, all), switch| (on + usize::from(gear::switch_value(scoped, switch) == Some(true)), all + 1))
+}
+
+fn open_key(key: Switch) -> egui::Id {
+    egui::Id::new(("settings layer parts", key))
+}
+
+fn layers(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, compact: bool, acts: &mut Vec<Act>) {
+    let gap = m.kit.space(SpaceRole::Lg);
+    let column = Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) };
+    let whole = if compact { build::column(0.0) } else { Style { align_items: AlignItems::FLEX_START, ..build::row(gap) } };
+    m.boxed(whole, |m| {
+        m.boxed(column.clone(), |m| {
+            for (title, items) in gear::GROUPS.iter().take(1) {
+                group_section(m, scoped, title, items, acts);
+            }
+        });
+        m.boxed(column, |m| {
+            for (title, items) in gear::GROUPS.iter().skip(1) {
+                group_section(m, scoped, title, items, acts);
+            }
+            section(m, MAP_VIEW, None, |_| {}, |m| {
+                lined(m, "map.fog", true, Height::Tight, gear::FOG_OF_WAR, |m| {
+                    if let Some(fog) = page::switch(m, "fog", settings.map.fog, gear::FOG_OF_WAR) {
+                        acts.push(global(MapChange::Fog(fog)));
+                    }
+                });
+            });
+        });
+    });
+}
+
+fn group_section(m: &mut Menu<'_>, scoped: &Global, title: &str, items: &[Item], acts: &mut Vec<Act>) {
+    let units = items.iter().any(|item| item.switch == Switch::Units);
+    let (on, all) = counted(scoped, items.iter().map(|item| item.switch));
+    let target = match title {
+        "World" => "map.world",
+        "Plans" => "map.plans",
+        _ if units => "map.units",
+        _ => "map.labels",
+    };
+    section(m, title, Some(&on_count(on, all)), |_| {}, |m| {
+        for (index, item) in items.iter().enumerate() {
+            let value = gear::switch_value(scoped, item.switch);
+            let parts: Vec<Part<'_>> = item.parts.iter().map(|(switch, label)| Part { switch: *switch, label, held: value != Some(true) }).collect();
+            layer_row(m, scoped, &Layer { target, first: index == 0, key: item.switch, label: item.label, own: Some(item.switch) }, &parts, acts);
+        }
+        if units {
+            let parts: Vec<Part<'_>> = gear::AIR_MISSIONS.iter().map(|(switch, label)| Part { switch: *switch, label, held: false }).collect();
+            layer_row(m, scoped, &Layer { target: "map.air_missions", first: false, key: gear::AIR_MISSIONS[0].0, label: gear::AIR_MISSIONS_TITLE, own: None }, &parts, acts);
+        }
+    });
+}
+
+struct Part<'a> {
+    switch: Switch,
+    label: &'a str,
+    held: bool,
+}
+
+struct Layer<'a> {
+    target: &'a str,
+    first: bool,
+    key: Switch,
+    label: &'a str,
+    own: Option<Switch>,
+}
+
+fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part<'_>], acts: &mut Vec<Act>) {
+    let Layer { target, first, key, label, own } = *layer;
+    let c = m.kit.c;
+    let ctx = m.ctx();
+    let open = !parts.is_empty() && ctx.data(|data| data.get_temp::<bool>(open_key(key))).unwrap_or(false);
+    let mut toggle = false;
+    settings_row(m, target, first, Height::Tight, |m| {
+        let gap = c.menu_row_gap;
+        if parts.is_empty() {
+            m.row(gap, |m| {
+                row_label(m, &own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch))));
+                trailing(m, |m| {
+                    if let Some(switch) = own {
+                        gear::switch_control(m, scoped, switch, label, acts);
+                    }
+                });
+            });
+            return;
+        }
+        let (on, all) = counted(scoped, parts.iter().map(|part| part.switch));
+        let (row, ()) = m.hit(egui::Id::new(("settings layer row", key)), Look::Bare, Sense::click(), build::row(gap), |m, _| {
+            row_label(m, &own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch))));
+            trailing(m, |m| {
+                m.text(&parts_count(on, all), TypeRole::Label, c.quiet_ink);
+                let chevron = m.ghost(egui::Id::new(("settings layer chevron", key)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, &format!("{label} {PARTS}"), false, c.popover_action_size, c.popover_small_icon_size);
+                toggle |= chevron.clicked();
+                match own {
+                    Some(switch) => {
+                        gear::switch_control(m, scoped, switch, label, acts);
+                    }
+                    None => {
+                        m.add(build::fixed(c.switch_width, c.switch_height), Mark::Box);
+                    }
+                }
+            });
+        });
+        row.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label} · {}", parts_count(on, all)));
+            info.selected = Some(open);
+            info
+        });
+        toggle |= row.clicked();
+    });
+    if toggle {
+        ctx.data_mut(|data| data.insert_temp(open_key(key), !open));
+    }
+    let (changed, before) = page::since(&ctx, open_key(key).with("since"), &open);
+    let progress = if before.is_some() { page::eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
+    let shown = if open { progress } else { 1.0 - progress };
+    if parts.is_empty() || shown <= 0.0 {
         return;
     }
-    let detail = format!("{} you changed here follow your game settings again, and music returns to off. Visual mods stay.", changed_groups(&global.own));
-    if let Some(Asked::Confirmed) = ask(m, egui::Id::new("map settings revert"), REVERT_TO_GAME, Some(Icon::Refresh), Some(Ask { title: REVERT_TITLE, detail: &detail, action: REVERT })) {
-        acts.push(set(MapChange::Inherit));
+    let full = (c.settings_row_tight_height + m.kit.hairline()) * parts.len() as f32;
+    m.scroll(open_key(key).with("clip"), full * shown, |m| {
+        for part in parts {
+            settings_row_in(m, target, false, Height::Tight, Some(c.row_hover_band), |m| {
+                m.boxed(Style { padding: taffy::Rect { left: length(c.settings_parts_inset - c.settings_row_pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::row(c.menu_row_gap) }, |m| {
+                    m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(&scoped.label(part.label, Choice::Switch(part.switch)), TypeRole::Body, c.quiet_ink, false));
+                    trailing(m, |m| {
+                        if part.held {
+                            let held = m.switch_held(egui::Id::new(("map switch held", part.switch)), part.label);
+                            held_tip(m, held, &held_reason(label));
+                        } else {
+                            gear::switch_control(m, scoped, part.switch, part.label, acts);
+                        }
+                    });
+                });
+            });
+        }
+    });
+}
+
+fn sound(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+    section(m, gear::SOUND, None, |_| {}, |m| {
+        lined(m, "map.muted", true, Height::Row, MUTE, |m| {
+            if let Some(on) = page::switch(m, "map.muted", settings.map.muted, MUTE) {
+                out.push(edited(settings, |s| s.map.muted = on));
+            }
+        });
+        for (sound, label) in gear::SOUNDS {
+            lined(m, "map.sound", false, Height::Row, &scoped.label(label, Choice::Volume(*sound)), |m| gear::volume_control(m, scoped, *sound, label, acts));
+        }
+    });
+}
+
+fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mut Vec<Act>) {
+    use crate::map_mods::{self as mods, Mods};
+    let chosen = mods::chosen(scoped);
+    let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
+    let mut cleared = false;
+    let count = mods::count(chosen.len());
+    section(
+        m,
+        MODS_FOR_ART,
+        Some(&count),
+        |m| {
+            m.filler();
+            let id = egui::Id::new("settings visual mods none");
+            let enabled = scoped.own.visual_mods.is_some() && !names.is_empty();
+            let ask = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, mods::SHOW_NONE, enabled);
+            cleared = confirm_from(m, id.with("confirm"), &ask, ask.clicked(), mods::SHOW_NONE_TITLE, mods::SHOW_NONE_ACTION);
+        },
+        |m| {
+            let c = m.kit.c;
+            let installed = match inputs.mods {
+                Mods::Unread => return lined(m, "map.visual_mods", true, Height::Row, mods::NO_FOLDERS, |_| {}),
+                Mods::Reading { .. } => return lined(m, "map.visual_mods", true, Height::Row, mods::READING, |_| {}),
+                Mods::Failed { why, .. } => {
+                    return settings_row(m, "map.visual_mods", true, Height::Row, |m| {
+                        if gear::failure(m, &format!("{} {why}", mods::UNREAD)) {
+                            acts.push(Act::RefreshVisualMods);
+                        }
+                    });
+                }
+                Mods::Read { mods, .. } => mods,
+            };
+            let query_id = egui::Id::new("settings visual mod find");
+            let ctx = m.ctx();
+            let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+            settings_row(m, "map.visual_mods", true, Height::Row, |m| {
+                m.row(c.button_gap, |m| {
+                    if m.field(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, Some(Icon::Search)).changed() {
+                        ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+                    }
+                    if m.button_as(query_id.with("refresh"), Kind::Quiet, Size::Small, Some(Icon::Refresh), mods::REFRESH, true).clicked() {
+                        acts.push(Act::RefreshVisualMods);
+                    }
+                });
+            });
+            let shown = mods::rows(installed, &chosen, &query);
+            if shown.is_empty() {
+                lined(m, "map.visual_mods", false, Height::Tight, if query.trim().is_empty() { mods::NONE_FOUND } else { mods::NONE_MATCH }, |_| {});
+            }
+            for row in &shown {
+                lined(m, "map.visual_mods", false, Height::Tight, &row.name, |m| {
+                    if let Some(problem) = &row.problem {
+                        let (note, ()) = m.hit(egui::Id::new(("visual mod problem", row.id.as_str())), Look::Bare, Sense::hover(), build::row(0.0), |m, _| m.text(problem, TypeRole::Label, c.warning_ink));
+                        held_tip(m, note, problem);
+                    }
+                    let id = egui::Id::new(("visual mod", "Global", row.id.as_str()));
+                    if row.problem.is_some() && !row.chosen {
+                        let held = m.switch_held(id, &row.name);
+                        if let Some(problem) = &row.problem {
+                            held_tip(m, held, problem);
+                        }
+                        return;
+                    }
+                    let mut on = row.chosen;
+                    if m.switch(id, &mut on, &row.name).changed() {
+                        acts.push(global(MapChange::VisualMods(Some(mods::toggled(&chosen, row)))));
+                    }
+                });
+            }
+        },
+    );
+    if cleared {
+        acts.push(global(MapChange::VisualMods(None)));
     }
 }
 
-pub fn changed_groups(own: &MapChoices) -> String {
-    let groups: Vec<&str> = [(!own.switches.is_empty() || own.samples.is_some() || own.texture.is_some(), "map graphics"), (!own.volumes.is_empty(), "sound volumes")].into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
-    let list = match groups.as_slice() {
-        [] => "settings".to_owned(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    let mut chars = list.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_counts_and_held_parts_read_in_title_case() {
+        assert_eq!(on_count(13, 13), "13 Of 13 On");
+        assert_eq!(parts_count(4, 4), "4 Of 4");
+        assert_eq!(held_reason("Borders"), "Shows Only While Borders Is On");
+    }
 }

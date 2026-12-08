@@ -44,7 +44,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Go(Location::Analytics),
         AppEvent::Go(Location::Settings(Section::Folders)),
         AppEvent::Go(Location::Settings(Section::Appearance)),
-        AppEvent::Go(Location::Settings(Section::Map)),
+        AppEvent::Go(Location::Settings(Section::Map(crate::app::MapPage::Layers))),
         AppEvent::Go(Location::Settings(Section::About)),
         AppEvent::Load(path.clone()),
         AppEvent::Open(path.clone()),

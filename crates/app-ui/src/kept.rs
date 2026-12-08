@@ -400,7 +400,8 @@ impl Inputs {
             detail,
             icon_menu,
             fonts: _,
-            inks,
+            uses,
+            inspected,
             pointer: _,
             announcement: _,
             map_access,
@@ -415,7 +416,7 @@ impl Inputs {
             maximised: _,
             full_screen: _,
         } = shown;
-        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && inks.is_empty()
+        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {

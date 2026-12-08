@@ -6,25 +6,12 @@ use widget_models::time_chart::{Months, Span, TimeChartBuilder};
 
 use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
-pub const GROW: &str = "Grow to now";
-pub const RECENT: &str = "Recent window";
-const MODES: &[(&str, &str)] = &[(GROW, "Grow To Now"), (RECENT, "Recent Window")];
 const BOUND: i64 = 1_000_000_000;
-
-pub const fn follow(recent: bool) -> OptionSpec {
-    OptionSpec { name: "playback", label: "While Following Playback", kind: OptionKind::Choice { choices: MODES, default: if recent { RECENT } else { GROW } } }
-}
-
-pub const fn days(default: u32) -> OptionSpec {
-    OptionSpec { name: "days", label: "Window Length In Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
-}
 
 pub const END_LABELS: OptionSpec = OptionSpec { name: "endLabels", label: "End Labels", kind: OptionKind::Toggle { default: true } };
 pub const FROM: OptionSpec = OptionSpec { name: "from", label: "Value Axis From", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
 pub const TO: OptionSpec = OptionSpec { name: "to", label: "Value Axis To", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
 pub const LOG: OptionSpec = OptionSpec { name: "log", label: "Log Scale", kind: OptionKind::Toggle { default: false } };
-
-pub const PLAYBACK: &str = follow(true).name;
 
 pub const START: &str = "start";
 pub const YEAR: &str = "year";
@@ -198,12 +185,6 @@ impl Asked {
 }
 
 pub fn trailing(options: &Options) -> Option<u32> {
-    let hours = |days: u32| days.saturating_mul(HOURS_PER_DAY.unsigned_abs());
-    if let Some(OptionValue::Choice(window)) = options.get(WINDOW.name) {
-        return window_days(window).map(hours);
-    }
-    if options.choice(PLAYBACK) != RECENT {
-        return None;
-    }
-    options.count(days(0).name).map(hours)
+    let Some(OptionValue::Choice(window)) = options.get(WINDOW.name) else { return None };
+    window_days(window).map(|days| days.saturating_mul(HOURS_PER_DAY.unsigned_abs()))
 }

@@ -36,7 +36,7 @@ pub const SPLIT: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: false }.shown_when(When::equal(KIND.name, "both")),
 };
 
-const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
@@ -106,6 +106,7 @@ fn race_bind(options: &Options) -> Bind {
     let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
     Bind {
         ranks: true,
+        summed: true,
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
         ..countries(bind, options)
@@ -121,6 +122,7 @@ fn mix_bind(options: &Options) -> Bind {
     };
     let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
     Bind {
+        summed: true,
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
         ..views::common::mixed(Bind::shares(whole, parts), options)
