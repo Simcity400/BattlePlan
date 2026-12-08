@@ -481,6 +481,7 @@ dependencies = [
  "viewer",
  "viewer-playback",
  "viewer-scene-base",
+ "widget-core",
  "widget-data",
  "widget-models",
  "windows",

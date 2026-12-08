@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use app_shell::details::battle::{self, Battles, Hit, Tab};
+use app_shell::details::battle::{self, Battles, Hit, Side};
+use app_state::settings::BattleView;
 use app_state::details::{Area, DetailId, Details, DetailsEffect, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
 use app_state::session::RecordingId;
@@ -88,7 +89,7 @@ impl Bench {
         let subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
         self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, false)));
         let id = self.details.top().expect("opened").id;
-        let wanted = self.battles.follow(&self.details, &mut self.renderer);
+        let wanted = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
         let want = wanted.into_iter().find(|want| want.id == id).expect("a new battle window asks for its battle once");
         assert_eq!((want.kind, want.as_of), (BattleKind::Land, 200));
         let mut read = links(lead_tag);
@@ -100,7 +101,19 @@ impl Bench {
     fn sync(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
-        self.battles.sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, self.ppp, 1, None, true).expect("battle windows draw");
+        let countries = |_: u32| None;
+        self.battles.sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, true, &countries, 0).expect("battle windows draw");
+        for (id, rect) in self.battles.take_resizes() {
+            self.details.step(DetailsEvent::Resize { id, rect });
+        }
+    }
+}
+
+struct NoArt;
+
+impl widget_core::art::ArtAtlas for NoArt {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        None
     }
 }
 
@@ -149,7 +162,7 @@ fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_c
     bench.details.step(DetailsEvent::Open(later));
     let second = bench.details.top().unwrap().id;
     assert_ne!(first, second);
-    bench.battles.follow(&bench.details, &mut bench.renderer);
+    bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
     let mut read = links(Some("ATT"));
     bench.battles.linked(second, battle::resolve(BattleKind::Land, &second_subject, &Scope::new("r1", 1), 300, HourSpan { first: 0, last: 1000 }, &mut read).unwrap());
     let campaign = bench.details.clone();
@@ -161,9 +174,9 @@ fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_c
     assert_eq!((b.hour(), b.playing()), (120, false), "the paused window stayed where it was sought");
     assert_eq!(bench.details, campaign, "the battle clocks change nothing the campaign holds");
     bench.sync();
-    bench.battles.get_mut(first).unwrap().tab = Tab::Map;
+    bench.battles.get_mut(first).unwrap().press(Hit::Side(Side::Map));
     bench.sync();
-    let lend = bench.battles.lend(&bench.details).expect("a Map tab with a recorded place borrows the map");
+    let lend = bench.battles.lend(&bench.details).expect("a Map side with a recorded place borrows the map");
     assert_eq!(lend.id, first);
     assert_eq!((lend.sample.position, lend.sample.generation, lend.province), (a.position(), a.jumps(), 9), "the map follows the battle's clock, not the campaign's");
 }
@@ -196,19 +209,22 @@ fn a_battle_window_hit_tests_its_controls_and_publishes_them_to_a_screen_reader(
     bench.sync();
     let rect = bench.details.window(id).unwrap().rect;
     let at = |x: f32, y: f32| bench.battles.at(&bench.details, [x, y]).map(|(_, over, hit)| (over, hit));
+    let header = bench.battles.get(id).unwrap().arranged.unwrap().header;
+    let game = bench.battles.get(id).unwrap().arranged.unwrap().game;
     assert_eq!(at(rect.x + 10.0, rect.y + 10.0), Some((id, Hit::Title)), "the title bar is the drag grip");
-    assert_eq!(at(rect.right() - 10.0, rect.y + 10.0), Some((id, Hit::Close)));
-    assert_eq!(at(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), Some((id, Hit::Body)));
+    let close = bench.battles.access(&bench.details, 1.0)[0].nodes.iter().find(|node| node.name == battle::CLOSE).expect("close").bounds;
+    assert_eq!(at(rect.x + (close.x0 + close.x1) / 2.0, rect.y + header.height() / 2.0), Some((id, Hit::Close)));
+    assert_eq!(at(rect.x + (game.x0 + game.x1) / 2.0, rect.y + (game.y0 + game.y1) / 2.0), Some((id, Hit::Game)));
     assert_eq!(at(rect.x - 10.0, rect.y - 10.0), None);
     let windows = bench.battles.access(&bench.details, 1.0);
     let names: Vec<(egui::accesskit::Role, String, Option<String>)> = windows[0].nodes.iter().map(|node| (node.role, node.name.clone(), node.value.clone())).collect();
-    assert!(names.contains(&(egui::accesskit::Role::Tab, battle::BATTLE_TAB.into(), Some("selected".into()))));
+    assert!(names.contains(&(egui::accesskit::Role::Tab, battle::DETAILS_TAB.into(), Some("selected".into()))));
     assert!(names.contains(&(egui::accesskit::Role::Tab, battle::MAP_TAB.into(), None)));
     assert!(names.contains(&(egui::accesskit::Role::Button, battle::PLAY.into(), None)));
     let slider = windows[0].nodes.iter().find(|node| node.role == egui::accesskit::Role::Slider).expect("the battle time slider");
     assert_eq!(slider.value.as_deref(), Some(widget_core::date::format_date_time(100).as_str()));
     let map_tab = windows[0].nodes.iter().find(|node| node.name == battle::MAP_TAB).unwrap();
-    assert_eq!(bench.battles.hit_of(id, map_tab.key), Some(Hit::Tab(Tab::Map)), "a screen reader's click reaches the tab it read");
+    assert_eq!(bench.battles.hit_of(id, map_tab.key), Some(Hit::Side(Side::Map)), "a screen reader's click reaches the tab it read");
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(113.0);
     bench.sync();
     let windows = bench.battles.access(&bench.details, 1.0);

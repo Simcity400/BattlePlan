@@ -386,6 +386,7 @@ impl Inputs {
             map: _,
             map_refused: _,
             map_loading: _,
+            pin_calendar,
             updating,
             map_tile: _,
             grid_height: _,
@@ -419,7 +420,7 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {

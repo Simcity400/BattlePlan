@@ -18,7 +18,7 @@ pub const SOUND: &str = "Sound";
 pub const NOT_SAVED: &str = "Not Saved";
 pub const GAME_SETTINGS: &str = "Game Settings";
 pub const REVERT_TO_GAME: &str = "Revert To Game Settings";
-pub const REVERT_TITLE: &str = "Revert to your game settings?";
+pub const REVERT_TITLE: &str = "Revert To Your Game Settings?";
 pub const REVERT: &str = "Revert";
 pub const CANCEL: &str = "Cancel";
 pub const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
@@ -333,7 +333,6 @@ pub fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
 
 pub struct Ask<'a> {
     pub title: &'a str,
-    pub detail: &'a str,
     pub action: &'a str,
 }
 
@@ -346,7 +345,7 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
     let c = m.kit.c;
     let ctx = m.ctx();
     let confirming = asked.is_some() && ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    let Some(Ask { title, detail, action }) = asked.filter(|_| confirming) else {
+    let Some(Ask { title, action }) = asked.filter(|_| confirming) else {
         let pressed = m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..build::row(0.0) }, |m| m.button_as(key.with("open"), Kind::Secondary, Size::Small, icon, opener, true).clicked());
         if pressed {
             ctx.data_mut(|data| data.insert_temp(key, true));
@@ -356,17 +355,16 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
     let mut chosen = None;
     m.column(m.kit.menu.compact_pad, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
-        m.note(detail);
-        m.row(c.button_gap, |m| {
-            if m.button_as(key.with("confirm"), Kind::Primary, Size::Small, None, action, true).clicked() {
-                chosen = Some(Asked::Confirmed);
-                ctx.data_mut(|data| data.remove::<bool>(key));
-            }
+        m.boxed(Style { justify_content: taffy::JustifyContent::FLEX_END, ..build::row(c.button_gap) }, |m| {
             let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
             if escaped {
                 m.scope.consume_escape();
             }
-            if m.button_as(key.with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() || escaped {
+            if m.button_as(key.with("cancel"), Kind::Quiet, Size::Small, None, CANCEL, true).clicked() || escaped {
+                ctx.data_mut(|data| data.remove::<bool>(key));
+            }
+            if m.button_as(key.with("confirm"), Kind::Primary, Size::Small, None, action, true).clicked() {
+                chosen = Some(Asked::Confirmed);
                 ctx.data_mut(|data| data.remove::<bool>(key));
             }
         });

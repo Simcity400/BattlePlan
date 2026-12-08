@@ -673,10 +673,10 @@ fn summary(job: &Job, shown: &Shown<'_>) -> String {
         _ => String::new(),
     };
     match (job.config.output, shown.summary) {
-        (Output::Video | Output::Loop(_), Some(summary)) => format!("{} frames · {}{}", grouped(summary.total_frames), clock(summary.output_seconds), sized(summary)),
+        (Output::Video | Output::Loop(_), Some(summary)) => format!("{} Frames · {}{}", grouped(summary.total_frames), clock(summary.output_seconds), sized(summary)),
         (Output::Picture, _) => format!("{PICTURE} · {} × {}", job.config.width, job.config.height),
         (Output::Video | Output::Loop(_), None) => match shown.counts {
-            Some((frames, seconds)) => format!("{} frames · {}", grouped(frames), clock(seconds)),
+            Some((frames, seconds)) => format!("{} Frames · {}", grouped(frames), clock(seconds)),
             None => MISSING.to_owned(),
         },
     }

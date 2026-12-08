@@ -314,9 +314,12 @@ pub struct Band {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedWith {
     pub game_version: String,
-    pub format: u16,
+    pub format: Option<u32>,
+    pub cutover: u32,
+    pub recorder: Option<String>,
     pub mods: Vec<String>,
     pub dlc: Vec<String>,
+    pub histories: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,8 +339,20 @@ pub enum WindowAsk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PinCalendar {
+    pub id: app_state::details::DetailId,
+    pub chip: egui::Rect,
+    pub window: egui::Rect,
+    pub hour: i32,
+    pub first: i32,
+    pub last: i32,
+    pub gaps: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     App(Box<AppEvent>),
+    PinDossier { id: app_state::details::DetailId, hour: Option<i32> },
     AgentStop,
     RetryMap,
     RetryCountries,

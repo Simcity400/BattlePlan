@@ -244,7 +244,7 @@ fn overrides(m: &mut Menu<'_>, key: Key, id: egui::Id, held: &[Held], acts: &mut
         });
         s.separator();
         if confirming {
-            match s.confirm(Confirmation { title: &reset_question(held.len()), detail: "", action: RESET }, false) {
+            match s.confirm(Confirmation { title: &reset_question(held.len()), action: RESET }, false) {
                 ConfirmChoice::Confirm => {
                     reset = true;
                     s.scope.close();

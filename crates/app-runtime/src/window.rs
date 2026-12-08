@@ -216,6 +216,7 @@ impl Driver {
                     shell.retry_widget(index);
                 }
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
+                Action::Wait(millis) => self.wait = millis as f64 / 1000.0,
                 Action::Settle | Action::Visible(_) => {}
                 Action::FullScreen(on) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
                 Action::Scheme(scheme) => app.push(crate::script::scheme(shell, scheme)),

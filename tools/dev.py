@@ -218,6 +218,7 @@ Steps (crates/app-runtime/src/script.rs holds them all):
                                            {"Pages": "Picker"}, {"Playback": {"Seek": HOUR}}, {"Playback": "Play"}
   {"press": "Label"}                       click what the accessibility tree labels so (end.json lists the labels)
   {"until": {"label": "Label", "frames": 300}}  wait until it appears
+  {"wait": 5000}                           turn at the display rate for that many real milliseconds, for work on other threads
   {"until-pictured": {"name": "map", "seconds": 60}}  wait until the map and widgets are drawn (prints a measure to app.log)
   {"move": {"x": X, "y": Y}}               hover there; {"click": {"x": X, "y": Y, "button": "secondary"}} right-clicks
   {"wheel": {"x": X, "y": Y, "dy": -120}}  scroll; {"key": {"name": "Escape"}}, {"text": "abc"} type

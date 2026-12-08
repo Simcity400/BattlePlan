@@ -65,17 +65,6 @@
     "tokens.space": 6,
     "tokens.type_scale": 10
   },
-  "crates/app-details/src/details/leaders.rs": {
-    "&mutSceneBuilder": 1,
-    "RectStyle::fill": 9,
-    "SceneBuilder.rect(": 9,
-    "SceneBuilder.text(": 36,
-    "SceneBuilder::new": 1,
-    "styles.chrome": 1,
-    "tokens.colour": 2,
-    "tokens.space": 5,
-    "tokens.type_scale": 9
-  },
   "crates/app-details/src/details/mod.rs": {
     "&mutscene_marks::SceneBuilder": 1,
     "RectStyle::fill": 2,
@@ -88,7 +77,7 @@
     "SceneBuilder.rect(": 9,
     "SceneBuilder.text(": 26,
     "styles.chrome": 3,
-    "tokens.colour": 7,
+    "tokens.colour": 5,
     "tokens.space": 6,
     "tokens.type_scale": 10
   },

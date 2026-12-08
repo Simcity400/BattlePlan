@@ -701,7 +701,7 @@ pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, ope
     let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let just = m.scope.just_opened;
-        match m.confirm(Confirmation { title, detail: "", action }, just) {
+        match m.confirm(Confirmation { title, action }, just) {
             ConfirmChoice::Confirm => {
                 confirmed = true;
                 m.scope.close();

@@ -113,13 +113,13 @@ pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
 
 fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction, MenuItem<'_>)> {
     let only_page = count <= 1;
-    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE });
+    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, action: CONFIRM_DELETE });
     vec![
         (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
         (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
         (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= count)),
         (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
-        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset All Pages" })),
+        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: "Reset All Pages" })),
     ]
 }
 
@@ -235,12 +235,10 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), offer, acts),
-        Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard your changes?", detail: "The layout returns to how it was saved.", action: CONFIRM_DISCARD }, acts),
-        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: RESET_DETAIL, action: CONFIRM_RESET }, acts),
+        Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard Changes?", action: CONFIRM_DISCARD }, acts),
+        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset This Layout?", action: CONFIRM_RESET }, acts),
     }
 }
-
-pub const RESET_DETAIL: &str = "The page returns to its default widgets.";
 
 pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.pages().task() {
@@ -251,7 +249,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
             let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
             let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
             let title = format!("Delete “{label}”?");
-            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }, acts);
+            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: CONFIRM_DELETE }, acts);
         }
     }
 }
@@ -279,8 +277,9 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
 
 fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
-    let text = format!("“{title}” was reset.");
-    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(left.ceil().max(0.0) as u32), lasts: false };
+    let text = format!("{title} {}", crate::arrange::RESET);
+    let countdown = crate::menu::toast::Countdown { left, total: app_state::frame::UNDO_SECONDS };
+    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(countdown), lasts: false };
     if crate::menu::toast::toast(ctx, kit, &shown) == crate::menu::toast::Outcome::Action {
         acts.push(frames(FramesEvent::Undo));
     }
@@ -2004,11 +2003,6 @@ pub(crate) mod tests {
         assert_eq!(held(1, 3), [], "a middle page holds nothing");
         assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
         assert_eq!(page_menu(0, 3, "")[0].1.hint, Some("F2"), "Rename shows its key");
-    }
-
-    #[test]
-    fn the_reset_layout_confirmation_is_one_line() {
-        assert_eq!(RESET_DETAIL.matches(". ").count() + usize::from(RESET_DETAIL.ends_with('.')), 1, "one sentence: {RESET_DETAIL}");
     }
 
     #[test]

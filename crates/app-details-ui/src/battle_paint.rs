@@ -1,201 +1,323 @@
 use app_base::access;
-use app_details::details::controls::{self, Face, Icon};
+use app_details::details::controls::{self, Icon};
+use crate::parts::{Kit, Pointer, half, twice};
 use app_details::details::battle::{
-    BATTLE_TAB, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DETAILS_TAB, HEADER, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, Tab, hour_text, key,
+    ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, hour_text, key,
 };
+use app_details::details::battle_layout::Form;
 use app_details::details::{land_battle, naval_battle};
+use crate::battle_pane;
 use game_model::battle_link::BattleKind;
+use game_model::land_battle::ResultAt;
+use game_model::naval_battle::NavalResultAt;
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
+use scene_style::{ColourRole, Tokens, TypeRole};
 
-pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
+struct Chip {
+    label: &'static str,
+    side: usize,
+    hour: Option<i32>,
+}
+
+fn result(look: &Look<'_>, hour: i32) -> Option<Chip> {
+    let held = look.held;
+    let span = held.clock.as_ref().map(Local::span);
+    match held.kind {
+        BattleKind::Land => {
+            let course = held.land_course.course()?;
+            let settled = course.settled(hour, span, look.as_of);
+            match course.result_at(hour, settled) {
+                ResultAt::AttackerWon => Some(Chip { label: ATTACKER_WON, side: 0, hour: course.end_hour }),
+                ResultAt::DefenderWon => Some(Chip { label: DEFENDER_WON, side: 1, hour: course.end_hour }),
+                _ => None,
+            }
+        }
+        BattleKind::Naval => {
+            let detail = held.naval_detail.detail()?;
+            let settled = detail.settled(hour, span, look.as_of);
+            match detail.result_at(hour, settled, look.as_of) {
+                NavalResultAt::AttackerWon => Some(Chip { label: ATTACKER_WON, side: 0, hour: detail.result_hour }),
+                NavalResultAt::DefenderWon => Some(Chip { label: DEFENDER_WON, side: 1, hour: detail.result_hour }),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn sides(tokens: &Tokens) -> app_details::details::battle_pane::Sides<Color> {
+    app_details::details::land_battle::side_colours(tokens)
+}
+
+pub use crate::plate::plate;
+
+pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
     let styles = tokens.styles();
     let c = &styles.chrome;
+    let f = &styles.frame;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let held = look.held;
     let (w, h) = size;
-    let header = HEADER * ppp;
-    let pad = tokens.space.get(SpaceRole::Sm);
-    let half_pad = f32::midpoint(pad, 0.0);
     let mut b = SceneBuilder::new();
-    let mut hits = Vec::new();
-    let mut nodes = Vec::new();
-    let mut controls = Vec::new();
-    let kit = controls::Look { tokens, styles: &styles, text };
-    app_details::details::panel(&mut b, Key::of("battle panel"), Rect::new(0.0, 0.0, w, h), pad, c.control_stroke, tokens);
-    b.rect(Key::of("battle header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
-    let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
-    let label_style = tokens.type_scale.get(TypeRole::Label);
-    let body_style = tokens.type_scale.get(TypeRole::Body);
-    let close = Rect::new(w - header, 0.0, w, header);
-    let tabs_right = close.x0 - pad;
-    let tab_w = c.battle_tab_width;
-    let tab_rects = [
-        (Tab::Battle, Rect::new(tabs_right - (tab_w + tab_w + tab_w), half_pad, tabs_right - (tab_w + tab_w), header - half_pad)),
-        (Tab::Map, Rect::new(tabs_right - (tab_w + tab_w), half_pad, tabs_right - tab_w, header - half_pad)),
-        (Tab::Details, Rect::new(tabs_right - tab_w, half_pad, tabs_right, header - half_pad)),
-    ];
-    let title_room = (tab_rects[0].1.x0 - (pad + pad)).max(0.0);
-    let clock_span = held.clock.as_ref().map(Local::span);
-    let (display_title, span_text) = match held.kind {
-        BattleKind::Land => (
-            land_battle::header_title(held.land_course.course(), look.title),
-            land_battle::header_span(held.land_course.course(), look.as_of, clock_span),
-        ),
-        BattleKind::Naval => (
-            naval_battle::header_title(held.naval_detail.detail(), &held.sinking, look.title),
-            naval_battle::header_span(held.naval_detail.detail(), &held.sinking, look.as_of, clock_span),
-        ),
+    let mut hits: Vec<(Rect, Hit)> = Vec::new();
+    let mut nodes: Vec<access::Node> = Vec::new();
+    let mut wants = Vec::new();
+    let Some(arranged) = held.arranged else {
+        return (b.finish(), Laid { hits, nodes, pane: None, controls: Vec::new(), folds: Vec::new(), track: Rect::new(0.0, 0.0, 0.0, 0.0), content_height: 0.0, max_scroll: 0.0, wants });
     };
-    let has_dynamic = (held.kind == BattleKind::Land && held.land_course.course().is_some())
-        || (held.kind == BattleKind::Naval && (held.naval_detail.detail().is_some() || held.sinking.summary().is_some()));
-    let title_line = match &span_text {
-        Some(span) if has_dynamic => format!("{display_title} · {span}"),
-        _ => display_title.clone(),
-    };
-    let shaped = text.shape(&title_line, &title_style, Some(title_room));
-    b.text(key(Hit::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
-    nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: display_title, value: span_text, bounds: Rect::new(0.0, 0.0, title_room, header) });
-    hits.push((Rect::new(0.0, 0.0, tab_rects[0].1.x0, header), Hit::Title));
-    for (tab, rect) in tab_rects {
-        let name = match tab {
-            Tab::Battle => BATTLE_TAB,
-            Tab::Map => MAP_TAB,
-            Tab::Details => DETAILS_TAB,
-        };
-        let (node, control) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Tab(tab)), rect, label: name, name, face: Face::Choice { selected: held.tab == tab }, enabled: true, focused: held.ring(Hit::Tab(tab)) });
-        hits.push((rect, Hit::Tab(tab)));
-        nodes.push(node);
-        controls.extend(control);
-    }
-    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: CLOSE, enabled: true, focused: held.ring(Hit::Close) }));
-    hits.push((close, Hit::Close));
-
-    let transport = Rect::new(0.0, (h - c.battle_transport_height).max(header), w, h);
-    let notes_line = Rect::new(0.0, (transport.y0 - c.battle_notes_height).max(header), w, transport.y0);
-    let local_hour = held.clock.as_ref().map_or(look.as_of, Local::hour);
-    let unlinked_sinking = held.showing_unlinked_sinking();
-    let body_top = if !unlinked_sinking && notes_line.y0 > header + c.battle_sides_height + pad {
-        let sides_rect = Rect::new(0.0, header + half_pad, w, header + half_pad + c.battle_sides_height);
-        match held.kind {
-            BattleKind::Land => land_battle::lay_sides(&mut b, sides_rect, &held.land_course, local_hour, look.as_of, clock_span, look.resolve_country, tokens, text, &mut nodes),
-            BattleKind::Naval => naval_battle::lay_sides(&mut b, sides_rect, &held.naval_detail, local_hour, look.as_of, clock_span, look.resolve_country, tokens, text, &mut nodes),
+    let full = arranged.form == Form::Narrow;
+    let radius = if full { 0.0 } else { tokens.radius.get(c.overlay_radius) };
+    plate(&mut b, Key::of("battle plate"), Rect::new(0.0, 0.0, w, h), tokens, radius, !full);
+    let shape = |s: &str, role: TypeRole, room: Option<f32>| text.shape(s, &tokens.type_scale.get(role), room);
+    let kit = Kit { tokens, styles: &styles, text };
+    let mut states: Vec<access::Control> = Vec::new();
+    let focus_ring = |b: &mut SceneBuilder, hit: Hit, rect: Rect| {
+        if held.ring(hit) {
+            kit.ring(b, key(hit), rect);
         }
-        sides_rect.y1 + half_pad
-    } else {
-        header
     };
-    let body = Rect::new(0.0, body_top, w, notes_line.y0.max(body_top));
+    let hovered = |rect: Rect| held.pane_pointer.is_some_and(|[x, y]| x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1);
+    let hour = held.clock.as_ref().map_or(look.as_of, Local::hour);
+
+    let header = arranged.header;
+    let rule = c.control_stroke;
+    b.rect(Key::of("battle header rule"), Rect::new(0.0, header.y1 - rule, w, header.y1), &RectStyle::fill(ink(ColourRole::HairlineStrong)));
+    hits.push((Rect::new(0.0, 0.0, w, header.y1), Hit::Title));
+    let control = f.control_height;
+    let cy = half(header.height() - control);
+    let mut right = w - f.header_pad_right;
+    let close = Rect::new(right - control, cy, right, cy + control);
+    let button = |b: &mut SceneBuilder, hit: Hit, rect: Rect, icon: Icon, name: &str, on: bool| {
+        kit.icon_button(b, key(hit), rect, icon, name, true, held.ring(hit), Pointer { hovered: hovered(rect), pressed: on })
+    };
+    nodes.push(button(&mut b, Hit::Close, close, Icon::Close, CLOSE, false));
+    hits.push((close, Hit::Close));
+    right = close.x0 - f.control_gap;
+    let panel = Rect::new(right - control, cy, right, cy + control);
+    let panel_name = if held.collapsed { SHOW_PANEL } else { HIDE_PANEL };
+    nodes.push(button(&mut b, Hit::Panel, panel, Icon::Sidebar, panel_name, !held.collapsed));
+    states.push(access::Control::pressed(key(Hit::Panel), !held.collapsed));
+    hits.push((panel, Hit::Panel));
+    right = panel.x0 - f.control_gap;
+    let map_held = look.map_note;
+    let side = if map_held.is_some() { Side::Details } else { held.side };
+    if !held.collapsed {
+        let labels = [(Side::Details, DETAILS_TAB), (Side::Map, MAP_TAB)];
+        let seg_h = control - twice(c.tab_track_pad);
+        let widths: Vec<f32> = labels.iter().map(|(_, label)| shape(label, c.tab_font, None).width + twice(c.tab_pad_x)).collect();
+        let total = widths.iter().sum::<f32>() + c.tab_gap + twice(c.tab_track_pad);
+        let track = Rect::new(right - total, cy, right, cy + control);
+        kit.track(&mut b, Key::of("battle side track"), track);
+        let mut x = track.x0 + c.tab_track_pad;
+        for ((which, label), width) in labels.into_iter().zip(widths) {
+            let rect = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg_h);
+            let on = side == which;
+            let held_back = which == Side::Map && map_held.is_some();
+            let (_, state) = kit.segment(&mut b, key(Hit::Side(which)), rect, label, label, on, !held_back, hovered(rect), held.ring(Hit::Side(which)));
+            states.push(state);
+            if !held_back {
+                hits.push((rect, Hit::Side(which)));
+            }
+            let value = match (on, held_back.then_some(map_held).flatten()) {
+                (_, Some(why)) => Some(why.to_owned()),
+                (true, None) => Some("selected".to_owned()),
+                (false, None) => None,
+            };
+            nodes.push(access::Node { key: key(Hit::Side(which)), parent: None, role: egui::accesskit::Role::Tab, actionable: !held_back, name: label.to_owned(), value, bounds: rect });
+            if held_back && hovered(rect)
+                && let Some(why) = map_held
+            {
+                tooltip(&mut b, Key::of("battle map held"), why, rect, (w, arranged.game), tokens, text);
+            }
+            x += width + c.tab_gap;
+        }
+        right = track.x0 - f.control_gap;
+    }
+    if let Some(chip) = result(look, hour) {
+        let shaped = shape(chip.label, TypeRole::Ui, None);
+        let dot = c.battle_dot_size;
+        let width = twice(c.tab_pad_x) + dot + c.battle_dot_size + shaped.width;
+        let rect = Rect::new(right - width, cy, right, cy + control);
+        let pill = tokens.radius.get(c.round_radius);
+        b.rect(Key::of("battle result band"), rect, &RectStyle::fill(ink(c.button_band)).radius(pill).stroke(c.control_stroke, ink(c.control_line)));
+        let dx = rect.x0 + c.tab_pad_x;
+        b.rect(Key::of("battle result dot"), Rect::new(dx, rect.y0 + half(control - dot), dx + dot, rect.y0 + half(control + dot)), &RectStyle::fill(sides(tokens)[chip.side]).radius(half(dot)));
+        b.text(key(Hit::Result), Point::new(dx + dot + c.battle_dot_size, widget_data::ctx::baseline(rect.y0, control, &shaped)), &shaped, ink(ColourRole::TextPrimary));
+        hits.push((rect, Hit::Result));
+        let when = chip.hour.map(widget_data::date::format_date_time);
+        nodes.push(access::Node { key: key(Hit::Result), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: chip.label.to_owned(), value: when.clone(), bounds: rect });
+        if hovered(rect) {
+            let tip = when.map_or_else(|| chip.label.to_owned(), |when| format!("{} · {when}", chip.label));
+            tooltip(&mut b, Key::of("battle result tip"), &tip, rect, (w, arranged.game), tokens, text);
+        }
+        right = rect.x0 - f.control_gap;
+    }
+    let mut x = f.header_pad_left;
+    let glyph = f.icon_size;
+    let icon = if held.kind == BattleKind::Land { Icon::Swords } else { Icon::Anchor };
+    controls::glyph(&mut b, &kit.look(), Key::of("battle header icon"), Rect::new(x, half(header.height() - glyph), x + glyph, half(header.height() + glyph)), icon, ColourRole::TextSecondary);
+    x += glyph + f.title_gap;
+    let (title, summary) = match held.kind {
+        BattleKind::Land => {
+            let course = held.land_course.course();
+            let span = land_battle::header_span(course, look.as_of, held.clock.as_ref().map(Local::span));
+            let terrain = course.and_then(|course| course.terrain.clone());
+            (land_battle::header_title(course, look.title), [span, terrain].into_iter().flatten().collect::<Vec<_>>().join(" · "))
+        }
+        BattleKind::Naval => {
+            let detail = held.naval_detail.detail();
+            let span = naval_battle::header_span(detail, &held.sinking, look.as_of, held.clock.as_ref().map(Local::span));
+            (naval_battle::header_title(detail, &held.sinking, look.title), span.unwrap_or_default())
+        }
+    };
+    let room = (right - x).max(0.0);
+    let title_shaped = shape(&title, f.title_font, Some(room));
+    b.text(key(Hit::Title), Point::new(x, widget_data::ctx::baseline(0.0, header.height(), &title_shaped)), &title_shaped, ink(f.title_ink));
+    nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title, value: (!summary.is_empty()).then(|| summary.clone()), bounds: Rect::new(0.0, 0.0, right, header.y1) });
+    let sx = x + title_shaped.width + f.title_gap;
+    if !summary.is_empty() && sx < right {
+        let shaped = shape(&summary, f.summary_font, Some(right - sx));
+        b.text(Key::of("battle header summary"), Point::new(sx, widget_data::ctx::baseline(0.0, header.height(), &shaped)), &shaped, ink(f.summary_ink));
+    }
+
+    let game = arranged.game;
+    b.rect(Key::of("battle game ground"), Rect::new(0.0, header.y1, w, arranged.transport.y0), &RectStyle::fill(ink(ColourRole::SurfaceCanvas)));
+    if let Some(backdrop) = &held.backdrop {
+        for (at, (tile, art)) in backdrop.tiles.iter().enumerate() {
+            let rect = Rect::new(game.x0 + tile.x0, game.y0 + tile.y0, game.x0 + tile.x1, game.y0 + tile.y1);
+            b.art(Key::of(("battle backdrop", at as u32)), rect, *art, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+        }
+    }
+    hits.push((game, Hit::Game));
+    let note = held.battle_note().filter(|_| !look.picture);
+    if let Some(note) = &note {
+        let shaped = shape(note, TypeRole::Body, Some(game.width() - twice(f.header_pad_left)));
+        b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - shaped.width), widget_data::ctx::baseline(game.y0, game.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+    }
+    nodes.push(access::Node { key: key(Hit::Game), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: game });
+
     let mut content_height = 0.0;
     let mut max_scroll = 0.0;
-    if unlinked_sinking {
-        let inner = body.inset(pad);
-        b.rect(Key::of("battle body"), inner, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(half_pad));
-        hits.push((body, Hit::Body));
-        let laid = naval_battle::lay_unlinked_sinking(&mut b, inner, &held.sinking, held.scroll, look.resolve_country, tokens, text);
-        content_height = laid.content_height;
-        max_scroll = (laid.content_height - inner.height()).max(0.0);
-        if let Some(retry) = laid.retry_rect {
-            hits.push((retry, Hit::Retry));
-        }
-        nodes.extend(laid.nodes);
-    } else if held.tab == Tab::Details {
-        let inner = body.inset(pad);
-        b.rect(Key::of("battle body"), inner, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(half_pad));
-        hits.push((body, Hit::Body));
-        match held.kind {
-            BattleKind::Land => {
-                let laid = land_battle::lay_details(&mut b, inner, &held.land_course, local_hour, look.as_of, clock_span, held.scroll, tokens, text);
-                content_height = laid.content_height;
-                max_scroll = (laid.content_height - inner.height()).max(0.0);
-                if let Some(retry) = laid.retry_rect {
-                    hits.push((retry, Hit::Retry));
-                }
-                nodes.extend(laid.nodes);
+    let mut folds = Vec::new();
+    let pane = arranged.pane;
+    if let Some(pane) = pane {
+        b.rect(Key::of("battle pane ground"), pane, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)));
+        let edge = if arranged.stacked { Rect::new(pane.x0, pane.y0, pane.x1, pane.y0 + rule) } else { Rect::new(pane.x0, pane.y0, pane.x0 + rule, pane.y1) };
+        b.rect(Key::of("battle pane edge"), edge, &RectStyle::fill(ink(ColourRole::Hairline)));
+        if held.showing_unlinked_sinking() {
+            let resolve = |slot: u32| (look.countries)(slot).map(|country| country.name);
+            let laid = naval_battle::lay_unlinked_sinking(&mut b, pane, &held.sinking, held.scroll, &resolve, tokens, text);
+            content_height = laid.content_height;
+            max_scroll = (laid.content_height - pane.height()).max(0.0);
+            if let Some(retry) = laid.retry_rect {
+                hits.push((retry, Hit::Retry));
             }
-            BattleKind::Naval => {
-                let laid = naval_battle::lay_details(&mut b, inner, &held.naval_detail, &held.sinking, local_hour, look.as_of, clock_span, held.scroll, tokens, text);
-                content_height = laid.content_height;
-                max_scroll = (laid.content_height - inner.height()).max(0.0);
-                if let Some(retry) = laid.retry_rect {
-                    hits.push((retry, Hit::Retry));
-                }
-                nodes.extend(laid.nodes);
-            }
+            nodes.extend(laid.nodes);
+        } else if side == Side::Details {
+            let input = battle_pane::Input { held, hour, as_of: look.as_of, countries: look.countries, art: look.art };
+            let out = battle_pane::lay(&mut b, pane, &input, tokens, text);
+            content_height = out.content_height;
+            max_scroll = (out.content_height - pane.height()).max(0.0);
+            hits.extend(out.hits);
+            nodes.extend(out.nodes);
+            states.extend(out.controls);
+            folds = out.folds;
+            wants.extend(out.wants);
+        } else {
+            hits.push((pane, Hit::Body));
+            nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: MAP_TAB.to_owned(), value: None, bounds: pane });
         }
-    } else {
-        if !look.picture {
-            b.rect(Key::of("battle body"), body.inset(pad), &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(half_pad));
-        }
-        let note = look.note.map(str::to_owned);
-        if let Some(note) = &note {
-            let shaped = text.shape(note, &body_style, Some((body.width() - (pad + pad + pad + pad)).max(0.0)));
-            b.text(key(Hit::Body).child("note"), Point::new(body.x0 + f32::midpoint(body.width() - shaped.width, 0.0), widget_data::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
-        }
-        hits.push((body, Hit::Body));
-        nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
-    }
-    if unlinked_sinking {
-        let line = "Recorded Sinking Facts".to_owned();
-        let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
-        b.text(key(Hit::Notes), Point::new(pad, widget_data::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
-        nodes.push(access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
-        hits.push((notes_line, Hit::Notes));
-    } else if let (Some(hover), true, false) = (&held.hover, look.picture, held.tab == Tab::Details) {
-        let tip = [hover.label.as_deref(), hover.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" — ");
-        let shaped = text.shape(&tip, &label_style, Some((w - (pad + pad)).max(0.0)));
-        b.text(Key::of("battle hover"), Point::new(pad, widget_data::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextPrimary));
     }
 
-    b.rect(Key::of("battle transport"), transport, &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
-    let play = Rect::new(pad, transport.y0 + half_pad, pad + transport.height() - pad, transport.y1 - half_pad);
+    let transport = arranged.transport;
+    b.rect(Key::of("battle transport rule"), Rect::new(0.0, transport.y0, w, transport.y0 + rule), &RectStyle::fill(ink(ColourRole::Hairline)));
+    let play_w = c.battle_play_width;
+    let play = Rect::new(f.header_pad_left, transport.y0 + half(transport.height() - play_w), f.header_pad_left + play_w, transport.y0 + half(transport.height() + play_w));
     let playing = held.clock.as_ref().is_some_and(Local::playing);
     let playable = held.clock.as_ref().is_some_and(|clock| clock.span().last > clock.span().first);
-    controls::glyph(&mut b, &kit, key(Hit::Play), play, if playing { Icon::Pause } else { Icon::Play }, if playable { ColourRole::TextPrimary } else { ColourRole::TextTertiary });
-    if held.ring(Hit::Play) {
-        controls::ring(&mut b, &kit, key(Hit::Play), play);
-    }
+    kit.play(&mut b, key(Hit::Play), play, playable, Pointer { hovered: hovered(play), pressed: false }, held.ring(Hit::Play));
+    controls::glyph(&mut b, &kit.look(), key(Hit::Play), play, if playing { Icon::Pause } else { Icon::Play }, if playable { c.primary_ink } else { ColourRole::TextTertiary });
     hits.push((play, Hit::Play));
     nodes.push(access::Node { key: key(Hit::Play), parent: None, role: egui::accesskit::Role::Button, actionable: playable, name: if playing { PAUSE } else { PLAY }.to_owned(), value: None, bounds: play });
-    let mut track = Rect::new(play.x1 + pad, transport.y0, w - pad, transport.y1);
+    let mut track = Rect::new(play.x1 + c.battle_track_gap, transport.y0, w - f.header_pad_left, transport.y1);
     if let Some(clock) = &held.clock {
         let date = hour_text(clock.hour(), &held.gaps);
-        let shaped = text.shape(&date, &body_style, None);
-        b.text(Key::of("battle date"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextPrimary));
-        let first = text.shape(&widget_data::date::format_day(clock.span().first), &label_style, None);
-        let last = text.shape(&widget_data::date::format_day(clock.span().last), &label_style, None);
-        let left = track.x0 + shaped.width + pad + pad;
-        b.text(Key::of("battle first day"), Point::new(left, widget_data::ctx::baseline(transport.y0, transport.height(), &first)), &first, ink(ColourRole::TextSecondary));
-        b.text(Key::of("battle last day"), Point::new(track.x1 - last.width, widget_data::ctx::baseline(transport.y0, transport.height(), &last)), &last, ink(ColourRole::TextSecondary));
-        track = Rect::new(left + first.width + pad, transport.y0, track.x1 - last.width - pad, transport.y1);
-        let mid = f32::midpoint(track.y0, track.y1);
-        let stroke = c.control_stroke;
-        let line = Rect::new(track.x0, mid - stroke, track.x1.max(track.x0), mid + stroke);
-        b.rect(Key::of("battle track"), line, &RectStyle::fill(ink(ColourRole::HairlineStrong)));
+        let date_shaped = shape(&date, TypeRole::FigureStrong, None);
         let span = clock.span();
+        if full {
+            track = Rect::new(track.x0 + c.battle_knob_radius, transport.y0 + transport.height() * c.battle_narrow_date_ratio, track.x1 - c.battle_knob_radius, transport.y1);
+        } else {
+            b.text(Key::of("battle date"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
+            let first = shape(&widget_data::date::format_day(span.first), TypeRole::Label, None);
+            let last = shape(&widget_data::date::format_day(span.last), TypeRole::Label, None);
+            let left = track.x0 + date_shaped.width.max(c.battle_date_width) + f.title_gap;
+            b.text(Key::of("battle first day"), Point::new(left, widget_data::ctx::baseline(transport.y0, transport.height(), &first)), &first, ink(ColourRole::TextTertiary));
+            b.text(Key::of("battle last day"), Point::new(track.x1 - last.width, widget_data::ctx::baseline(transport.y0, transport.height(), &last)), &last, ink(ColourRole::TextTertiary));
+            track = Rect::new(left + first.width + f.title_gap + c.battle_knob_radius, transport.y0, track.x1 - last.width - f.title_gap - c.battle_knob_radius, transport.y1);
+        }
+        let mid = half(track.y0 + track.y1);
+        let rail = c.battle_rail_height;
+        b.rect(Key::of("battle rail"), Rect::new(track.x0, mid - half(rail), track.x1.max(track.x0), mid + half(rail)), &RectStyle::fill(ink(ColourRole::FillControl)).radius(half(rail)));
         let length = f64::from((span.last - span.first).max(1));
         let x_of = |hour: f64| track.x0 + ((hour - f64::from(span.first)) / length).clamp(0.0, 1.0) as f32 * track.width();
-        let gap_half = c.battle_gap_band_half;
         for (at, gap) in held.gaps.iter().enumerate() {
-            let x0 = x_of(f64::from(gap.first) - 0.5);
-            let x1 = x_of(f64::from(gap.last) + 0.5);
-            b.rect(Key::of(("battle gap", at)), Rect::new(x0, mid - gap_half, x1.max(x0 + stroke), mid + gap_half), &RectStyle::fill(ink(ColourRole::TextTertiary).with_alpha(c.disabled_opacity)));
+            let (first, last) = app_details::details::battle_pane::hour_edges(gap.first, gap.last);
+            let x0 = x_of(first);
+            let x1 = x_of(last);
+            b.rect(Key::of(("battle gap", at)), Rect::new(x0, mid - c.battle_gap_band_half, x1.max(x0 + rule), mid + c.battle_gap_band_half), &RectStyle::fill(ink(ColourRole::TextTertiary).with_alpha(c.disabled_opacity)));
         }
         let knob_x = if span.last > span.first { x_of(clock.position()) } else { track.x1 };
-        let knob_r = c.battle_knob_radius;
-        b.rect(Key::of("battle fill"), Rect::new(track.x0, mid - stroke, knob_x, mid + stroke), &RectStyle::fill(ink(ColourRole::FocusRing)));
-        b.rect(Key::of("battle knob"), Rect::new(knob_x - knob_r, mid - knob_r, knob_x + knob_r, mid + knob_r), &RectStyle::fill(ink(ColourRole::TextPrimary)).radius(knob_r));
-        if held.ring(Hit::Scrub) {
-            controls::ring(&mut b, &kit, key(Hit::Scrub), track);
+        b.rect(Key::of("battle fill"), Rect::new(track.x0, mid - half(rail), knob_x, mid + half(rail)), &RectStyle::fill(ink(ColourRole::Accent)).radius(half(rail)));
+        let knob = c.battle_knob_radius;
+        b.rect(Key::of("battle knob"), Rect::new(knob_x - knob, mid - knob, knob_x + knob, mid + knob), &RectStyle::fill(Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX)).radius(knob).stroke(rule, ink(c.control_line)));
+        if full {
+            let x = (knob_x - half(date_shaped.width)).clamp(play.x1 + f.title_gap, w - f.header_pad_left - date_shaped.width);
+            b.text(Key::of("battle date"), Point::new(x, widget_data::ctx::baseline(transport.y0, half(transport.height()), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
         }
-        hits.push((track, Hit::Scrub));
-        nodes.push(access::Node { key: key(Hit::Scrub), parent: None, role: egui::accesskit::Role::Slider, actionable: playable, name: BATTLE_TIME.to_owned(), value: Some(date), bounds: track });
-        controls.push(access::Control::range(key(Hit::Scrub), access::Range { value: clock.position(), low: f64::from(span.first), high: f64::from(span.last), step: 1.0 }));
+        let scrub = Rect::new(track.x0 - knob, transport.y0, track.x1 + knob, transport.y1);
+        focus_ring(&mut b, Hit::Scrub, scrub);
+        hits.push((scrub, Hit::Scrub));
+        nodes.push(access::Node { key: key(Hit::Scrub), parent: None, role: egui::accesskit::Role::Slider, actionable: playable, name: BATTLE_TIME.to_owned(), value: Some(date), bounds: scrub });
     } else {
         let why = held.battle_note().unwrap_or_default();
-        let shaped = text.shape(&why, &label_style, Some(track.width().max(0.0)));
+        let shaped = shape(&why, TypeRole::Label, Some(track.width().max(0.0)));
         b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
-    (b.finish(), Laid { hits, nodes, controls, body, track, content_height, max_scroll })
+    let track = Rect::new(track.x0, transport.y0, track.x1, transport.y1);
+    (b.finish(), Laid { hits, nodes, pane, controls: states, folds, track, content_height, max_scroll, wants })
 }
 
+fn tooltip(b: &mut SceneBuilder, key: Key, label: &str, anchor: Rect, (width, game): (f32, Rect), tokens: &Tokens, text: &dyn TextMeasure) {
+    let styles = tokens.styles();
+    let c = &styles.chrome;
+    let shaped = text.shape(label, &tokens.type_scale.get(c.tooltip_font), Some(c.tooltip_max_width));
+    let w = shaped.width + twice(c.tooltip_pad_x);
+    let h = shaped.ascent + shaped.descent + twice(c.tooltip_pad_y);
+    let x = (anchor.x0 + half(anchor.width() - w)).clamp(0.0, (width - w).max(0.0));
+    let y = anchor.y1 + c.tooltip_offset;
+    let below = Rect::new(x, y, x + w, y + h);
+    let over_game = below.x1 > game.x0 && below.x0 < game.x1 && below.y1 > game.y0 && below.y0 < game.y1;
+    let rect = if over_game {
+        let x = (anchor.x0 - c.tooltip_offset - w).max(0.0);
+        let y = anchor.y0 + half(anchor.height() - h);
+        Rect::new(x, y, x + w, y + h)
+    } else {
+        below
+    };
+    plate(b, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), false);
+    b.text(key, Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + shaped.ascent), &shaped, tokens.colour(c.overlay_ink).into());
+}
+
+pub fn style(tokens: &Tokens) -> app_details::details::battle::Style {
+    let styles = tokens.styles();
+    let c = &styles.chrome;
+    let metrics = app_details::details::battle_layout::Metrics {
+        header: styles.frame.header_height,
+        transport: c.battle_transport_height,
+        land_pane: c.battle_pane_land_width,
+        naval_pane: c.battle_pane_naval_width,
+        narrow_at: c.battle_narrow_width,
+        narrow_scale: c.battle_narrow_ratio,
+        margin: c.battle_window_margin,
+    };
+    app_details::details::battle::Style { metrics, land: (c.battle_land_width, c.battle_land_height), naval: (c.battle_naval_width, c.battle_naval_height), motion: tokens.motion, rise: c.modal_in_offset }
+}

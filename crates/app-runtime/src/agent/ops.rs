@@ -525,7 +525,7 @@ impl<F: Frames> Operator<F> {
         out
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the ui command's filters are its arguments")]
+    #[expect(clippy::too_many_arguments, reason = "the ui command's filters are its arguments")]
     fn ui(&mut self, within: Option<&str>, role: Option<&str>, matching: Option<&str>, depth: Option<usize>, all: bool, limit: usize, after: usize) -> Result<Value, Failure> {
         let size = self.logical();
         let listing = self.listing().to_vec();
