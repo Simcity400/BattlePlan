@@ -10,6 +10,7 @@ use crate::{
     tray, words,
     view::{self, Pictures},
 };
+use chrome_controls::status;
 use recorder::controller::Trouble;
 use app_update::{Channel, ReleaseNotes, Status, UpdateState};
 use egui::{Color32, Rect, Vec2, pos2};
@@ -106,8 +107,8 @@ impl Gpu {
     }
 }
 
-fn input(width: f32, height: f32) -> egui::RawInput {
-    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(width, height))), time: Some(0.0), ..egui::RawInput::default() };
+fn input(width: f32, height: f32, events: Vec<egui::Event>) -> egui::RawInput {
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(width, height))), time: Some(0.0), events, ..egui::RawInput::default() };
     raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
     raw
 }
@@ -121,21 +122,34 @@ fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) {
 }
 
 enum Scene {
-    Panel(Box<Model>),
+    Panel(Box<Model>, Option<&'static str>),
     Tooltip(String),
+}
+
+fn press_at(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    let (_, node) = update.nodes.iter().find(|(_, node)| node.label() == Some(label))?;
+    let bounds = node.bounds()?;
+    Some(pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+}
+
+fn click(at: egui::Pos2) -> Vec<egui::Event> {
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    vec![egui::Event::PointerMoved(at), press(true), press(false)]
 }
 
 fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
     let ctx = egui::Context::default();
     ctx.set_fonts(kit::fonts());
     ctx.set_global_style(kit.style());
+    ctx.enable_accesskit();
     let width = panel::WIDTH as f32;
     let mut pictures = Pictures::default();
-    let mut height = if matches!(scene, Scene::Panel(_)) { panel::OPENING_HEIGHT as f32 } else { 40.0 };
-    let frame = |ctx: &egui::Context, height: f32, pictures: &mut Pictures| {
+    let mut height = if matches!(scene, Scene::Panel(..)) { panel::OPENING_HEIGHT as f32 } else { 40.0 };
+    let frame = |ctx: &egui::Context, height: f32, pictures: &mut Pictures, events: Vec<egui::Event>| {
         let mut used = height;
-        let output = ctx.run_ui(input(width, height), |ui| match scene {
-            Scene::Panel(model) => {
+        let output = ctx.run_ui(input(width, height, events), |ui| match scene {
+            Scene::Panel(model, _) => {
                 let frame = kit.panel();
                 let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -157,9 +171,20 @@ fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
         });
         (output, used)
     };
-    let mut output = None;
-    for _ in 0..8 {
-        let (done, used) = frame(&ctx, height, &mut pictures);
+    let pressed = match scene {
+        Scene::Panel(_, pressed) => *pressed,
+        Scene::Tooltip(_) => None,
+    };
+    let mut output: Option<egui::FullOutput> = None;
+    for step in 0..16 {
+        let events = match (step, pressed) {
+            (8, Some(label)) => output.as_ref().and_then(|output| press_at(output, label)).map(click).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if step >= 8 && pressed.is_none() {
+            break;
+        }
+        let (done, used) = frame(&ctx, height, &mut pictures, events);
         if let Some(mut previous) = output.replace(done) {
             for (id, deltas) in &previous.textures_delta.set {
                 for delta in deltas {
@@ -276,7 +301,11 @@ fn listing() -> Recordings {
 }
 
 fn panel_of(model: Model) -> Scene {
-    Scene::Panel(Box::new(model))
+    Scene::Panel(Box::new(model), None)
+}
+
+fn details_of(model: Model) -> Scene {
+    Scene::Panel(Box::new(model), Some(status::DETAILS))
 }
 
 fn os(code: i32, path: &str) -> Fault {
@@ -296,7 +325,10 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     scenes.push(("home-dropped-hours", panel_of(model(Snapshot { problem: Some(dropped), ..recording() }))));
     let mut folder = model(recording());
     folder.reply(Reply::Plain { result: Err(os(5, r"C:\Users\Player\Documents\BattlePlan\Recordings")), plain: Plain::Folder });
+    let mut opened_folder = model(recording());
+    opened_folder.reply(Reply::Plain { result: Err(os(5, r"C:\Users\Player\Documents\BattlePlan\Recordings")), plain: Plain::Folder });
     scenes.push(("home-folder-failed", panel_of(folder)));
+    scenes.push(("home-folder-failed-details", details_of(opened_folder)));
     let mut campaign = model(recording());
     campaign.reply(Reply::Saved { result: Err(Fault::new(Cause::Gone, "\"7f3c\" isn’t a campaign identifier")), save: Save::Campaign("7f3c".into(), Some(false), None) });
     scenes.push(("home-campaign-unknown", panel_of(campaign)));
@@ -304,6 +336,10 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     stop.act(Act::ToggleAsk, 1);
     stop.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
     scenes.push(("home-stop-failed", panel_of(stop)));
+    let mut stop_details = model(recording());
+    stop_details.act(Act::ToggleAsk, 1);
+    stop_details.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    scenes.push(("home-stop-failed-details", details_of(stop_details)));
     let mut discard = model(Snapshot { prompt: Some(Prompt { id: 1, quitting: false, discarding: true, session_key: 3 }), ..recording() });
     discard.opened = Some(3);
     scenes.push(("home-discard", panel_of(discard)));
