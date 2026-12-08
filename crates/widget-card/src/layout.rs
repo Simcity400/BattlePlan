@@ -272,6 +272,7 @@ pub struct CardLayout {
     pub head_top: f32,
     pub tops: Vec<Slot>,
     pub viewport: f32,
+    pub window: f32,
     pub extent: f32,
     pub scroll: f32,
     pub visible: Vec<Placed>,
@@ -371,6 +372,11 @@ impl Rows<CardTarget> for RowsOf<'_> {
 
     fn extent(&self) -> f32 {
         self.layout.extent
+    }
+
+    fn band(&self, y: f32) -> (f32, f32) {
+        let tops = &self.layout.tops;
+        widget_core::list::band_of(tops.len(), |i| tops[i].top, self.layout.extent, y)
     }
 }
 
@@ -773,11 +779,25 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let has_figure = has_item(cols.figure);
     let measured = measure_columns(model, &cols, has_figure, cx);
     let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
-    let (tops, end) = slots(model, &cols, state, &base_geo, head_top + head.height, cx);
-    let extent = end + st.pad_bottom;
+    let start = head_top + head.height;
+    let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let viewport = body.height().max(0.0);
-    let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
-    let shown: Vec<usize> = (0..t.len()).filter(|&i| tops[i].height > 0.0 && tops[i].top + tops[i].height > scroll && tops[i].top < scroll + viewport).collect();
+    let extent = {
+        let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
+        let full = end + st.pad_bottom;
+        let trim = widget_core::Track::new(full, viewport, |y| widget_core::list::band_of(spans.len(), |i| spans[i].0, full, y)).tighten(start, cx.styles.frame.row_tighten);
+        let shrunk = widget_core::list::tightened(&mut spans, trim);
+        for (slot, (top, height)) in tops.iter_mut().zip(spans) {
+            (slot.top, slot.height) = (top, height);
+        }
+        full - shrunk
+    };
+    let (scroll, window) = {
+        let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(tops.len(), |i| tops[i].top, extent, y));
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
+    let shown: Vec<usize> = (0..t.len()).filter(|&i| tops[i].height > 0.0 && tops[i].top + tops[i].height > scroll && tops[i].top < scroll + window).collect();
 
     let meters = Meters { model: &model.meters, cols: &meter_cols };
     let mut facts: Vec<(usize, RowFacts<'_>)> = shown.iter().map(|&i| (i, compose(t, &cols, i, &meters))).collect();
@@ -832,5 +852,5 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, extent, scroll, visible, folding, arrived }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived }
 }

@@ -303,6 +303,7 @@ pub struct FlowLive {
 
 impl FlowLive {
     pub fn new(shape: Shape, size: (f32, f32)) -> Self {
+        widget_frame::install();
         Self { shape, panel: Panel::new(frame(shape, true), subject(), size), reading: i32::MIN }
     }
 

@@ -553,8 +553,13 @@ impl Retained {
                                 rows.iter().map(|(_, _, template)| *template).collect();
                             self.instance
                                 .finalize_grid(root, grid, holder, &items)
-                                .and_then(|finalized| {
+                                .and_then(|mut finalized| {
                                     if placement != Some(GridPlacement::AutomaticNaval) {
+                                        if let Some(shown) = values.get(&group.path).and_then(|widget| widget.trait_row)
+                                            && let Err(why) = native_gui::overlap_trait_row(grid, holder.content, &mut finalized, shown)
+                                        {
+                                            count(refused, &grid.path, why);
+                                        }
                                         return Ok(finalized);
                                     }
                                     let rectangles: Vec<_> = finalized

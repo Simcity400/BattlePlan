@@ -567,7 +567,7 @@ fn fifteen_hundred_countries_place_and_speak_only_the_visible_window() {
     let kit = Kit::new();
     let m = big_race(1500);
     let mut state = BarsState::default();
-    state.list.scroll = 10_000.0;
+    state.list.scroll = widget_core::Scroll::new(10_000.0);
     let d = draw(&kit, &m, None, &state, canvas(&kit, 600.0, 400.0));
     assert!(d.layout.visible.len() < 40);
     assert_eq!(d.layout.shown, 1500);
@@ -582,7 +582,7 @@ fn at_the_deepest_scroll_the_last_row_sits_inside_the_viewport_above_the_axis() 
     let kit = Kit::new();
     let m = big_race(60);
     let mut state = BarsState::default();
-    state.list.scroll = f32::MAX;
+    state.list.scroll = widget_core::Scroll::new(f32::MAX);
     let d = draw(&kit, &m, None, &state, canvas(&kit, 600.0, 300.0));
     let last = d.layout.visible.last().unwrap();
     assert_eq!(last.index, 59);
@@ -1126,7 +1126,7 @@ proptest! {
     fn any_model_at_any_size_lays_out_and_draws_deterministically(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
         let kit = Kit::new();
         let mut state = BarsState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
         let a = draw(&kit, &m, None, &state, body);
         let b = draw(&kit, &m, None, &state, body);
@@ -1609,12 +1609,12 @@ fn interaction_state_is_settled_when_the_displayed_model_changes() {
     let mut p = panel(&kit, (400.0, 200.0));
     p.set_model(big_race(1500), None);
     p.rebuild(&cx, Fades::NONE);
-    let _ = p.wheel(&cx, Point::new(10.0, 100.0), Point::new(0.0, 20_000.0));
+    let _ = p.wheel(&cx, Point::new(10.0, 100.0), Point::new(0.0, 20_000.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
-    assert!(p.state().list.scroll > 1000.0);
+    assert!(p.state().list.scroll.at() > 1000.0);
     p.set_model(race_of(&[("A", 9), ("B", 5)]), None);
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.state().list.scroll, 0.0, "the scroll is clamped to the shorter list");
+    assert_eq!(p.state().list.scroll.at(), 0.0, "the scroll is clamped to the shorter list");
 }
 
 #[test]

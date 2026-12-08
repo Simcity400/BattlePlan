@@ -572,7 +572,7 @@ opt-level = 0
 
 [profile.release-lto]
 inherits = "release"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 
 [profile.release-lto.package.collector]

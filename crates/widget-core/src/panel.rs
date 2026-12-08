@@ -4,7 +4,7 @@ use crate::body::{Body, Failure, Retry, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
 
-use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
 use crate::model::Valid;
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout, TimeChip};
 use crate::out::{Out, Picture, Target, hit_key};
@@ -138,6 +138,7 @@ pub struct Panel<F: Family> {
     held_jump: u32,
     foot: frame::Foot,
     placed: frame::FootPlaced,
+    scroll_due: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,6 +188,7 @@ impl<F: Family> Panel<F> {
             held_jump: 0,
             foot: frame::Foot::default(),
             placed: frame::FootPlaced::default(),
+            scroll_due: None,
         }
     }
 
@@ -405,6 +407,16 @@ impl<F: Family> Panel<F> {
         self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
     }
 
+    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
+        let (held, pending, env) = (self.scene.clone(), self.dirty, self.env);
+        self.rebuild(probe, Fades::NONE);
+        let painted = self.scene.painted();
+        self.rebuild(live, Fades::NONE);
+        self.scene = held;
+        self.dirty = pending || env != self.env;
+        painted
+    }
+
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
         let env = Env { revision: cx.revision, art: cx.art.revision() };
         if !self.dirty && self.env == Some(env) {
@@ -555,6 +567,12 @@ impl<F: Family> Panel<F> {
         self.playing = clock.playing;
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
+        let frame = &cx.styles.frame;
+        let rest_after = crate::pose::seconds(frame.scroll_rest_ms);
+        if let Some(scroll) = F::scroll(&mut self.state) {
+            self.dirty |= scroll.tick(clock.dt, cx.tokens.motion.get(frame.scroll_motion), rest_after, clock.reduced);
+            self.scroll_due = scroll.due(rest_after);
+        }
         let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
         if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
             return false;
@@ -586,7 +604,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn due(&self) -> Option<f32> {
-        self.pose.due()
+        self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
     }
 
     pub fn hour(&self) -> Option<i32> {
@@ -752,7 +770,13 @@ impl<F: Family> Panel<F> {
             None => *cx,
         };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
-        let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let (mut state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let scroll_due = F::scroll(&mut state).map(|scroll| {
+            if self.reduced {
+                scroll.snap();
+            }
+            scroll.due(crate::pose::seconds(cx.styles.frame.scroll_rest_ms))
+        });
         let (drills, intents): (Vec<Intent>, Vec<Intent>) = intents.into_iter().partition(|intent| matches!(intent, Intent::Drill(_)));
         let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
             let source = match &input {
@@ -769,6 +793,9 @@ impl<F: Family> Panel<F> {
         } else {
             intents
         };
+        if let Some(due) = scroll_due {
+            self.scroll_due = due;
+        }
         if state != self.state {
             self.state = state;
             self.dirty = true;
@@ -876,8 +903,8 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn wheel(&mut self, cx: &Ctx<'_>, at: Point, delta: Point) -> Vec<Intent> {
-        self.body_input(cx, Input::Wheel { at, delta })
+    pub fn wheel(&mut self, cx: &Ctx<'_>, at: Point, delta: Point, step: Step) -> Vec<Intent> {
+        self.body_input(cx, Input::Wheel { at, delta, step })
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {

@@ -1,18 +1,20 @@
 
 use crate::layers::{Carried, Settling, Inputs, Keys, Layer, List, Retirement, RetirementFlag, Upstream, View};
-use crate::playhead_host::mirror::{Mirror, Mirrors};
+use crate::playhead_host::{mirror::{Mirror, Mirrors}, views::view};
 use playhead::Step;
-use replay_columnar::manifest::Status;
+use replay_columnar::{manifest::Status, state::Kind as Column};
 use replay_data::{
     BranchId, Hour,
     rows::{Field, NativeValue, NavalCombatSideDetails, Opaque, TableId},
 };
+use replay_frame::frame::{DecodedFrame, Metrics, SharedView, TableView, not_declared};
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use viewer_engagements::{
     engaged::Engaged,
-    engagement_history::{History, LAND, NAVAL, Provenance},
+    engagement_history::{CombatFlags, History, LAND, NAVAL, Provenance},
     naval_check,
 };
+use viewer_foundation::{country_index::CountryIndex, visibility::Relations};
 
 pub struct Index {
     pub history: Arc<History>,
@@ -24,6 +26,28 @@ const COMBATS: [TableId; 2] = [TableId::LandCombats, TableId::NavalCombats];
 const READ: [TableId; 3] = [TableId::LandCombats, TableId::NavalCombats, TableId::NavalCombatDetails];
 
 const WHOLE: Duration = Duration::from_secs(120);
+
+pub const REBUILT_FROM: [TableId; 15] = [
+    TableId::Countries,
+    TableId::CountryLinks,
+    TableId::CountryAppearance,
+    TableId::CountryCounterInputs,
+    TableId::ReservedCountryNaming,
+    TableId::LocalPlayer,
+    TableId::WarRelations,
+    TableId::FactionMembers,
+    TableId::Subjects,
+    TableId::LandCombats,
+    TableId::LandCombatSides,
+    TableId::NavalCombats,
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatParticipants,
+    TableId::TaskForces,
+];
+
+fn rebuilds(provenance: Provenance) -> bool {
+    matches!(provenance, Provenance::Unindexed | Provenance::OtherViewer | Provenance::Unread)
+}
 
 struct Kind {
     flags: BTreeMap<u64, Engaged>,
@@ -48,6 +72,9 @@ pub struct Engagements {
     kinds: [Kind; 2],
     player_is_viewer: bool,
     statuses: [Option<Status>; READ.len()],
+    columns: Vec<Vec<Column>>,
+    order: Vec<(u128, u32)>,
+    rebuilt: Option<(Hour, Option<CombatFlags>)>,
     frame: u64,
     marked: usize,
     changed: crate::layers::Changed,
@@ -68,6 +95,9 @@ impl Engagements {
             kinds: [Kind::new(), Kind::new()],
             player_is_viewer: false,
             statuses: [None; READ.len()],
+            columns: Vec::new(),
+            order: Vec::new(),
+            rebuilt: None,
             frame: 0,
             marked: 0,
             changed: crate::layers::Changed::default(),
@@ -103,7 +133,7 @@ impl Engagements {
 
     pub fn fresh(&self) -> Self {
         let index = self.index.as_ref().map(|index| Index { history: Arc::clone(&index.history), branch: index.branch });
-        Self { sides: self.sides, reads_vision: self.reads_vision, ..Self::new(index, self.viewer) }
+        Self { sides: self.sides, reads_vision: self.reads_vision, columns: self.columns.clone(), ..Self::new(index, self.viewer) }
     }
 
     fn read_all(&mut self) {
@@ -132,26 +162,19 @@ impl Engagements {
     }
 
     fn mark(&mut self, mirrors: &Mirrors, kind: usize) {
-        let (Some(index), Some(viewer)) = (&self.index, self.viewer) else {
+        let (Some(viewer), Some(head)) = (self.viewer, self.head(mirrors, kind)) else {
             if !self.kinds[kind].flags.is_empty() || self.kinds[kind].all {
                 self.forget(kind);
             }
             return;
         };
-        let (branch, history) = (index.branch, Arc::clone(&index.history));
-        let Some(head) = self.head(mirrors, kind) else {
-            if !self.kinds[kind].flags.is_empty() || self.kinds[kind].all {
-                self.forget(kind);
-            }
-            return;
-        };
-        let provenance = history.provenance(branch, head, viewer);
+        let provenance = self.index.as_ref().map_or(Provenance::Unindexed, |index| index.history.provenance(index.branch, head, viewer));
         let held = &self.kinds[kind];
         let from = held.at.filter(|_| !held.all && provenance == held.provenance);
-        let changed = match (from, provenance) {
-            (Some(from), Provenance::Indexed) => history.flags_changed(kind, branch, from, head, viewer),
-            (Some(_), _) => Some(Vec::new()),
-            (None, _) => None,
+        let changed = match (from, provenance, &self.index) {
+            (Some(from), Provenance::Indexed, Some(index)) => index.history.flags_changed(kind, index.branch, from, head, viewer),
+            (Some(from), provenance, _) if from == head || !rebuilds(provenance) => Some(Vec::new()),
+            _ => None,
         };
         let marks: Vec<u64> = match changed {
             Some(changed) => changed,
@@ -174,11 +197,10 @@ impl Engagements {
         if self.kinds[kind].owed.len() == 0 {
             return;
         }
-        let (Some(index), Some(viewer), Some(head)) = (&self.index, self.viewer, self.kinds[kind].at) else {
+        let (Some(viewer), Some(head)) = (self.viewer, self.kinds[kind].at) else {
             self.kinds[kind].owed.clear();
             return;
         };
-        let (branch, history) = (index.branch, Arc::clone(&index.history));
         let combats = mirrors.get(COMBATS[kind]);
         let live = |combat: u64| combats.is_some_and(|combats| combats.slot(u128::from(combat)).is_some());
         let (asked, gone): (Vec<u64>, Vec<u64>) = self.kinds[kind].owed.take().into_iter().partition(|&combat| live(combat));
@@ -188,8 +210,17 @@ impl Engagements {
                 self.changed.mark(KINDS[kind], combat);
             }
         }
-        let found = match history.lookup(kind, branch, head, viewer, &asked) {
+        let looked = match &self.index {
+            Some(index) => index.history.lookup(kind, index.branch, head, viewer, &asked),
+            None => Err(Provenance::Unindexed),
+        };
+        let found = match looked {
             Ok(found) => found,
+            Err(provenance) if rebuilds(provenance) => {
+                let rebuilt = self.rebuilt(mirrors, viewer, head);
+                let flags = rebuilt.map(|flags| if kind == LAND { &flags.land } else { &flags.naval });
+                asked.iter().map(|&combat| (combat, flags.and_then(|flags| flags.get(&combat).copied()).unwrap_or(Engaged::Unknown))).collect()
+            }
             Err(_) => asked.iter().map(|&combat| (combat, Engaged::Unknown)).collect(),
         };
         let bytes = self.naval_bytes(mirrors, kind, &found);
@@ -202,6 +233,28 @@ impl Engagements {
                 self.changed.mark(KINDS[kind], combat);
             }
         }
+    }
+
+    fn rebuilt(&mut self, mirrors: &Mirrors, viewer: u32, head: Hour) -> Option<&CombatFlags> {
+        if self.rebuilt.as_ref().is_none_or(|(at, _)| *at != head) {
+            let flags = self.rebuild(mirrors, viewer, head);
+            self.rebuilt = Some((head, flags));
+        }
+        self.rebuilt.as_ref().and_then(|(_, flags)| flags.as_ref())
+    }
+
+    fn rebuild(&mut self, mirrors: &Mirrors, viewer: u32, head: Hour) -> Option<CombatFlags> {
+        let branch = self.index.as_ref().map_or(0, |index| index.branch);
+        let mut frame = DecodedFrame { branch, hour: head, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: Metrics::default() };
+        for (table, columns) in REBUILT_FROM.iter().zip(&self.columns) {
+            let Some(mirror) = mirrors.get(*table) else { continue };
+            let (made, _) = view::make(*table, mirror, (columns, u64::MAX), mirror.in_gap(), &mut self.order);
+            let sampled = if matches!(made, TableView::Complete(_)) { mirror.sampled() } else { None };
+            frame.tables[table.index()] = SharedView::from(made).with_sampled_at(sampled);
+        }
+        let index = CountryIndex::read(&frame).ok()?;
+        let relations = Relations::read(&frame, index.links());
+        CombatFlags::read(&frame, viewer, index.links(), relations.as_ref().map_err(|reason| *reason), None).ok()
     }
 
     fn naval_bytes(&self, mirrors: &Mirrors, kind: usize, found: &BTreeMap<u64, Engaged>) -> Option<BTreeMap<u64, [u8; 2]>> {
@@ -260,6 +313,7 @@ impl Engagements {
         if self.take_statuses(mirrors) {
             self.read_all();
         }
+        self.rebuilt = None;
         self.wait_for_the_fold(mirrors, settling)?;
         self.take_player(mirrors);
         for kind in [LAND, NAVAL] {
@@ -297,6 +351,15 @@ impl Layer for Engagements {
             inputs.table(table, true)?;
         }
         self.sides = Some(inputs.list(TableId::NavalCombatDetails, "sides")?);
+        self.columns.clear();
+        for table in REBUILT_FROM {
+            inputs.table(table, true)?;
+            let columns = replay_recording::column_kind::columns(table.schema())?;
+            for column in 0..columns.len() {
+                inputs.index(table, column)?;
+            }
+            self.columns.push(columns);
+        }
         Ok(())
     }
 

@@ -707,7 +707,7 @@ fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
     let kit = Kit::new();
     let m = big(1500, 1, None);
     let mut state = TableState::default();
-    state.list.scroll = 20_000.0;
+    state.list.scroll = widget_core::Scroll::new(20_000.0);
     let d = draw(&kit, &m, None, &state, body(800.0, 500.0));
     assert!(d.layout.placed.len() < 40, "{}", d.layout.placed.len());
     let rows = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).count();
@@ -735,7 +735,7 @@ fn a_paged_logs_rows_count_and_place_the_rows_it_does_not_hold() {
     t.paged(100, 200);
     let m = t.build().unwrap().into_model();
     let mut state = TableState::default();
-    state.list.scroll = 1_000_000.0;
+    state.list.scroll = widget_core::Scroll::new(1_000_000.0);
     let d = draw(&kit, &m, None, &state, body(800.0, 400.0));
     let nodes = d.scene.semantics();
     let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
@@ -812,7 +812,7 @@ fn a_paged_log_scrolls_over_the_rows_it_does_not_hold_and_says_which_row_is_at_t
     assert!(top.layout.extent >= 310.0 * base, "the scroll extent holds every row of the log, held or not: {} for rows of {base}", top.layout.extent);
     assert!(top.layout.placed.iter().all(|p| p.top >= 100.0 * base), "the newer rows above the window are not held, so every held row sits below them: {:?}", top.layout.placed.iter().map(|p| p.top).collect::<Vec<_>>());
     let mut state = TableState::default();
-    state.list.scroll = 100.0 * base;
+    state.list.scroll = widget_core::Scroll::new(100.0 * base);
     let at = draw(&kit, &m, None, &state, body(800.0, 400.0));
     assert!(at.layout.placed.iter().any(|p| (100.0 * base..100.0 * base + at.layout.viewport).contains(&p.top)), "scrolled past the hundred newer rows, the held rows are in view");
     let settled = <TableFamily as widget_core::Family>::settle(&m, &at.layout, &state);
@@ -953,7 +953,7 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&s);
         let mut state = TableState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let a = draw(&kit, &m, None, &state, body(w, h));
         let b = draw(&kit, &model_of(&s), None, &state, body(w, h));
         prop_assert_eq!(&a.patch, &b.patch);
@@ -1009,7 +1009,7 @@ proptest! {
         let kit = Kit::new();
         let m = big(n.max(1), 1, None);
         let mut state = TableState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let d = draw(&kit, &m, None, &state, body(800.0, h));
         let keys = sorted_keys(&m, &state);
         let l = &d.layout;
@@ -1682,13 +1682,13 @@ fn clipped_cells_do_not_take_clicks() {
     }
     let m = t.build().unwrap().into_model();
     let mut state = TableState::default();
-    state.list.scroll = 40.0;
+    state.list.scroll = widget_core::Scroll::new(40.0);
     let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
     let h = d.layout.head.unwrap();
     let col = d.layout.fit.cols.iter().find(|c| c.column == cols[0].index()).unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
     assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("c0".into()))), "an overscan row behind the header does not take its click");
-    state.list.scroll = 0.0;
+    state.list.scroll = widget_core::Scroll::new(0.0);
     state.scroll_x = 300.0;
     let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
     let pinned = &d.layout.fit.cols[0];
@@ -2514,7 +2514,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
                     p.pointer_leave(&cx);
                 }
                 Poke::Wheel(d) | Poke::WheelAt(_, d) => {
-                    p.wheel(&cx, Point::new(0.0, 0.0), *d);
+                    p.wheel(&cx, Point::new(0.0, 0.0), *d, widget_core::Step::Free);
                 }
                 Poke::Click(at) => {
                     p.press(&cx, *at, Button::Primary);
@@ -2658,6 +2658,7 @@ fn nav_targets(l: &TableLayout) -> Vec<TableTarget> {
 fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times: usize) {
     for k in 0..times {
         p.key(cx, nav, Mods::default(), k as u64);
+        p.pose(cx, &widget_core::Clock { reduced: true, ..widget_core::Clock::still(0.0) });
         p.rebuild(cx, Fades::NONE);
     }
 }
@@ -2809,13 +2810,13 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     let mut p = table_panel();
     p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
-    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7));
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     p.set_model(widget_core::model::Valid::new(big(60, 1, None)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let shown = p.layout().unwrap().scroll;
     assert!(shown > 0.0);
-    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, -10.0));
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, -10.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().scroll, shown - 10.0, "the first wheel up moves the list");
 
@@ -2831,13 +2832,13 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     p.resize((400.0, 300.0));
     p.set_model(t.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
-    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     p.resize((700.0, 300.0));
     p.rebuild(&cx, Fades::NONE);
     let shown = p.layout().unwrap().scroll_x;
     assert!(shown > 0.0);
-    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(-10.0, 0.0));
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(-10.0, 0.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().scroll_x, shown - 10.0, "the first wheel left moves the columns");
 }
@@ -2850,11 +2851,11 @@ fn table_scrolling_is_independent_of_rebuilds_between_wheel_events() {
         let mut p = table_panel();
         p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
         p.rebuild(&cx, Fades::NONE);
-        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0), widget_core::Step::Free);
         if between {
             p.rebuild(&cx, Fades::NONE);
         }
-        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0), widget_core::Step::Free);
         p.rebuild(&cx, Fades::NONE);
         p.layout().unwrap().scroll
     };
@@ -2874,11 +2875,11 @@ fn table_scrolling_is_independent_of_rebuilds_between_wheel_events() {
         p.resize((400.0, 300.0));
         p.set_model(wide.clone(), None);
         p.rebuild(&cx, Fades::NONE);
-        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0), widget_core::Step::Free);
         if between {
             p.rebuild(&cx, Fades::NONE);
         }
-        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0), widget_core::Step::Free);
         p.rebuild(&cx, Fades::NONE);
         p.layout().unwrap().scroll_x
     };
@@ -2999,7 +3000,7 @@ fn keyboard_focus_is_revealed_pages_within_its_pane_and_marks_every_line() {
     let pane = &l.panes[0];
     let last = l.fit.cols.last().unwrap();
     assert!(last.x + last.width - l.scroll_x <= pane.width + 0.5, "the focused last column is scrolled into view: {} {}", last.x + last.width - l.scroll_x, pane.width);
-    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     press(&mut p, &cx, Nav::Left, 12);
     let l = p.layout().unwrap();
@@ -3398,7 +3399,9 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     };
     let before = feed(40);
     let mut state = TableState::default();
-    state.list.scroll = 200.0;
+    state.list.scroll = widget_core::Scroll::new(200.0);
+    let unaligned = draw(&kit, &before, None, &state, body(600.0, 300.0)).layout;
+    let state = TableFamily::settle(&before, &unaligned, &state);
     let first = draw(&kit, &before, None, &state, body(600.0, 300.0)).layout;
     assert!(first.fresh.is_none(), "nothing new yet");
     let settled = TableFamily::settle(&before, &first, &state);
@@ -3413,7 +3416,7 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     let mut p = table_panel();
     p.set_model(widget_core::model::Valid::new(before).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
-    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0));
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     p.set_model(widget_core::model::Valid::new(after.clone()).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
@@ -3422,7 +3425,7 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     assert_eq!(spoken.bounds, pill, "the pill is drawn where its layout puts it, not moved with a row");
     assert!(matches!(p.pick(pill.centre()).map(|h| h.target), Some(widget_core::Target::Body(TableTarget::Fresh))), "and a press there reaches it");
     let mut back = TableFamily::settle(&after, &second, &settled);
-    back.list.scroll = 0.0;
+    back.list.scroll = widget_core::Scroll::new(0.0);
     let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;
     assert!(at_top.fresh.is_none(), "at the top there is nothing to offer");
 }
