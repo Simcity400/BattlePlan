@@ -2845,41 +2845,48 @@ fn acquire_partitioned(
                         });
                         start = end;
                     }
-                    if ok && let Ok(completed) = acquire_delayed(parts) {
-                        let mut batch = Vec::new();
-                        if reserve(&mut batch, delayed_pending.len()).is_ok() {
-                            for part in completed {
-                                let mut results = part.results.into_iter();
-                                for (country, work) in part.countries {
-                                    let prepared = results.next().unwrap_or_else(|| {
-                                        collector_observers::event_feed_observer::read_delayed_country(
-                                            memory, context, country, work,
-                                        )
-                                    });
-                                    batch.push((country, prepared));
+                    if ok {
+                        dispatched = true;
+                        match acquire_delayed(parts) {
+                            Ok(completed) => {
+                                let mut batch = Vec::new();
+                                if reserve(&mut batch, delayed_pending.len()).is_ok() {
+                                    for part in completed {
+                                        let mut results = part.results.into_iter();
+                                        for (country, work) in part.countries {
+                                            let prepared = results.next().unwrap_or_else(|| {
+                                                collector_observers::event_feed_observer::read_delayed_country(
+                                                    memory, context, country, work,
+                                                )
+                                            });
+                                            batch.push((country, prepared));
+                                        }
+                                    }
+                                    collector_observers::event_feed_observer::publish_delayed_batch(
+                                        memory,
+                                        context,
+                                        &mut batch,
+                                    );
+                                } else {
+                                    for part in completed {
+                                        let mut results = part.results.into_iter();
+                                        for (country, work) in part.countries {
+                                            let prepared = results.next().unwrap_or_else(|| {
+                                                collector_observers::event_feed_observer::read_delayed_country(
+                                                    memory, context, country, work,
+                                                )
+                                            });
+                                            collector_observers::event_feed_observer::publish_delayed_country(
+                                                memory, context, country, prepared,
+                                            );
+                                        }
+                                    }
                                 }
                             }
-                            collector_observers::event_feed_observer::publish_delayed_batch(
-                                memory,
-                                context,
-                                &mut batch,
-                            );
-                        } else {
-                            for part in completed {
-                                let mut results = part.results.into_iter();
-                                for (country, work) in part.countries {
-                                    let prepared = results.next().unwrap_or_else(|| {
-                                        collector_observers::event_feed_observer::read_delayed_country(
-                                            memory, context, country, work,
-                                        )
-                                    });
-                                    collector_observers::event_feed_observer::publish_delayed_country(
-                                        memory, context, country, prepared,
-                                    );
-                                }
+                            Err(_) => {
+                                census = false;
                             }
                         }
-                        dispatched = true;
                     }
                 }
             }
