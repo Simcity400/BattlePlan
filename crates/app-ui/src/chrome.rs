@@ -719,12 +719,7 @@ impl Chrome {
                     failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, kit_ui::Disclosure::Inline, Act::RetryMap, &mut acts);
                 }
                 Some(app_state::map::MapView::Creating { .. }) | None => {
-                    kit_ui::empty_state(
-                        ui,
-                        &kit,
-                        egui::Id::new("pop-out map creating"),
-                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                    );
+                    opening_plate(ui, &kit, egui::Id::new("pop-out map creating"));
                 }
                 Some(_) => {
                     crate::access::graft(ui, shown.access.as_ref(), &mut acts);
@@ -2119,6 +2114,10 @@ fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str, acts: &mut Vec<
     acts.extend(kit_ui::status_act(press, &shown, || None));
 }
 
+fn opening_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id) {
+    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, kit_ui::Disclosure::Host);
+}
+
 fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, disclosure: kit_ui::Disclosure, recover: Act, acts: &mut Vec<Act>) {
     let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate, disclosure);
     acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
@@ -2159,20 +2158,10 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, kit_ui::Disclosure::Host, recover, acts);
             }
             _ if opening => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                opening_plate(ui, kit, egui::Id::new("empty map opening"));
             }
             Some(app_state::map::MapView::Creating { .. }) => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map creating"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                opening_plate(ui, kit, egui::Id::new("empty map creating"));
             }
             _ if !open => no_campaign(ui, kit, app, "map", acts),
             _ => {
@@ -2184,7 +2173,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => {
-            kit_ui::status(ui, kit, egui::Id::new("empty analytics opening"), &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, kit_ui::Disclosure::Host);
+            opening_plate(ui, kit, egui::Id::new("empty analytics opening"));
         }
         Location::Analytics if !open => no_campaign(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
