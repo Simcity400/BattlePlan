@@ -1181,6 +1181,85 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     pressed
 }
 
+/// The centred loading plate over a loading map: the empty states' plate with a turning arc in its tile.
+/// `loading` is the parts still loading (empty when the loader names none), `None` once loaded; the plate
+/// rises in as the empty states do and fades out, holding the last parts while it goes.
+pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
+    let c = &kit.c;
+    let parts_key = id.with("loading parts");
+    if let Some(parts) = loading {
+        ctx.data_mut(|data| data.insert_temp(parts_key, parts.to_owned()));
+    }
+    let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
+    let leave = kit.tokens.motion.overlay_out;
+    let time = match (kit.reduced, loading.is_some()) {
+        (true, _) => 0.0,
+        (false, true) => enter.seconds(),
+        (false, false) => leave.seconds(),
+    };
+    let shown = ctx.animate_bool_with_time(id.with("loading shown"), loading.is_some(), time);
+    if shown <= 0.0 {
+        ctx.data_mut(|data| data.remove::<String>(parts_key));
+        return None;
+    }
+    let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
+    let (opacity, offset_y) = if loading.is_some() && time > 0.0 {
+        let eased = enter.progress(shown * time);
+        (eased, c.empty_rise_offset * (1.0 - eased))
+    } else {
+        (shown, 0.0)
+    };
+    if !kit.reduced {
+        ctx.request_repaint();
+    }
+    let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
+    let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
+    let shown_area = egui::Area::new(id)
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(area.center() + Vec2::new(0.0, offset_y))
+        .constrain(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(area);
+            ui.multiply_opacity(opacity);
+            let card = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
+                    ui.painter().rect(tile, kit.radius(c.control_radius), kit.ink(c.button_hover_band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
+                    turning_arc(ui, kit, egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)));
+                    ui.add_space(c.settings_row_pad_y);
+                    ui.add(egui::Label::new(kit.text(title, c.empty_title_font, c.overlay_ink)).wrap().selectable(false));
+                });
+            });
+            let response = ui.interact(card.response.rect, id.with("plate"), Sense::HOVER | Sense::FOCUSABLE);
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, title));
+            response
+        });
+    let response = shown_area.inner;
+    if response.hovered() {
+        return Some(on_hover_tooltip(response, kit, &parts, false));
+    }
+    if response.has_focus() {
+        text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+    }
+    Some(response)
+}
+
+fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
+    let c = &kit.c;
+    let stroke = c.bar_ring_stroke;
+    let centre = rect.center();
+    let ring = f32::midpoint(rect.width().min(rect.height()), 0.0) - f32::midpoint(stroke, 0.0);
+    ui.painter().circle_stroke(centre, ring, Stroke::new(stroke, kit.ink(c.shell_track)));
+    let turn = if kit.reduced { 0.0 } else { (ui.input(|input| input.time) as f32 / widget_core::pose::seconds(kit.frame.spinner_turn_ms)).fract() * std::f32::consts::TAU };
+    let steps = ring.ceil().max(1.0) as usize;
+    let points: Vec<egui::Pos2> = (0..=steps).map(|at| centre + Vec2::angled(turn - FRAC_PI_2 + FRAC_PI_2 * at as f32 / steps as f32) * ring).collect();
+    ui.painter().add(egui::Shape::line(points, Stroke::new(stroke, kit.ink(c.shell_accent_tint))));
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyPress {
     Primary,

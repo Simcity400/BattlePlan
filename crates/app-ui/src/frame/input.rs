@@ -245,7 +245,6 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }
         }),
         Ctl::Date => Named::button(SHOW_PLAYHEAD).with(|n| n.value = model.timeline.as_ref().and_then(date_value)),
-        Ctl::MapLoading => Named::button(crate::map::LOADING_MAP).with(|n| n.description = bar.map_loading.clone().filter(|parts| !parts.is_empty())),
         Ctl::Tool(Tool::Mute) if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
         Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(crate::map::BRING_BACK).with(|n| n.selected = Some(true)),
         Ctl::Tool(tool) => Named::button(tool_name(tool)).with(|n| {
@@ -485,7 +484,6 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
-            Ctl::MapLoading => model.bar.map_loading.as_ref().map(|parts| if parts.is_empty() { crate::map::LOADING_MAP.to_owned() } else { format!("{}\n{parts}", crate::map::LOADING_MAP) }),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
