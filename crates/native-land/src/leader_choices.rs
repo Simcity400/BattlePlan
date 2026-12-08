@@ -82,7 +82,7 @@ fn whole_i64(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
-pub const NO_COMMANDER: &str = "No serving army commander at this date.";
+pub const NO_COMMANDER: &str = "No Serving Army Commander";
 
 pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>, String> {
     if let Some(why) = &state.missing {

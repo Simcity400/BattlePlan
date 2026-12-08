@@ -1,5 +1,5 @@
 use app_state::app::{App, AppEvent, MapPage};
-use app_state::map_settings::{Choice, MapChange, MapScope, Switch};
+use app_state::map_settings::{Choice, MapChange, Switch};
 use app_state::settings::Settings;
 use egui::Sense;
 use scene_style::{SpaceRole, TypeRole};
@@ -8,7 +8,7 @@ use taffy::prelude::*;
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Size};
 use crate::icons::Icon;
-use crate::map_gear::{self as gear, Inputs, Item, Scoped};
+use crate::map_rows::{self as gear, Global, Inputs, Item};
 use crate::menu::{Kind as Mark, Look, Menu, build};
 use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, confirm_from, held_tip, lined, row_label, section, settings_row, settings_row_in, trailing};
 
@@ -37,15 +37,15 @@ pub fn held_reason(item: &str) -> String {
 }
 
 fn global(change: MapChange) -> Act {
-    Act::app(AppEvent::MapChoice(MapScope::Global, change))
+    Act::app(AppEvent::MapChoice(change))
 }
 
 pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, at: MapPage, compact: bool, acts: &mut Vec<Act>) {
-    let scoped = Scoped::of(app, inputs, MapScope::Global);
+    let scoped = Global::of(app, inputs);
     let mut out = Vec::new();
     match at {
         MapPage::Graphics => graphics(m, settings, inputs, &scoped, &mut out, acts),
-        MapPage::Layers => layers(m, app, settings, &scoped, compact, acts),
+        MapPage::Layers => layers(m, settings, &scoped, compact, acts),
         MapPage::Sound => sound(m, settings, &scoped, &mut out, acts),
         MapPage::VisualMods => visual_mods(m, inputs, &scoped, acts),
     }
@@ -60,7 +60,7 @@ fn edited(settings: &Settings, edit: impl FnOnce(&mut Settings)) -> Settings {
     next
 }
 
-fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: &Scoped, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: &Global, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let map = &settings.map;
     section(m, gear::GAME_SETTINGS, None, |_| {}, |m| {
         let following = !scoped.own.overrides();
@@ -75,8 +75,8 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
         if revert {
             acts.push(global(MapChange::Inherit));
         }
-        if let Some(reason) = gear::failure_text(&scoped.write) {
-            settings_row(m, "map.game_failed", false, Height::Row, |m| gear::failure(m, egui::Id::new("map settings not saved"), &gear::unsaved_status(&scoped.write, &reason), Act::app(gear::retry(&scoped.scope)), acts));
+        if gear::failure_text(&scoped.write).is_some() {
+            settings_row(m, "map.game_failed", false, Height::Row, |m| gear::unsaved_line(m, &scoped.write, acts));
         }
         if let Some(why) = &inputs.game.why {
             unread(m, why, acts);
@@ -207,7 +207,7 @@ fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings
     });
 }
 
-fn counted(scoped: &Scoped, switches: impl Iterator<Item = Switch>) -> (usize, usize) {
+fn counted(scoped: &Global, switches: impl Iterator<Item = Switch>) -> (usize, usize) {
     switches.fold((0, 0), |(on, all), switch| (on + usize::from(gear::switch_value(scoped, switch) == Some(true)), all + 1))
 }
 
@@ -215,24 +215,24 @@ fn open_key(key: Switch) -> egui::Id {
     egui::Id::new(("settings layer parts", key))
 }
 
-fn layers(m: &mut Menu<'_>, app: &App, settings: &Settings, scoped: &Scoped, compact: bool, acts: &mut Vec<Act>) {
+fn layers(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, compact: bool, acts: &mut Vec<Act>) {
     let gap = m.kit.space(SpaceRole::Lg);
     let column = Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) };
     let whole = if compact { build::column(0.0) } else { Style { align_items: AlignItems::FLEX_START, ..build::row(gap) } };
     m.boxed(whole, |m| {
         m.boxed(column.clone(), |m| {
             for (title, items) in gear::GROUPS.iter().take(1) {
-                group_section(m, app, scoped, title, items, acts);
+                group_section(m, scoped, title, items, acts);
             }
         });
         m.boxed(column, |m| {
             for (title, items) in gear::GROUPS.iter().skip(1) {
-                group_section(m, app, scoped, title, items, acts);
+                group_section(m, scoped, title, items, acts);
             }
             section(m, MAP_VIEW, None, |_| {}, |m| {
                 lined(m, "map.fog", true, Height::Tight, gear::FOG_OF_WAR, |m| {
                     if let Some(fog) = page::switch(m, "fog", settings.map.fog, gear::FOG_OF_WAR) {
-                        acts.push(global(MapChange::Fog(Some(fog))));
+                        acts.push(global(MapChange::Fog(fog)));
                     }
                 });
             });
@@ -240,7 +240,7 @@ fn layers(m: &mut Menu<'_>, app: &App, settings: &Settings, scoped: &Scoped, com
     });
 }
 
-fn group_section(m: &mut Menu<'_>, app: &App, scoped: &Scoped, title: &str, items: &[Item], acts: &mut Vec<Act>) {
+fn group_section(m: &mut Menu<'_>, scoped: &Global, title: &str, items: &[Item], acts: &mut Vec<Act>) {
     let units = items.iter().any(|item| item.switch == Switch::Units);
     let (on, all) = counted(scoped, items.iter().map(|item| item.switch));
     let target = match title {
@@ -258,13 +258,6 @@ fn group_section(m: &mut Menu<'_>, app: &App, scoped: &Scoped, title: &str, item
         if units {
             let parts: Vec<Part<'_>> = gear::AIR_MISSIONS.iter().map(|(switch, label)| Part { switch: *switch, label, held: false }).collect();
             layer_row(m, scoped, &Layer { target: "map.air_missions", first: false, key: gear::AIR_MISSIONS[0].0, label: gear::AIR_MISSIONS_TITLE, own: None }, &parts, acts);
-            settings_row(m, "map.counters", false, Height::Row, |m| {
-                let c = m.kit.c;
-                m.column(m.kit.space(SpaceRole::Xs), |m| {
-                    m.label(&scoped.label(gear::COUNTERS_SHOWN_FOR, Choice::Counters), TypeRole::BodyStrong, c.overlay_ink, false);
-                    gear::counters_segments(m, app, scoped, acts);
-                });
-            });
         }
     });
 }
@@ -283,7 +276,7 @@ struct Layer<'a> {
     own: Option<Switch>,
 }
 
-fn layer_row(m: &mut Menu<'_>, scoped: &Scoped, layer: &Layer<'_>, parts: &[Part<'_>], acts: &mut Vec<Act>) {
+fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part<'_>], acts: &mut Vec<Act>) {
     let Layer { target, first, key, label, own } = *layer;
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -355,7 +348,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Scoped, layer: &Layer<'_>, parts: &[Part
     });
 }
 
-fn sound(m: &mut Menu<'_>, settings: &Settings, scoped: &Scoped, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+fn sound(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     section(m, gear::SOUND, None, |_| {}, |m| {
         lined(m, "map.muted", true, Height::Row, MUTE, |m| {
             if let Some(on) = page::switch(m, "map.muted", settings.map.muted, MUTE) {
@@ -368,7 +361,7 @@ fn sound(m: &mut Menu<'_>, settings: &Settings, scoped: &Scoped, out: &mut Vec<S
     });
 }
 
-fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
+fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mut Vec<Act>) {
     use crate::map_mods::{self as mods, Mods};
     let chosen = mods::chosen(scoped);
     let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();

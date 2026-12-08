@@ -80,8 +80,12 @@ impl Family for Bars {
         (BarsState { list, sort, legend_open }, intents)
     }
 
-    fn total(model: &BarsModel, _: &BarsState) -> Option<widget_core::frame::Total> {
-        model.spec.0.total.clone()
+    fn foot(model: &BarsModel, _: &BarsState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        layout::foot(model)
+    }
+
+    fn empty(_: &BarsModel, layout: &BarsLayout) -> bool {
+        layout.visible.is_empty()
     }
 
     fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {

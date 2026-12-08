@@ -43,32 +43,15 @@ pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f
 }
 
 pub fn lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
-    clipped_lift_plate(out, key, rect, None, cx);
-}
-
-pub fn clipped_lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, clip: Option<Rect>, cx: &Ctx<'_>) {
     let st = &cx.styles.bars;
     let radius = cx.radius(st.lift_radius);
     let layers = cx.tokens.elevation.get(st.lift_shadow);
     let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
     let shadows = layers.map(|s| ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)));
-    out.group(key.child("group"), drawn_stamp((rect_bits(rect), clip.map(rect_bits), radius.to_bits(), fill, shadows)), |out| {
-        if let Some(c) = clip {
-            let id = out.b.clip(c);
-            out.b.set_clip(id);
-        }
+    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| {
         shadow(out, key.child("shadow"), rect, radius, &layers);
         out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
     });
-}
-
-pub fn lift_plate_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
-    let st = &cx.styles.bars;
-    let radius = cx.radius(st.lift_radius);
-    let layers = cx.tokens.elevation.get(st.lift_shadow);
-    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
-    shadow(out, key.child("shadow"), rect, radius, &layers);
-    out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
 }
 
 pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
@@ -354,6 +337,9 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
+                    if e.hidden {
+                        strike(out, k.child("strike"), (tx, tx + t.width), (top, row_h), hidden_ink, cx);
+                    }
                     tx + t.width + l.entry_gap
                 }
                 None => sw.x1 + l.entry_gap,
@@ -369,6 +355,11 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             }
         }
     }
+}
+
+pub fn strike<T: Hash + Clone>(out: &mut Out<T>, key: Key, (x0, x1): (f32, f32), (top, height): (f32, f32), ink: Color, cx: &Ctx<'_>) {
+    let y = (top + f32::midpoint(height, 0.0)).round();
+    out.b.line(key, (Point::new(x0.round(), y), Point::new(x1.round(), y)), cx.hairline(), ink);
 }
 
 pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {

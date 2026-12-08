@@ -4,7 +4,7 @@ use app_state::map::{MapEvent, MapSurface, MapView, PopOutEvent, Shows};
 use widget_data::Body;
 use widget_data::body::{Action, Choice, Failure, Retry};
 
-pub const DECORATED: bool = true;
+pub const DECORATED: bool = false;
 pub const NO_FORMAT: &str = "The graphics adapter can’t draw the map in the pop-out window.";
 pub const NO_PLACING: &str = "This desktop doesn’t let BattlePlan move windows between monitors.";
 pub const ONE_MONITOR: &str = "Only one monitor is connected.";
@@ -14,6 +14,7 @@ pub struct PopOutFrame {
     pub pixels_per_point: f32,
     pub focused: bool,
     pub visible: bool,
+    pub maximised: bool,
     pub events: Vec<egui::Event>,
 }
 

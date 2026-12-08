@@ -3,7 +3,12 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::check::{token, Explore};
-use crate::export::{Crop, Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Fps, Output, Preview, Progress, Target, BAD_CROP, BUSY, UHD_LEFT_OUT};
+use crate::export::{
+    advanced_summary, auto_scale, default_speed, interface_held, layout_width, map_interface_scale, parse_size_limit, regions, toggle_widget, widget_scale, CameraMode, CameraSpec, Corner, Crop, Export, ExportConfig, ExportEffect, ExportEvent,
+    Exporting, FollowTarget, Fps, Framing, InterfaceScale, KeyFraming, LayoutSpec, Output, Preview, Progress, Quality, Shape, Target, Template, UnitRef, BAD_CROP, BUSY, CHOOSE_A_UNIT, MAP_INTERFACE_HELD, SIZE_LIMIT_INVALID,
+    TALL_WIDGETS, TOO_LARGE,
+};
+use crate::map::Place;
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
@@ -44,7 +49,11 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 15 => ExportEvent::Picked { token: t, path: [None, Some(PathBuf::from("picked")), Some(PathBuf::from("picked.mp4"))][pick as usize % 3].clone() },
                 16 => ExportEvent::SavePartial,
                 17 => ExportEvent::Reveal,
-                18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture][pick as usize % 2], ..ExportConfig::new(EXTENT) }),
+                18 if pick % 8 == 5 => ExportEvent::Camera(CameraSpec { mode: [CameraMode::Fixed, CameraMode::Scripted, CameraMode::Follow][pick as usize / 8 % 3], ..CameraSpec::default() }),
+                18 if pick % 8 == 6 => ExportEvent::Layout(LayoutSpec { template: Template::ALL[pick as usize / 8 % 5], ..LayoutSpec::default() }),
+                18 if pick % 8 == 7 && pick % 3 == 0 => ExportEvent::Widgets((0..pick % 5).map(PlacementId).collect()),
+                18 if pick % 8 == 7 => ExportEvent::Advanced(pick / 8 % 2 == 0),
+                18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture, Output::Loop(crate::export::LoopFormat::Gif)][pick as usize % 3], ..ExportConfig::new(EXTENT) }),
                 13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200 },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
@@ -203,14 +212,180 @@ fn cancelling_the_picker_starts_zero_jobs_and_a_chosen_name_gets_its_extension()
 }
 
 #[test]
-fn a_4k_request_is_refused_by_name_and_1440p_is_the_largest_size() {
+fn every_shape_offers_2160p_and_a_size_past_it_is_refused_by_the_new_limit() {
     let mut export = Export::default();
     export.step(configure(0));
-    for (width, height) in [(3840, 2160), (2160, 3840), (2562, 1440), (2560, 1442)] {
-        assert_eq!(export.step(ExportEvent::Edit(ExportConfig { width, height, ..ExportConfig::new(EXTENT) })), Outcome::refuse(UHD_LEFT_OUT), "{width}x{height}");
+    for (width, height) in [(4096, 2160), (2160, 4096), (3842, 2160), (3840, 2162)] {
+        assert_eq!(export.step(ExportEvent::Edit(ExportConfig { width, height, ..ExportConfig::new(EXTENT) })), Outcome::refuse(TOO_LARGE), "{width}x{height}");
     }
-    for (_, [width, height]) in crate::export::PRESETS {
-        assert!(ExportConfig { width, height, ..ExportConfig::new(EXTENT) }.check(EXTENT).is_ok(), "{width}x{height} is offered");
+    for shape in Shape::ALL {
+        for (_, [width, height]) in shape.sizes() {
+            assert!(ExportConfig { width: *width, height: *height, ..ExportConfig::new(EXTENT) }.check(EXTENT).is_ok(), "{width}x{height} is offered");
+        }
+    }
+    for (shape, uhd) in [(Shape::Wide, [3840, 2160]), (Shape::Tall, [2160, 3840]), (Shape::Square, [2160, 2160])] {
+        assert!(shape.sizes().iter().any(|(_, size)| *size == uhd), "{} lists {uhd:?}", shape.label());
     }
     assert_eq!(export.step(ExportEvent::Destination(PathBuf::from("clip.png"))), Outcome::refuse("The file name must end in .mp4."));
+}
+
+#[test]
+fn each_tile_lists_only_its_own_shape_s_sizes() {
+    for shape in [Shape::Wide, Shape::Tall, Shape::Square] {
+        let aspect = shape.aspect(None).unwrap();
+        for [width, height] in shape.sizes().iter().map(|(_, size)| *size).chain(shape.loop_sizes().iter().copied()) {
+            assert!((width as f32 / height as f32 - aspect).abs() < 0.01, "{} holds {width}x{height}", shape.label());
+        }
+    }
+    assert!(Shape::View.sizes().is_empty(), "View offers Match The View and Custom, not fixed sizes");
+    assert_eq!(Shape::View.aspect(Some([1600, 900])), Some(16.0 / 9.0));
+}
+
+#[test]
+fn a_fresh_job_opens_as_a_normal_1080p60_video_of_the_timeline_s_span_at_about_a_minute() {
+    let mut export = Export::default();
+    export.step(configure(0));
+    let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+    let config = job.config;
+    assert_eq!((config.shape, [config.width, config.height], config.fps, config.quality), (Shape::Wide, [1920, 1080], Fps::Sixty, Quality::High));
+    assert_eq!((config.interface, config.size_limit, config.audio, config.date_stamp, config.output), (InterfaceScale::Auto, None, false, true, Output::Video));
+    assert_eq!((job.framed.camera.mode, job.framed.layout.template), (CameraMode::Fixed, Template::MapOnly));
+    assert!(!export.advanced(), "Advanced opens closed");
+    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
+    let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+    assert_eq!((job.config.shape, [job.config.width, job.config.height]), (Shape::Wide, [1920, 1080]), "a widget opens at 16:9 1080p, not View");
+    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Page(PageId("army".into())), framed: crate::export::Framed::default() });
+    let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+    assert_eq!(job.config.framing, Framing::Viewport, "a page opens at Viewport");
+}
+
+#[test]
+fn the_opening_range_is_the_timeline_s_visible_span_clamped_to_the_branch() {
+    let open = |span| {
+        let mut export = Export::default();
+        export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Map, framed: crate::export::Framed { span, ..crate::export::Framed::default() } });
+        let Exporting::Configuring { job, .. } = export.state() else { panic!() };
+        (job.config.from, job.config.to)
+    };
+    assert_eq!(open(None), (EXTENT.first, EXTENT.last), "unzoomed, the whole branch");
+    assert_eq!(open(Some(Extent { first: 120, last: 360 })), (120, 360));
+    assert_eq!(open(Some(Extent { first: -50, last: 900 })), (EXTENT.first, EXTENT.last), "clamped to the branch");
+}
+
+#[test]
+fn the_opening_speed_aims_for_a_minute_never_below_one_hour_a_second_until_the_user_types_one() {
+    assert_eq!(default_speed(0, 64_799), 1080.0, "the Spain copy plays at 1,080 game hours a second");
+    assert_eq!((f64::from(64_799) / 1080.0 * 60.0).round(), 3600.0, "3,600 frames at 60 fps");
+    assert_eq!(default_speed(0, 12), 1.0, "a 12-hour span plays at one game hour a second");
+    let opened = ExportConfig::new(Extent { first: 0, last: 6_000 });
+    assert_eq!(opened.hours_per_second, 100.0);
+    let narrowed = opened.edited(ExportConfig { to: 3_000, ..opened });
+    assert_eq!(narrowed.hours_per_second, 50.0, "the speed follows the range until the user types one");
+    let typed = narrowed.edited(ExportConfig { hours_per_second: 24.0, ..narrowed });
+    assert!(typed.speed_kept);
+    let later = typed.edited(ExportConfig { from: 1_000, ..typed });
+    assert_eq!(later.hours_per_second, 24.0, "a typed speed survives a later From or To edit");
+}
+
+#[test]
+fn the_closed_advanced_row_lists_every_setting_changed_under_it() {
+    let config = ExportConfig::new(EXTENT);
+    assert_eq!(advanced_summary(&config), None);
+    assert_eq!(advanced_summary(&ExportConfig { size_limit: Some(20.0), interface: InterfaceScale::Percent(150), ..config }).as_deref(), Some("20 MB · 150%"));
+    assert_eq!(advanced_summary(&ExportConfig { size_limit: Some(7.5), ..config }).as_deref(), Some("7.5 MB"));
+    let mut export = Export::default();
+    export.step(ExportEvent::Advanced(true));
+    export.step(configure(0));
+    assert!(export.advanced(), "Advanced is remembered for the session");
+}
+
+#[test]
+fn a_custom_size_limit_takes_any_size_above_zero_and_refuses_the_rest_by_name() {
+    assert_eq!(parse_size_limit("7.5"), Ok(7.5));
+    assert_eq!(parse_size_limit("40"), Ok(40.0));
+    for bad in ["0", "", "-3", "abc", "1.2.3", "1e3"] {
+        assert_eq!(parse_size_limit(bad).map_err(|refusal| refusal.0), Err(SIZE_LIMIT_INVALID.to_owned()), "{bad:?}");
+    }
+    assert_eq!(ExportConfig { size_limit: Some(0.0), ..ExportConfig::new(EXTENT) }.check(EXTENT).map_err(|refusal| refusal.0), Err(SIZE_LIMIT_INVALID.to_owned()));
+}
+
+#[test]
+fn auto_interface_scale_follows_the_output_s_short_side_and_steps_multiply_it() {
+    for (size, auto) in [([1280, 720], 0.667), ([1920, 1080], 1.0), ([2560, 1440], 1.333), ([3840, 2160], 2.0), ([1080, 1920], 1.0), ([2160, 3840], 2.0)] {
+        assert!((auto_scale(size) - auto).abs() < 1e-3, "{size:?}");
+    }
+    assert!((widget_scale(Shape::Wide, [3840, 2160], InterfaceScale::Percent(125)) - 2.5).abs() < 1e-6, "125% at 2160p is 2.5 for widgets");
+    assert!((map_interface_scale([3840, 2160], InterfaceScale::Percent(125)) - 2.5).abs() < 1e-6, "and for the map interface");
+    assert!((layout_width(Shape::Tall, [2160, 3840], InterfaceScale::Auto) - 390.0).abs() < 1e-3, "a 9:16 2160 x 3840 page lays out at 390 logical px");
+    assert!((layout_width(Shape::Tall, [1080, 1920], InterfaceScale::Auto) - 390.0).abs() < 1e-3, "and so does 1080 x 1920");
+    assert!((layout_width(Shape::Square, [1080, 1080], InterfaceScale::Auto) - 540.0).abs() < 1e-3);
+}
+
+#[test]
+fn the_map_interface_holds_a_step_past_300_percent_and_allows_its_floor() {
+    assert_eq!(interface_held([3840, 2160], InterfaceScale::Percent(200), true), Some(MAP_INTERFACE_HELD), "200% at 2160p would be 400%");
+    assert_eq!(interface_held([3840, 2160], InterfaceScale::Percent(150), true), None, "150% at 2160p is exactly 300%");
+    assert_eq!(interface_held([3840, 2160], InterfaceScale::Percent(200), false), None, "widget and page exports hold no step");
+    assert_eq!(interface_held([1280, 720], InterfaceScale::Percent(75), true), None);
+    assert!((map_interface_scale([1280, 720], InterfaceScale::Percent(75)) - 0.5).abs() < 1e-6, "75% at 720p is the range's floor");
+}
+
+#[test]
+fn a_tall_frame_holds_three_chosen_widgets_in_page_order_and_names_why_it_holds_a_fourth() {
+    let order: Vec<PlacementId> = (1..=6).map(PlacementId).collect();
+    let mut chosen = vec![PlacementId(3), PlacementId(1)];
+    chosen = toggle_widget(&chosen, &order, PlacementId(2), Shape::Tall).unwrap();
+    assert_eq!(chosen, [PlacementId(1), PlacementId(2), PlacementId(3)], "chosen widgets keep page order");
+    assert_eq!(toggle_widget(&chosen, &order, PlacementId(5), Shape::Tall), Err(TALL_WIDGETS));
+    assert_eq!(toggle_widget(&chosen, &order, PlacementId(5), Shape::Square).map(|chosen| chosen.len()), Ok(4), "a 1:1 frame holds four");
+    assert_eq!(toggle_widget(&chosen, &order, PlacementId(2), Shape::Tall).unwrap(), [PlacementId(1), PlacementId(3)], "ticking a chosen one lets it go");
+}
+
+#[test]
+fn a_beside_layout_gives_the_widget_a_third_and_at_9_16_lays_out_below() {
+    let beside = LayoutSpec { template: Template::Beside, ..LayoutSpec::default() };
+    let wide = regions(&beside, Shape::Wide, [1920, 1080]);
+    assert_eq!((wide.map.w, wide.widgets[0].map(|widget| (widget.x, widget.w))), (1280.0, Some((1280.0, 640.0))));
+    let tall = regions(&beside, Shape::Tall, [1080, 1920]);
+    let below = tall.widgets[0].unwrap();
+    assert_eq!((tall.map.h, below.y, below.w), (1920.0 - 806.0, 1114.0, 1080.0), "Below takes the lower 42%");
+    assert_eq!(Template::Beside.label(Shape::Tall), "Below");
+    assert_eq!(Template::TwoBeside.label(Shape::Tall), "Two Below");
+    let corner = regions(&LayoutSpec { template: Template::Corner, corner: Corner::BottomRight, ..LayoutSpec::default() }, Shape::Wide, [1920, 1080]);
+    assert!(corner.stamp_left, "a corner widget at the bottom right moves the date stamp to the bottom left");
+    assert_eq!(corner.map.w, 1920.0, "a corner widget sits over the whole map");
+}
+
+#[test]
+fn frame_this_date_is_held_where_a_framing_already_is_and_follow_unit_waits_for_a_unit() {
+    let place = |height| Place { x: 2775.0, z: 1240.0, height };
+    let mut camera = CameraSpec { mode: CameraMode::Scripted, ..CameraSpec::default() };
+    assert!(camera.add_framing(KeyFraming { hour: 30, place: place(380.0) }));
+    assert!(camera.add_framing(KeyFraming { hour: 10, place: place(600.0) }));
+    assert!(!camera.add_framing(KeyFraming { hour: 30, place: place(900.0) }), "that date already has a framing");
+    assert_eq!(camera.framings.iter().map(|framing| framing.hour).collect::<Vec<_>>(), [10, 30]);
+    assert!(camera.reframe(30, place(200.0)) && camera.framings[1].place.height == 200.0, "moving the map at a framing's date reframes it");
+    let mut follow = CameraSpec { mode: CameraMode::Follow, follow: FollowTarget::Unit, unit: Some(UnitRef::Army(2)), country: Some("SPR".into()), country_slot: Some(365), ..CameraSpec::default() };
+    assert_eq!(follow.refusal(), None);
+    follow.choose_country(Some("SPB".into()), Some(366));
+    assert_eq!((follow.unit, follow.refusal()), (None, Some(CHOOSE_A_UNIT)), "changing country empties the unit");
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Camera(follow));
+    export.step(ExportEvent::Destination(PathBuf::from("follow.mp4")));
+    assert_eq!(export.step(ExportEvent::Start), Outcome::refuse(CHOOSE_A_UNIT), "Export is held until a unit is chosen");
+}
+
+#[test]
+fn switching_to_loop_opens_a_six_second_square_gif_whose_camera_closes_the_loop() {
+    use crate::export::{LoopFormat, Seam, WEBP_HELD};
+    let video = ExportConfig { seam: Seam::PingPong, ..ExportConfig::new(Extent { first: 0, last: 600 }) };
+    let looped = video.edited(ExportConfig { output: Output::Loop(LoopFormat::Gif), ..video });
+    assert_eq!((looped.shape, [looped.width, looped.height], looped.loop_fps, looped.seam), (Shape::Square, [480, 480], 15, Seam::StartEqualsEnd));
+    assert!((looped.seconds() - 6.0).abs() < 1e-9, "a loop opens at 0:06");
+    assert_eq!(Output::Loop(LoopFormat::Gif).extension(), "gif");
+    let webp = ExportConfig { output: Output::Loop(LoopFormat::Webp), ..looped };
+    assert_eq!(webp.check(Extent { first: 0, last: 600 }).map_err(|refusal| refusal.0), Err(WEBP_HELD.to_owned()), "WebP is held by name");
+    let odd = ExportConfig { loop_fps: 30, ..looped };
+    assert!(odd.check(Extent { first: 0, last: 600 }).is_err(), "a loop runs at 10, 15, 20 or 25 frames a second");
 }

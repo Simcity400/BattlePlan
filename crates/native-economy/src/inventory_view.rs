@@ -17,7 +17,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no market listing for this item at this hour.",
     missing: "The dataset holds no market inventory",
-    empty: "No equipment listed on the market at this date.",
+    empty: "No Equipment On The Market",
+    noun: Some(("Listing", "Listings")),
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::INVENTORY_SUBJECT))) };

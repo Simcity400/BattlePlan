@@ -13,7 +13,7 @@ use crate::construction_log::{self as log, LOG};
 
 const READS: &[Read] = &[Read { dataset: &LOG, params: &[] }, LABELS];
 
-pub const EMPTY: &str = "No recorded construction projects match these settings.";
+pub const EMPTY: &str = "No Matching Construction Projects";
 const NOT_A_FIGURE: &str = "The log holds no figure here";
 const TOO_LARGE: &str = "The recorded count is too large to show";
 

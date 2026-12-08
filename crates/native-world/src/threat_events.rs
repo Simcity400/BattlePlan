@@ -24,7 +24,7 @@ pub const ADDED: usize = 3;
 pub const UNTIL: usize = 4;
 
 pub const FIXED5: u8 = 5;
-pub const EMPTY: &str = "No threat events match these settings.";
+pub const EMPTY: &str = "No Matching Threat Events";
 pub const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
 pub const NO_SLOT: &str = "No holder slot holds this country id at this hour";

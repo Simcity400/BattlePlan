@@ -11,7 +11,7 @@ use widget_data::{Format, NumberFormat, TextValue};
 use crate::ideas::{ACTIVE, ACTIVE_ART_AT, ACTIVE_DESCRIPTION_AT, HELD_BEFORE_AT, KIND_AT, NAME_AT, SINCE_AT, is_spirit};
 
 pub const CHOOSE: &str = "Choose a country to see its national spirits.";
-pub const NONE: &str = "No national spirits at this date.";
+pub const NONE: &str = "No National Spirits";
 const NO_NAME: &str = "The dataset holds no name for this idea";
 const NO_SINCE: &str = "The dataset holds no start for this holding";
 pub const SECTION: &str = "spirits";
