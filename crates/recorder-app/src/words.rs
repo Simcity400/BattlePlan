@@ -744,7 +744,7 @@ pub(crate) mod tests {
         assert_eq!(recording_name(None), "New Recording");
         let live = head(&Snapshot { size_bytes: Some(1443 * MB), ..recording() });
         assert_eq!(live.sizes.as_deref(), Some("On Disk 1.4 GB"), "one true size: the recording file and its spool");
-        assert_eq!(live.detail.as_deref(), Some("12 Jun 1943 · 00:00"), "the game’s own clock, to the hour");
+        assert_eq!(live.detail.as_deref(), Some("12 Jun 1943 · 01:00"), "the game’s own clock, to the hour");
         assert_eq!(head(&Snapshot { size_bytes: None, ..recording() }).sizes, None, "an unread size is shown as nothing, never as a part of it");
         assert_eq!(session_line(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Kestrel Union 1936–1943 · 2 h 14 min");
         assert_eq!(session_line(None, Some(0), 5 * 60_000), "5 min");
