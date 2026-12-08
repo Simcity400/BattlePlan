@@ -298,6 +298,10 @@ impl App {
             match effect {
                 Effect::Run(work) => self.run(work),
                 Effect::Close => self.close_self(),
+                Effect::Dismiss => {
+                    self.state.dismissed = true;
+                    self.close_self();
+                }
                 Effect::Minimise => self.minimise(),
                 Effect::PromptSeen(prompt) => {
                     if self.panel.is_some() {

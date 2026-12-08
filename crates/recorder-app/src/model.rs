@@ -331,6 +331,7 @@ pub struct Model {
 pub enum Effect {
     Run(Work),
     Close,
+    Dismiss,
     Minimise,
     PromptSeen(u64),
 }
@@ -611,7 +612,7 @@ impl Model {
                 Vec::new()
             }
             Act::Minimise => vec![Effect::Minimise],
-            Act::Close => vec![Effect::Close],
+            Act::Close => vec![Effect::Dismiss],
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),
             Act::SaveFolder => self.save(Save::SaveFolder),
@@ -934,7 +935,7 @@ mod tests {
     fn the_header_minimises_and_closes_and_the_row_menu_opens_for_one_recording() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
         assert!(matches!(model.act(Act::Minimise, 0).as_slice(), [Effect::Minimise]));
-        assert!(matches!(model.act(Act::Close, 0).as_slice(), [Effect::Close]));
+        assert!(matches!(model.act(Act::Close, 0).as_slice(), [Effect::Dismiss]), "Close is the user dismissing the panel, so its prompt waits in the tray");
         model.act(Act::RowMenu(Some("x".into())), 0);
         assert_eq!(model.row_menu.as_deref(), Some("x"));
         assert_eq!(work(&model.act(Act::Reveal("x".into()), 0)), [Work::Plain(Plain::Reveal("x".into()))]);

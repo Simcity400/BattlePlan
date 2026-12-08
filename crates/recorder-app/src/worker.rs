@@ -881,6 +881,9 @@ impl Recorder {
             }
             let shelves = shelves();
             let settings = &shelves.settings;
+            if self.lock().snapshot.folders_unread != shelves.unread {
+                self.update(app, |inner| inner.snapshot.folders_unread.clone_from(&shelves.unread));
+            }
             let manual = std::mem::take(&mut self.lock().record_requested);
             let listed = controller::game_processes().map(|found| {
                 let choice = controller::choose_game(&found);
