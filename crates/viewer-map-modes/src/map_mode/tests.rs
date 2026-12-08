@@ -2515,13 +2515,19 @@ fn a_map_recording_offers_only_the_modes_whose_tables_it_records() {
     ];
     assert_eq!(offered, expected.into_iter().collect());
     let refusal = Stock::Diplomacy.unavailable_in(CaptureMode::Map).unwrap();
-    assert!(
-        refusal.starts_with("Not in this recording: a map recording leaves out"),
-        "{refusal}"
-    );
+    let named = refusal.trim_start_matches("§RNot in this recording: ").trim_end_matches("§!");
+    assert!(!named.is_empty() && named.split(", ").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c == ' ')), "parts are named in words, not as debug identifiers: {refusal}");
+    for stock in Stock::ALL {
+        for mode in [CaptureMode::Map, CaptureMode::Full] {
+            if let Some(line) = stock.unavailable_in(mode) {
+                assert!(!line.contains('\n') && !line.contains('[') && !line.contains("leaves out") && line.len() < 120, "{stock:?}: {line}");
+                assert!(line.starts_with("§RNot in this recording: ") && line.ends_with("§!"), "{stock:?}: {line}");
+            }
+        }
+    }
     let scripted = MapMode::Scripted("synthetic".into());
     assert!(scripted.unavailable_in(CaptureMode::Full).is_none());
-    assert!(scripted.unavailable_in(CaptureMode::Map).is_some());
+    assert_eq!(scripted.unavailable_in(CaptureMode::Map).as_deref(), Some("§RNot in this recording: the data its scripts read§!"));
 }
 
 #[test]

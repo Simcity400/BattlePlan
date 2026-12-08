@@ -33,7 +33,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     }
     let lines: Vec<usize> = rows.iter().filter(|(_, parent)| parent.is_none()).map(|&(row, _)| row).collect();
     if lines.is_empty() {
-        b.empty("No refits at this date", None);
+        b.empty("No Refits", None);
     }
     let total = lines.iter().try_fold(0i128, |sum, &row| number(t, row, c[6]).map(|n| sum + n));
     if let Some(total) = total.filter(|_| !lines.is_empty()) {

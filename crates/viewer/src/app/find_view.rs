@@ -58,7 +58,6 @@ pub struct FindState {
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
     focused: Option<u32>,
-    missed: Option<u32>,
 }
 
 impl FindState {
@@ -91,13 +90,8 @@ impl FindState {
     pub fn focus(&mut self, province: Option<u32>) {
         if self.focused != province {
             self.focused = province;
-            self.missed = None;
             self.pending = province.map(Target::Province).or(self.pending);
         }
-    }
-
-    pub fn missed(&self) -> Option<String> {
-        self.missed.map(|id| format!("Province {id} is not in the recording's map layout, so the map is not centred on it."))
     }
 
     pub fn close(&mut self) {
@@ -138,14 +132,9 @@ impl FindState {
             Target::Country { capital } => state(capital?)?.map(|value| value as f32),
             Target::State(id) => state(id)?.map(|value| value as f32),
             Target::Province(id) => {
-                let Some(point) = document.province_geometry.centroid(id) else {
-                    self.missed = Some(id);
-                    return None;
-                };
-                point
+                document.province_geometry.centroid(id)?
             }
         };
-        self.missed = None;
         let width = document.map.width as f32;
         let turns = ((camera_x - point[0]) / width).round();
         Some([point[0] + turns * width, point[1]])

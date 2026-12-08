@@ -43,7 +43,6 @@ pub struct PanelsPlace {
     pub entries: Vec<LegendEntry>,
     pub legend: Rect,
     pub placed: LegendAt,
-    pub unit: Option<(Point, String, ShapedText)>,
     pub panels: Vec<Panel>,
     pub top: f32,
     pub top_label: ShapedText,
@@ -108,7 +107,7 @@ fn date_label(hour: i32, yearly: bool) -> String {
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
 }
 
-#[expect(clippy::too_many_lines, reason = "the split layout places the legend, the unit, every panel's head, stack, total and dates from one set of measurements")]
+#[expect(clippy::too_many_lines, reason = "the split layout places the legend, every panel's head, stack, total and dates from one set of measurements")]
 pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'_>, before: Option<ChartLayout>, jump: bool) -> ChartLayout {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
@@ -123,12 +122,9 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let (body, legend_rect) = match placed {
         LegendAt::Top => (Rect::new(full.x0, full.y0 + legend_h, full.x1, full.y1), Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
         LegendAt::Bottom => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
-        LegendAt::Side => (Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + st.unit_height, full.x1, (full.y0 + st.unit_height + legend_h).min(full.y1))),
+        LegendAt::Side => (Rect::new(full.x0, full.y0, (full.x1 - side_w - cx.styles.legend.entry_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + st.plot_pad_top, full.x1, (full.y0 + st.plot_pad_top + legend_h).min(full.y1))),
     };
-    let unit_text = spec.unit.as_deref().unwrap_or_default().to_owned();
-    let unit_shaped = before.as_ref().and_then(|b| b.panels.as_ref()).and_then(|p| p.unit.as_ref()).filter(|(_, t, _)| *t == unit_text).map_or_else(|| cx.shape(&unit_text, st.unit_font, Some(body.width())), |(_, _, s)| s.clone());
-    let unit = Some((Point::new(body.x0, body.y0), unit_text, unit_shaped));
-    let area = Rect::new(body.x0, body.y0 + st.unit_height, body.x1, body.y1 - st.panel_axis_height);
+    let area = Rect::new(body.x0, body.y0 + st.plot_pad_top, body.x1, body.y1 - st.panel_axis_height);
     let window = window_of(model, state.zoom);
     let head = model.covered().saturating_sub(1);
     let order: Vec<(RowKey, f32)> = {
@@ -238,7 +234,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
             [(Point::new(p.plot.x0, y), start.clone(), false), (Point::new(p.plot.x1 - end.width, y), end.clone(), true)]
         })
         .collect();
-    let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, unit, panels, top, top_label, dates, window };
+    let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, panels, top, top_label, dates, window };
     let plot = Rect::new(area.x0, area.y0, area.x1, area.y1);
     let hover = hover(model, state, &place);
     let playback = state.playback.and_then(|p| Some((p, model.offset(p)? as f32))).filter(|(_, at)| *at < head as f32 && *at >= w0);
@@ -258,7 +254,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         unread: fresh(),
         note: fresh(),
         playhead: fresh(),
-        unit: fresh(),
     };
     let target = (0.0, top);
     let domain = Domain { key: axis_key(), target, data: Tween::from((0.0, most.max(0.0))) };
@@ -309,7 +304,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         hover,
         pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
         months: None,
-        unit: None,
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         panels: Some(place),
@@ -362,9 +356,6 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
         out.still();
         legend_at(out, Key::of(("tc", "panel-legend")), p.legend, &p.entries, None, p.placed, cx);
         out.still();
-        if let Some((at, _, text)) = &p.unit {
-            out.b.text(Key::of(("tc", "panel-unit")), Point::new(at.x.round(), (at.y + text.ascent).round()), text, cx.ink(st.unit_ink));
-        }
         let (grid, base) = (cx.ink(st.grid), cx.ink(st.baseline));
         for (i, (q, (slot, layers))) in p.panels.iter().zip(&slots).enumerate() {
             let k = Key::of(("tc", "panel-marks", q.key.as_str()));

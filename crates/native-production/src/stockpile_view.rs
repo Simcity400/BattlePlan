@@ -15,7 +15,7 @@ const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }];
 const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
 const MISSING: &str = "The dataset holds no equipment stockpile readings";
-const EMPTY: &str = "No equipment in stockpile at this date.";
+const EMPTY: &str = "No Equipment In Stockpile";
 const NO_NAME: &str = "The recording holds no name for this equipment type.";
 
 fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -28,6 +28,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     let format = |at: usize| t.columns()[at].format.clone();
     let absent = dataset::rows::reason(ABSENT);
     let mut b = TableBuilder::new(hour);
+    b.noun("Equipment Type", "Equipment Types");
     let first = b.who("item", "Equipment").pinned().id();
     let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(3).absent(absent.clone()).id();
     let needed = b.figure(NEED.key, NEED.label, format(need)).unit("Units").priority(2).absent(absent.clone()).id();

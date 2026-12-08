@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::layout::PlacementId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 use crate::session::RecordingId;
-use crate::map_settings::{MapChange, MapChoices};
-use crate::settings::MapSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MapSurface {
@@ -62,38 +60,6 @@ impl Camera {
             CameraMode::Map | CameraMode::Walk => None,
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MapToggles {
-    pub fog: Option<bool>,
-    #[serde(default)]
-    pub choices: Box<MapChoices>,
-}
-
-impl MapToggles {
-    pub fn changed(&self, change: &MapChange) -> MapToggles {
-        match change {
-            MapChange::Fog(fog) => MapToggles { fog: *fog, ..self.clone() },
-            change => MapToggles { choices: Box::new(self.choices.changed(change)), fog: self.fog },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub fog: bool,
-}
-
-pub fn resolve(global: &MapSettings, campaign: Option<&MapToggles>, widget: Option<&MapToggles>) -> Shown {
-    Shown { fog: widget.and_then(|t| t.fog).or_else(|| campaign.and_then(|t| t.fog)).unwrap_or(global.fog) }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MapScopes<'a> {
-    pub global: &'a MapChoices,
-    pub campaign: Option<&'a MapChoices>,
-    pub tile: Option<&'a MapChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

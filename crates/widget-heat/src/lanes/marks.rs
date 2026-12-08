@@ -117,12 +117,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
                     false => arrived.then(|| (Point::new(0.0, if p.index == 0 { g.rows_top - p.height } else { g.rows_top + g.extent.max(g.viewport) }), UNSCALED)),
                 };
                 let leave = Some(Leave { x: None, y: Some(Exit { member: level_member(false), to: below, along: None }), fit: None });
-                let plate = slot.child("plate");
-                let lane = out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, lift: Some(plate), opacity: 1.0 });
-                let s = out.b.select_slot(plate);
-                out.b.set_slot(s);
-                widget_core::paint::clipped_lift_plate(out, plate, Rect::new(g.body.x0, 0.0, g.body.x1, p.height), Some(rows_clip(l)), cx);
-                out.b.set_slot(lane);
+                let _ = out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, opacity: 1.0 });
             }
         }
         if p.lifted {

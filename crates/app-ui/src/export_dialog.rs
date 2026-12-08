@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use app_state::app::{App, AppEvent};
-use app_state::export::{CUT_SECONDS, Crop, ExportConfig, ExportEvent, Exporting, Fps, Framing, Job, Output, Phase, Preview, Progress, Quality, Target, PRESETS};
+use app_state::export::{CUT_SECONDS, Crop, ExportConfig, ExportEvent, Exporting, Fps, Framing, Job, Output, Phase, Preview, Progress, Quality, Shape, Target};
 use app_state::layout::TimeMode;
 use egui::{Id, Sense, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
@@ -25,6 +25,7 @@ pub const EXPORT_WIDGET: &str = "Export Widget…";
 pub use app_base::export_meta::{TITLE_PICTURE, TITLE_VIDEO};
 pub const VIDEO: &str = "Video";
 pub const PICTURE: &str = "Picture";
+pub const LOOP: &str = "Loop";
 pub const PREVIEW: &str = "Preview";
 pub const START: &str = "Export…";
 pub const CLOSE: &str = "Close";
@@ -257,13 +258,13 @@ fn number(m: &mut Menu<'_>, id: Id, name: &str, shown: String, width: f32) -> Op
 
 fn preset_label(config: &ExportConfig, viewport: Option<[u32; 2]>) -> String {
     let size = [config.width, config.height];
-    let name = PRESETS.iter().find(|(_, at)| *at == size).map(|(name, _)| *name).or_else(|| viewport.filter(|view| *view == size).map(|_| MATCH_VIEW)).unwrap_or(CUSTOM);
+    let name = Shape::ALL.iter().flat_map(|shape| shape.sizes()).find(|(_, at)| *at == size).map(|(name, _)| *name).or_else(|| viewport.filter(|view| *view == size).map(|_| MATCH_VIEW)).unwrap_or(CUSTOM);
     format!("{name} · {} × {}", config.width, config.height)
 }
 
 fn presets(job: &Job) -> Vec<(String, [u32; 2])> {
-    let mut all: Vec<(String, [u32; 2])> = PRESETS.iter().map(|(name, size)| (format!("{name} · {} × {}", size[0], size[1]), *size)).collect();
-    if let Some(view) = job.framed.viewport {
+    let mut all: Vec<(String, [u32; 2])> = job.config.shape.sizes().iter().map(|(name, size)| (format!("{name} · {} × {}", size[0], size[1]), *size)).collect();
+    if let Some(view) = job.framed.viewport.filter(|_| job.config.shape == Shape::View) {
         let size = app_state::export::within(view, [app_state::export::LONG_SIDE, app_state::export::SHORT_SIDE]);
         all.push((format!("{MATCH_VIEW} · {} × {}", size[0], size[1]), size));
     }
@@ -330,10 +331,19 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
         }
     };
     m.boxed(build::column(c.export_group_gap), |m| {
-        let outputs = [VIDEO, PICTURE];
-        let selected = if config.output == Output::Video { 0 } else { 1 };
+        let outputs = [VIDEO, LOOP, PICTURE];
+        let selected = match config.output {
+            Output::Video => 0,
+            Output::Loop(_) => 1,
+            Output::Picture => 2,
+        };
         if let Some(at) = m.segments(Id::new("export output"), &outputs, &[], Some(selected), true) {
-            edit(ExportConfig { output: if at == 0 { Output::Video } else { Output::Picture }, ..config });
+            let output = match at {
+                0 => Output::Video,
+                1 => Output::Loop(app_state::export::LoopFormat::Gif),
+                _ => Output::Picture,
+            };
+            edit(ExportConfig { output, ..config });
         }
         let page = matches!(job.target, Target::Page(_));
         let small = page_scale(f.app, job).filter(|scale| *scale < SMALL_SCALE);
@@ -388,7 +398,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                     edit(ExportConfig { at: f64::from(hour), ..config });
                 }
             }),
-            Output::Video => {
+            Output::Video | Output::Loop(_) => {
                 group(m, TIME, |m| {
                     for (end, name, hour) in [(End::From, FROM, config.from), (End::To, TO, config.to)] {
                         let anchor = range_id.with(name);
@@ -706,9 +716,9 @@ fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
 
 fn summary(job: &Job, shown: &Shown<'_>) -> String {
     match (job.config.output, shown.summary) {
-        (Output::Video, Some(summary)) => format!("{} frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
+        (Output::Video | Output::Loop(_), Some(summary)) => format!("{} frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
         (Output::Picture, _) => format!("{PICTURE} · {} × {}", job.config.width, job.config.height),
-        (Output::Video, None) => match shown.counts {
+        (Output::Video | Output::Loop(_), None) => match shown.counts {
             Some((frames, seconds)) => format!("{} frames · {}", grouped(frames), clock(seconds)),
             None => MISSING.to_owned(),
         },
@@ -818,6 +828,13 @@ fn done_toast(ctx: &egui::Context, kit: &Kit, output: &Path, acts: &mut Vec<Act>
     }
 }
 
+pub fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
+    match target {
+        Some(Target::Widget(_, id)) => spots.iter().find(|spot| spot.placement == *id).map_or(view, |spot| spot.rect.size()),
+        Some(Target::Page(_) | Target::Map) | None => view,
+    }
+}
+
 pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewport: Option<[u32; 2]>, acts: &mut Vec<Act>) {
     let Some(job) = job_of(app) else { return };
     let state = app.export().state();
@@ -892,6 +909,21 @@ mod tests {
         assert_eq!(read_clock("soon"), None);
         assert_eq!(trimmed(72.0), "72");
         assert_eq!(trimmed(1.25), "1.25");
+    }
+
+    #[test]
+    fn match_the_view_is_the_widget_as_drawn_so_an_expanded_widget_exports_at_its_expanded_size() {
+        use app_state::layout::{PageId, PlacementId};
+        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let view = Vec2::new(1380.0, 882.0);
+        let widget = Target::Widget(PageId("army".into()), PlacementId(3));
+        let tile = [spot(2, Vec2::new(300.0, 200.0)), spot(3, Vec2::new(442.0, 268.0))];
+        assert_eq!(match_view(Some(&widget), &tile, view), Vec2::new(442.0, 268.0), "a restored widget matches its tile");
+        let expanded = [spot(3, Vec2::new(1356.0, 858.0))];
+        assert_eq!(match_view(Some(&widget), &expanded, view), Vec2::new(1356.0, 858.0), "an expanded widget matches the area it fills");
+        assert_eq!(match_view(Some(&Target::Page(PageId("army".into()))), &expanded, view), view, "a page matches the view, whatever is expanded");
+        assert_eq!(match_view(Some(&Target::Map), &expanded, view), view);
+        assert_eq!(match_view(Some(&widget), &[], view), view, "a widget not drawn falls back to the view");
     }
 
 

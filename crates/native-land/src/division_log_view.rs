@@ -14,7 +14,7 @@ use crate::division_log::{self, DIVISION_LOG};
 
 const READS: &[Read] = &[Read { dataset: &DIVISION_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No recorded division events match these settings.";
+pub const EMPTY: &str = "No Matching Division Events";
 const MISSING_CELL: &str = "The division log holds no reading here";
 
 pub const EVENTS: OptionSpec = OptionSpec {

@@ -23,9 +23,9 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
-  of a catalogue card's match line, a table's counted end note) and of every `.unit(...)`, and the
-  name a `WidgetInfo::labeled` gives a button; in the crates of TABLES also a status's `.action(...)`
-  and `.quantity(...)`;
+  of a catalogue card's match line, a table's counted end note, a widget's empty state) and of every
+  `.unit(...)`, the `empty` state of a `TableLook`, and the name a `WidgetInfo::labeled` gives a
+  button; in the crates of TABLES also a status's `.action(...)` and `.quantity(...)`;
 - in every crate, the status names of ALWAYS: the title of a `Status::new` or `Status::failed`, the
   title and action of a `status::failure`, and the text of a map HUD `show_pill`;
 - in the crates of CRATE_CALLS, the label argument of that crate's own calls: the tray app's
@@ -64,6 +64,7 @@ FIELDS = {
     "Choices": ("find",),
     "EmptyState": ("title",),
     "PickerConfig": ("search_label", "search_placeholder"),
+    "TableLook": ("empty",),
 }
 ANY_FIELDS = frozenset(("commit_label",))
 CALLS = {
@@ -82,6 +83,7 @@ CALLS = {
     ("MenuItem", "new"): (0,),
     (".", "field"): (3,),
     (".", "field_with"): (3,),
+    (".", "empty"): (0,),
 }
 CRATE_CALLS = {
     "recorder-app": {

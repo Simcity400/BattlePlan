@@ -23,7 +23,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no figure for this state at this hour.",
     missing: "The dataset holds no occupied states",
-    empty: "No occupied states at this date.",
+    empty: "No Occupied States",
+    noun: Some(("State", "States")),
 };
 
 const TIPS: &[&str] = &["resistance-speed", "compliance-speed", "required-manpower", "assigned-manpower", "garrison-strength", "occupied"];

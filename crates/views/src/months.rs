@@ -179,7 +179,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     };
     let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
     let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
-    b.empty(if parts.is_empty() && unread { widget_data::missing::NOT_RECORDED } else { spec.nothing });
+    b.empty(if parts.is_empty() && unread { widget_data::body::STATE_NOT_RECORDED } else { spec.nothing });
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());
     }
