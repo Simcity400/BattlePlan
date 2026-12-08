@@ -192,23 +192,18 @@ fn mark(ui: &mut Ui, look: &Look<'_>, tone: Tone, side: f32, hooks: &Hooks<'_>) 
         Tone::Warning | Tone::Error => {
             let (band, ink) = if tone == Tone::Error { (c.error_band, c.negative_ink) } else { (c.notice_band, c.warning_mark) };
             painter.circle_filled(rect.center(), f32::midpoint(side, 0.0), look.ink(band).gamma_multiply(c.notice_opacity));
-            let glyph = Rect::from_center_size(rect.center(), Vec2::splat(side * c.empty_icon_size / c.empty_icon_tile_size.max(1.0)));
+            let inner = if side < c.empty_icon_tile_size { side } else { side * c.empty_icon_size / c.empty_icon_tile_size.max(1.0) };
+            let glyph = Rect::from_center_size(rect.center(), Vec2::splat(inner));
             match hooks.alert {
                 Some(paint) => paint(painter, glyph, look.ink(ink)),
-                None => alert_glyph(painter, glyph, look.ink(ink), c.bar_ring_stroke),
+                None => alert_glyph(painter, glyph, look.ink(ink)),
             }
         }
     }
 }
 
-fn alert_glyph(painter: &Painter, rect: Rect, ink: Color32, stroke: f32) {
-    let x = rect.center().x;
-    let inset = rect.height() * 0.15;
-    let dot = stroke * 0.75;
-    let dot_y = rect.bottom() - inset - dot;
-    let foot = dot_y - dot - stroke * 1.5;
-    painter.line_segment([egui::pos2(x, rect.top() + inset), egui::pos2(x, foot.max(rect.top() + inset))], Stroke::new(stroke, ink));
-    painter.circle_filled(egui::pos2(x, dot_y), dot, ink);
+fn alert_glyph(painter: &Painter, rect: Rect, ink: Color32) {
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(rect.height()), ink);
 }
 
 fn spinner(ui: &Ui, look: &Look<'_>, rect: Rect, reduced: bool) {
