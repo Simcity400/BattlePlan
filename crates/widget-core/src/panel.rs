@@ -456,7 +456,7 @@ impl<F: Family> Panel<F> {
         let fl = self.frame_layout.as_ref().expect("frame layout");
         let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
         self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
-        let mut body = fl.body;
+        let body = fl.body;
         self.foot = match (&self.model, shows) {
             (Some(model), true) => F::foot(model, &self.state, &body_cx),
             _ => frame::Foot::default(),
@@ -471,19 +471,10 @@ impl<F: Family> Panel<F> {
             scope: self.foot.scope.as_ref(),
             total: self.foot.total.as_ref().filter(|_| exported(frame::FOOT_TOTAL)),
         };
-        self.placed = frame::FootPlaced::default();
-        if frame::foot_height(&content, cx) > 0.0 {
-            let mut placed = frame::FootPlaced::default();
-            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| {
-                let (rest, at) = frame::foot(out, &content, body, hover, cx);
-                body = rest;
-                placed = at;
-            });
-            self.placed = placed;
-        }
-        drop(presented);
-        self.out.begin_body(states::opacity(state_body, held, &body_cx));
-        match (&self.model, shows) {
+        let foot_h = frame::foot_height(&content, cx).min(body.height());
+        let full = body;
+        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let laid = match (&self.model, shows) {
             (Some(model), true) => {
                 let model: &F::Model = model;
                 let layout = match self.laid.take() {
@@ -502,13 +493,30 @@ impl<F: Family> Panel<F> {
                     None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
                 };
                 let settled = F::settle(model, &layout, &self.state);
-                let layout = if settled == self.state {
+                Some(if settled == self.state {
                     layout
                 } else {
                     let before = std::mem::replace(&mut self.state, settled);
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
                     F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
-                };
+                })
+            }
+            _ => None,
+        };
+        let empty = match (&laid, self.model.as_deref()) {
+            (Some(layout), Some(model)) => F::empty(model, layout),
+            _ => false,
+        };
+        self.placed = frame::FootPlaced::default();
+        if foot_h > 0.0 && !empty {
+            let mut placed = frame::FootPlaced::default();
+            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| placed = frame::foot(out, &content, full, hover, cx).1);
+            self.placed = placed;
+        }
+        drop(presented);
+        self.out.begin_body(states::opacity(state_body, held, &body_cx));
+        match (laid, self.model.as_deref()) {
+            (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });

@@ -91,6 +91,11 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
+    fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
+        let _ = (model, layout);
+        false
+    }
+
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
         let _ = model;
         None

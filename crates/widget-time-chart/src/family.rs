@@ -101,6 +101,10 @@ impl Family for TimeChart {
         layout::foot(model, state)
     }
 
+    fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
+        layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
+    }
+
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
         state.drill.map(|year| vec![format!("{}{year}", months::YEAR)]).unwrap_or_default()
     }

@@ -84,6 +84,10 @@ impl Family for Bars {
         layout::foot(model)
     }
 
+    fn empty(_: &BarsModel, layout: &BarsLayout) -> bool {
+        layout.visible.is_empty()
+    }
+
     fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {
         model.spec.0.drill.as_ref()
     }
