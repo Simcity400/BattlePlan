@@ -276,6 +276,12 @@ impl MapView {
         }
     }
 
+    pub fn canvas(&mut self, colour: egui::Color32) {
+        if let Some(held) = &mut self.held {
+            held.map.canvas(colour);
+        }
+    }
+
     pub fn apart_bounds(&self) -> Option<egui::Rect> {
         self.held.as_ref().and_then(|held| held.map.apart_bounds())
     }

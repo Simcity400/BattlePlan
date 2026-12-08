@@ -2401,6 +2401,8 @@ impl Shell {
             MapAt::PopOut { .. } => self.full_screen == Some(FullScreen::PopOut),
             MapAt::Tile(_) | MapAt::Lend(_) => false,
         };
+        let canvas = self.tokens.colour(scene_style::ColourRole::SurfaceCanvas);
+        self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
