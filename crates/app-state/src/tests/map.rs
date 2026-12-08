@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
 use crate::check::{token, Explore};
-use crate::map::{resolve, AircraftState, AircraftStatus, Camera, CameraMode, Map, MapEffect, MapEvent, MapModeChoice, MapSetting, MapToggles, MapView, ObservedCountry, Showing, ViewerChange, ViewerOptions};
+use crate::map::{AircraftState, AircraftStatus, Camera, CameraMode, Map, MapEffect, MapEvent, MapModeChoice, MapSetting, MapView, ObservedCountry, Showing, ViewerChange, ViewerOptions};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
-use crate::settings::Settings;
 
 fn showing(recording: u32, branch: u64) -> Showing {
     Showing { recording: RecordingId(format!("r{recording}")), path: PathBuf::from(format!("r{recording}.battleplan")), branch, revision: format!("revision {recording}"), joins: Default::default() }
@@ -88,16 +87,6 @@ fn a_surface_that_could_not_be_made_fails_by_name_keeps_its_camera_and_retries()
     assert!(matches!(map.step(MapEvent::Created { token }).effects()[..], [MapEffect::Configure { .. }]));
     map.step(MapEvent::Stopped { token, why: "The pop-out map stopped.".into() });
     assert_eq!(map.kind(), "failed");
-}
-
-#[test]
-fn map_toggles_resolve_widget_over_campaign_over_global() {
-    let global = Settings::default().map;
-    let campaign = MapToggles { fog: Some(false), ..MapToggles::default() };
-    let widget = MapToggles { fog: Some(true), ..MapToggles::default() };
-    assert!(resolve(&global, Some(&campaign), Some(&widget)).fog);
-    assert!(!resolve(&global, Some(&campaign), None).fog);
-    assert_eq!(resolve(&global, None, None).fog, global.fog);
 }
 
 #[test]

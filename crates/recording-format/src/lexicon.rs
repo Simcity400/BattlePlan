@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bits::Out;
 use crate::envelope::{SectionKind, open_section, section};
@@ -10,6 +11,7 @@ pub struct LexiconWriter {
     index: HashMap<Box<str>, StringId>,
     count: u32,
     pending: Vec<Box<str>>,
+    shared: Option<Arc<Mutex<LexiconWriter>>>,
 }
 
 impl LexiconWriter {
@@ -17,16 +19,31 @@ impl LexiconWriter {
         LexiconWriter::default()
     }
 
-    pub(crate) fn resumed(lexicon: &Lexicon) -> LexiconWriter {
+    pub fn resumed(lexicon: &Lexicon) -> LexiconWriter {
         let mut index = HashMap::with_capacity(lexicon.strings.len());
         for (at, text) in lexicon.strings.iter().enumerate() {
             index.entry(text.clone()).or_insert(StringId(at as u32));
         }
-        LexiconWriter { index, count: lexicon.strings.len() as u32, pending: Vec::new() }
+        LexiconWriter { index, count: lexicon.strings.len() as u32, pending: Vec::new(), shared: None }
+    }
+
+    pub fn shared_view(parent: Arc<Mutex<LexiconWriter>>) -> LexiconWriter {
+        let index = {
+            let guard = parent.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.index.clone()
+        };
+        let count = index.len() as u32;
+        LexiconWriter { index, count, pending: Vec::new(), shared: Some(parent) }
     }
 
     pub fn id(&mut self, text: &str) -> StringId {
         if let Some(&id) = self.index.get(text) {
+            return id;
+        }
+        if let Some(shared) = &self.shared {
+            let id = shared.lock().unwrap_or_else(PoisonError::into_inner).id(text);
+            self.index.insert(text.into(), id);
+            self.count = self.count.max(id.0 + 1);
             return id;
         }
         let id = StringId(self.count);

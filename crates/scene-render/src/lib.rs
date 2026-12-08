@@ -763,10 +763,10 @@ impl Renderer {
         let i = self.live(id)?;
         let w = self.widgets[i].widget.as_mut().expect("live widget");
         let fade = fade.clamp(0.0, 1.0);
-        if w.fade != fade {
+        if w.fade.to_bits() != fade.to_bits() {
             w.fade = fade;
-            self.gens[w.placement.layer.band()] += 1;
             self.table_dirty = true;
+            self.gens[w.placement.layer.band()] += 1;
         }
         Ok(())
     }

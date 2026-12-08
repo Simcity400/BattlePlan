@@ -1,4 +1,4 @@
-# 1418. A widget expands over its page's grid, in memory only
+# 1420. A widget expands over its page's grid, in memory only
 
 A dashboard widget drawn at its tile size can show only so much. Expand gives one widget the whole widget area for a while, without changing it, the page or the pages file.
 

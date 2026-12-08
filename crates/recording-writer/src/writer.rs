@@ -157,6 +157,10 @@ pub fn forms_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(Resume::decode(&raw)?.forms))
 }
 
+pub fn encode_closed_resume(caller: &[u8]) -> Vec<u8> {
+    Resume { open: None, tables: Vec::new(), forms: Vec::new(), caller: caller.to_vec() }.encode()
+}
+
 impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);

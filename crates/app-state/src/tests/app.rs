@@ -604,7 +604,7 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
     assert_eq!(kept, Kept { place: Some(place), options: Some(options.clone()) }, "the map made again is given the place and map mode it was left with");
-    let given = app.map_options(MapSurface::Page);
+    let given = app.map_options();
     assert_eq!(given, ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: true, ..options }, "and the country it was left with, which the header holds");
     let second = open(&mut app, 1);
     let shown = app.step(AppEvent::Show(second)).effects();
@@ -620,18 +620,17 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
     let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
     let map = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("{opened:?}"));
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
-    let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).expect("a shown campaign");
     let generation = app.map().generation();
     let changed = |change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change });
-    let campaign_fog = |app: &App| app.notes().value().of(&id).and_then(|notes| notes.map.fog);
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
+    let fog = |app: &App| app.settings().value().map.fog;
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
     let picked = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into(), "supply".into()], ..ViewerOptions::default() };
     assert!(app.step(changed(ViewerChange::Options(picked.clone()))).applied());
     assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
-    assert_eq!(campaign_fog(&app), Some(false), "the map's own fog button is this campaign's fog");
+    assert!(!fog(&app), "the game's own fog button writes the one global fog setting");
     let header = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
     let [AppEffect::Header(_, HeaderEffect::Resolve { token: asked, .. })] = header[..] else { panic!("{header:?}") };
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { country: Some("GER".into()), country_slot: Some(3), fog: false, ..picked.clone() }, "a header pick reaches the map at once, keeping the picked mode and the flipped fog");
+    assert_eq!(app.map_options(), ViewerOptions { country: Some("GER".into()), country_slot: Some(3), fog: false, ..picked.clone() }, "a header pick reaches the map at once, keeping the picked mode and the flipped fog");
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("GER".into()) }));
     let observed = app.step(changed(ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 41 }))).effects();
     let Some(asked) = observed.iter().find_map(|e| match e {
@@ -641,17 +640,17 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
         panic!("a country observed on the map is asked of the header: {observed:?}")
     };
     let handed = ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: false, observed: Some(41), ..picked.clone() };
-    assert_eq!(app.map_options(MapSurface::Page), handed, "the observe is echoed with its sequence while the header checks the country");
+    assert_eq!(app.map_options(), handed, "the observe is echoed with its sequence while the header checks the country");
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("AAA".into()) }));
     assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "the header follows the country observed on the map");
     assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
     let camera = app.map().camera().with_overlays(true);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)));
     assert_eq!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "a toggle the viewer sent before a camera change flips nothing");
-    assert_eq!(campaign_fog(&app), Some(true));
+    assert!(fog(&app));
     app.step(AppEvent::Header(role, HeaderEvent::Follow));
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, observed: Some(41), ..picked }, "a later header choice wins over the earlier observe");
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, observed: Some(41), ..picked }, "a later header choice wins over the earlier observe");
 }
 
 #[test]
@@ -1153,7 +1152,7 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
-    let live = app.map_options(crate::map::MapSurface::Page);
+    let live = app.map_options();
     assert!(live.fog, "the live map draws its fog");
     assert_eq!(job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));

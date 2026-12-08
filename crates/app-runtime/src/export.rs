@@ -982,11 +982,9 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let mut job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
-    let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();
-    job.framed.map.fog = app_state::map::resolve(&settings.map, notes.of(&recording.id).map(|notes| &notes.map), None).fog;
+    job.framed.map.fog = settings.map.fog;
     let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
-    let campaign = notes.of(&recording.id).map(|notes| &*notes.map.choices);
-    let map = crate::map_settings::resolve(&game, app_state::map::MapScopes { global: &settings.map.choices, campaign, tile: None });
+    let map = crate::map_settings::resolve(&game, &settings.map.choices);
     let chosen = Chosen {
         pages: &pages,
         settings: &settings,

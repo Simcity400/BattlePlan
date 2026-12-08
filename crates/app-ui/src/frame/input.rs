@@ -34,6 +34,9 @@ pub const EXPORT_MAP: &str = "Export Map";
 pub const SAVE_OPTIONS: &str = "Save Options";
 pub const MORE_TOOLS: &str = "More Map Tools";
 pub const SHOW_EXPORT: &str = "Show The Export";
+pub const FULL_SCREEN: &str = "Full Screen";
+pub const EXPORT_MAP_DIALOG: &str = "Export Map…";
+pub const EXIT_FULL_SCREEN: &str = "Exit Full Screen";
 
 pub fn egui_rect(r: Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1))
@@ -243,6 +246,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         }),
         Ctl::Date => Named::button(SHOW_PLAYHEAD).with(|n| n.value = model.timeline.as_ref().and_then(date_value)),
         Ctl::Tool(Tool::Mute) if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
+        Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(crate::map::BRING_BACK).with(|n| n.selected = Some(true)),
         Ctl::Tool(tool) => Named::button(tool_name(tool)).with(|n| {
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
@@ -265,8 +269,7 @@ pub fn tool_name(tool: Tool) -> &'static str {
     match tool {
         Tool::Settings => crate::map_gear::MAP_SETTINGS,
         Tool::PopOut => crate::map::POP_OUT,
-        Tool::NextMonitor => crate::map::NEXT_MONITOR,
-        Tool::ClosePopOut => crate::map::CLOSE_POP_OUT,
+        Tool::FullScreen => FULL_SCREEN,
         Tool::Restart => crate::map::RESTART,
         Tool::Camera(at) => crate::map_controls::MODES.get(at).map_or("", |mode| mode.label),
         Tool::Overlays => crate::map_controls::OVERLAYS,
@@ -707,7 +710,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, speed_id(), Some(response.id));
             }
             if transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
-                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), acts);
+                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
             } else if !transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }
@@ -794,7 +797,7 @@ fn steps(ui: &mut egui::Ui, kit: &Kit, response: &egui::Response, acts: &mut Vec
     }
 }
 
-fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
+pub(crate) fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
     ((((x - group.left() - c.speed_group_pad_x) / c.speed_step_column).floor() as i32) + 1).clamp(1, i32::from(super::STEPS)) as u8
 }
 
@@ -844,11 +847,19 @@ fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, (
         let mut ids: Vec<egui::Id> = folded.iter().map(|tool| id.with(*tool)).collect();
         ids.extend(aircraft.map(|_| id.with("aircraft")));
         for (at, &tool) in folded.iter().enumerate() {
+            if at > 0 && folded[at - 1].group() != tool.group() {
+                m.rule();
+            }
             let selected = model.bar.tools.as_ref().is_some_and(|tools| tools.selected(tool));
-            let muted = tool == Tool::Mute && model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
-            let label = if muted { crate::chrome::UNMUTE } else { tool_name(tool) };
-            let icon = if muted { crate::icons::Icon::VolumeOff } else { super::tool_icon(tool) };
-            let response = m.item_as(ids[at], &MenuItem::new(label).icon(icon).checked(selected));
+            if tool == Tool::Mute {
+                let mut muted = model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
+                if m.switch_row(ids[at], &mut muted, crate::chrome::MUTE).changed() {
+                    run_tool(shown, tool, acts);
+                }
+                continue;
+            }
+            let label = if tool == Tool::PopOut && selected { crate::map::BRING_BACK } else if tool == Tool::Export { EXPORT_MAP_DIALOG } else { tool_name(tool) };
+            let response = m.item_as(ids[at], &MenuItem::new(label).icon(super::tool_icon(tool)).checked(selected && matches!(tool, Tool::Camera(_) | Tool::Overlays)));
             if at == 0 {
                 m.scope.autofocus(&response);
             }
@@ -888,7 +899,7 @@ fn map_settings(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, acts: &mut Ve
         return;
     }
     let Some(anchor) = ctx.data(|data| data.get_temp::<egui::Rect>(gear_anchor_id())) else { return };
-    crate::map_gear::popover(ctx, kit, shown.app, &shown.map_inputs, id, AnchorRect::of(anchor), acts);
+    crate::map_gear::popover(ctx, kit, shown.app, &shown.map_inputs, id, AnchorRect::of(anchor), kit_ui::PopoverAlign::End, acts);
 }
 
 #[expect(clippy::too_many_arguments, reason = "a page row reads the frame, layout and model, and writes acts")]
@@ -1206,9 +1217,9 @@ fn run_tool(shown: &Shown<'_>, tool: Tool, acts: &mut Vec<Act>) {
     use app_state::map::{MapEvent, MapSurface, PopOutEvent};
     match tool {
         Tool::Settings => {}
+        Tool::PopOut if shown.app.popout().open() || matches!(shown.app.popout().state(), app_state::map::Window::Opening { .. }) => app(acts, AppEvent::PopOut(PopOutEvent::Close)),
         Tool::PopOut => app(acts, AppEvent::PopOut(PopOutEvent::Open)),
-        Tool::NextMonitor => app(acts, AppEvent::PopOut(PopOutEvent::NextMonitor)),
-        Tool::ClosePopOut => app(acts, AppEvent::PopOut(PopOutEvent::Close)),
+        Tool::FullScreen => acts.push(Act::Window(WindowAsk::FullScreen(true))),
         Tool::Restart => app(acts, AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
         Tool::Camera(at) => {
             if let (Some(app_state::map::MapView::Ready { camera, .. }), Some(option)) = (shown.map, crate::map_controls::MODES.get(at))
