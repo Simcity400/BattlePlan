@@ -432,7 +432,7 @@ impl ResearchWindows {
                         bounds: node.bounds,
                     })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: held.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: held.title.clone(), rect, nodes, controls: Vec::new() })
             })
             .collect()
     }
