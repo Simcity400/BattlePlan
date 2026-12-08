@@ -364,9 +364,6 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     unsaved.view = View::Settings;
     unsaved.reply(Reply::Saved { result: Err(os(5, r"C:\Users\Player\AppData\Roaming\BattlePlan\recorder\settings.json")), save: Save::Patch(SettingsPatch { auto_save: Some(false), ..SettingsPatch::default() }) });
     scenes.push(("settings-not-saved", panel_of(unsaved)));
-    let mut record = model(recording());
-    record.view = View::Record;
-    scenes.push(("record", panel_of(record)));
     let asking = Snapshot { name: Some("Kestrel Union Grand Campaign With A Long Name 1936–1948".into()), behind: Some(14), prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() };
     scenes.push(("tray-asking", Scene::Tooltip(tray::tooltip(&asking))));
     scenes.push(("tray-behind", Scene::Tooltip(tray::tooltip(&Snapshot { behind: Some(14), ..recording() }))));

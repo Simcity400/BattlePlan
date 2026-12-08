@@ -11,7 +11,6 @@ use crate::{
 use chrome_controls::status::{self, Hooks, Layout, Press, Status, Tone};
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
-use replay_data::scope::CaptureMode;
 use replay_settings::recorder_settings::NextLoad;
 use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
@@ -286,18 +285,13 @@ impl Draw<'_> {
     }
 
     fn top(&mut self, ui: &mut Ui, back: View, title: &str) {
-        let response = ui
-            .horizontal(|ui| {
-                let button = chrome_controls::Button::new(Kind::Quiet, chrome_controls::Size::Small, "Back").leading(chrome_controls::glyph::Icon::ChevronLeft);
-                if chrome_controls::press(ui, &self.kit.c, &self.kit.tokens, chrome_controls::Density::Regular, &button).clicked() {
-                    self.act(Act::View(back));
-                }
-                kit::heading(ui, self.kit, title);
-            })
-            .response;
-        if ui.interact(response.rect, ui.id().with("drag-top"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
+        ui.horizontal(|ui| {
+            let button = chrome_controls::Button::new(Kind::Quiet, chrome_controls::Size::Small, "Back").leading(chrome_controls::glyph::Icon::ChevronLeft);
+            if chrome_controls::press(ui, &self.kit.c, &self.kit.tokens, chrome_controls::Density::Regular, &button).clicked() {
+                self.act(Act::View(back));
+            }
+            kit::heading(ui, self.kit, title);
+        });
     }
 
     fn footer(&mut self, ui: &mut Ui, more: impl FnOnce(&mut Self, &mut Ui)) {
@@ -455,28 +449,6 @@ impl Draw<'_> {
         });
     }
 
-    fn record(&mut self, ui: &mut Ui) {
-        let model = self.model;
-        let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What To Record");
-        self.failure(ui);
-        kit::group(ui, self.kit, "Capture Mode");
-        let fixed = words::capture_mode_fixed(&model.snapshot);
-        let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
-        for (value, title, holds, tag) in [(CaptureMode::Full, "Full", words::FULL_HOLDS, None), (CaptureMode::Map, "Map", words::MAP_HOLDS, Some(words::SMALLER_FILES))] {
-            let label = match tag {
-                Some(tag) => format!("{title} · {tag}"),
-                None => title.to_owned(),
-            };
-            let response = chrome_controls::radio::radio_row(ui, &self.kit.c, &self.kit.tokens, &label, Some(holds), mode == value, chrome_controls::Availability::held_if(fixed, words::MODE_FIXED));
-            if response.clicked() && mode != value {
-                self.act(Act::Settings(SettingsPatch { capture_mode: Some(value), ..SettingsPatch::default() }));
-            }
-        }
-        kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_CHANGE });
-        self.footer(ui, |_, _| {});
-    }
-
     fn settings(&mut self, ui: &mut Ui) {
         let model = self.model;
         let Some(view) = &model.settings else { return };
@@ -490,13 +462,6 @@ impl Draw<'_> {
         if let Some(on) = self.switch(ui, "Auto Save", Some(words::AUTO_SAVE_HINT), settings.auto_save) {
             self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
         }
-        self.row(ui, "What To Record", |draw, ui| {
-            let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
-            draw.focus(&opens, Focus::Opens(View::Record));
-            if opens.clicked() {
-                draw.act(Act::View(View::Record));
-            }
-        });
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Folders");
         self.row(ui, "Recordings Folder", |draw, ui| {
@@ -656,8 +621,7 @@ impl Draw<'_> {
     fn head(&mut self, ui: &mut Ui, shown: &Head) {
         let model = self.model;
         let dark = self.kit.tokens.mode == scene_style::Mode::Dark;
-        let response = ui
-            .horizontal(|ui| {
+        ui.horizontal(|ui| {
                 if shown.glyph {
                     let glyph = self.pictures.glyph(ui.ctx(), model.snapshot.light(), dark);
                     ui.add(egui::Image::new((glyph, Vec2::splat(28.0))));
@@ -708,11 +672,7 @@ impl Draw<'_> {
                     }
                     None => {}
                 });
-            })
-            .response;
-        if ui.interact(response.rect, ui.id().with("drag-head"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
+            });
     }
 
     fn main(&mut self, ui: &mut Ui) {
@@ -806,14 +766,38 @@ impl Draw<'_> {
     }
 }
 
+impl Draw<'_> {
+    fn window_buttons(&mut self, ui: &mut Ui) {
+        let row = ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let close = kit::icon_button(ui, self.kit, widget_core::icons::Icon::Close, words::CLOSE);
+                if close.clicked() {
+                    self.act(Act::Close);
+                }
+                let minimise = kit::icon_button(ui, self.kit, widget_core::icons::Icon::WindowMinimise, words::MINIMISE);
+                if minimise.clicked() {
+                    self.act(Act::Minimise);
+                }
+                minimise.rect.left()
+            })
+            .inner
+        });
+        let mut free = row.response.rect;
+        free.max.x = row.inner;
+        if ui.interact(free, ui.id().with("drag-window"), Sense::drag()).drag_started() {
+            self.out.drag = true;
+        }
+    }
+}
+
 pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
     let mut draw = Draw { kit, model, now, pictures, out: Out::default() };
+    draw.window_buttons(ui);
     if model.compact {
         draw.compact(ui);
     } else {
         match model.view {
             View::Recordings => draw.recordings(ui),
-            View::Record if model.settings.is_some() => draw.record(ui),
             View::Settings if model.settings.is_some() => draw.settings(ui),
             _ => draw.main(ui),
         }

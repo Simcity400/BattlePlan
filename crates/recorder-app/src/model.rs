@@ -14,7 +14,6 @@ use std::sync::Arc;
 pub enum View {
     Main,
     Settings,
-    Record,
     Recordings,
 }
 
@@ -23,7 +22,6 @@ impl View {
         match self {
             View::Main => None,
             View::Settings | View::Recordings => Some(View::Main),
-            View::Record => Some(View::Settings),
         }
     }
 }
@@ -58,6 +56,8 @@ pub enum Act {
     Retry(Retry),
     Escape,
     PromptSeen,
+    Close,
+    Minimise,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,6 +340,7 @@ pub struct Model {
 pub enum Effect {
     Run(Work),
     Close,
+    Hide { keep: bool },
     PromptSeen(u64),
 }
 
@@ -655,6 +656,8 @@ impl Model {
                 Vec::new()
             }
             Act::PromptSeen => self.shown_prompt.map(Effect::PromptSeen).into_iter().collect(),
+            Act::Close => vec![Effect::Hide { keep: false }],
+            Act::Minimise => vec![Effect::Hide { keep: true }],
             Act::Escape => {
                 let screen = Screen {
                     update_asked: self.update_asked(),

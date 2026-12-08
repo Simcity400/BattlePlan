@@ -15,6 +15,8 @@ pub struct RecordingName {
     pub by_tag: Option<String>,
 }
 
+pub const RECORDING_MARK: &str = " (Recording)";
+
 impl RecordingName {
     pub fn stem(&self) -> String {
         let mut tail = String::new();
@@ -26,12 +28,21 @@ impl RecordingName {
         if self.multiplayer {
             tail.push_str(" (Multiplayer)");
         }
+        self.with_tail(&tail)
+    }
+
+    pub fn temporary_stem(&self) -> String {
+        let first = self.years.map(|(first, _)| format!(" {first}")).unwrap_or_default();
+        self.with_tail(&format!("{first}{RECORDING_MARK}"))
+    }
+
+    fn with_tail(&self, tail: &str) -> String {
         let head = self
             .country
             .as_deref()
             .and_then(recording_files::file_stem)
             .unwrap_or_else(|| "Campaign".into());
-        let room = recording_files::MAX_STEM - recording_files::name_units(&tail);
+        let room = recording_files::MAX_STEM - recording_files::name_units(tail);
         let head = recording_files::truncate(&head, room).trim_end();
         recording_files::file_stem(&format!("{head}{tail}"))
             .expect("a recording name is never empty")
@@ -325,6 +336,11 @@ impl Contents {
             country_known: Country::known(frame, country.as_ref()),
             country,
         }
+    }
+
+    pub fn through(mut self, hour: Hour) -> Self {
+        self.span = self.span.map(|(first, last)| (first, last.min(hour).max(first)));
+        self
     }
 
     pub fn for_prediction(replay: &Recorded) -> io::Result<Self> {
