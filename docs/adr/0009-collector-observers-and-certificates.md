@@ -61,7 +61,7 @@ The collector carries a complete reading only while it can prove that the writer
 
 `advisor_profile` and `callback_profile` bound capture timing samples. `phase_cpu` measures cycle costs by spool, helper and sizing step, while `worker_sampler` samples the in-process workers. `executor_join_help` gates a comparison configuration that tries up to four times to claim eligible work within half the initial expected remainder. It predicts the cost of cumulative attempts with a decaying maximum, and uses a mean for awaited work.
 
-The breakdown, attack and naval-tree witnesses record native operands separately for `recorder derived` to check. `conversion_check` compares both ScriptVariables representations in each hour and reports differences in `status.json`. Live smoke can opt into a one-shot journal append failure through a `columnar.fail` marker. Allocation fault tests refuse selected checked allocations. The foreign-unwind oracle runs in a separate parent-controlled process with a separately built native test DLL. Collector spool tests use the recorder's replay path to save their spools.
+The breakdown, attack and naval-tree witnesses record native operands separately for `battleplan-recorder-cli derived` to check. `conversion_check` compares both ScriptVariables representations in each hour and reports differences in `status.json`. Live smoke can opt into a one-shot journal append failure through a `columnar.fail` marker. Allocation fault tests refuse selected checked allocations. The foreign-unwind oracle runs in a separate parent-controlled process with a separately built native test DLL. Collector spool tests use the recorder's replay path to save their spools.
 
 [Feature manifest](../../crates/collector/Cargo.toml)
 

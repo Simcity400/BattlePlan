@@ -1,6 +1,7 @@
 use app_base::access;
+use app_details::details::controls::{self, Face, Icon};
 use app_details::details::game::{
-    FOLLOW, FOLLOWING, FOLLOW_NAME, HEADER, Hit, Laid, Look, PAUSED, WINDOW, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, tooltip_line,
+    FOLLOW, FOLLOW_NAME, HEADER, Hit, Laid, Look, WINDOW, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, tooltip_line,
 };
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder};
 use scene_style::{ColourRole, SpaceRole, TypeRole};
@@ -16,14 +17,11 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let mut f = SceneBuilder::new();
     let mut hits = Vec::new();
     let mut nodes = Vec::new();
+    let mut controls = Vec::new();
+    let kit = controls::Look { tokens, styles, text };
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let label_style = tokens.type_scale.get(chrome.tooltip_font);
     let body_style = tokens.type_scale.get(TypeRole::Body);
-    let ring = |b: &mut SceneBuilder, hit: Hit, rect: Rect| {
-        if held.focus == Some(hit) {
-            b.rect(Key::of(("game focus", key(hit).0)), rect, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(chrome.focus_stroke, ink(chrome.focus_line)));
-        }
-    };
     app_details::details::panel(&mut b, Key::of("game panel"), Rect::new(0.0, 0.0, w, h), pad, chrome.control_stroke, tokens);
     b.rect(Key::of("game header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let close = Rect::new(w - header, 0.0, w, header);
@@ -34,17 +32,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let dated = held.shown_hour().map(hour_text);
     nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated, bounds: Rect::new(0.0, 0.0, title_room, header) });
     hits.push((Rect::new(0.0, 0.0, follow.x0, header), Hit::Title));
-    b.rect(Key::of("game follow fill"), follow, &RectStyle::fill(ink(if held.follow { ColourRole::FillControlHover } else { ColourRole::FillControl })).radius(tokens.radius.get(chrome.control_radius)));
-    let shaped = text.shape(FOLLOW, if held.follow { &title_style } else { &body_style }, Some(follow.width()));
-    b.text(key(Hit::Follow), Point::new(follow.x0 + (follow.width() - shaped.width) / 2.0, widget_data::ctx::baseline(follow.y0, follow.height(), &shaped)), &shaped, ink(if held.follow { ColourRole::TextPrimary } else { ColourRole::TextSecondary }));
-    ring(&mut b, Hit::Follow, follow);
+    let (node, follow_state) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Follow), rect: follow, label: FOLLOW, name: FOLLOW_NAME, face: Face::Toggle { pressed: held.follow }, enabled: true, focused: held.ring(Hit::Follow) });
     hits.push((follow, Hit::Follow));
-    nodes.push(access::Node { key: key(Hit::Follow), parent: None, role: egui::accesskit::Role::Switch, actionable: true, name: FOLLOW_NAME.to_owned(), value: Some(if held.follow { FOLLOWING } else { PAUSED }.to_owned()), bounds: follow });
-    ring(&mut b, Hit::Close, close);
-    let cross = text.shape("×", &title_style, None);
-    b.text(key(Hit::Close), Point::new(close.x0 + (close.width() - cross.width) / 2.0, widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
+    nodes.push(node);
+    controls.extend(follow_state);
+    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {title}"), enabled: true, focused: held.ring(Hit::Close) }));
     hits.push((close, Hit::Close));
-    nodes.push(access::Node { key: key(Hit::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: format!("Close {title}"), value: None, bounds: close });
 
     let notes_line = Rect::new(0.0, (h - chrome.game_notes_height).max(header), w, h);
     let body = Rect::new(0.0, header, w, notes_line.y0.max(header));
@@ -77,8 +70,8 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
                 continue;
             }
             let rect = place(region.rect);
-            if held.focus == Some(Hit::Region(at)) {
-                f.rect(Key::of(("game region focus", at)), rect, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(chrome.focus_stroke, ink(chrome.focus_line)));
+            if held.ring(Hit::Region(at)) {
+                controls::ring(&mut f, &kit, Key::of(("game region focus", at)), rect);
             }
             if role(region) == egui::accesskit::Role::GenericContainer {
                 continue;
@@ -111,5 +104,5 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     b.text(key(Hit::Notes), Point::new(pad, widget_data::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(if tip.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
     nodes.push(access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
     hits.push((notes_line, Hit::Notes));
-    (b.finish(), f.finish(), Laid { hits, nodes, body: laid_body })
+    (b.finish(), f.finish(), Laid { hits, nodes, controls, body: laid_body })
 }
