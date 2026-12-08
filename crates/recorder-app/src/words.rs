@@ -9,13 +9,11 @@ use app_update::{Action, ReleaseNotes, Status, UpdateState};
 use game_base::calendar::game_date;
 use recorder::controller::Trouble;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
-use widget_core::date::{format_date, short_month};
+use widget_core::date::{format_date, format_date_time, short_month};
 
-pub const MODE_FIXED: &str = "Fixed While Connected To The Game";
-pub const MODE_CHANGE: &str = "A different mode starts a new recording file.";
-pub const FULL_HOLDS: &str = "Map, Battles, Divisions, Dashboards";
-pub const MAP_HOLDS: &str = "Map, Battles · No Dashboards Or Divisions";
-pub const SMALLER_FILES: &str = "Smaller Files";
+pub const CLOSE: &str = "Close";
+pub const MINIMISE: &str = "Minimise";
+pub const HOURS_NOT_RECORDED: &str = "Hours Not Recorded";
 pub const AUTO_RECORD_OFF: &str = "Auto Record Off";
 pub const AUTO_RECORD_HINT: &str = "Records each campaign when it loads.";
 pub const AUTO_SAVE_HINT: &str = "Saves when you load another campaign or close the game.";
@@ -37,16 +35,20 @@ pub fn date_text(hour: Option<i32>) -> Option<String> {
     hour.and_then(game_date).map(format_date)
 }
 
+pub fn game_clock_text(hour: Option<i32>) -> Option<String> {
+    hour.filter(|hour| game_date(*hour).is_some()).map(format_date_time)
+}
+
 pub fn size_text(bytes: Option<u64>) -> Option<String> {
     bytes.map(megabytes)
 }
 
-pub fn spool_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("This Session {}", megabytes(bytes)))
+pub fn on_disk_text(bytes: Option<u64>) -> Option<String> {
+    bytes.map(|bytes| format!("On Disk {}", megabytes(bytes)))
 }
 
-pub fn saved_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("Saved {}", megabytes(bytes)))
+pub fn spool_text(bytes: Option<u64>) -> Option<String> {
+    bytes.map(|bytes| format!("This Session {}", megabytes(bytes)))
 }
 
 pub fn spool_total_text(unsaved: &[Unsaved]) -> Option<String> {
@@ -67,7 +69,7 @@ pub fn span_text(first: Option<i32>, last: Option<i32>) -> Option<String> {
 
 pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
     let omitted = omitted.filter(|omitted| omitted.loads > 0 && omitted.hours > 0)?;
-    let notice = Notice::warning("Hours Not Recorded").quantity(hours_text(omitted.hours));
+    let notice = Notice::warning(HOURS_NOT_RECORDED).quantity(hours_text(omitted.hours));
     Some(match omitted.reason {
         Some(OmissionReason::Off) => notice.reason("Auto Record was off."),
         Some(OmissionReason::Elsewhere) => notice.reason("They were recorded in another file."),
@@ -78,7 +80,7 @@ pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
 }
 
 pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
-    let notice = Notice::warning("Hours Not Recorded").quantity(hours_text(dropped)).details(details);
+    let notice = Notice::warning(HOURS_NOT_RECORDED).quantity(hours_text(dropped)).details(details);
     if stalled >= dropped {
         notice.reason("The recorder fell behind.")
     } else if stalled > 0 {
@@ -181,7 +183,7 @@ pub fn head(snapshot: &Snapshot) -> Head {
         Phase::NotRecording if named => Head {
             dot: Some(Dot::Grey),
             label: Some("Not Recording".into()),
-            detail: date_text(snapshot.hour),
+            detail: game_clock_text(snapshot.hour),
             action: Some(HeadAction::Record),
             campaign: snapshot.campaign.is_some(),
             ..plain
@@ -191,8 +193,8 @@ pub fn head(snapshot: &Snapshot) -> Head {
             glyph: !named,
             dot: Some(Dot::Red),
             label: Some("Recording".into()),
-            detail: date_text(snapshot.hour),
-            sizes: joined(&[spool_text(snapshot.spool_bytes), saved_text(snapshot.saved_bytes)]),
+            detail: game_clock_text(snapshot.hour),
+            sizes: on_disk_text(snapshot.size_bytes),
             action: (!snapshot.stopping).then_some(HeadAction::Stop),
             campaign: snapshot.campaign.is_some(),
             ..plain
@@ -348,14 +350,6 @@ pub fn records_automatically(settings: &RecorderSettings, campaign: &str) -> boo
 
 pub fn next_load(settings: &RecorderSettings, campaign: &str) -> NextLoad {
     settings.campaigns.get(campaign).map(|choice| choice.next).unwrap_or_default()
-}
-
-pub fn what_to_record(settings: &RecorderSettings) -> &'static str {
-    if settings.capture_mode == replay_data::scope::CaptureMode::Map { "Map" } else { "Full" }
-}
-
-pub fn capture_mode_fixed(snapshot: &Snapshot) -> bool {
-    snapshot.capture_mode.is_some()
 }
 
 pub fn folder_name(path: &str) -> String {
@@ -748,7 +742,10 @@ pub(crate) mod tests {
     fn a_recording_is_named_by_its_file_or_a_placeholder_and_its_prompts_are_titled_questions() {
         assert_eq!(recording_name(Some("Kestrel Union 1936–1943")), "Kestrel Union 1936–1943");
         assert_eq!(recording_name(None), "New Recording");
-        assert_eq!(head(&Snapshot { recording: None, continued: false, saved_bytes: None, ..recording() }).sizes.as_deref(), Some("This Session 1.2 GB"));
+        let live = head(&Snapshot { size_bytes: Some(1443 * MB), ..recording() });
+        assert_eq!(live.sizes.as_deref(), Some("On Disk 1.4 GB"), "one true size: the recording file and its spool");
+        assert_eq!(live.detail.as_deref(), Some("12 Jun 1943 · 01:00"), "the game’s own clock, to the hour");
+        assert_eq!(head(&Snapshot { size_bytes: None, ..recording() }).sizes, None, "an unread size is shown as nothing, never as a part of it");
         assert_eq!(session_line(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Kestrel Union 1936–1943 · 2 h 14 min");
         assert_eq!(session_line(None, Some(0), 5 * 60_000), "5 min");
         assert_eq!(prompt_title(false, false), "Stop Recording?");
@@ -777,10 +774,10 @@ pub(crate) mod tests {
     fn sizes_say_whose_they_are_and_the_spool_total_never_counts_the_unknown_as_nothing() {
         assert_eq!(spool_text(Some(380 * MB)).as_deref(), Some("This Session 380 MB"));
         assert_eq!(spool_text(Some(1229 * MB)).as_deref(), Some("This Session 1.2 GB"));
-        assert_eq!(saved_text(Some(214 * MB)).as_deref(), Some("Saved 214 MB"));
+        assert_eq!(on_disk_text(Some(214 * MB)).as_deref(), Some("On Disk 214 MB"));
         assert_eq!(megabytes(2048 * MB), "2 GB");
         assert_eq!(megabytes(1), "1 MB");
-        assert_eq!((spool_text(None), saved_text(None)), (None, None));
+        assert_eq!((spool_text(None), on_disk_text(None)), (None, None));
         let unsaved = |spool_bytes| Unsaved {
             session: "s".into(),
             campaign: CAMPAIGN.into(),
@@ -858,9 +855,6 @@ pub(crate) mod tests {
         settings.record_every_campaign = false;
         assert!(!records_automatically(&settings, "other"));
         assert_eq!(next_load(&settings, "other"), NextLoad::Continue);
-        assert_eq!(what_to_record(&settings), "Full");
-        settings.capture_mode = replay_data::scope::CaptureMode::Map;
-        assert_eq!(what_to_record(&settings), "Map");
     }
 
     #[test]

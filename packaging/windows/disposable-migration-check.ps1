@@ -116,7 +116,7 @@ $foreignAfter = (Get-ItemProperty -LiteralPath "$foreignProgIdKey\shell\open\com
 Assert-Condition ($foreignAfter -eq $foreignCmd) "Foreign ProgID was modified: $foreignAfter"
 
 $runAfter = (Get-ItemProperty -LiteralPath $runKey).'BattlePlan Recorder'
-Assert-Condition ($runAfter -eq "`"$installDir\battleplan-recorder.exe`"") "Run value was not retargeted: $runAfter"
+Assert-Condition ($runAfter -eq "`"$installDir\battleplan-recorder.exe`" --startup") "Run value was not retargeted: $runAfter"
 
 $uninstProc = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($uninstProc.ExitCode -eq 0) "Uninstall failed with exit $($uninstProc.ExitCode)"

@@ -1,5 +1,4 @@
 
-use replay_data::scope::CaptureMode;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -46,27 +45,6 @@ fn enabled() -> bool {
     true
 }
 
-fn full() -> CaptureMode {
-    CaptureMode::Full
-}
-
-mod capture_mode {
-    use replay_data::scope::CaptureMode;
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub fn serialize<S: Serializer>(mode: &CaptureMode, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(mode.name())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<CaptureMode, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        CaptureMode::from_name(&name)
-            .ok_or_else(|| D::Error::custom(format!("unknown capture mode {name:?}")))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecorderSettings {
@@ -82,8 +60,6 @@ pub struct RecorderSettings {
     pub user_folder: Option<PathBuf>,
     #[serde(default = "enabled")]
     pub start_with_replay: bool,
-    #[serde(default = "full", with = "capture_mode")]
-    pub capture_mode: CaptureMode,
     #[serde(default)]
     pub campaigns: BTreeMap<String, CampaignChoice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -126,7 +102,6 @@ impl Default for RecorderSettings {
             earlier_save_folders: Vec::new(),
             user_folder: None,
             start_with_replay: true,
-            capture_mode: CaptureMode::Full,
             campaigns: BTreeMap::new(),
             chosen_names: Vec::new(),
             default_save_folder: None,
@@ -504,19 +479,18 @@ mod tests {
     }
 
     #[test]
-    fn capture_mode_is_saved_by_name_and_unknown_names_are_refused() {
-        let root = scratch("capture-mode");
+    fn the_removed_capture_mode_and_compression_choices_load_and_leave_the_file_at_its_next_save() {
+        let root = scratch("removed-choices");
         let path = root.join("settings.json");
-        let _ = RecorderSettings::update_at(&path, |settings| settings.capture_mode = CaptureMode::Map)
-            .unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&path, br#"{"captureMode":"map","liveCompression":"fast","autoCompress":true,"autoSave":false}"#).unwrap();
+        assert!(!RecorderSettings::load_from(&path).unwrap().auto_save, "the rest of the file is still read");
+        let _ = RecorderSettings::update_at(&path, |settings| settings.record_every_campaign = false).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains(r#""captureMode": "map""#), "{saved}");
-        assert_eq!(
-            RecorderSettings::load_from(&path).unwrap().capture_mode,
-            CaptureMode::Map
-        );
-        fs::write(&path, br#"{"captureMode":"light"}"#).unwrap();
-        assert!(RecorderSettings::load_from(&path).is_err());
+        for removed in ["captureMode", "liveCompression", "autoCompress"] {
+            assert!(!saved.contains(removed), "{removed} is dropped: {saved}");
+        }
+        assert!(saved.contains(r#""autoSave": false"#), "{saved}");
         fs::remove_dir_all(root).unwrap();
     }
 

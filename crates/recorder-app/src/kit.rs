@@ -194,6 +194,37 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) ->
     chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
+pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: widget_core::icons::Icon, name: &str) -> Response {
+    use widget_core::icons::Part;
+    let c = &kit.c;
+    let side = c.button_small_height;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let painter = ui.painter();
+    if response.is_pointer_button_down_on() {
+        painter.rect_filled(rect, kit.radius(c.chip_radius), kit.ink(c.button_press_band));
+    } else if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, kit.radius(c.chip_radius), kit.ink(c.button_hover_band));
+    }
+    let glyph = egui::Rect::from_center_size(rect.center(), Vec2::splat(side * 0.6));
+    let scale = glyph.width() / widget_core::icons::grid();
+    let stroke = Stroke::new((widget_core::icons::stroke_width() * scale).max(1.0), kit.ink(c.quiet_ink));
+    let at = |(x, y): (f32, f32)| egui::pos2(glyph.left() + x * scale, glyph.top() + y * scale);
+    for part in icon.parts() {
+        let shape = match part {
+            Part::Polyline(points) => egui::Shape::line(points.iter().copied().map(at).collect(), stroke),
+            Part::Polygon(points) => egui::Shape::closed_line(points.iter().copied().map(at).collect(), stroke),
+            Part::Rect { x, y, w, h, .. } => egui::Shape::rect_stroke(egui::Rect::from_min_max(at((*x, *y)), at((x + w, y + h))), CornerRadius::ZERO, stroke, egui::StrokeKind::Middle),
+            Part::FilledRect { x, y, w, h, .. } => egui::Shape::rect_filled(egui::Rect::from_min_max(at((*x, *y)), at((x + w, y + h))), CornerRadius::ZERO, stroke.color),
+            Part::Circle { cx, cy, r } => egui::Shape::circle_stroke(at((*cx, *cy)), r * scale, stroke),
+            Part::Dot { cx, cy, r } => egui::Shape::circle_filled(at((*cx, *cy)), r * scale, stroke.color),
+            Part::Arc { .. } | Part::FilledPoly(_) => continue,
+        };
+        painter.add(shape);
+    }
+    response.on_hover_text(name)
+}
+
 pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.group_font, kit.c.group_ink))
 }
