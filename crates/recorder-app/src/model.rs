@@ -612,6 +612,7 @@ impl Model {
                 Vec::new()
             }
             Act::Relist => {
+                self.clear_error();
                 self.relisting = true;
                 self.list_wanted = !self.compact;
                 Vec::new()
@@ -1048,6 +1049,9 @@ mod tests {
         assert_eq!(fix(Plain::Folder, os(32)), Some(("Recordings Folder Unavailable".into(), Some(Fix::Again), Some(Act::Folder))));
         assert_eq!(fix(Plain::Open(Some("x".into())), os(2)), Some(("Recording Couldn’t Open".into(), Some(Fix::Refresh), None)));
         assert_eq!(fix(Plain::ShowFiles, Fault::bare(Cause::Gone)), Some(("Session Files Unavailable".into(), Some(Fix::Dismiss), None)));
+        model.reply(Reply::Plain { result: Err(os(2)), plain: Plain::Reveal("x".into()) });
+        model.act(Act::Relist, 0);
+        assert_eq!((model.failure.as_ref(), model.relisting), (None, true), "Refresh Recordings answers the failure that offered it");
         model.queue.begin();
         model.reply(Reply::Saved { result: Err(Fault::new(Cause::Gone, "\"x\" isn’t a campaign identifier")), save: Save::Campaign("x".into(), Some(true), None) });
         let stale = model.failure.take().expect("a stale campaign choice is shown");
