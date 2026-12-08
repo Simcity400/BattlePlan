@@ -261,6 +261,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 

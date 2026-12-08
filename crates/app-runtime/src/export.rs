@@ -255,6 +255,7 @@ pub fn presented<'f, 'g>(
                 time_static,
                 table: Some(crate::table_choices::saved(&placement.table)),
                 exported: None,
+                expand: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),

@@ -383,7 +383,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref()), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some())), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -705,7 +705,12 @@ fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
         .collect()
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured): (&[Popover], Option<&str>), acts: &mut Vec<Act>) {
+fn folded_expand(spot: &Spot, expanded: Option<PlacementId>, editing: bool) -> Option<widget_core::Expand> {
+    let folded = spot.controls.menu.is_some() && spot.controls.expand.is_none() && !editing;
+    folded.then_some(if expanded == Some(spot.placement) { widget_core::Expand::Restore } else { widget_core::Expand::Expand })
+}
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
@@ -722,13 +727,19 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured): (&[P
             acts.push(frames(FramesEvent::Open(placement.id, popover)));
         }
     }
-    if !folded.is_empty() {
+    if let Some(expand) = expand
+        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).hint(expand.key())).clicked()
+    {
+        acts.push(Act::app(AppEvent::Expand(app_state::frame::Expand::Toggle(placement.id))));
+        m.scope.close();
+    }
+    if !folded.is_empty() || expand.is_some() {
         m.separator();
     }
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -2052,6 +2063,7 @@ pub(crate) mod tests {
                 time: Some(time),
                 view_menu: Some(view),
                 measure: Some(measure),
+                expand: Some(egui::Rect::from_min_size(egui::pos2(426.0, 105.0), Vec2::splat(28.0))),
                 icon: None,
                 country_label: None,
                 time_label: None,
@@ -2074,8 +2086,17 @@ pub(crate) mod tests {
         let narrow = Spot { controls: SpotControls { measure: None, view_menu: None, ..spot.controls.clone() }, ..spot.clone() };
         assert_eq!(super::folded(&narrow, &placement), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
         assert_eq!(control_anchor(c, &narrow, Popover::Measure, 38.0).rect, menu, "and its menu opens from the gear");
-        let unseen = Spot { controls: SpotControls::default(), ..spot };
+        let unseen = Spot { controls: SpotControls::default(), ..spot.clone() };
         assert!(super::folded(&unseen, &placement).is_empty(), "a header not drawn yet folds nothing");
+
+        use widget_core::Expand;
+        assert_eq!(super::folded_expand(&spot, None, false), None, "with Expand in the header the gear does not offer it");
+        let tiny = Spot { controls: SpotControls { expand: None, time: None, view_menu: None, ..spot.controls.clone() }, ..spot };
+        assert_eq!(super::folded_expand(&tiny, None, false), Some(Expand::Expand), "a header too narrow for it folds Expand into the gear");
+        assert_eq!(super::folded_expand(&tiny, Some(PlacementId(1)), false), Some(Expand::Restore), "and Restore while this widget is expanded");
+        assert_eq!(super::folded_expand(&tiny, Some(PlacementId(2)), false), Some(Expand::Expand), "another widget's expansion is not this one's");
+        assert_eq!(super::folded_expand(&tiny, None, true), None, "edit mode offers no Expand");
+        assert_eq!(super::folded_expand(&unseen, None, false), None, "a header not drawn yet folds nothing");
     }
 
     #[test]
