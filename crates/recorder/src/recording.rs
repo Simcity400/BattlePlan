@@ -969,6 +969,7 @@ fn usage() -> String {
         "BattlePlan command-line recorder
 
 battleplan-recorder-cli [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
+battleplan-recorder-cli --version
 battleplan-recorder-cli detach [--out <directory>]
 battleplan-recorder-cli refresh [--out <directory>]
 battleplan-recorder-cli finalize <session-directory> [--out <directory>]
@@ -1057,6 +1058,10 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
 }
 
 pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--version") {
+        println!("battleplan-recorder-cli {RECORDER_VERSION}");
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| replay_files::recording_files::is_recording(Path::new(arg))) {
         return crate::metrics::command(args);
     }
