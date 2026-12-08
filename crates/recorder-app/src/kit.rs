@@ -352,6 +352,13 @@ pub fn icon_label_button(ui: &mut Ui, kit: &Kit, glyph: Glyph, label: &str) -> R
     response
 }
 
+pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
+    let response = button(ui, kit, Kind::Secondary, "    Record", true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Record"));
+    ui.painter().circle_filled(egui::pos2(response.rect.left() + 13.0, response.rect.center().y), 3.5, kit.ink(ColourRole::TextNegative));
+    response
+}
+
 pub fn chip(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     egui::Frame::new()
         .fill(kit.ink(ColourRole::FillControl))

@@ -25,6 +25,7 @@ const CARD_RADIUS: u8 = 10;
 const ROW_HEIGHT: f32 = 36.0;
 const ICON_BUTTON: f32 = 28.0;
 const DIMMED: f32 = 0.45;
+const STRONG_FIT: f32 = 0.9;
 
 const KEPT_FRAMES: u64 = 60;
 
@@ -182,8 +183,19 @@ impl Draw<'_> {
         let shown = Status { tone: notice.tone, title: &notice.title, quantity: notice.quantity.as_deref(), action: fix.map(Fix::label), reason: notice.reason.as_deref(), details: notice.details.as_deref() };
         let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
-        let layout = if notice.tone == Tone::Error { Layout::Plate } else { Layout::Inline };
-        match status::status(ui, self.kit.status_theme(), id, &shown, layout, &hooks) {
+        let pressed = if notice.tone == Tone::Error {
+            let [r, g, b, _] = self.kit.ink(ColourRole::Negative).to_srgba_unmultiplied();
+            let alpha = if self.dark() { 0.10 } else { 0.07 };
+            let plate = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0_f32).round() as u8);
+            egui::Frame::new().fill(plate).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+            })
+            .inner
+        } else {
+            status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+        };
+        match pressed {
             Some(Press::Action) => {
                 if let Some(act) = fix.and_then(|fix| Self::fixed(fix, again)) {
                     self.act(act);
@@ -299,7 +311,8 @@ impl Draw<'_> {
 
     fn card_name(&mut self, ui: &mut Ui, name: &str, temporary: bool, width: f32) {
         let font = self.kit.font(TypeRole::Body);
-        let shown = words::fitted_name(name, |text| text_width(ui, &font, text) <= width);
+        let strong = width * STRONG_FIT;
+        let shown = words::fitted_name(name, |text| text_width(ui, &font, text) <= strong);
         let cut = shown != name;
         let label = ui.add(egui::Label::new(self.kit.strong(shown, TypeRole::Body, self.kit.c.overlay_ink)).truncate());
         let hover = match (temporary, cut) {
@@ -352,7 +365,7 @@ impl Draw<'_> {
                             }
                         }
                         Some(CardAction::Record) => {
-                            if self.button(ui, Kind::Secondary, "\u{25cf} Record", true) {
+                            if kit::record_button(ui, self.kit).clicked() {
                                 self.act(Act::Record);
                             }
                         }
@@ -381,7 +394,7 @@ impl Draw<'_> {
             ui.label(self.kit.strong(words::phase_name(snapshot.phase), TypeRole::Body, self.kit.c.overlay_ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if snapshot.phase == Phase::NotRecording {
-                    if self.button(ui, Kind::Secondary, "\u{25cf} Record", true) {
+                    if kit::record_button(ui, self.kit).clicked() {
                         self.act(Act::Record);
                     }
                 } else {
@@ -397,7 +410,9 @@ impl Draw<'_> {
         let discarding = model.discarding();
         ui.horizontal(|ui| {
             ui.label(self.kit.strong(words::prompt_title(model.quitting(), discarding, snapshot.continued), TypeRole::Body, self.kit.c.overlay_ink));
-            ui.label(self.kit.text(words::session_length(snapshot.started_at, self.now), TypeRole::Label, ColourRole::TextSecondary));
+            if !model.quitting() {
+                ui.label(self.kit.text(words::session_length(snapshot.started_at, self.now), TypeRole::Label, ColourRole::TextSecondary));
+            }
         });
         if discarding {
             kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
@@ -629,7 +644,7 @@ impl Draw<'_> {
                 }
                 return;
             };
-            egui::ScrollArea::vertical().max_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = BODY_GAP;
                 draw.waiting_group(ui);
                 if let Some(unreadable) = &recordings.unreadable {
