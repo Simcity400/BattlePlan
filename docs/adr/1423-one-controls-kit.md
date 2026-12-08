@@ -1,4 +1,4 @@
-# 1420. One controls kit draws every control
+# 1423. One controls kit draws every control
 
 Each kind of control has one definition. Its face, geometry and state live in `scene-controls`, which sits on `widget-core` without egui, so the widget frame and the shell draw the same faces and a change to a face rebuilds only the crates that draw one. `chrome-controls` adds the focus ring rule, sizes resolved from the design tokens per density, accessible roles, values and actions, and the egui painters. Surfaces reach the kit through three adapters: the retained menu builder's controls in `app-ui/src/menu/controls.rs`, the scene painter that detail windows share in `app-details/src/details/controls.rs`, and the egui functions the tray app calls. A surface describes what to show; it never paints a control's face, sizes one, or speaks for one.
 

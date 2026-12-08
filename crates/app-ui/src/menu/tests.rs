@@ -387,6 +387,35 @@ fn a_hint_sits_right_aligned_on_its_label_line_at_every_menu_width_and_the_label
 }
 
 #[test]
+fn a_checked_and_an_unchecked_choice_keep_their_hints_in_one_column() {
+    let (ctx, kit) = (ctx(), kit());
+    let id = Id::new("choice menu");
+    let rows = [Id::new("on"), Id::new("off")];
+    let frame = |time: f64| {
+        ctx.run_ui(input(time, Vec::new()), |ui| {
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+            let _ = popover(ui.ctx(), &kit, PopoverConfig::new(id, anchor, "Choices").width(240.0), |m| {
+                m.item_as(rows[0], &MenuItem::new("Fielded Manpower").hint("Men").checked(true));
+                m.item_as(rows[1], &MenuItem::new("Equipment Value").hint("IC").checked(false));
+            });
+        })
+        .textures_delta
+        .clear();
+        sheets(&ctx).into_iter().find(|sheet| sheet.id == id).expect("the menu is shown")
+    };
+    frame(0.0);
+    let sheet = frame(0.1);
+    let hint_right = |row: Id, hint: &str| {
+        let rect = sheet.laid.get(row).expect("the row").rect;
+        sheet.laid.items.iter().find_map(|placed| match &placed.kind {
+            Kind::Text { text, .. } if text == hint && placed.rect.y0 >= rect.y0 - 0.5 && placed.rect.y1 <= rect.y1 + 0.5 => Some(placed.rect.x1),
+            _ => None,
+        }).expect("the hint is in its row")
+    };
+    assert!((hint_right(rows[0], "Men") - hint_right(rows[1], "IC")).abs() < 0.5, "an unchecked choice keeps the check slot, so its hint does not shift");
+}
+
+#[test]
 fn a_track_drawn_in_a_row_lies_inside_that_row() {
     let (ctx, kit) = (ctx(), kit());
     let id = Id::new("tracks");

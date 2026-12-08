@@ -4,10 +4,10 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
-use crate::facts::{cell, compose, is_heading, name_of, text_of};
-use crate::layout::{self, MeterLayout, MeterState, MeterTarget};
-use crate::marks;
-use crate::model::MeterModel;
+use crate::meter::facts::{cell, compose, is_heading, name_of, text_of};
+use crate::meter::layout::{self, MeterLayout, MeterState, MeterTarget};
+use crate::meter::marks;
+use crate::meter::model::MeterModel;
 
 pub struct Meters;
 
@@ -18,8 +18,8 @@ impl Family for Meters {
     type Target = MeterTarget;
     type Hover = Option<MeterTarget>;
 
-    fn retime(_: &MeterModel, _: &MeterLayout, hour: i32) -> Option<crate::model::MeterDelta> {
-        Some(crate::model::MeterDelta { hour: Some(hour), ..crate::model::MeterDelta::default() })
+    fn retime(_: &MeterModel, _: &MeterLayout, hour: i32) -> Option<crate::meter::model::MeterDelta> {
+        Some(crate::meter::model::MeterDelta { hour: Some(hour), ..crate::meter::model::MeterDelta::default() })
     }
 
     fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {

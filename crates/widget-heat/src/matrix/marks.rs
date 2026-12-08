@@ -127,7 +127,7 @@ fn cell_radius(cx: &Ctx<'_>) -> f32 {
 
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     if let Some(d) = &l.drilled {
-        widget_breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| widget_breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
+        crate::breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| crate::breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
         return;
     }
     let m = l.model(model);

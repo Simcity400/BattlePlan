@@ -9,9 +9,9 @@ use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, ArtAtlas, Body, Clock, Ctx, Family, Fixed, Format, FrameContent, NumberFormat, Out, Panel, Picture, Pose, Shown, Target, TextValue, Value};
 
-use crate::facts::{BOUND_BELOW, FLAT_TRACK, NO_TRACK, Reached, UNSURE, compose};
-use crate::row::{Columns, Presence, figure_width, place};
-use crate::{BuildError, Cols, Figure, MeterBuilder, MeterLayout, MeterModel, MeterState, MeterTarget, Meters, Who, col};
+use crate::meter::facts::{BOUND_BELOW, FLAT_TRACK, NO_TRACK, Reached, UNSURE, compose};
+use crate::meter::row::{Columns, Presence, figure_width, place};
+use crate::meter::{BuildError, Cols, Figure, MeterBuilder, MeterLayout, MeterModel, MeterState, MeterTarget, Meters, Who, col};
 
 struct Kit {
     tokens: Tokens,
@@ -100,7 +100,7 @@ fn shown_as(m: &MeterModel, l: &MeterLayout, key: &str, fact: &str) -> Option<Sh
     reading(m, l, key).into_iter().find(|(f, _)| f == fact).map(|(_, s)| s)
 }
 
-fn placed<'a>(l: &'a MeterLayout, key: &str) -> &'a crate::Placed {
+fn placed<'a>(l: &'a MeterLayout, key: &str) -> &'a crate::meter::Placed {
     l.placed(&RowKey::from(key)).expect("row placed")
 }
 
@@ -210,7 +210,7 @@ fn a_lower_bound_fills_its_recorded_part_and_draws_a_plain_figure() {
     let r = &placed(&d.layout, "r").row.spoken;
     assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
     assert!(!r.spoken.contains("at least") && !r.spoken.contains("3 days unread"), "and speaks a plain figure: {}", r.spoken);
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::Partial { figure, .. } if figure == "30")), "{:?}", tip.rows);
 }
 
@@ -225,11 +225,11 @@ fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
     assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Not recorded") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
     let cx = kit.cx();
-    assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
-    assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "and draws no fill");
+    assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
+    assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Fill { .. })), "and draws no fill");
     let pending = one(Value::Pending(reason("Loading hour 12")), known(100));
     let d = draw(&kit, &pending, 480.0, 120.0);
-    assert!(placed(&d.layout, "r").row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.meter.track))), "a value still loading keeps the plain track");
+    assert!(placed(&d.layout, "r").row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.meter.track))), "a value still loading keeps the plain track");
     let not_applicable = one(Value::NotApplicable(reason("No subdoctrine chosen")), known(100));
     let d = draw(&kit, &not_applicable, 480.0, 120.0);
     assert_eq!(shown_as(&not_applicable, &d.layout, "r", "value"), Some(Shown::Withheld));
@@ -245,7 +245,7 @@ fn progress_past_its_maximum_fills_the_track_and_says_the_exact_figure() {
     let m = b.build().unwrap().into_model();
     let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
     assert_eq!(f.printed().drawn, "100.03%");
-    assert_eq!(crate::facts::fraction(&f.fill), Some(1.0), "only geometry clamps");
+    assert_eq!(crate::meter::facts::fraction(&f.fill), Some(1.0), "only geometry clamps");
     let d = draw(&kit, &m, 480.0, 120.0);
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Exact));
     assert!(placed(&d.layout, "r").row.spoken.spoken.contains("100.03%"));
@@ -262,8 +262,8 @@ fn a_track_without_its_extent_withholds_the_fill_and_keeps_the_reading() {
     let track_ink = |m: &MeterModel| {
         let d = draw(&kit, m, 480.0, 120.0);
         let p = placed(&d.layout, "r");
-        assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "a withheld fill draws no fill");
-        p.row.marks.iter().find_map(|mk| if let crate::row::Mark::Track { ink, .. } = mk { Some(*ink) } else { None }).expect("track")
+        assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Fill { .. })), "a withheld fill draws no fill");
+        p.row.marks.iter().find_map(|mk| if let crate::meter::row::Mark::Track { ink, .. } = mk { Some(*ink) } else { None }).expect("track")
     };
     assert_eq!(track_ink(&missing), cx.ink(cx.styles.missing.hatch_ground), "a fill withheld for an unknown extent lies on the neutral missing ground, never an empty track that reads as zero");
     let flat = one(known(40), Value::Zero);
@@ -347,7 +347,7 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(shown_as(&m, &d.layout, "land|0", "note"), Some(Shown::Exact), "the note column shows at 640 wide");
     let narrow = draw(&kit, &m, 400.0, 320.0);
     assert_eq!(shown_as(&m, &narrow.layout, "land|0", "note"), None, "and gives way when narrow");
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("land|0"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("land|0"))).unwrap();
     assert_eq!(tip.title, "Armored Spearhead");
     assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Figure("100, reached".into())), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "A day" && r.value == TipValue::Text("+1.5 a day".into())), "{:?}", tip.rows);
@@ -357,7 +357,7 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     let facts: Vec<_> = m.rows.columns().iter().filter(|c| c.key.starts_with(col::FACT)).map(|c| (c.key.to_string(), c.label.to_string())).collect();
     let want = [("fact:0", "Units\u{2019} daily gain"), ("fact:1", "Completed subdoctrines")].map(|(k, l)| (k.to_owned(), l.to_owned()));
     assert_eq!(facts, want, "one column per label, in first-seen order");
-    let orbital = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("orbital|0"))).unwrap();
+    let orbital = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("orbital|0"))).unwrap();
     assert!(!orbital.rows.iter().any(|r| r.label == "Completed subdoctrines"), "a meter without the fact shows no row: {:?}", orbital.rows);
 }
 
@@ -410,7 +410,7 @@ fn autonomy_keeps_the_product_order_and_lists_an_unread_subject_as_missing() {
     assert_eq!(names, ["British Raj", "Dominion of Canada", "Slovakia"]);
     assert_eq!(placed(&d.layout, "RAJ").row.spoken.printed, "97%");
     assert_eq!(shown_as(&m, &d.layout, "SLO", "value"), Some(Shown::Missing), "an unread subject is listed and marked, not drawn as zero");
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("SLO"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("SLO"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Within Level" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Autonomy is not recorded at this hour")), "{:?}", tip.rows);
 }
 
@@ -435,7 +435,7 @@ fn cipher_pairs_name_both_sides_in_compact_rows() {
     assert_eq!(p.row.spoken.name, "German Reich to Soviet Union");
     assert_eq!(p.row.spoken.printed, "62%");
     assert_eq!(shown_as(&m, &d.layout, "1:3", "value"), Some(Shown::Missing));
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("2:3"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("2:3"))).unwrap();
     assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
 }
 
@@ -455,7 +455,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let d = draw_with(&kit, &cx, &m, None, &MeterState::default(), Rect::new(0.0, 0.0, 600.0, 200.0));
     assert_eq!(shown_as(&m, &d.layout, "RAJ", "art"), Some(Shown::Missing));
     assert!(!placed(&d.layout, "RAJ").row.spoken.spoken.contains("picture not available"));
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("RAJ"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("RAJ"))).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
 }
 
@@ -509,7 +509,7 @@ fn the_fill_moves_between_readings_only_when_both_ends_support_it() {
     let kit = Kit::new();
     let fill = |m: &MeterModel, next: &MeterModel| {
         let d = draw_with(&kit, &kit.cx(), m, Some(next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 120.0));
-        placed(&d.layout, "r").row.marks.iter().find_map(|mk| if let crate::row::Mark::Fill { rect, .. } = mk { Some(*rect) } else { None }).unwrap()
+        placed(&d.layout, "r").row.marks.iter().find_map(|mk| if let crate::meter::row::Mark::Fill { rect, .. } = mk { Some(*rect) } else { None }).unwrap()
     };
     let moving = fill(&one(known(20), known(100)), &one(known(60), known(100)));
     assert!(moving.to.x1 > moving.from.x1, "exact to exact glides");
@@ -551,14 +551,14 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
     let columns = Columns { height: kit.styles.card.meter_height, name: kit.styles.card.meter_name, ..Columns::fit(Presence::of(&m), widest, 360.0, &m.spec.0, &cx) };
     let row = place(&mut f, None, (40.0, 400.0), &columns, &m.spec.0, &cx);
     let mut out: Out<()> = Out::new();
-    crate::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, None, &cx);
+    crate::meter::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, None, &cx);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.record_count() > 0);
     for mk in &row.marks {
         let r = match mk {
-            crate::row::Mark::Track { rect, .. } | crate::row::Mark::Art { rect, .. } => Some(*rect),
-            crate::row::Mark::Fill { rect, .. } => Some(rect.from),
+            crate::meter::row::Mark::Track { rect, .. } | crate::meter::row::Mark::Art { rect, .. } => Some(*rect),
+            crate::meter::row::Mark::Fill { rect, .. } => Some(rect.from),
             _ => None,
         };
         if let Some(r) = r {
@@ -861,7 +861,7 @@ proptest! {
     #[test]
     fn any_delta_round_trips_through_bytes_and_reaches_the_next_model(a in arb_model(), b in arb_model()) {
         let d = a.diff(&b);
-        let back = crate::MeterDelta::from_bytes(&d.to_bytes()).unwrap();
+        let back = crate::meter::MeterDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
         let mut held = v(a);
         held.apply(&back).unwrap();
@@ -954,8 +954,8 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
     }
 }
 
-fn texts(row: &crate::row::Row) -> Vec<String> {
-    row.marks.iter().filter_map(|m| if let crate::row::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
+fn texts(row: &crate::meter::row::Row) -> Vec<String> {
+    row.marks.iter().filter_map(|m| if let crate::meter::row::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
 }
 
 #[test]
@@ -967,7 +967,7 @@ fn of_max_draws_both_bounds_plain() {
         b.meter("r", Who::named("Rail lines"), at_least(20), max);
         let m = b.build().unwrap().into_model();
         let d = draw(&kit, &m, 640.0, 300.0);
-        let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+        let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
         (texts(&placed(&d.layout, "r").row).concat(), tip)
     };
     let (known_max, _) = figure(known(100));
@@ -1003,9 +1003,9 @@ fn reached_tick_tracks_fill() {
     let (now, next) = (with(100), with(200));
     let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
     let row = &placed(&d.layout, "r").row;
-    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
-    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
-    let tick = row.marks.iter().find_map(|m| if let crate::row::Mark::Line { ends, .. } = m { Some(*ends) } else { None }).unwrap();
+    let fill = row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let track = row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let tick = row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Line { ends, .. } = m { Some(*ends) } else { None }).unwrap();
     let half = |a: f32, b: f32| f32::midpoint(a, b);
     let fill_end = (half(fill.from.x1, fill.to.x1) - track.x0) / track.width();
     let tick_at = (half(tick.from.0.x, tick.to.0.x) - track.x0) / track.width();
@@ -1020,7 +1020,7 @@ fn a_lower_bound_tween_draws_a_plain_fill() {
     let (now, next) = (one(at_least(100), known(100)), one(at_least(20), known(100)));
     let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
     let row = &placed(&d.layout, "r").row;
-    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let fill = row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
     assert!(fill.to.x1 < fill.from.x1, "the fill glides down to the next plain figure: {fill:?}");
     assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact));
 }
@@ -1035,7 +1035,7 @@ fn pending_extent_stays_pending() {
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "r").row.spoken.spoken;
     assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::NOT_RECORDED), "pending, said without its reason and never as missing: {said}");
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
     use widget_core::value::ValueKind as K;
@@ -1067,9 +1067,9 @@ fn zero_width_track_has_no_reading() {
             let d = draw(&kit, &m, 1.0, 120.0);
             let row = &placed(&d.layout, "r").row;
             let flat = |r: &scene_marks::Tween<Rect>| r.from.width() <= 0.0 && r.to.width() <= 0.0;
-            let empty = row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Fill { rect, .. } if flat(rect))).count();
+            let empty = row.marks.iter().filter(|m| matches!(m, crate::meter::row::Mark::Fill { rect, .. } if flat(rect))).count();
             assert_eq!(empty, 0, "{value:?} over {max:?}: a state mark without area is emitted: {:?}", row.marks);
-            let track = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Track { rect, .. } if rect.width() > 0.0));
+            let track = row.marks.iter().any(|m| matches!(m, crate::meter::row::Mark::Track { rect, .. } if rect.width() > 0.0));
             if !track {
                 assert_eq!(shown_as(&m, &d.layout, "r", "fill"), None, "{value:?} over {max:?}: a track with no width reports no fill");
             }
@@ -1099,7 +1099,7 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
     p.pose(&cx, &Clock { dt: 0.02, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false });
     let armour = MeterTarget::Row(RowKey::from("armour"));
     let l = p.layout().unwrap();
-    let settled = crate::family::tooltip(p.model().unwrap(), l, &armour).unwrap().anchor;
+    let settled = crate::meter::family::tooltip(p.model().unwrap(), l, &armour).unwrap().anchor;
     let x = l.body.centre().x;
     let (at, hit) = (0..400)
         .map(|y| Point::new(x, y as f32 + 0.5))
@@ -1184,16 +1184,16 @@ fn chips_sit_in_a_row_under_their_owner_wrap_at_the_edge_and_each_answers_for_it
     assert_eq!(eng.row.spoken.printed, "\u{2014}");
     assert_eq!(sov.row.spoken.name, "German Reich to Soviet Union");
     assert!(sov.row.spoken.spoken.contains("12 Mar 1941") && sov.row.spoken.spoken.contains("1 Jan 1936"), "{}", sov.row.spoken.spoken);
-    assert!(sov.row.marks.iter().all(|mk| !matches!(mk, crate::row::Mark::Track { .. } | crate::row::Mark::Fill { .. })), "a chip draws no track");
+    assert!(sov.row.marks.iter().all(|mk| !matches!(mk, crate::meter::row::Mark::Track { .. } | crate::meter::row::Mark::Fill { .. })), "a chip draws no track");
 
-    let at = |p: &crate::Placed, c: crate::ChipSpot| Point::new(f32::midpoint(c.x0, c.x1), d.layout.rows_top + p.top - d.layout.scroll + p.height * 0.5);
+    let at = |p: &crate::meter::Placed, c: crate::meter::ChipSpot| Point::new(f32::midpoint(c.x0, c.x1), d.layout.rows_top + p.top - d.layout.scroll + p.height * 0.5);
     let hit = |pt: Point| match d.scene.hit(pt).and_then(|k| d.picture.target(k)) {
         Some(Target::Body(t)) => Some(t),
         _ => None,
     };
     assert_eq!(hit(at(sov, s)), Some(MeterTarget::Row(RowKey::from("GER>SOV"))), "each chip is its own hover target");
     assert_eq!(hit(at(eng, e)), Some(MeterTarget::Row(RowKey::from("GER>ENG"))));
-    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("GER>SOV"))).unwrap();
+    let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("GER>SOV"))).unwrap();
     assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
     let rows: Vec<(String, TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
     assert_eq!(rows, [("Broken".to_owned(), TipValue::Text("12 Mar 1941".into())), ("Started".to_owned(), TipValue::Text("1 Jan 1936".into()))]);

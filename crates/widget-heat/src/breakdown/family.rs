@@ -3,10 +3,10 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Out, Previous, Value};
 
-use crate::facts;
-use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
-use crate::level::{self, Piece, Shown, Step, Tree};
-use crate::model::{BreakdownDelta, BreakdownModel, col};
+use crate::breakdown::facts;
+use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
+use crate::breakdown::level::{self, Piece, Shown, Step, Tree};
+use crate::breakdown::model::{BreakdownDelta, BreakdownModel, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -103,7 +103,7 @@ impl Family for Breakdown {
     }
 
     fn marks(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
-        crate::marks::marks(model, layout, state, cx, out);
+        crate::breakdown::marks::marks(model, layout, state, cx, out);
     }
 
     fn reduce(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, input: &Input<Piece>, cx: &Ctx<'_>) -> (BreakdownState, Vec<Intent>) {
@@ -120,7 +120,7 @@ impl Family for Breakdown {
             match e {
                 ListEvent::Activate(Piece::Legend(k)) if widget_core::legend_toggle::is_more(k.as_str()) => next.legend_open = !next.legend_open,
                 ListEvent::Activate(Piece::Legend(k)) => {
-                    let ids = crate::mosaic::toggled_ids(&layout.level);
+                    let ids = crate::breakdown::mosaic::toggled_ids(&layout.level);
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, k.as_str()));
                 }
                 ListEvent::Activate(piece) => {
@@ -196,7 +196,7 @@ impl Family for Breakdown {
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
         let anchor = match (model.spec.0.form, layout.dial) {
-            (crate::Form::Ring, Some(d)) if *target != Piece::Whole => d,
+            (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };
         Some(Tooltip { anchor, ..tip })

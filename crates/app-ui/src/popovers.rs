@@ -124,6 +124,8 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
 }
 
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
+pub const CANT_PIN_NOW: &str = "Can’t Pin Now";
+pub const GROUPS_UNAVAILABLE: &str = "Groups Unavailable";
 
 pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
@@ -541,7 +543,7 @@ fn measure_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, se
 }
 
 fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::picker::{self, PickerAction, PickerConfig, PickerEntry};
+    use crate::components::picker::{self, PickerConfig, PickerEntry};
     let Some((spec, many)) = crate::catalogue::header_rows(&placement.view) else { return };
     let Some(choices) = spec.kind.choices() else { return };
     let multi = matches!(spec.kind, views::OptionKind::Rows(_));
@@ -568,7 +570,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
         entries.push(row_entry(row, label, chosen.contains(&row.key.as_str())));
     }
-    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
+    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| (*key).to_owned()).collect() };
     let head = chosen_head(many, chosen.len());
     let c = m.kit.c;
     let action = picker::picker(
@@ -582,7 +584,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
             loading: false,
             error,
             empty_message: NOTHING_TO_CHOOSE,
-            no_match: &|query| format!("{query} isn’t among the choices at this hour."),
+            no_match: crate::components::picker::NO_MATCHING_CHOICES,
             gone: &gone,
             autofocus_search: true,
             retry: false,
@@ -590,7 +592,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
         },
         &entries,
     );
-    if let Some(action) = action.filter(|action| !matches!(action, PickerAction::Retry)) {
+    if let Some(action) = action.filter(|action| !retried(action, acts)) {
         acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows))));
     }
 }
@@ -864,7 +866,7 @@ pub fn chosen_first<'a, T>(rows: &'a [T], chosen: &[&str], key: impl Fn(&T) -> &
 fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, unset: app_state::layout::Unset, chooser: &CountryChooser<'_>) -> Option<OptionValue> {
     use crate::components::picker::{self, PickerConfig, PickerEntry};
     let c = m.kit.c;
-    let (spec, choices) = crate::catalogue::choices(&placement.view, &option.name)?;
+    let (_, choices) = crate::catalogue::choices(&placement.view, &option.name)?;
     let multi = matches!(option.kind, OptionKind::Rows { .. });
     let chosen: Vec<&str> = match placement.options.get(&option.name) {
         Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
@@ -908,7 +910,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
             entries.push(row_entry(row, label, selected));
         }
     }
-    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
+    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| (*key).to_owned()).collect() };
     let head = chosen_head(&option.label, chosen.len());
     let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).min_width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
     let picker_height = m.kit.menu.picker_row_height * c.picker_shown_rows_count as f32;
@@ -924,7 +926,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
                 loading: false,
                 error,
                 empty_message: NOTHING_TO_CHOOSE,
-                no_match: &|query| format!("{query} isn’t among the choices at this hour."),
+                no_match: crate::components::picker::NO_MATCHING_CHOICES,
                 gone: &gone,
                 autofocus_search: true,
                 retry: false,
@@ -932,7 +934,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
             },
             &entries,
         );
-        let action = action.filter(|action| !matches!(action, crate::components::picker::PickerAction::Retry))?;
+        let action = action.filter(|action| !matches!(action, crate::components::picker::PickerAction::Retry | crate::components::picker::PickerAction::Details(_)))?;
         if !multi {
             s.scope.close();
         }
@@ -1132,7 +1134,7 @@ pub const CHOOSE_COUNTRIES: &str = "Choose";
 pub const ADD_COUNTRY: &str = "Add Country…";
 pub const GROUPS: &str = "Groups";
 pub const ALL_COUNTRIES: &str = "All";
-pub const EVERY_COUNTRY: &str = "Showing every country in this recording.";
+pub const EVERY_COUNTRY: &str = "All Countries Shown";
 pub const CHOOSE_BY: &str = "Choose Countries By";
 pub const MEMBERS: &str = "Members";
 const MULTI_MODES: &[(MultiMode, &str)] = &[(MultiMode::Top, TOP_COUNTRIES), (MultiMode::Choose, CHOOSE_COUNTRIES), (MultiMode::Groups, GROUPS)];
@@ -1150,11 +1152,13 @@ fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
 }
 
 fn retried(action: &crate::components::picker::PickerAction, acts: &mut Vec<Act>) -> bool {
-    let retry = matches!(action, crate::components::picker::PickerAction::Retry);
-    if retry {
-        acts.push(Act::RetryCountries);
+    use crate::components::picker::PickerAction;
+    match action {
+        PickerAction::Retry => acts.push(Act::RetryCountries),
+        PickerAction::Details(detail) => acts.push(Act::ShowDetail(crate::chrome::FailureDetail { title: crate::components::picker::COUNTRIES_UNAVAILABLE.to_owned(), detail: detail.clone() })),
+        PickerAction::Unset | PickerAction::Choose(_) => return false,
     }
-    retry
+    true
 }
 
 fn apply_picker_action(action: crate::components::picker::PickerAction, multi: bool, chosen: &[&str], one: fn(Option<String>) -> OptionValue, many: fn(Vec<String>) -> OptionValue) -> OptionValue {
@@ -1173,8 +1177,8 @@ fn apply_picker_action(action: crate::components::picker::PickerAction, multi: b
             }
             many(next)
         }
-        (PickerAction::Retry, false) => one(chosen.first().map(|key| (*key).to_owned())),
-        (PickerAction::Retry, true) => many(chosen.iter().map(|key| (*key).to_owned()).collect()),
+        (PickerAction::Retry | PickerAction::Details(_), false) => one(chosen.first().map(|key| (*key).to_owned())),
+        (PickerAction::Retry | PickerAction::Details(_), true) => many(chosen.iter().map(|key| (*key).to_owned()).collect()),
     }
 }
 
@@ -1195,7 +1199,7 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
         loading,
         error,
         empty_message: NO_COUNTRIES_HERE,
-        no_match: &|query| format!("{query} isn’t in this recording at this date."),
+        no_match: crate::components::picker::NO_MATCHING_COUNTRIES,
         gone,
         autofocus_search: autofocus,
         head: None,
@@ -1203,7 +1207,7 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
     }
 }
 
-pub const NO_COUNTRIES_HERE: &str = "No countries at this date.";
+pub const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
 
 fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
@@ -1369,7 +1373,7 @@ fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, o
     }
     let (pending, error) = picker::countries_status(&ctx);
     let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))).collect();
-    let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| format!("{tag} isn’t in this recording at this date.")).collect() };
+    let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect() };
     let config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &gone, true, true);
     let action = picker::picker(m, config, &entries);
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
@@ -1416,7 +1420,11 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
         }
     }
     match held {
-        Some(Err(why)) => padded(m, |m| m.note(why)),
+        Some(Err(why)) => {
+            let shown = chrome_controls::status::failure(GROUPS_UNAVAILABLE, "", why);
+            let press = m.status(Id::new(("groups unavailable", placement.id.0)), &shown);
+            acts.extend(kit_ui::status_act(press, &shown, || None));
+        }
         None => padded(m, |m| m.note(NOT_READ_YET)),
         Some(Ok(_)) => {}
     }
@@ -1488,7 +1496,7 @@ fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser
                 for country in chooser.list {
                     entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
-                let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| format!("{tag} isn’t in this recording at this date.")).collect() };
+                let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect() };
                 let mut config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), per_height, false, pending && chooser.list.is_empty(), error.as_deref(), &gone, index == 0, error.is_some());
                 config.search_placeholder = crate::header::FIND_A_COUNTRY;
                 let action = picker::picker(m, config, &entries);
@@ -1499,7 +1507,7 @@ fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser
                 }
             }
             OptionKind::Row { unset } | OptionKind::Rows { unset } => {
-                let Some((spec, choices)) = crate::catalogue::choices(&placement.view, &option.name) else { continue };
+                let Some((_, choices)) = crate::catalogue::choices(&placement.view, &option.name) else { continue };
                 let multi = matches!(option.kind, OptionKind::Rows { .. });
                 let chosen: Vec<&str> = match placement.options.get(&option.name) {
                     Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
@@ -1542,7 +1550,7 @@ fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser
                         entries.push(row_entry(row, label.as_ref(), selected));
                     }
                 }
-                let gone: Vec<String> = if listed_rows.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed_rows.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
+                let gone: Vec<String> = if listed_rows.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed_rows.iter().any(|row| row.key == key)).map(|key| (*key).to_owned()).collect() };
                 let action = picker::picker(
                     m,
                     PickerConfig {
@@ -1554,7 +1562,7 @@ fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser
                         loading: false,
                         error: row_error,
                         empty_message: NOTHING_TO_CHOOSE,
-                        no_match: &|query| format!("{query} isn’t among the choices at this hour."),
+                        no_match: crate::components::picker::NO_MATCHING_CHOICES,
                         gone: &gone,
                         autofocus_search: index == 0,
                         head: None,
@@ -1679,7 +1687,7 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
                     (Some(valid), _, _) => acts.push(set(Change::Time(TimeMode::Pin(valid)))),
                     (None, Some(b), Some(hour)) => match validate_hour(b, hour) {
                         Ok(valid) => acts.push(set(Change::Time(TimeMode::Pin(valid)))),
-                        Err(err) => refused = Some(format!("Can’t pin now: {}", err.message())),
+                        Err(err) => refused = Some(err.reason()),
                     },
                     _ => {}
                 }
@@ -1695,23 +1703,8 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
         }
     }
 
-    let needs_pin = !has_campaign && times.contains(&TimeKind::Pin);
-    let needs_range = !has_campaign && times.contains(&TimeKind::Range);
-    let campaign_note = match (needs_pin, needs_range) {
-        (true, true) => Some("Load a campaign to pin a moment or choose a date range."),
-        (true, false) => Some("Load a campaign to pin a moment."),
-        (false, true) => Some("Load a campaign to choose a date range."),
-        (false, false) => None,
-    };
-    if campaign_note.is_some() || refused.is_some() {
-        padded(m, |m| {
-            if let Some(note) = campaign_note {
-                m.note(note);
-            }
-            if let Some(err) = &refused {
-                m.wrapped(err, TypeRole::Label, c.negative_ink);
-            }
-        });
+    if let Some(reason) = &refused {
+        m.status(Id::new(("time refused", placement.id.0)), &kit_ui::Status::failed(CANT_PIN_NOW).reason(reason));
     }
 
     match placement.time {
@@ -1742,7 +1735,7 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
                         refused = None;
                         acts.push(set(Change::Time(TimeMode::Pin(valid))));
                     }
-                    Err(err) => refused = Some(format!("Can’t pin now: {}", err.message())),
+                    Err(err) => refused = Some(err.reason()),
                 }
             }
         }

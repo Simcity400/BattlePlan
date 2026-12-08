@@ -492,6 +492,7 @@ dependencies = [
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-weather",
+ "dashboard-engine",
  "dashboard-host",
  "dataset",
  "dev-dylib-runtime",
@@ -504,12 +505,22 @@ dependencies = [
  "replay-capture-spool",
  "replay-files",
  "replay-identity",
+ "scene-marks",
  "test-unify",
  "viewer-playback",
  "viewer-scene-base",
  "viewer-tooltip",
+ "views",
+ "widget-bars",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
  "widget-frame",
+ "widget-heat",
  "widget-models",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
 ]
@@ -14338,6 +14349,7 @@ name = "viewer"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -16737,12 +16749,8 @@ dependencies = [
 name = "widget-breakdown"
 version = "0.1.0"
 dependencies = [
- "proptest",
- "scene-marks",
- "scene-style",
  "test-unify",
- "widget-core",
- "widget-frame",
+ "widget-heat",
  "widget-models",
 ]
 
@@ -16756,7 +16764,6 @@ dependencies = [
  "test-unify",
  "widget-core",
  "widget-frame",
- "widget-meter",
  "widget-models",
 ]
 
@@ -16823,7 +16830,6 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
- "widget-breakdown",
  "widget-core",
  "widget-frame",
  "widget-models",
@@ -16833,12 +16839,8 @@ dependencies = [
 name = "widget-meter"
 version = "0.1.0"
 dependencies = [
- "proptest",
- "scene-marks",
- "scene-style",
  "test-unify",
- "widget-core",
- "widget-frame",
+ "widget-card",
  "widget-models",
 ]
 

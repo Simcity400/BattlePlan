@@ -17,7 +17,6 @@ blake3.workspace = true
 job-priority.workspace = true
 platform.workspace = true
 rayon.workspace = true
-replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

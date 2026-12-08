@@ -10,8 +10,8 @@ use widget_core::out::Eased;
 use widget_core::paint::missing_stub;
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
-use crate::facts::{Facts, Heading, fill_shown, fraction, name_of, shown_of, text_of};
-use crate::model::{Media, MeterModel, MeterSpec};
+use crate::meter::facts::{Facts, Heading, fill_shown, fraction, name_of, shown_of, text_of};
+use crate::meter::model::{Media, MeterModel, MeterSpec};
 
 const PAIRED: &str = "\u{203a}";
 
@@ -26,7 +26,7 @@ pub struct Presence {
 impl Presence {
     pub fn of(model: &MeterModel) -> Self {
         let t = &model.rows;
-        let cols = crate::facts::Cols::of(t);
+        let cols = crate::meter::facts::Cols::of(t);
         let chip = |i: usize| cols.line.is_some_and(|c| !matches!(t.cell(i, c), Cell::Empty));
         let any = |c: Option<usize>, chips: bool| c.is_some_and(|c| (0..t.len()).any(|i| (chips || !chip(i)) && !matches!(t.cell(i, c), Cell::Empty)));
         Presence { media: any(cols.art, true) || any(cols.pair_art, true), pair: any(cols.pair, false), sub: any(cols.sub, false), note: any(cols.note, false) }
@@ -72,11 +72,11 @@ impl Columns {
         let desired_track = (inner * st.track_ratio).round().clamp(st.track_min, st.track_max);
         let max_name = (room - st.track_min).max(0.0);
         let name = (room - desired_track).max(min_name).min(max_name).max(0.0);
-        let sub = presence.sub && spec.height == crate::model::Height::Regular;
+        let sub = presence.sub && spec.height == crate::meter::model::Height::Regular;
         let height = match spec.height {
-            crate::model::Height::Compact => st.compact_row_height,
-            crate::model::Height::Regular if sub => st.sub_row_height,
-            crate::model::Height::Regular => st.row_height,
+            crate::meter::model::Height::Compact => st.compact_row_height,
+            crate::meter::model::Height::Regular if sub => st.sub_row_height,
+            crate::meter::model::Height::Regular => st.row_height,
         };
         Columns { media, pair, name, figure, note, height, sub }
     }

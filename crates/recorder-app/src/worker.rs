@@ -3,6 +3,7 @@ use crate::{
     host::{AppEvent, Host},
     panel,
     fault::Notice,
+    recordings::Shelves,
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
     words,
     targets, tray,
@@ -14,9 +15,9 @@ use recorder::controller::{
 use replay_files::recording_files;
 use replay_settings::{
     exit::{Exit, Receipt, What},
-    recorder_settings::RecorderSettings,
+    recorder_settings::{self, RecorderSettings},
+    shared_folders::{SharedFolders, Store},
 };
-use replay_data::scope::CaptureMode;
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -344,22 +345,44 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn save_folder(settings: &RecorderSettings) -> PathBuf {
-    settings.effective_save_folder()
+pub fn shelves() -> Shelves {
+    let settings = RecorderSettings::load().unwrap_or_else(|error| {
+        eprintln!("Recorder settings could not be read: {error}");
+        RecorderSettings::default()
+    });
+    let (folders, default, unread) = shared_folders();
+    Shelves { settings, folders, default, unread }
 }
 
-fn keep_session_root(settings: &Path, root: &Path) {
-    match RecorderSettings::update_at(settings, |settings| settings.keep_session_root(root.to_path_buf())) {
-        Ok(applied) => drop(applied.logged("The session's save folder")),
-        Err(error) => eprintln!("The session's save folder could not be kept listed: {error}"),
+pub fn shared_folders() -> (SharedFolders, PathBuf, Option<String>) {
+    let read = Store::process().and_then(|store| store.read().map(|read| (read, store.default_recordings)));
+    match read {
+        Ok((read, default)) => {
+            for warning in &read.warnings {
+                eprintln!("Shared folders: {warning}");
+            }
+            (read.folders, default, None)
+        }
+        Err(error) => (SharedFolders::default(), recorder_settings::default_save_folder(), Some(error.to_string())),
     }
 }
 
-fn save_root(settings: &RecorderSettings) -> Result<PathBuf, String> {
-    let root = save_folder(settings);
+fn keep_session_root(root: &Path) {
+    let kept = Store::process().and_then(|store| {
+        let default = store.default_recordings.clone();
+        store.change(|folders| Ok(folders.keep_session_root(root.to_path_buf(), &default)))
+    });
+    match kept {
+        Ok(applied) => drop(applied.logged("The session's recordings folder")),
+        Err(error) => eprintln!("The session's recordings folder could not be kept listed: {error}"),
+    }
+}
+
+fn save_root(shelves: &Shelves) -> Result<PathBuf, String> {
+    let root = shelves.root();
     fs::create_dir_all(&root)
         .and_then(|()| root.canonicalize())
-        .map_err(|error| format!("Save folder {}: {error}", root.display()))
+        .map_err(|error| format!("Recordings folder {}: {error}", root.display()))
 }
 
 struct GameProbe {
@@ -492,7 +515,6 @@ struct SessionAdmission<'a> {
     settings: &'a Path,
     root: &'a Path,
     target: &'a Path,
-    mode: CaptureMode,
     manual: bool,
     manual_campaign: RefCell<Option<String>>,
     first_loaded: Box<dyn Fn() -> Option<String> + 'a>,
@@ -516,7 +538,7 @@ impl SessionAdmission<'_> {
             return Err(Refusal::Off);
         }
         let target =
-            targets::session_target_at(self.settings, self.root, campaign, recorded, self.mode);
+            targets::session_target_at(self.settings, self.root, campaign, recorded);
         if let Ok((_, true)) = target {
             (self.used_up)();
         }
@@ -610,6 +632,7 @@ impl Recorder {
                 can_stop: inner.capturing
                     && inner.snapshot.phase == Phase::Recording
                     && !inner.snapshot.stopping,
+                saving: saving_to_quit || inner.snapshot.phase == Phase::Saving || inner.snapshot.stopping,
             };
             (published, shown)
         };
@@ -853,10 +876,11 @@ impl Recorder {
                 self.update(app, |_| {});
                 return;
             }
-            let settings = RecorderSettings::load().unwrap_or_else(|error| {
-                eprintln!("Recorder settings could not be read: {error}");
-                RecorderSettings::default()
-            });
+            let shelves = shelves();
+            let settings = &shelves.settings;
+            if self.lock().snapshot.folders_unread != shelves.unread {
+                self.update(app, |inner| inner.snapshot.folders_unread.clone_from(&shelves.unread));
+            }
             let manual = std::mem::take(&mut self.lock().record_requested);
             let listed = controller::game_processes().map(|found| {
                 let choice = controller::choose_game(&found);
@@ -872,7 +896,7 @@ impl Recorder {
             });
             if let Ok((_, look)) = &listed {
                 if look.pass
-                    && let Some(retry) = self.end_abandoned(app, &settings)
+                    && let Some(retry) = self.end_abandoned(app, &shelves)
                 {
                     abandoned_retry.after(retry);
                     ended_abandoned = true;
@@ -886,15 +910,15 @@ impl Recorder {
             match listed.map(|(choice, _)| choice) {
                 Err(error) => self.idle(
                     app,
-                    &settings,
+                    &shelves,
                     true,
                     None,
                     Some(words::trouble(controller::trouble(&error, false), &error)),
                 ),
-                Ok(Discovery::None) => self.idle(app, &settings, false, None, None),
+                Ok(Discovery::None) => self.idle(app, &shelves, false, None, None),
                 Ok(Discovery::Several(several)) => self.idle(
                     app,
-                    &settings,
+                    &shelves,
                     true,
                     None,
                     Some(words::several_games(several.0.len(), &several.to_string())),
@@ -947,7 +971,7 @@ impl Recorder {
                         let started = loaded
                             .as_ref()
                             .map(|loaded| (loaded.campaign.clone(), loaded.load));
-                        let ended = self.capture(app, selected, &settings, manual, loaded, probe);
+                        let ended = self.capture(app, selected, &shelves, manual, loaded, probe);
                         held = ended.hold.map(|hold| match hold {
                             Hold::Game => Held::game(start),
                             Hold::Load => Held {
@@ -959,7 +983,7 @@ impl Recorder {
                         handover = ended.handover.map(|campaign| (start, campaign));
                         continue;
                     }
-                    self.idle(app, &settings, true, loaded.as_ref(), None);
+                    self.idle(app, &shelves, true, loaded.as_ref(), None);
                 }
             }
             self.wait(Duration::from_secs(1));
@@ -971,10 +995,10 @@ impl Recorder {
         Some(receipt.carry(pass))
     }
 
-    fn end_abandoned(&self, app: &Host, settings: &RecorderSettings) -> Option<bool> {
+    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
         let retry = self.abandoned_pass(|| {
             let mut retry = false;
-            for root in settings.session_roots() {
+            for root in shelves.folders.session_roots(&shelves.default) {
                 let root = root.canonicalize().unwrap_or(root);
                 let pass = controller::end_abandoned_sessions(&root);
                 for error in pass.errors {
@@ -991,14 +1015,14 @@ impl Recorder {
     fn idle(
         &self,
         app: &Host,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         game_running: bool,
         loaded: Option<&LoadedCampaign>,
         problem: Option<Notice>,
     ) {
         let named = loaded.and_then(|loaded| {
-            let root = save_root(settings).ok()?;
-            let folder = targets::current_folder(settings, &root, &loaded.campaign);
+            let root = save_root(shelves).ok()?;
+            let folder = targets::current_folder(&shelves.settings, &root, &loaded.campaign);
             let recording = self.recordings().idle.get(&folder, &loaded.campaign);
             let bytes = recording.as_ref().and_then(|recording| fs::metadata(recording).ok()).map(|metadata| metadata.len());
             Some((loaded.clone(), recording, bytes))
@@ -1016,7 +1040,7 @@ impl Recorder {
         let saved = shown.and_then(|(folder, campaign)| self.recordings().saved.get(&folder, &campaign));
         self.update(app, |inner| {
             inner.game_running = game_running;
-            let automatic = settings.record_every_campaign;
+            let automatic = shelves.settings.record_every_campaign;
             if inner.result {
                 inner.snapshot.automatic = automatic;
                 if let Some(saved) = saved {
@@ -1051,7 +1075,7 @@ impl Recorder {
         &self,
         app: &Host,
         selected: GameProcess,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         manual: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
@@ -1069,24 +1093,25 @@ impl Recorder {
             return Ended::again();
         };
         self.update(app, |inner| inner.capturing = true);
-        receipt.carry(|| self.capture_admitted(app, game, settings, manual, loaded, probe))
+        receipt.carry(|| self.capture_admitted(app, game, shelves, manual, loaded, probe))
     }
 
     fn capture_admitted(
         &self,
         app: &Host,
         game: controller::OpenedGame,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         manual: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
     ) -> Ended {
+        let settings = &shelves.settings;
         let folders = (|| -> Result<(PathBuf, PathBuf, PathBuf), String> {
-            let root = save_root(settings)?;
+            let root = save_root(shelves)?;
             let target = match &loaded {
                 Some(loaded) => {
                     let (target, used_up) =
-                        targets::session_target(&root, &loaded.campaign, settings.capture_mode)?;
+                        targets::session_target(&root, &loaded.campaign)?;
                     if used_up {
                         settings_used(app);
                     }
@@ -1094,7 +1119,7 @@ impl Recorder {
                 }
                 None => root.clone(),
             };
-            let user = match &settings.user_folder {
+            let user = match &shelves.folders.user {
                 Some(folder) => folder.clone(),
                 None => controller::resolve_user_directory()?,
             };
@@ -1137,7 +1162,6 @@ impl Recorder {
             inner.snapshot = Snapshot {
                 phase: Phase::Waiting,
                 automatic,
-                capture_mode: Some(settings.capture_mode.name()),
                 ..Snapshot::default()
             };
             if let Some((loaded, recording, bytes)) = opening {
@@ -1160,7 +1184,6 @@ impl Recorder {
             settings: &settings_path,
             root: &root,
             target: &target,
-            mode: settings.capture_mode,
             manual,
             manual_campaign: RefCell::new(
                 manual
@@ -1221,16 +1244,17 @@ impl Recorder {
                 session,
                 status,
                 names,
+                recordings,
             } => {
                 started.set(true);
                 let target = writes_into.borrow();
                 if session_dir.borrow().is_none() {
                     session_dir.replace(Some(session.to_path_buf()));
                     self.lock().session = Some((session.to_path_buf(), target.clone()));
-                    keep_session_root(&settings_path, &root);
+                    keep_session_root(&root);
                 }
                 if !self.control.stopping() {
-                    self.live(app, &target, session, status, names, probe);
+                    self.live(app, &target, session, status, (names, recordings), probe);
                 }
             }
             Stage::Saving { .. } => self.update(app, |inner| {
@@ -1248,7 +1272,6 @@ impl Recorder {
             output: &root,
             target: &target,
             user: &user,
-            capture_mode: settings.capture_mode,
             admit: &admit,
             loaded: &current,
             opening: loaded
@@ -1279,6 +1302,9 @@ impl Recorder {
         self.update(app, |inner| {
             if let Some(waiting) = waiting {
                 inner.set_aside = waiting.to_vec();
+                let unsaved: Vec<&Waiting> = waiting.iter().filter(|waiting| !waiting.saving).collect();
+                inner.snapshot.waiting = unsaved.len();
+                inner.snapshot.waiting_name = unsaved.first().and_then(|waiting| inner.names.get(&waiting.campaign)).cloned();
             }
             if let Some(error) = failure {
                 let problem = words::trouble(controller::trouble(&error, true), &error);
@@ -1295,7 +1321,7 @@ impl Recorder {
         target: &Path,
         session: &Path,
         status: Option<&Value>,
-        names: &BTreeMap<String, String>,
+        (names, recordings): (&BTreeMap<String, String>, &BTreeMap<String, PathBuf>),
         probe: Option<&Probe>,
     ) {
         let live = status.map(snapshot::read_live).unwrap_or_default();
@@ -1303,20 +1329,19 @@ impl Recorder {
         let (recording, earlier) = match &live.campaign {
             Some(campaign) => {
                 let cached = self.lock().earlier.clone();
-                match cached {
-                    Some((id, recording, bytes)) if &id == campaign => (recording, bytes),
+                let opened = match cached {
+                    Some((id, opened, _)) if &id == campaign => opened,
                     _ => {
-                        let recording = targets::recording(target, campaign);
-                        let bytes = recording
-                            .as_ref()
-                            .and_then(|recording| fs::metadata(recording).ok())
-                            .map(|metadata| metadata.len());
-                        self.lock().earlier = Some((campaign.clone(), recording.clone(), bytes));
-                        (recording, bytes)
+                        let opened = targets::recording(target, campaign);
+                        self.lock().earlier = Some((campaign.clone(), opened.clone(), None));
+                        opened
                     }
-                }
+                };
+                let current = recordings.get(campaign).cloned().or_else(|| opened.clone());
+                let bytes = current.as_ref().and_then(|recording| fs::metadata(recording).ok()).map(|metadata| metadata.len());
+                (LiveFile { continued: opened.is_some(), current }, bytes)
             }
-            None => (None, None),
+            None => (LiveFile::default(), None),
         };
         let name = live
             .campaign
@@ -1367,7 +1392,6 @@ impl Recorder {
             self.update(app, |inner| {
                 inner.capturing = false;
                 inner.session = None;
-                inner.snapshot.capture_mode = None;
                 inner.result = true;
                 inner.set_aside.clear();
                 let snapshot = &mut inner.snapshot;
@@ -1418,7 +1442,6 @@ impl Recorder {
                 self.update(app, |inner| {
                     inner.capturing = false;
                     inner.session = None;
-                    inner.snapshot.capture_mode = None;
                     inner.result = true;
                     inner.set_aside.clear();
                     let snapshot = &mut inner.snapshot;
@@ -1440,7 +1463,6 @@ impl Recorder {
                 inner.capturing = false;
                 inner.session = None;
                 inner.set_aside.clear();
-                inner.snapshot.capture_mode = None;
                 inner.snapshot.stopping = false;
                 if unsaved {
                     inner.result = true;
@@ -1489,7 +1511,6 @@ impl Recorder {
             inner.capturing = false;
             inner.session = None;
             inner.set_aside.clear();
-            inner.snapshot.capture_mode = None;
             inner.sticky = Some(problem.clone());
             let snapshot = &mut inner.snapshot;
             snapshot.phase = Phase::NotRecording;
@@ -1539,14 +1560,19 @@ fn accept_stop(inner: &mut Inner, control: &Control, discard: bool, session: u64
 }
 
 fn loaded_live(mut live: snapshot::Live, loaded: Option<LoadedCampaign>) -> snapshot::Live {
-    if let Some(loaded) = loaded
-        && live.campaign.as_deref() != Some(loaded.campaign.as_str())
-    {
+    let Some(loaded) = loaded else { return live };
+    if live.campaign.as_deref() != Some(loaded.campaign.as_str()) {
         live.campaign = Some(loaded.campaign);
-        live.hour = Some(loaded.hour);
         live.flag_keys = None;
     }
+    live.hour = Some(loaded.hour);
     live
+}
+
+#[derive(Debug, Default)]
+struct LiveFile {
+    continued: bool,
+    current: Option<PathBuf>,
 }
 
 fn fold_live(
@@ -1555,7 +1581,7 @@ fn fold_live(
     session: &Path,
     names: &BTreeMap<String, String>,
     name: Option<String>,
-    recording: Option<PathBuf>,
+    recording: LiveFile,
     earlier: Option<u64>,
 ) {
     if let Some(hours) = live.hours {
@@ -1579,11 +1605,16 @@ fn fold_live(
         }
         snapshot.campaign = Some(campaign);
         snapshot.name = name;
-        snapshot.continued = recording.is_some();
-        snapshot.recording = recording.map(|path| path.display().to_string());
+        snapshot.continued = recording.continued;
+        snapshot.recording = recording.current.map(|path| path.display().to_string());
         snapshot.hour = live.hour.or(snapshot.hour);
         snapshot.saved_bytes = earlier;
         snapshot.spool_bytes = live.spool_bytes;
+        snapshot.size_bytes = match (earlier, live.spool_bytes, &snapshot.recording) {
+            (Some(file), Some(spool), Some(_)) => Some(file + spool),
+            (None, Some(spool), None) => Some(spool),
+            _ => None,
+        };
     }
     if live.build_warning.is_some() {
         snapshot.build_warning = live.build_warning;
@@ -2140,30 +2171,42 @@ mod tests {
         let read = snapshot::read_live(
             &serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 9, "spool_bytes": 4096}),
         );
-        fold_live(&mut inner, read, session, &names, None, None, None);
+        fold_live(&mut inner, read, session, &names, None, LiveFile::default(), None);
         assert_eq!((inner.hours, inner.snapshot.spool_bytes), (12, Some(4096)));
+        assert_eq!(inner.snapshot.size_bytes, Some(4096), "with no recording file yet the spool is all there is on disk");
+        let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 10, "spool_bytes": 4096}));
+        fold_live(&mut inner, read, session, &names, None, recording, Some(1 << 20));
+        assert_eq!(inner.snapshot.size_bytes, Some((1 << 20) + 4096), "the recording file and the spool together");
+        let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 10, "spool_bytes": 4096}));
+        fold_live(&mut inner, read, session, &names, None, recording, None);
+        assert_eq!(inner.snapshot.size_bytes, None, "a recording whose size couldn’t be read has no size, not the spool’s");
         let unread = snapshot::Live {
             campaign: Some(CAMPAIGN.into()),
             hour: Some(10),
             ..snapshot::Live::default()
         };
-        fold_live(&mut inner, unread, session, &names, None, None, None);
+        fold_live(&mut inner, unread, session, &names, None, LiveFile::default(), None);
         assert_eq!(inner.snapshot.spool_bytes, None);
+        assert_eq!(inner.snapshot.size_bytes, None);
         assert_eq!(inner.hours, 12);
         assert_eq!(inner.snapshot.phase, Phase::Recording);
     }
 
     #[test]
-    fn a_campaign_loaded_since_the_last_written_hour_is_the_live_one() {
+    fn a_campaign_loaded_since_the_last_written_hour_is_the_live_one_and_the_games_clock_gives_the_date() {
         const OTHER: &str = "00000000-0000-4000-8000-000000000001";
         let status = serde_json::json!({
             "campaign": CAMPAIGN, "hours": 12, "last_hour": 9, "spool_bytes": 4096,
             "player": {"tag":"OWN","cosmetic":"","original":"OWN","group":"synthetic_group"},
         });
-        let same = loaded_live(snapshot::read_live(&status), Some(loaded(CAMPAIGN, 7)));
+        let ahead = LoadedCampaign { hour: 40, ..loaded(CAMPAIGN, 7) };
+        let same = loaded_live(snapshot::read_live(&status), Some(ahead));
         assert_eq!(
             (same.campaign.as_deref(), same.hour),
-            (Some(CAMPAIGN), Some(9))
+            (Some(CAMPAIGN), Some(40)),
+            "the game’s current hour, not the last hour the recorder wrote"
         );
         assert!(same.flag_keys.is_some());
         let other = loaded_live(snapshot::read_live(&status), Some(loaded(OTHER, 8)));
@@ -2174,7 +2217,7 @@ mod tests {
         assert_eq!(other.flag_keys, None);
         assert_eq!((other.hours, other.spool_bytes), (Some(12), Some(4096)));
         let unread = loaded_live(snapshot::read_live(&status), None);
-        assert_eq!(unread.campaign.as_deref(), Some(CAMPAIGN));
+        assert_eq!((unread.campaign.as_deref(), unread.hour), (Some(CAMPAIGN), Some(9)), "an unreadable game clock leaves the last written hour");
     }
 
     #[test]
@@ -2228,7 +2271,6 @@ mod tests {
             settings,
             root,
             target,
-            mode: CaptureMode::Full,
             manual,
             manual_campaign: RefCell::new(None),
             first_loaded: Box::new(|| None),

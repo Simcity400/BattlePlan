@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::{ArtSize, Color, Hatch, Key, Rect, RectStyle, SceneBuilder};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, StrokeRole, Tokens};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, FrameStyle, MissingStyle, RadiusRole, StrokeRole, Tokens};
 use widget_data::art::{Art, ArtAtlas, contained, lift, pixels, snapped};
 
 pub const NOT_RECORDED: &str = "Flag Not Recorded";
@@ -92,21 +92,21 @@ pub struct Placeholder {
     pub edge_width: f32,
 }
 
-pub fn placeholder(tokens: &Tokens, styles: &FamilyStyles, rect: Rect) -> Placeholder {
+pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, rect: Rect) -> Placeholder {
     let radius = tokens.radius.get(RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
     let hatch = Hatch {
-        pitch: styles.frame.hatch_pitch,
+        pitch: frame.hatch_pitch,
         width: tokens.stroke.get(StrokeRole::Hatch),
         radius,
-        line: tokens.colour(styles.missing.hatch_line).into(),
-        ground: tokens.colour(styles.missing.hatch_ground).into(),
+        line: tokens.colour(missing.hatch_line).into(),
+        ground: tokens.colour(missing.hatch_ground).into(),
     };
     Placeholder { hatch, edge: tokens.colour(ColourRole::Missing).into(), edge_width: tokens.stroke.get(StrokeRole::Hairline) }
 }
 
 pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
     let rect = snapped(rect);
-    let shown = placeholder(tokens, styles, rect);
+    let shown = placeholder(tokens, &styles.frame, &styles.missing, rect);
     b.hatch(key.child("missing"), rect, &shown.hatch);
     b.rect(key.child("missing edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
 }

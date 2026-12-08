@@ -3,10 +3,10 @@ use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
 use widget_core::{Ctx, ListState, Previous, Rows, TextValue};
 
-use crate::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
-use crate::family::Meters;
-use crate::model::MeterModel;
-use crate::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, place, place_chip, place_heading};
+use crate::meter::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
+use crate::meter::family::Meters;
+use crate::meter::model::MeterModel;
+use crate::meter::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, place, place_chip, place_heading};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MeterTarget {
@@ -159,7 +159,7 @@ impl Rows<MeterTarget> for RowsOf<'_> {
     }
 
     fn name(&self, index: usize) -> &str {
-        crate::facts::cell(&self.model.rows, index, self.layout.cols.name).text().and_then(TextValue::text).map_or("", |t| t.as_str())
+        crate::meter::facts::cell(&self.model.rows, index, self.layout.cols.name).text().and_then(TextValue::text).map_or("", |t| t.as_str())
     }
 
     fn viewport(&self) -> f32 {

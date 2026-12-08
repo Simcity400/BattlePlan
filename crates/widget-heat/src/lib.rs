@@ -1,3 +1,4 @@
+pub mod breakdown;
 mod lanes;
 mod legend;
 mod matrix;

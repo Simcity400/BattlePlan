@@ -91,6 +91,7 @@ viewer-raids = { path = "../viewer-raids" }
 viewer-combat = { path = "../viewer-combat" }
 shader-pipeline = { path = "../shader-pipeline" }
 scene-style.workspace = true
+chrome-controls.workspace = true
 content-reader-sound.workspace = true
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 bytemuck = { workspace = true, features = ["derive"] }
