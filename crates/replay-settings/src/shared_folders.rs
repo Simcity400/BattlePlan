@@ -342,7 +342,8 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("battleplan-shared-folders-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!("battleplan-shared-folders-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
     }
