@@ -394,7 +394,7 @@ fn a_month_total_with_no_reading_shown_is_not_recorded_and_a_recorded_zero_stays
     let none = losses(origin, head, true, |_| {});
     assert_eq!(said(&none).0, ["Total", "Not Recorded"], "with no parts at all the whole is not recorded either");
     let zero = losses(origin, head, true, |b| {
-        b.line("F", who("Factories", 0)).readings([(at(1940, 1, 31, 24), known(0)), (at(1940, 2, 29, 24), known(0)), (at(1940, 3, 31, 24), known(0)), (at(1940, 4, 14, 9), known(0))]);
+        b.line("F", who("Factories", 0)).readings([(at(1940, 1, 31, 24), known(0)), (at(1940, 2, 28, 24), known(0)), (at(1940, 3, 31, 24), known(0)), (at(1940, 4, 14, 9), known(0))]);
     });
     assert_eq!(said(&zero), (vec!["Total".to_owned(), "0".to_owned()], Value::known(Fixed::ZERO)), "months recorded as zero add up to a real zero");
 }

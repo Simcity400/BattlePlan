@@ -90,7 +90,8 @@ fn row(k: &str) -> Piece {
 }
 
 fn path_said(p: &Panel<Breakdown>) -> Option<String> {
-    p.semantics().into_iter().filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
+    let foot = p.body_rect().map_or(0.0, |b| b.centre().y);
+    p.semantics().into_iter().filter(|n| n.bounds.y0 > foot).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
 }
 
 #[test]
