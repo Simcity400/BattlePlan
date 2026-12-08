@@ -3014,6 +3014,7 @@ impl AirBasesShard {
         };
         let mut no_carrier: Option<cair_base::CarrierCapture<'_, M>> = None;
         let link_table = self.links.data..self.links.data + self.links.count as usize * 4;
+        let mut reg_alive = true;
         if !self.state_items.is_empty() {
             let _ = allocation::advisory(|| {
                 allocation::reserve(&mut self.state_outcomes, self.state_items.len())
@@ -3071,6 +3072,9 @@ impl AirBasesShard {
                 };
                 let row_span_end = self.log.spans.len();
                 let row_byte_end = self.log.bytes.len();
+                if !reg_alive {
+                    continue;
+                }
                 let reg_started = qpc();
                 let reg_span_start = self.log.spans.len();
                 let reg_byte_start = self.log.bytes.len();
@@ -3096,8 +3100,16 @@ impl AirBasesShard {
                         &mut self.reached,
                         Some(handle),
                         &mut pools_name_base,
-                    ) || self.log.overflowed
-                    {
+                    ) {
+                        self.registration_work.note(Work::FRESH, reg_started);
+                        self.ok = false;
+                        reg_alive = false;
+                        if self.log.overflowed {
+                            return;
+                        }
+                        continue;
+                    }
+                    if self.log.overflowed {
                         self.registration_work.note(Work::FRESH, reg_started);
                         self.ok = false;
                         return;
@@ -3121,7 +3133,8 @@ impl AirBasesShard {
                 let Some(read_demand) = reg_demand else {
                     self.registration_work.note(Work::FRESH, reg_started);
                     self.ok = false;
-                    return;
+                    reg_alive = false;
+                    continue;
                 };
                 let built = if !self.reached.lost {
                     let fresh = super::registration_store::Fresh {
@@ -3239,6 +3252,12 @@ impl AirBasesShard {
                     self.host_census_spans += self.log.spans.len() - from_spans;
                     handle
                 };
+                if !reg_alive {
+                    if let Some(carrier) = observer.as_mut() {
+                        carrier.finish_base(false);
+                    }
+                    continue;
+                }
                 let reg_started = qpc();
                 self.reached.clear();
                 optional.set_mask(2);
@@ -3268,7 +3287,15 @@ impl AirBasesShard {
                 if let Some(carrier) = observer.as_mut() {
                     carrier.finish_base(reg_ok);
                 }
-                if !reg_ok || self.log.overflowed {
+                if !reg_ok {
+                    self.ok = false;
+                    reg_alive = false;
+                    if self.log.overflowed {
+                        return;
+                    }
+                    continue;
+                }
+                if self.log.overflowed {
                     self.ok = false;
                     return;
                 }
@@ -3959,16 +3986,30 @@ pub(super) fn copy_air_bases_parallel_inner(
     let mut drained = pool.drain(..shard_count);
     let mut local = drained.next().unwrap();
     workers.extend(drained);
+    let mut local_ran = false;
     let returned = if workers.is_empty() {
+        local_ran = true;
         local.capture(memory);
         Some(Vec::new())
     } else {
         run_shards(workers, &mut || {
+            local_ran = true;
             local.capture(memory);
         })
     };
     completed.push(local);
     let Some(worker_shards) = returned else {
+        if local_ran {
+            let local_shard = &completed[0];
+            if local_shard.log.overflowed || local_shard.ace_log.overflowed {
+                job.log.overflowed = true;
+            }
+            let _ = job.log.append_log(&local_shard.log);
+            if aces_active {
+                let _ = job.log.append_log(&local_shard.ace_log);
+            }
+            merge_carrier_demand(&mut job.carrier.demand, local_shard.carrier_demand);
+        }
         completed.extend(pool);
         job.shards = completed;
         return finish_aborted_parallel_vectors(
@@ -3976,7 +4017,7 @@ pub(super) fn copy_air_bases_parallel_inner(
             memory,
             ctx.base,
             aces_active,
-            false,
+            !local_ran,
             &mut ticks,
             total_started,
         );

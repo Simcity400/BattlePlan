@@ -27,10 +27,14 @@ impl PreparedOwner {
             source.generation = Some(generation);
             source.observing = true;
             source.registry_state = Some(state);
-            source.prepare_decisions(64).map_err(|_| OWNER_STORAGE)?;
-            source.prepare_delayed(16).map_err(|_| OWNER_STORAGE)?;
-            source.seed_prepared_decisions(generation);
-            source.seed_prepared_delayed(generation);
+            if work[OwnerRegistry::Decisions as usize] {
+                source.prepare_decisions(64).map_err(|_| OWNER_STORAGE)?;
+                source.seed_prepared_decisions(generation);
+            }
+            if work[OwnerRegistry::Delayed as usize] {
+                source.prepare_delayed(16).map_err(|_| OWNER_STORAGE)?;
+                source.seed_prepared_delayed(generation);
+            }
             let mut cuts = [None; 2];
             if work[OwnerRegistry::Decisions as usize] {
                 cuts[OwnerRegistry::Decisions as usize] = Cut::take();

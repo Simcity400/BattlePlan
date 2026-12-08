@@ -373,6 +373,8 @@ impl Section {
         });
         let result: Result<(), &'static str> = (|| {
             let mut completed = returned.ok_or("advisor definition worker failed")?;
+            engine_allocation::advisory(|| engine_allocation::reserve(&mut completed, 1))
+                .map_err(|_| "advisor definition shard allocation failed")?;
             completed.push(local);
             completed.sort_unstable_by_key(|s| s.ordinal);
             let mut total_rows = 0usize;
@@ -508,8 +510,7 @@ impl Section {
                             == entry.revision
                 }));
         self.counts = Counts::default();
-        let census_certified = matches!(source, Source::Census { .. }) && certified;
-        if census_certified || self.plan.begin(&counted, certified) {
+        if self.plan.begin(&counted, certified) {
             #[cfg(feature = "advisor_profile")]
             {
                 self.diagnostic = counted.plan.get();
@@ -1657,6 +1658,8 @@ impl Modifiers {
         });
         let result: Result<(), &'static str> = (|| {
             let mut completed = returned.ok_or("advisor modifier worker failed")?;
+            engine_allocation::advisory(|| engine_allocation::reserve(&mut completed, 1))
+                .map_err(|_| "advisor modifier shard allocation failed")?;
             completed.push(local);
             completed.sort_unstable_by_key(|s| s.ordinal);
             for shard in &completed {

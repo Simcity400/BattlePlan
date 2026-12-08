@@ -1459,6 +1459,39 @@ impl<const N: usize> RawLog<N> {
         self.mark_fault(mask);
     }
 
+    pub fn commit_precopied_span(&mut self, addr: usize, bytes: &[u8], mask: u32) -> Option<usize> {
+        if self.overflowed || bytes.len() > u32::MAX as usize {
+            return None;
+        }
+        if !self.allow_unplanned_operation() {
+            return None;
+        }
+        let start = self.bytes.len();
+        let end = start.checked_add(bytes.len())?;
+        if !self.ensure_storage(1, end) {
+            return None;
+        }
+        self.bytes.storage[start..end].copy_from_slice(bytes);
+        self.bytes.used = end;
+        self.spans.push(Span {
+            addr,
+            len: bytes.len() as u32,
+            ok: true,
+            mask,
+            start: start as u32,
+            bulk: false,
+        });
+        self.raw_bytes[lowest_table(mask)] += bytes.len() as u64;
+        Some(start)
+    }
+
+    pub fn record_failed_span(&mut self, addr: usize, len: u32, mask: u32) {
+        if !self.allow_unplanned_operation() {
+            return;
+        }
+        self.note_fail(addr, len, mask);
+    }
+
     fn allow_unplanned_operation(&mut self) -> bool {
         if !self.plan.active {
             return true;

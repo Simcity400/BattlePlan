@@ -760,20 +760,32 @@ impl Dispatch {
     }
     pub(super) fn delayed_census(
         &self,
-        parts: Vec<governance::DelayedCensusPart>,
+        mut parts: Vec<governance::DelayedCensusPart>,
         memory: &impl engine_native_memory::Memory,
         base: usize,
     ) -> Result<Vec<governance::DelayedCensusPart>, &'static str> {
-        let parts = engine_allocation::collect_vec(parts.into_iter().map(Work::DelayedCensus))
-            .map_err(|_| "delayed census worker allocation failed")?;
-        let parts = self.acquire_work(parts, memory, base)?;
-        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+        let prepared = engine_allocation::advisory(|| {
+            let work = engine_allocation::vec(parts.len())?;
+            let out = engine_allocation::vec(parts.len())?;
+            Ok::<_, std::io::Error>((work, out))
+        });
+        let Ok((mut work, mut out)) = prepared else {
+            for part in &mut parts {
+                part.capture(memory);
+            }
+            return Ok(parts);
+        };
+        for part in parts {
+            work.push(Work::DelayedCensus(part));
+        }
+        let completed = self.acquire_work(work, memory, base)?;
+        for part in completed {
             let Work::DelayedCensus(part) = part else {
                 unreachable!()
             };
-            part
-        }))
-        .map_err(|_| "delayed census worker result allocation failed")
+            out.push(part);
+        }
+        Ok(out)
     }
     pub(super) fn research(
         &self,
@@ -885,27 +897,39 @@ impl Dispatch {
     }
     pub(super) fn fuel_demand(
         &self,
-        parts: Vec<collector_economy::fuel_demand::FuelWork>,
+        mut parts: Vec<collector_economy::fuel_demand::FuelWork>,
         memory: &impl engine_native_memory::Memory,
         base: usize,
         game_state: usize,
         countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     ) -> Result<Vec<collector_economy::fuel_demand::FuelWork>, &'static str> {
-        let parts =
-            engine_allocation::collect_vec(parts.into_iter().map(|part| Work::FuelDemand {
+        let prepared = engine_allocation::advisory(|| {
+            let work = engine_allocation::vec(parts.len())?;
+            let out = engine_allocation::vec(parts.len())?;
+            Ok::<_, std::io::Error>((work, out))
+        });
+        let Ok((mut work, mut out)) = prepared else {
+            let cached = countries.roster_view(memory);
+            for part in &mut parts {
+                part.capture(&cached, base, game_state);
+            }
+            return Ok(parts);
+        };
+        for part in parts {
+            work.push(Work::FuelDemand {
                 part,
                 game_state,
                 countries: engine_allocation::SharedBox::clone(countries),
-            }))
-            .map_err(|_| "fuel demand worker allocation failed")?;
-        let parts = self.acquire_work(parts, memory, base)?;
-        engine_allocation::collect_vec(parts.into_iter().map(|part| {
+            });
+        }
+        let completed = self.acquire_work(work, memory, base)?;
+        for part in completed {
             let Work::FuelDemand { part, .. } = part else {
                 unreachable!()
             };
-            part
-        }))
-        .map_err(|_| "fuel demand worker result allocation failed")
+            out.push(part);
+        }
+        Ok(out)
     }
     pub(crate) fn template_walk(
         &self,
@@ -1020,6 +1044,8 @@ impl Dispatch {
             .map_err(|_| "variant worker ticket allocation failed")?;
         let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)
             .map_err(|_| "variant worker result allocation failed")?;
+        let mut output = engine_allocation::vec(count)
+            .map_err(|_| "variant worker result allocation failed")?;
         for _ in 0..count {
             slots.push(None);
         }
@@ -1080,8 +1106,6 @@ impl Dispatch {
         if let Some(reason) = failure {
             return Err(reason);
         }
-        let mut output = engine_allocation::vec(count)
-            .map_err(|_| "variant worker result allocation failed")?;
         for slot in slots {
             let Some(part) = slot else {
                 return Err("variant partition completion missing");

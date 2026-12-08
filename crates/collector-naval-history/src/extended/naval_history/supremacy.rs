@@ -219,15 +219,16 @@ fn copy_supremacy_tables(
             ) else {
                 return;
             };
-            if completed != valid * 3 || log.overflowed {
-                return;
-            }
-            for i in 0..valid {
+            let reg_full = completed / 3;
+            let mut region_stopped = reg_full < valid || log.overflowed;
+            let mut dom_valid = 0_usize;
+            for i in 0..reg_full {
                 let row = reg_start + i * REGION_STRIDE;
                 if supremacy_pool_u64(log, row) != region_vtable
                     || supremacy_pool_u64(log, row + 8) != secondary_vtable
                 {
-                    return;
+                    region_stopped = true;
+                    break;
                 }
                 let region_slot = u32::from_le_bytes(
                     log.bytes[row + 16 + IDENTITY_LEN - 4..row + 16 + IDENTITY_LEN]
@@ -235,7 +236,8 @@ fn copy_supremacy_tables(
                         .unwrap(),
                 );
                 if region_slot != batch_ordinals[i] {
-                    return;
+                    region_stopped = true;
+                    break;
                 }
                 let dominance = match usize::try_from(supremacy_pool_u64(
                     log,
@@ -245,77 +247,93 @@ fn copy_supremacy_tables(
                 .filter(|&address| address != 0)
                 {
                     Some(dominance) => dominance,
-                    None => return,
+                    None => {
+                        region_stopped = true;
+                        break;
+                    }
                 };
-                batch_dom_ptrs[i] = dominance;
+                batch_dom_ptrs[dom_valid] = dominance;
+                dom_valid += 1;
             }
-            let Some((dom_start, dom_completed)) = log.take_records(
-                memory,
-                engine_native_memory::memory::RecordSources::Pointers(&batch_dom_ptrs[..valid]),
-                &DOMINANCE_LAYOUT,
-                SUPREMACY_MASK,
-            ) else {
-                return;
-            };
-            if dom_completed != valid * 2 || log.overflowed {
-                return;
-            }
-            for i in 0..valid {
-                let pointer = batch_ptrs[i];
-                let drow = dom_start + i * 32;
-                if supremacy_pool_u64(log, drow) != dominance_vtable
-                    || supremacy_pool_u64(log, drow + cnaval_region_dominance::REGION)
-                        != pointer as u64
-                {
+            if dom_valid > 0 {
+                let Some((dom_start, dom_completed)) = log.take_records(
+                    memory,
+                    engine_native_memory::memory::RecordSources::Pointers(
+                        &batch_dom_ptrs[..dom_valid],
+                    ),
+                    &DOMINANCE_LAYOUT,
+                    SUPREMACY_MASK,
+                ) else {
                     return;
-                }
-                raw.copy_from_slice(&log.bytes[drow + 16..drow + 32]);
-                let entries = match Array::from_header(raw, naval_dominance_entry::STRIDE) {
-                    Some(array) => array,
-                    None => return,
                 };
-                if entries.count != 0 {
-                    let bulk_start = log.take_bulk(
-                        memory,
-                        entries.data,
-                        entries.count as usize * naval_dominance_entry::STRIDE,
-                        SUPREMACY_MASK,
-                    );
-                    let Some(bulk_start) = bulk_start else {
+                let dom_full = dom_completed / 2;
+                let dom_stopped = dom_full < dom_valid || log.overflowed;
+                for i in 0..dom_full {
+                    let pointer = batch_ptrs[i];
+                    let drow = dom_start + i * 32;
+                    if supremacy_pool_u64(log, drow) != dominance_vtable
+                        || supremacy_pool_u64(log, drow + cnaval_region_dominance::REGION)
+                            != pointer as u64
+                    {
                         return;
+                    }
+                    raw.copy_from_slice(&log.bytes[drow + 16..drow + 32]);
+                    let entries = match Array::from_header(raw, naval_dominance_entry::STRIDE) {
+                        Some(array) => array,
+                        None => return,
                     };
-                    for index in 0..entries.count as usize {
-                        let at = bulk_start + index * naval_dominance_entry::STRIDE;
-                        let bytes = match log.bytes.get(at..at + naval_dominance_entry::STRIDE) {
-                            Some(bytes) => bytes,
-                            None => return,
-                        };
-                        let country = u32::from_le_bytes(
-                            bytes[naval_dominance_entry::COUNTRY_KEY
-                                ..naval_dominance_entry::COUNTRY_KEY + 4]
-                                .try_into()
-                                .unwrap(),
+                    if entries.count != 0 {
+                        let bulk_start = log.take_bulk(
+                            memory,
+                            entries.data,
+                            entries.count as usize * naval_dominance_entry::STRIDE,
+                            SUPREMACY_MASK,
                         );
-                        let object = &bytes[naval_dominance_entry::VALUES..];
-                        if u64::from_le_bytes(object[..8].try_into().unwrap()) != values_vtable
-                            || u32::from_le_bytes(
-                                object[cdominance_values::COUNTRY..cdominance_values::COUNTRY + 4]
-                                    .try_into()
-                                    .unwrap(),
-                            ) != country
-                            || u64::from_le_bytes(
-                                object[cdominance_values::REGION..cdominance_values::REGION + 8]
-                                    .try_into()
-                                    .unwrap(),
-                            ) != pointer as u64
-                        {
+                        let Some(bulk_start) = bulk_start else {
                             return;
+                        };
+                        for index in 0..entries.count as usize {
+                            let at = bulk_start + index * naval_dominance_entry::STRIDE;
+                            let bytes = match log.bytes.get(at..at + naval_dominance_entry::STRIDE)
+                            {
+                                Some(bytes) => bytes,
+                                None => return,
+                            };
+                            let country = u32::from_le_bytes(
+                                bytes[naval_dominance_entry::COUNTRY_KEY
+                                    ..naval_dominance_entry::COUNTRY_KEY + 4]
+                                    .try_into()
+                                    .unwrap(),
+                            );
+                            let object = &bytes[naval_dominance_entry::VALUES..];
+                            if u64::from_le_bytes(object[..8].try_into().unwrap()) != values_vtable
+                                || u32::from_le_bytes(
+                                    object[cdominance_values::COUNTRY
+                                        ..cdominance_values::COUNTRY + 4]
+                                        .try_into()
+                                        .unwrap(),
+                                ) != country
+                                || u64::from_le_bytes(
+                                    object[cdominance_values::REGION
+                                        ..cdominance_values::REGION + 8]
+                                        .try_into()
+                                        .unwrap(),
+                                ) != pointer as u64
+                            {
+                                return;
+                            }
                         }
                     }
+                    if log.overflowed {
+                        return;
+                    }
                 }
-                if log.overflowed {
+                if dom_stopped {
                     return;
                 }
+            }
+            if region_stopped {
+                return;
             }
         }
         if ptrs_copied < chunk {

@@ -2808,45 +2808,72 @@ pub(super) fn copy_roster_entries(
                     }
                     if valid < run_len {
                         fused_ok = false;
-                        for index in (pos + valid)..ptr_count {
-                            let pointer = ptrs[index];
-                            let entry = carry_entries[index];
-                            let row_carried = entry != u32::MAX;
-                            if job.carry.active {
-                                job.carry.visit_entry(
-                                    pointer,
-                                    row_carried.then_some(entry as usize),
+                        let pointer = run_ptrs[valid];
+                        let rec = &raw_buf[valid * read_stride..(valid + 1) * read_stride];
+                        if valid < full_rows {
+                            let _ = job.log.commit_precopied_span(pointer, &rec[..16], source_mask);
+                        } else {
+                            let read_fields = read_layout.fields();
+                            let fresh_fused_masks = [
+                                source_mask,
+                                MASK_CHARACTERS,
+                                MASK_CHARACTERS,
+                                MASK_CHARACTERS,
+                                MASK_CHARACTERS,
+                                unit_mask,
+                            ];
+                            let read_masks: &[u32] = match (carried, use_fused) {
+                                (true, _) => &carried_masks,
+                                (false, true) => &fresh_fused_masks,
+                                (false, false) => &fresh_masks,
+                            };
+                            let fail_field = completed % width;
+                            let mut ident_mismatch = false;
+                            for f in 0..fail_field {
+                                let field = &read_fields[f];
+                                let slice = &rec[field.destination_offset
+                                    ..field.destination_offset + field.len];
+                                if job
+                                    .log
+                                    .commit_precopied_span(
+                                        pointer.wrapping_add(field.source_offset),
+                                        slice,
+                                        read_masks[f],
+                                    )
+                                    .is_none()
+                                {
+                                    return;
+                                }
+                                if f == 0
+                                    && (u64::from_le_bytes(slice[..8].try_into().unwrap())
+                                        != expected
+                                        || u32::from_le_bytes(
+                                            slice[ccharacter::TYPE..ccharacter::TYPE + 4]
+                                                .try_into()
+                                                .unwrap(),
+                                        ) != ccharacter::REFERENCE_TYPE)
+                                {
+                                    ident_mismatch = true;
+                                    break;
+                                }
+                            }
+                            if !ident_mismatch {
+                                let fail = &read_fields[fail_field];
+                                let (fail_off, fail_len) =
+                                    if use_fused && fail.source_offset == ccharacter::LEADER_MAP_HEAD
+                                    {
+                                        (ccharacter::UNIT_LEADER, 8u32)
+                                    } else {
+                                        (fail.source_offset, fail.len as u32)
+                                    };
+                                job.log.record_failed_span(
+                                    pointer.wrapping_add(fail_off),
+                                    fail_len,
+                                    read_masks[fail_field],
                                 );
                             }
-                            let Some(mut view) =
-                                copy_view_carrying(job, memory, base, pointer, row_carried)
-                            else {
-                                terminal = true;
-                                break;
-                            };
-                            view.carry_entry = entry;
-                            if job.log.overflowed {
-                                return;
-                            }
-                            if view.starts[1] != u32::MAX
-                                && let Some(census) = census.as_mut()
-                            {
-                                let identity = view.field(job, 0);
-                                census.push(ccharacter_manager::PortraitIdentity {
-                                    pointer,
-                                    character: u32::from_le_bytes(
-                                        identity[ccharacter::ID..ccharacter::ID + 4]
-                                            .try_into()
-                                            .unwrap(),
-                                    ),
-                                });
-                            }
-                            hint_character_targets(job, &view, dead, |address, len| {
-                                job.log.prefetch(address, len)
-                            });
-                            views[staged] = Some(view);
-                            staged += 1;
                         }
+                        terminal = true;
                         break;
                     }
                     pos = end;

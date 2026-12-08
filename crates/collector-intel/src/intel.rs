@@ -6782,40 +6782,57 @@ pub fn copy_relations_parallel(
                     baseline,
                 )
             } else {
-                let mut pool = std::mem::take(&mut job.shard_pool);
-                let mut drained = pool.drain(..active_shards);
-                let mut local = drained.next().unwrap();
-                let workers: Vec<RelationsShard> = drained
-                    .map(|shard| RelationsShard {
-                        shard,
-                        active: ctx.active,
-                    })
-                    .collect();
-                let returned = run_shards(workers, &mut || {
-                    local.capture(memory);
+                let prepared_vecs = engine_allocation::advisory(|| {
+                    let workers: Vec<RelationsShard> =
+                        engine_allocation::vec(active_shards.saturating_sub(1))?;
+                    let reassembled = engine_allocation::vec(job.shard_pool.len())?;
+                    Ok::<_, std::io::Error>((workers, reassembled))
                 });
-                match returned {
-                    Some(completed) => {
-                        let mut reassembled = Vec::with_capacity(active_shards + pool.len());
-                        reassembled.push(local);
-                        reassembled.extend(completed.into_iter().map(|s| s.shard));
-                        reassembled.extend(pool);
-                        job.shard_pool = reassembled;
-                        crelation_status::finish_shards(
-                            prepared,
-                            &job.shard_pool,
-                            &mut job.opinions,
-                            &mut job.tuples,
-                            baseline,
-                        )
+                if let Ok((mut workers, mut reassembled)) = prepared_vecs {
+                    let mut pool = std::mem::take(&mut job.shard_pool);
+                    let mut drained = pool.drain(..active_shards);
+                    let mut local = drained.next().unwrap();
+                    for shard in drained {
+                        workers.push(RelationsShard {
+                            shard,
+                            active: ctx.active,
+                        });
                     }
-                    None => {
-                        let mut reassembled = Vec::with_capacity(1 + pool.len());
-                        reassembled.push(local);
-                        reassembled.extend(pool);
-                        job.shard_pool = reassembled;
-                        crelation_status::abort_shards(ctx.active, baseline)
+                    let returned = run_shards(workers, &mut || {
+                        local.capture(memory);
+                    });
+                    match returned {
+                        Some(completed) => {
+                            reassembled.push(local);
+                            reassembled.extend(completed.into_iter().map(|s| s.shard));
+                            reassembled.extend(pool);
+                            job.shard_pool = reassembled;
+                            crelation_status::finish_shards(
+                                prepared,
+                                &job.shard_pool,
+                                &mut job.opinions,
+                                &mut job.tuples,
+                                baseline,
+                            )
+                        }
+                        None => {
+                            reassembled.push(local);
+                            reassembled.extend(pool);
+                            job.shard_pool = reassembled;
+                            crelation_status::abort_shards(ctx.active, baseline)
+                        }
                     }
+                } else {
+                    for shard in &mut job.shard_pool[..active_shards] {
+                        shard.capture(memory);
+                    }
+                    crelation_status::finish_shards(
+                        prepared,
+                        &job.shard_pool,
+                        &mut job.opinions,
+                        &mut job.tuples,
+                        baseline,
+                    )
                 }
             }
         }

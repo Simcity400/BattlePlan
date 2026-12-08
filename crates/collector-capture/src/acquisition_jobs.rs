@@ -308,7 +308,7 @@ pub(crate) struct SupplyTrainsNodesAuxPart {
     part: usize,
     parts: usize,
     nodes: supply_trains::Part,
-    selection: Arc<collector_certificates::slicing::SliceSelection>,
+    selection: engine_allocation::SharedBox<collector_certificates::slicing::SliceSelection>,
     ticks: u64,
 }
 impl SupplyTrainsNodesAuxPart {
@@ -325,7 +325,7 @@ pub(crate) struct SupplyTrainsTrainsPart {
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     context: supply_trains::CaptureContext,
     trains: supply_trains::Trains,
-    selection: Arc<collector_certificates::slicing::SliceSelection>,
+    selection: engine_allocation::SharedBox<collector_certificates::slicing::SliceSelection>,
     ticks: u64,
 }
 impl SupplyTrainsTrainsPart {
@@ -1755,9 +1755,10 @@ fn run_with_memory(
                         let mut parts =
                             engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
                                 .ok()?;
-                        let mut out =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
+                        let mut out = engine_allocation::advisory(|| {
+                            engine_allocation::vec(shards.len().saturating_add(1))
+                        })
+                        .ok()?;
                         for part in shards {
                             let boxed =
                                 engine_allocation::advisory(|| engine_allocation::boxed(part))
@@ -1782,9 +1783,10 @@ fn run_with_memory(
                         let mut parts =
                             engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
                                 .ok()?;
-                        let mut out =
-                            engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                                .ok()?;
+                        let mut out = engine_allocation::advisory(|| {
+                            engine_allocation::vec(shards.len().saturating_add(1))
+                        })
+                        .ok()?;
                         for part in shards {
                             let boxed =
                                 engine_allocation::advisory(|| engine_allocation::boxed(part))
@@ -1915,18 +1917,26 @@ fn run_with_memory(
                 request.context,
                 &mut request.payload,
                 lanes,
-                |shards, local| {
-                    let mut parts =
-                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                            .ok()?;
-                    let mut out =
-                        engine_allocation::advisory(|| engine_allocation::vec(shards.len()))
-                            .ok()?;
-                    for part in shards {
-                        let boxed =
-                            engine_allocation::advisory(|| engine_allocation::boxed(part)).ok()?;
+                |mut shards, local| {
+                    let prepared = engine_allocation::advisory(|| {
+                        let parts = engine_allocation::vec(shards.len())?;
+                        let out = engine_allocation::vec(shards.len())?;
+                        let mut slots = engine_allocation::vec(shards.len())?;
+                        for _ in 0..shards.len() {
+                            slots.push(engine_allocation::boxed_uninit()?);
+                        }
+                        Ok::<_, std::io::Error>((parts, out, slots))
+                    });
+                    let Ok((mut parts, mut out, slots)) = prepared else {
+                        local();
+                        for shard in &mut shards {
+                            shard.capture(&cached);
+                        }
+                        return Some(shards);
+                    };
+                    for (part, slot) in shards.into_iter().zip(slots) {
                         parts.push(variant_workers::Work::AirBasesShard {
-                            part: boxed,
+                            part: Box::write(slot, part),
                             countries: engine_allocation::SharedBox::clone(countries),
                         });
                     }
@@ -2279,59 +2289,48 @@ fn run_with_memory(
                 && let Some(country_intel) = request.captured.take_country_intel(context)
             {
                 let mut report = intel::CaptureReport::default();
-                let mut shards_opt = country_intel.make_shards(&cached, request.workers.lanes());
+                let shards_opt = country_intel.make_shards(&cached, request.workers.lanes());
                 let shard_count = shards_opt.as_ref().map_or(0, Vec::len);
                 let work_cap = shard_count.max(1) + usize::from(script_flags.is_some());
                 let prepared = engine_allocation::advisory(|| {
                     let work: Vec<variant_workers::Work> = engine_allocation::vec(work_cap)?;
                     let ci_shards = engine_allocation::vec(shard_count)?;
-                    Ok::<_, std::io::Error>((work, ci_shards))
+                    let ci_slot = if shards_opt.is_none() {
+                        Some(engine_allocation::boxed_uninit()?)
+                    } else {
+                        None
+                    };
+                    let flags_slot = if script_flags.is_some() {
+                        Some(engine_allocation::boxed_uninit()?)
+                    } else {
+                        None
+                    };
+                    Ok::<_, std::io::Error>((work, ci_shards, ci_slot, flags_slot))
                 });
-                let mut country_intel_opt = Some(country_intel);
-                let mut script_flags_opt = script_flags;
-                let mut built = None;
-                if let Ok((mut work, ci_shards)) = prepared {
-                    let mut ok = true;
-                    let mut held = None;
-                    if let Some(shards) = shards_opt.take() {
+                if let Ok((mut work, mut ci_shards, ci_slot, flags_slot)) = prepared {
+                    let mut country_intel_held = None;
+                    if let Some(shards) = shards_opt {
                         for part in shards {
                             work.push(variant_workers::Work::CountryIntelShard {
                                 part,
                                 countries: engine_allocation::SharedBox::clone(&request.countries),
                             });
                         }
-                        held = country_intel_opt.take();
-                    } else if let Some(ci) = country_intel_opt.take() {
-                        if let Ok(boxed) =
-                            engine_allocation::advisory(|| engine_allocation::boxed(ci))
-                        {
-                            work.push(variant_workers::Work::CountryIntel {
-                                part: boxed,
-                                countries: engine_allocation::SharedBox::clone(&request.countries),
-                            });
-                        } else {
-                            ok = false;
-                        }
+                        country_intel_held = Some(country_intel);
+                    } else {
+                        work.push(variant_workers::Work::CountryIntel {
+                            part: Box::write(ci_slot.unwrap(), country_intel),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        });
                     }
                     let mut had_flags = false;
-                    if ok && let Some(flags_part) = script_flags_opt.take() {
-                        if let Ok(boxed) =
-                            engine_allocation::advisory(|| engine_allocation::boxed(flags_part))
-                        {
-                            work.push(variant_workers::Work::ScriptFlags {
-                                part: boxed,
-                                countries: engine_allocation::SharedBox::clone(&request.countries),
-                            });
-                            had_flags = true;
-                        } else {
-                            ok = false;
-                        }
+                    if let Some(flags_part) = script_flags {
+                        work.push(variant_workers::Work::ScriptFlags {
+                            part: Box::write(flags_slot.unwrap(), flags_part),
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                        });
+                        had_flags = true;
                     }
-                    if ok {
-                        built = Some((work, ci_shards, held, had_flags));
-                    }
-                }
-                if let Some((work, mut ci_shards, mut country_intel_held, had_flags)) = built {
                     let returned = request.workers.beside_many(
                         work,
                         memory,
@@ -2386,36 +2385,37 @@ fn run_with_memory(
                     };
                     report.ticks[15] = report.ticks[15].saturating_add(ci_ticks);
                 } else {
-                    if let Some(mut flags_part) = script_flags_opt.take() {
+                    let had_flags = script_flags.is_some();
+                    report = request.captured.capture_residual(
+                        &cached,
+                        context,
+                        if had_flags {
+                            None
+                        } else {
+                            request.flags.as_deref_mut()
+                        },
+                        None,
+                    );
+                    if let Some(mut flags_part) = script_flags {
                         flags_part.capture(&cached);
                         let (store, ticks) =
                             request.captured.restore_script_flags(Some(flags_part));
                         request.flags = store;
                         report.ticks[7] = report.ticks[7].saturating_add(ticks);
                     }
-                    if let Some(mut ci) = country_intel_opt.take() {
-                        ci.capture(&cached);
-                        let ci_ticks = request.captured.restore_country_intel(Some(ci));
-                        report.ticks[15] = report.ticks[15].saturating_add(ci_ticks);
-                    }
-                    let local_report = request.captured.capture_residual(
-                        &cached,
-                        context,
-                        request.flags.as_deref_mut(),
-                        None,
-                    );
-                    for (dst, src) in report.ticks.iter_mut().zip(local_report.ticks) {
-                        *dst = dst.saturating_add(src);
-                    }
+                    let mut ci = country_intel;
+                    ci.capture(&cached);
+                    let ci_ticks = request.captured.restore_country_intel(Some(ci));
+                    report.ticks[15] = report.ticks[15].saturating_add(ci_ticks);
                 }
-                if let Some(net_aux) = request.captured.take_network_aux(context) {
+                if let Some(mut net_aux) = request.captured.take_network_aux(context) {
                     let mut source_ticks = 0u64;
-                    let returned_aux = match engine_allocation::advisory(|| {
-                        engine_allocation::boxed(net_aux)
-                    }) {
-                        Ok(boxed) => request.workers.beside(
+                    let aux_ticks = if let Ok(slot) =
+                        engine_allocation::advisory(engine_allocation::boxed_uninit)
+                    {
+                        let returned_aux = request.workers.beside(
                             variant_workers::Work::NetworkAux {
-                                part: boxed,
+                                part: Box::write(slot, net_aux),
                                 countries: engine_allocation::SharedBox::clone(&request.countries),
                             },
                             memory,
@@ -2425,20 +2425,20 @@ fn run_with_memory(
                                 source_ticks =
                                     request.captured.capture_source_changes_only(&cached, context);
                             },
-                        ),
-                        Err(_) => {
-                            source_ticks =
-                                request.captured.capture_source_changes_only(&cached, context);
-                            None
+                        );
+                        match returned_aux {
+                            Some(variant_workers::Work::NetworkAux { part, .. }) => {
+                                request.captured.restore_network_aux(Some(*part))
+                            }
+                            _ => request.captured.restore_network_aux(None),
                         }
+                    } else {
+                        net_aux.capture(&cached);
+                        source_ticks =
+                            request.captured.capture_source_changes_only(&cached, context);
+                        request.captured.restore_network_aux(Some(net_aux))
                     };
                     report.ticks[23] = report.ticks[23].saturating_add(source_ticks);
-                    let aux_ticks = match returned_aux {
-                        Some(variant_workers::Work::NetworkAux { part, .. }) => {
-                            request.captured.restore_network_aux(Some(*part))
-                        }
-                        _ => request.captured.restore_network_aux(None),
-                    };
                     report.ticks[25] = report.ticks[25].saturating_add(aux_ticks);
                 } else {
                     let source_ticks =
@@ -2446,14 +2446,14 @@ fn run_with_memory(
                     report.ticks[23] = report.ticks[23].saturating_add(source_ticks);
                 }
                 report
-            } else if let Some(flags_part) = script_flags {
+            } else if let Some(mut flags_part) = script_flags {
                 let mut report = intel::CaptureReport::default();
-                let returned = match engine_allocation::advisory(|| {
-                    engine_allocation::boxed(flags_part)
-                }) {
-                    Ok(boxed) => request.workers.beside(
+                let flags_done = if let Ok(slot) =
+                    engine_allocation::advisory(engine_allocation::boxed_uninit)
+                {
+                    let returned = request.workers.beside(
                         variant_workers::Work::ScriptFlags {
-                            part: boxed,
+                            part: Box::write(slot, flags_part),
                             countries: engine_allocation::SharedBox::clone(&request.countries),
                         },
                         memory,
@@ -2464,17 +2464,17 @@ fn run_with_memory(
                                 .captured
                                 .capture_residual(&cached, context, None, None);
                         },
-                    ),
-                    Err(_) => {
-                        report = request
-                            .captured
-                            .capture_residual(&cached, context, None, None);
-                        None
+                    );
+                    match returned {
+                        Some(variant_workers::Work::ScriptFlags { part, .. }) => Some(*part),
+                        _ => None,
                     }
-                };
-                let flags_done = match returned {
-                    Some(variant_workers::Work::ScriptFlags { part, .. }) => Some(*part),
-                    _ => None,
+                } else {
+                    report = request
+                        .captured
+                        .capture_residual(&cached, context, None, None);
+                    flags_part.capture(&cached);
+                    Some(flags_part)
                 };
                 let (store, ticks) = request.captured.restore_script_flags(flags_done);
                 request.flags = store;
@@ -2519,7 +2519,7 @@ fn run_with_memory(
             let cached = request.countries.roster_view(memory);
             if request.nodes_aux.is_some() && request.trains.is_some() {
                 let started = collector_primitives::clock::qpc();
-                let selection = match request.slice.as_mut() {
+                let mut selection = match request.slice.as_mut() {
                     Some(slice) => {
                         let _reads =
                             collector_memory::read_accounting::table(replay_data::rows::TableId::SupplyNodes);
@@ -2540,36 +2540,45 @@ fn run_with_memory(
                 let scan = collector_primitives::clock::qpc()
                     .saturating_sub(started)
                     .max(0) as u64;
-                let shared_selection = Arc::new(selection);
-                let fanout = shared_selection.force_full
-                    || shared_selection.read_owners().count() >= 2;
-                let (primary_ticks, aux_ticks, trains_ticks) = if fanout {
-                    let nodes_aux = request.nodes_aux.take().unwrap();
-                    let trains = request.trains.take().unwrap();
-                    let mut aux_part = SupplyTrainsNodesAuxPart {
-                        countries: engine_allocation::SharedBox::clone(&request.countries),
-                        context: request.context,
-                        part: 1,
-                        parts: supply_trains::NODE_PARTS,
-                        nodes: nodes_aux,
-                        selection: Arc::clone(&shared_selection),
-                        ticks: 0,
-                    };
-                    let mut trains_part = SupplyTrainsTrainsPart {
-                        countries: engine_allocation::SharedBox::clone(&request.countries),
-                        context: request.context,
-                        trains,
-                        selection: Arc::clone(&shared_selection),
-                        ticks: 0,
-                    };
-                    let mut primary_ticks = 0u64;
-                    let slots = engine_allocation::advisory(|| {
-                        Ok::<_, std::io::Error>((
-                            engine_allocation::boxed_uninit()?,
-                            engine_allocation::boxed_uninit()?,
-                        ))
-                    });
-                    if let Ok((aux_slot, trains_slot)) = slots {
+                let fanout = selection.force_full || selection.read_owners().count() >= 2;
+                let prepared_fanout = if fanout {
+                    engine_allocation::advisory(|| {
+                        let aux_slot = engine_allocation::boxed_uninit()?;
+                        let trains_slot = engine_allocation::boxed_uninit()?;
+                        let shared = engine_allocation::shared(
+                            collector_certificates::slicing::SliceSelection::new(),
+                        )?;
+                        Ok::<_, std::io::Error>((aux_slot, trains_slot, shared))
+                    })
+                    .ok()
+                } else {
+                    None
+                };
+                let (primary_ticks, aux_ticks, trains_ticks) =
+                    if let Some((aux_slot, trains_slot, mut shared_selection)) = prepared_fanout {
+                        if let Some(slot) = engine_allocation::SharedBox::get_mut(&mut shared_selection)
+                        {
+                            *slot = std::mem::take(&mut selection);
+                        }
+                        let nodes_aux = request.nodes_aux.take().unwrap();
+                        let trains = request.trains.take().unwrap();
+                        let aux_part = SupplyTrainsNodesAuxPart {
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                            context: request.context,
+                            part: 1,
+                            parts: supply_trains::NODE_PARTS,
+                            nodes: nodes_aux,
+                            selection: engine_allocation::SharedBox::clone(&shared_selection),
+                            ticks: 0,
+                        };
+                        let trains_part = SupplyTrainsTrainsPart {
+                            countries: engine_allocation::SharedBox::clone(&request.countries),
+                            context: request.context,
+                            trains,
+                            selection: engine_allocation::SharedBox::clone(&shared_selection),
+                            ticks: 0,
+                        };
+                        let mut primary_ticks = 0u64;
                         let (ret_aux, ret_trains) = request.workers.beside_pair(
                             variant_workers::Work::SupplyTrainsNodesAux(Box::write(
                                 aux_slot, aux_part,
@@ -2631,57 +2640,41 @@ fn run_with_memory(
                             request.trains = Some(fallback);
                             t
                         };
+                        if let Some(slot) = engine_allocation::SharedBox::get_mut(&mut shared_selection)
+                        {
+                            selection = std::mem::take(slot);
+                        }
                         (primary_ticks, aux_ticks, trains_ticks)
                     } else {
-                        let contains: &dyn Fn(u32) -> bool =
-                            &|country| shared_selection.contains(country);
-                        let select = (!shared_selection.force_full).then_some(contains);
-                        primary_ticks = request.nodes.capture_strided(
+                        let contains: &dyn Fn(u32) -> bool = &|country| selection.contains(country);
+                        let select = (!selection.force_full).then_some(contains);
+                        let primary_ticks = request.nodes.capture_strided(
                             &cached,
                             request.context,
                             0,
                             supply_trains::NODE_PARTS,
                             select,
                         );
-                        aux_part.capture(memory);
-                        trains_part.capture(memory);
-                        request.nodes_aux = Some(aux_part.nodes);
-                        request.trains = Some(trains_part.trains);
-                        (primary_ticks, aux_part.ticks, trains_part.ticks)
-                    }
-                } else {
-                    let contains: &dyn Fn(u32) -> bool =
-                        &|country| shared_selection.contains(country);
-                    let select = Some(contains);
-                    let primary_ticks = request.nodes.capture_strided(
-                        &cached,
-                        request.context,
-                        0,
-                        supply_trains::NODE_PARTS,
-                        select,
-                    );
-                    let aux_ticks = request
-                        .nodes_aux
-                        .as_mut()
-                        .unwrap()
-                        .capture_strided(
-                            &cached,
-                            request.context,
-                            1,
-                            supply_trains::NODE_PARTS,
-                            select,
-                        );
-                    let trains_ticks =
-                        request
-                            .trains
+                        let aux_ticks = request
+                            .nodes_aux
                             .as_mut()
                             .unwrap()
-                            .capture(&cached, request.context, select);
-                    (primary_ticks, aux_ticks, trains_ticks)
-                };
-                if let Some(slice) = request.slice.as_mut()
-                    && let Ok(selection) = Arc::try_unwrap(shared_selection)
-                {
+                            .capture_strided(
+                                &cached,
+                                request.context,
+                                1,
+                                supply_trains::NODE_PARTS,
+                                select,
+                            );
+                        let trains_ticks =
+                            request
+                                .trains
+                                .as_mut()
+                                .unwrap()
+                                .capture(&cached, request.context, select);
+                        (primary_ticks, aux_ticks, trains_ticks)
+                    };
+                if let Some(slice) = request.slice.as_mut() {
                     slice.selection = selection;
                 }
                 Report::SupplyTrains(supply_trains::CaptureReport {
@@ -2869,48 +2862,53 @@ fn run_with_memory(
                 && (request.force_full
                     || matches!(slot, 0 | 6 | 13 | 14 | 18)
                     || LAST_SLOW_US.load(Ordering::Relaxed) >= 1_200);
-            if fanout {
+            let prepared_slow = if fanout {
+                engine_allocation::advisory(|| {
+                    let parts = engine_allocation::vec(3)?;
+                    let slot_a = engine_allocation::boxed_uninit()?;
+                    let slot_b = engine_allocation::boxed_uninit()?;
+                    let slot_c = engine_allocation::boxed_uninit()?;
+                    Ok::<_, std::io::Error>((parts, slot_a, slot_b, slot_c))
+                })
+                .ok()
+            } else {
+                None
+            };
+            if let Some((mut parts, slot_a, slot_b, slot_c)) = prepared_slow {
                 let (lane_a, lane_b, lane_c) = request.packs.take_lanes(
                     &mut request.stores,
                     request.game_state,
                     request.hour,
                     request.force_full,
                 );
-                let prepared = engine_allocation::advisory(|| {
-                    let mut parts = engine_allocation::vec(3)?;
-                    parts.push(variant_workers::Work::SlowLaneA {
-                        part: engine_allocation::boxed(lane_a)?,
-                        countries: engine_allocation::SharedBox::clone(&request.countries),
-                    });
-                    parts.push(variant_workers::Work::SlowLaneB {
-                        part: engine_allocation::boxed(lane_b)?,
-                        countries: engine_allocation::SharedBox::clone(&request.countries),
-                    });
-                    parts.push(variant_workers::Work::SlowLaneC {
-                        part: engine_allocation::boxed(lane_c)?,
-                        countries: engine_allocation::SharedBox::clone(&request.countries),
-                    });
-                    Ok::<_, std::io::Error>(parts)
+                parts.push(variant_workers::Work::SlowLaneA {
+                    part: Box::write(slot_a, lane_a),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
                 });
-                let returned = match prepared {
-                    Ok(parts) => request.workers.beside_many(
-                        parts,
-                        memory,
-                        request.base,
-                        collector_workers::hour_stages::Part::FanoutWait,
-                        &mut || {
-                            request.packs.capture_local_lane(
-                                &cached,
-                                request.base,
-                                request.game_state,
-                                request.hour,
-                                request.force_full,
-                                &mut request.stores,
-                            );
-                        },
-                    ),
-                    Err(_) => None,
-                };
+                parts.push(variant_workers::Work::SlowLaneB {
+                    part: Box::write(slot_b, lane_b),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
+                });
+                parts.push(variant_workers::Work::SlowLaneC {
+                    part: Box::write(slot_c, lane_c),
+                    countries: engine_allocation::SharedBox::clone(&request.countries),
+                });
+                let returned = request.workers.beside_many(
+                    parts,
+                    memory,
+                    request.base,
+                    collector_workers::hour_stages::Part::FanoutWait,
+                    &mut || {
+                        request.packs.capture_local_lane(
+                            &cached,
+                            request.base,
+                            request.game_state,
+                            request.hour,
+                            request.force_full,
+                            &mut request.stores,
+                        );
+                    },
+                );
                 if let Some(completed) = returned {
                     for work in completed {
                         match work {
@@ -3660,7 +3658,7 @@ fn run_with_memory(
                         },
                         memory,
                         context.base,
-                        collector_workers::hour_stages::Part::PresentationSpeedTermsWait,
+                        collector_workers::hour_stages::Part::FanoutWait,
                         run,
                     );
                     (

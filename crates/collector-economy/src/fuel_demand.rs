@@ -257,11 +257,16 @@ impl Captured {
         let prepared = engine_allocation::advisory(|| {
             let mut works = engine_allocation::vec(country_lanes + 2).ok()?;
             let mut buckets = engine_allocation::vec(country_lanes).ok()?;
-            for _ in 0..country_lanes {
-                buckets.push(engine_allocation::vec((count as usize) / country_lanes + 1).ok()?);
-            }
-            for slot in 1..count {
-                buckets[(slot as usize - 1) % country_lanes].push(slot);
+            let total_slots = (count - 1) as usize;
+            let width = total_slots.div_ceil(country_lanes);
+            for ordinal in 0..country_lanes {
+                let start = 1 + ordinal * width;
+                let end = (start + width).min(count as usize);
+                let mut bucket = engine_allocation::vec(end.saturating_sub(start)).ok()?;
+                for slot in start..end {
+                    bucket.push(slot as u32);
+                }
+                buckets.push(bucket);
             }
             for (ordinal, slots) in buckets.into_iter().enumerate() {
                 works.push(FuelWork::Countries(FuelCountriesPart::new(ordinal, slots)));
@@ -276,8 +281,8 @@ impl Captured {
         };
         let returned = match run(works) {
             Ok(returned) => returned,
-            Err(_) => {
-                self.capture_buffers(memory, base, state, hour);
+            Err(reason) => {
+                self.fail_capture(hour, reason);
                 return;
             }
         };
