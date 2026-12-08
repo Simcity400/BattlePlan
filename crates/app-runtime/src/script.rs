@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use app_state::app::AppEvent;
+use app_state::settings::Scheme;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub enum Step {
     Press(String),
     A11yClick(String),
     Focus(bool),
+    Scheme(Scheme),
     RetryWidget(usize),
     HoldFiles,
     HoldPool,
@@ -97,6 +99,7 @@ pub enum Action {
     Frames { count: u32, dt: f64 },
     Settle,
     Visible(bool),
+    Scheme(Scheme),
     DeviceLost,
     PopOutLost,
     HoldFiles(bool),
@@ -159,6 +162,7 @@ impl Action {
             | Action::Frames { .. }
             | Action::Settle
             | Action::Visible(_)
+            | Action::Scheme(_)
             | Action::PopOutLost
             | Action::OsClick(_)
             | Action::Say(_)
@@ -220,6 +224,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Press(label) => Action::Press(label),
         Step::A11yClick(label) => Action::A11yClick(label),
         Step::Focus(on) => Action::Input(vec![egui::Event::WindowFocused(on)]),
+        Step::Scheme(scheme) => Action::Scheme(scheme),
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
         Step::HoldPool => Action::HoldPool(true),
@@ -266,6 +271,12 @@ pub fn action(step: Step) -> Result<Action, String> {
             ])
         }
     })
+}
+
+pub fn scheme(shell: &crate::shell::Shell, scheme: Scheme) -> AppEvent {
+    let mut chosen = shell.app.settings().value().clone();
+    chosen.appearance.scheme = scheme;
+    AppEvent::Settings(chosen)
 }
 
 pub fn say(text: &str) -> Result<(), String> {
@@ -321,6 +332,7 @@ mod tests {
             Action::WaitInput,
             Action::Press("Settings".into()),
             Action::Visible(false),
+            Action::Scheme(Scheme::Light),
             Action::Snapshot(PathBuf::from("out.json")),
             Action::Shot(PathBuf::from("out.png")),
             Action::Draw(false),

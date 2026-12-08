@@ -359,9 +359,13 @@ impl NodeFacts<'_> {
 }
 
 impl EdgeFacts<'_> {
+    fn carried(&self) -> impl Iterator<Item = &PartFact<'_>> {
+        self.parts.iter().filter(|p| !matches!(p.amount.value(), Value::Zero))
+    }
+
     pub fn speech(&self, title: &str) -> String {
         let mut words = vec![title.to_owned(), self.amount.text().spoken.clone()];
-        for p in &self.parts {
+        for p in self.carried() {
             let label = text_of(p.label, "Part");
             words.push(format!("{}: {}", label.spoken, p.amount.text().spoken));
         }
@@ -370,7 +374,7 @@ impl EdgeFacts<'_> {
 
     pub fn tip_rows(&self, unit: Option<&str>) -> Vec<TipRow> {
         let mut rows = vec![tip(self.amount.label, self.amount.text()).unit(unit)];
-        for p in &self.parts {
+        for p in self.carried() {
             let label = text_of(p.label, "Part");
             let mut row = tip(&label.drawn, p.amount.text());
             if let Some(art) = p.art {

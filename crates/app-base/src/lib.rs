@@ -29,4 +29,5 @@ pub mod style;
 pub mod table_choices;
 pub mod theme_file;
 pub mod ui_types;
+pub mod usage;
 pub mod watch;

@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Color, Key, Nudge, Point, Rect, Transform, Tween, Wave};
+use crate::{BandEdges, Key, Nudge, Point, Rect, Transform, Tween, Wave};
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -189,6 +189,21 @@ struct Owned {
     slot_used: Vec<bool>,
     grid: std::cell::RefCell<Option<Grid>>,
     extents: std::cell::RefCell<ExtentCache>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Painted {
+    pub key: Key,
+    pub at: u32,
+    pub inks: [u32; 2],
+}
+
+pub fn repainted(live: &[Painted], probe: &[Painted]) -> Vec<Key> {
+    let held: std::collections::HashMap<(Key, u32), [u32; 2]> = live.iter().map(|p| ((p.key, p.at), p.inks)).collect();
+    let mut keys: Vec<Key> = probe.iter().filter(|p| held.get(&(p.key, p.at)).is_some_and(|inks| *inks != p.inks)).map(|p| p.key).collect();
+    keys.sort_unstable_by_key(|key| key.0);
+    keys.dedup();
+    keys
 }
 
 #[derive(Clone, Debug)]
@@ -1626,33 +1641,44 @@ impl Scene {
         out
     }
 
-    pub fn inks(&self) -> Vec<(Rect, Vec<Color>)> {
+    pub fn painted(&self) -> Vec<Painted> {
         use crate::record::{flag, kind};
-        let mut laid: std::collections::HashMap<u32, Rect> = std::collections::HashMap::new();
-        for st in self.marks.values() {
-            if let Some(rect) = st.laid {
-                laid.extend(st.pool.iter().map(|&i| (i, rect)));
-            }
-        }
         let mut out = Vec::new();
-        for &i in &self.order {
-            let r = &self.pool[i as usize];
-            let colours: Vec<Color> = match r.kind {
-                _ if r.flags & flag::RAMP != 0 => continue,
-                kind::RECT if r.b[1] > 0.0 => vec![Color(r.color), Color(r.color2)],
-                kind::RECT => vec![Color(r.color)],
-                kind::GLYPH | kind::CAPSULE | kind::TRAPEZOID | kind::SECTOR | kind::HATCH | kind::BAND => vec![Color(r.color)],
-                _ => continue,
-            };
-            let colours: Vec<Color> = colours.into_iter().filter(|colour| colour.a() > 0).collect();
-            let t = self.slot_transform(r.slot);
-            let Some(rect) = crate::pick::bounds(r, &t, Some(self.fraction), laid.get(&i).copied(), crate::Reach::EXACT) else { continue };
-            let rect = clipped(rect, self.clip_rect(r.clip));
-            if !colours.is_empty() && !rect.is_empty() {
-                out.push((rect, colours));
+        for (key, st) in &self.marks {
+            if st.exiting {
+                continue;
+            }
+            for (at, &i) in st.pool.iter().enumerate() {
+                let r = &self.pool[i as usize];
+                if r.flags & flag::RAMP != 0 {
+                    continue;
+                }
+                let second = if r.kind == kind::RECT && r.b[1] <= 0.0 { 0 } else { r.color2 };
+                out.push(Painted { key: *key, at: at as u32, inks: [r.color, second] });
             }
         }
         out
+    }
+
+    pub fn painted_bounds(&self, key: Key) -> Option<(Rect, f32)> {
+        use crate::record::kind;
+        let st = self.marks.get(&key).filter(|st| !st.exiting)?;
+        let mut whole: Option<Rect> = None;
+        let mut radius = 0.0;
+        for &i in &st.pool {
+            let r = &self.pool[i as usize];
+            let t = self.slot_transform(r.slot);
+            let Some(rect) = crate::pick::bounds(r, &t, Some(self.fraction), st.laid, crate::Reach::EXACT) else { continue };
+            let rect = clipped(rect, self.clip_rect(r.clip));
+            if rect.is_empty() {
+                continue;
+            }
+            if whole.is_none() && r.kind == kind::RECT {
+                radius = r.b[0];
+            }
+            whole = Some(whole.map_or(rect, |held| Rect::new(held.x0.min(rect.x0), held.y0.min(rect.y0), held.x1.max(rect.x1), held.y1.max(rect.y1))));
+        }
+        whole.map(|rect| (rect, radius))
     }
 
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
