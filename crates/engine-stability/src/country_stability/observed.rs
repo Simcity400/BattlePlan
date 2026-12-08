@@ -540,7 +540,7 @@ mod tests {
                 } else {
                     memory.local.borrow()
                 };
-                assert_eq!(memo.retained(), (64 * 8, 64));
+                assert_eq!((memo.bytes.len(), memo.spans.len()), (64 * 8, 64));
                 for (index, key) in spans().enumerate() {
                     assert_eq!(memo.spans.contains_key(&key), index < 64);
                 }
