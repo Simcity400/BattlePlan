@@ -754,7 +754,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let most = widget_core::paint::legend_lines(placed, legend_space.1, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
         let entries = widget_core::paint::legend_fold(entries, legend_space.0, (most, state.legend_open), short, None, placed, cx);
-        let folds = entries.len() != n;
+        let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
         let shown = if folds { entries.len() - 1 } else { n };
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
         let targets: Vec<ChartTarget> = all.iter().take(shown).map(|k| ChartTarget::Legend((*k).clone())).chain(folds.then_some(ChartTarget::LegendMore)).collect();
