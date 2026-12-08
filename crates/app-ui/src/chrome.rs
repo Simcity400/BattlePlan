@@ -54,7 +54,6 @@ pub const NOTES_NOT_SAVED: &str = "Notes Not Saved";
 pub const POPOUT_STOPPED: &str = "Pop-Out Map Stopped";
 pub const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
 pub const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
-pub const RECORDING_UNREADABLE: &str = "Recording Unreadable";
 pub const FINISHED_WITH_WARNING: &str = "Finished With A Warning";
 pub const RECORDING_DETAILS: &str = "Recording Details";
 pub const GAME_VERSION_UNVERIFIED: &str = "Game Version Unverified";
@@ -1355,8 +1354,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         }).collect();
         lines.push(LibLine::Note(title.clone()));
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
-        lines.push(details_line(&title, &technical.join("
-")));
+        lines.push(details_line(&title, &technical.join("\n")));
     }
     for (entry, label) in matching {
         let flag = app.edits().flag(&entry.id).and_then(|tag| country_art(shown.header, tag));
