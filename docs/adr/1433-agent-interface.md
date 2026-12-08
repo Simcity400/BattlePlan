@@ -1,4 +1,4 @@
-# 1422. The agent interface: battleplan-cli, its MCP server and headless sessions
+# 1433. The agent interface: battleplan-cli, its MCP server and headless sessions
 
 Users' own AI agents use BattlePlan through one console program, `battleplan-cli`, with stable JSON output, and through a bundled MCP server that is a thin layer over the same commands. They can read data, render and export, drive the app (headless or the user's visible window) and record. The commands themselves, their arguments, results and error codes, live in one registry in code (`app-agent`) and are printed by `battleplan-cli schema`; this record holds the decisions the registry cannot carry.
 
