@@ -312,7 +312,19 @@ pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static s
 pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>);
+pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>, Look);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub emphasis: bool,
+    pub cues: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { emphasis: true, cues: true }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Drilled {
@@ -336,11 +348,23 @@ impl Options {
                 }
             }
         }
-        Ok(Options(values, None, None, None))
+        Ok(Options(values, None, None, None, Look::default()))
     }
 
     pub fn defaults(schema: &'static [OptionSpec]) -> Options {
-        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None, None, None)
+        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None, None, None, Look::default())
+    }
+
+    pub fn looking(&self, look: Look) -> Options {
+        Options(self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), look)
+    }
+
+    pub fn emphasis(&self) -> bool {
+        self.4.emphasis
+    }
+
+    pub fn cues(&self) -> bool {
+        self.4.cues
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -401,7 +425,7 @@ impl Options {
     }
 
     pub fn same_but(&self, other: &Options, name: &str) -> bool {
-        self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.0 == b.0 && (a.0 == name || a.1 == b.1))
+        self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.0 == b.0 && (a.0 == name || a.1 == b.1))
     }
 
     pub fn rows(&self, name: &str) -> &[Arc<str>] {
@@ -430,15 +454,15 @@ impl Options {
     }
 
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
-        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone())
+        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone(), self.4)
     }
 
     pub fn drilled(&self, drilled: Option<Drilled>) -> Options {
-        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone())
+        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone(), self.4)
     }
 
     pub fn remembering(&self, kept: &widget_data::drill::Kept) -> Options {
-        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())))
+        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())), self.4)
     }
 
     pub fn kept(&self) -> Option<&widget_data::drill::Kept> {

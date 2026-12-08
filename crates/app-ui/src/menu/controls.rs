@@ -359,7 +359,7 @@ impl Menu<'_> {
     pub fn check(&mut self, shown: bool) {
         let c = self.kit.c;
         if shown {
-            self.icon(Icon::Check, self.kit.menu.icon, c.primary_band, false);
+            self.icon(Icon::Check, self.kit.menu.icon, c.switch_on_band, false);
         } else {
             self.add(fixed(self.kit.menu.icon, self.kit.menu.icon), Kind::Box);
         }
@@ -481,6 +481,50 @@ impl Menu<'_> {
         self.boxed(style, |m| m.labelled(label, control))
     }
 
+    pub fn edited_dot(&mut self) {
+        let c = self.kit.c;
+        let dot = c.calendar_dot_size;
+        self.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.guide_line), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+    }
+
+    pub fn edited_label(&mut self, id: Id, label: &str, role: TypeRole, ink: ColourRole, edited: Option<&str>) -> bool {
+        let c = self.kit.c;
+        let mut used = false;
+        self.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(c.button_gap)) }, |m| {
+            if edited.is_some() {
+                m.edited_dot();
+            }
+            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, flex_shrink: 1.0, ..row(0.0) }, |m| m.label(label, role, ink, false));
+            if let Some(tip) = edited {
+                used = m.icon_button(id, Icon::Undo, tip, false, Availability::Open).clicked();
+            }
+        });
+        used
+    }
+
+    pub fn setting_row_edited<R>(&mut self, id: Id, label: &str, edited: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> (bool, R) {
+        let c = self.kit.c;
+        let style = self.row_style(Height::Row);
+        let (role, ink, gap) = (self.kit.row().label, c.overlay_ink, self.kit.row().gap);
+        self.boxed(style, |m| {
+            m.row(gap, |m| {
+                let used = m.edited_label(id, label, role, ink, edited);
+                let control = m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control);
+                (used, control)
+            })
+        })
+    }
+
+    pub fn caption_edited(&mut self, id: Id, text: &str, edited: Option<&str>) -> bool {
+        let c = self.kit.c;
+        if edited.is_none() {
+            self.caption(text);
+            return false;
+        }
+        let style = Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
+        self.boxed(style, |m| m.edited_label(id, text, c.group_font, c.group_ink, edited))
+    }
+
     pub fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let style = self.row_style(height);
@@ -557,6 +601,16 @@ impl Menu<'_> {
             _ => access::button(&response, label, availability),
         }
         self.held_tip(response, availability)
+    }
+
+    pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {
+        let c = self.kit.c;
+        let style = centred(Style { size: Size { width: auto(), height: length(c.pill_height) }, flex_shrink: 0.0, padding: pad(c.pill_pad_x, 0.0), ..row(0.0) });
+        let (response, ()) = self.hit(id, Look::Pill { open }, Sense::click(), style, |m, _| {
+            m.crossfade(id.with("digits"), text, c.pill_font, c.overlay_quiet_ink);
+        });
+        access::button(&response, label, Availability::Open);
+        response
     }
 
     pub fn icon_button(&mut self, id: Id, icon: Icon, label: &str, danger: bool, availability: Availability<'_>) -> Response {
