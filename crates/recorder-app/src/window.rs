@@ -206,8 +206,9 @@ impl PanelWindow {
             let frame = kit.panel();
             let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                out = view::draw(ui, kit, model, now, pictures);
-                ui.min_rect().height()
+                let content = ui.vertical(|ui| view::draw(ui, kit, model, now, pictures));
+                out = content.inner;
+                content.response.rect.height()
             });
             kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
             let margins = frame.total_margin().sum().y;
