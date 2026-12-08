@@ -16,6 +16,8 @@ use crate::log::{Amendments, LogRows};
 use crate::read_at::ReadAt;
 use crate::refused::Refused;
 
+pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
+
 pub struct RecordingFile {
     read: Arc<dyn ReadAt + Send + Sync>,
     format: u32,
@@ -106,6 +108,41 @@ impl RecordingFile {
         let raw = self.section(&fact.extent)?;
         let body = open_section(SectionKind::Facts, &raw)?.raw(raw.len() - 1)?.to_vec();
         Ok(Some((fact.format, body)))
+    }
+
+    pub fn fact_extent(&self, name: &str) -> Result<Option<(u32, Arc<dyn ReadAt + Send + Sync>, u64, u64)>, Refused> {
+        let Some(fact) = self.root.facts.iter().find(|fact| fact.name == name) else { return Ok(None) };
+        if fact.extent.codec != crate::codec::Codec::Packed || fact.extent.stored < 1 || fact.extent.stored != fact.extent.raw {
+            return Ok(None);
+        }
+        if fact.extent.end() > self.revision.length {
+            return Err(Refused::damaged("a fact pack", "extent lies past the revision opened"));
+        }
+        let mut tag = [0u8; 1];
+        self.held(self.read.read_at(fact.extent.offset, &mut tag).map_err(Refused::from))?;
+        let _ = open_section(SectionKind::Facts, &tag)?;
+        Ok(Some((fact.format, Arc::clone(&self.read), fact.extent.offset + 1, u64::from(fact.extent.stored - 1))))
+    }
+
+    pub fn fact_loader(&self, name: &str) -> Result<Option<(u32, u64, FactLoader)>, Refused> {
+        let Some(fact) = self.root.facts.iter().find(|fact| fact.name == name) else { return Ok(None) };
+        if fact.extent.raw < 1 {
+            return Err(Refused::damaged("a fact pack", "section is empty"));
+        }
+        if fact.extent.end() > self.revision.length {
+            return Err(Refused::damaged("a fact pack", "extent lies past the revision opened"));
+        }
+        let extent = fact.extent;
+        let read = Arc::clone(&self.read);
+        let limit = self.revision.length;
+        let length = u64::from(extent.raw - 1);
+        let load: Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync> = Arc::new(move || {
+            let raw = extent.read_from(&*read, limit).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+            open_section(SectionKind::Facts, &raw)
+                .and_then(|mut section| section.raw(raw.len() - 1).map(|slice| slice.to_vec()))
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))
+        });
+        Ok(Some((fact.format, length, load)))
     }
 
     pub fn fact_table(&self, name: &str) -> Result<Option<FactTable>, Refused> {

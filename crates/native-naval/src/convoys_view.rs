@@ -241,10 +241,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for &key in read.entered.keys() {
         collect(key);
     }
-    for bucket in &read.closed {
-        for &key in bucket.keys() {
-            collect(key);
-        }
+    let mut closed_keys = BTreeSet::new();
+    read.closed.keys_in(&mut closed_keys);
+    for key in closed_keys {
+        collect(key);
     }
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain
@@ -260,16 +260,18 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut lanes: BTreeMap<u32, Lane> = BTreeMap::new();
     for &region in &regions {
         let lane = lanes.entry(region).or_default();
-        for (i, bucket) in read.closed.iter().enumerate() {
+        for i in 0..read.closed.len() {
             let at = read.first + i as i64;
             let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
             let tile = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((slot, ..)) => bucket
-                    .get(&series_key(*slot, region))
+                Some((slot, ..)) => read
+                    .closed
+                    .bucket_at(i, series_key(*slot, region))
+                    .as_ref()
                     .and_then(summarised_tile)
-                    .or_else(|| bucket.get(&series_key(*slot, TRAFFIC_UNKNOWN_REGION)).and_then(summarised_tile))
-                    .or_else(|| bucket.get(&WORLD_TRAFFIC_UNKNOWN_KEY).and_then(summarised_tile)),
+                    .or_else(|| read.closed.bucket_at(i, series_key(*slot, TRAFFIC_UNKNOWN_REGION)).as_ref().and_then(summarised_tile))
+                    .or_else(|| read.closed.bucket_at(i, WORLD_TRAFFIC_UNKNOWN_KEY).as_ref().and_then(summarised_tile)),
                 None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason(MOVED)))),
                 None => None,
             };

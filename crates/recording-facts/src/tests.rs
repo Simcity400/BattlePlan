@@ -171,7 +171,13 @@ impl crate::definitions::Holder for Held {
     fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
         self.localisation.as_ref().ok_or_else(|| "no localisation in this test".to_owned())
     }
-    fn politics(&self) -> Result<crate::definitions::Politics<'_>, String> {
+    fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, String> {
+        Err("no politics in this test".to_owned())
+    }
+    fn characters(&self) -> Result<&content_reader_key_names::characters::Characters, String> {
+        Err("no politics in this test".to_owned())
+    }
+    fn names(&self) -> Result<&content_reader_politics::names::NameLists, String> {
         Err("no politics in this test".to_owned())
     }
     fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {

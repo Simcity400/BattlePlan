@@ -18,7 +18,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const ASSIGNED: Limits = Limits { epoch_cache: 48 << 20, materialised: 31 << 20 };
+    pub const ASSIGNED: Limits = Limits { epoch_cache: 5 << 20, materialised: 2 << 20 };
 }
 
 impl Default for Limits {
@@ -246,6 +246,14 @@ impl Reader {
 
     pub fn batch<'r>(&'r self, generation: &Generation) -> Batch<'r> {
         Batch::new(self, generation.clone())
+    }
+
+    pub fn release_inactive_caches(&self) {
+        locked(&self.inner.lanes).clear_unkept();
+        self.inner.cache.trim_to(1 << 20);
+        self.facts().release_deferred();
+        crate::release_scratch();
+        replay_columnar::unit::reader::release_spare();
     }
 
     pub fn memory(&self) -> ReaderMemory {

@@ -313,6 +313,8 @@ impl Keyed {
     }
 }
 
+const MAX_RESOLVED_PER_DATASET: usize = 4_096;
+
 #[derive(Debug, Default)]
 pub struct Resolved {
     held: RwLock<HashMap<&'static str, HashMap<NameKey, Option<Arc<[Cell]>>>>>,
@@ -336,7 +338,12 @@ impl Resolved {
             return held.clone();
         }
         let made: Option<Arc<[Cell]>> = resolve().map(Arc::from);
-        self.held.write().unwrap_or_else(PoisonError::into_inner).entry(dataset).or_default().insert(key.clone(), made.clone());
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        let entries = held.entry(dataset).or_default();
+        if entries.len() >= MAX_RESOLVED_PER_DATASET {
+            entries.clear();
+        }
+        entries.insert(key.clone(), made.clone());
         made
     }
 
@@ -345,6 +352,47 @@ impl Resolved {
     }
 
     pub fn insert_raw(&self, dataset: &'static str, bytes: &[u8], value: Option<Arc<[Cell]>>) {
-        self.raw.write().unwrap_or_else(PoisonError::into_inner).entry(dataset).or_default().insert(bytes.into(), value);
+        let mut raw = self.raw.write().unwrap_or_else(PoisonError::into_inner);
+        let entries = raw.entry(dataset).or_default();
+        if entries.len() >= MAX_RESOLVED_PER_DATASET {
+            entries.clear();
+        }
+        entries.insert(bytes.into(), value);
+    }
+
+    pub fn clear(&self) {
+        self.held.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.raw.write().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn resolved_cells_cache_stays_bounded_and_clears() {
+        let cache = Resolved::default();
+        let calls = AtomicUsize::new(0);
+        for i in 0..(MAX_RESOLVED_PER_DATASET + 32) {
+            let key = NameKey::Id(i as u64);
+            let got = cache.cells("test", &key, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Some(vec![Cell::Int(i as i64)])
+            });
+            assert_eq!(got.as_deref(), Some(&[Cell::Int(i as i64)][..]));
+        }
+        let held_len = cache.held.read().unwrap().get("test").map_or(0, HashMap::len);
+        assert!(held_len <= MAX_RESOLVED_PER_DATASET, "resolved cache exceeded bound: {held_len}");
+        let last = NameKey::Id((MAX_RESOLVED_PER_DATASET + 31) as u64);
+        let before = calls.load(Ordering::Relaxed);
+        let _ = cache.cells("test", &last, || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(vec![Cell::Int(-1)])
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), before, "recent key is served from cache");
+        cache.clear();
+        assert!(cache.held.read().unwrap().is_empty());
     }
 }

@@ -206,9 +206,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         }
     };
     read.entered.keys().copied().for_each(&mut collect);
-    for bucket in &read.closed {
-        bucket.keys().copied().for_each(&mut collect);
-    }
+    let mut closed_keys = BTreeSet::new();
+    read.closed.keys_in(&mut closed_keys);
+    closed_keys.into_iter().for_each(&mut collect);
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain
             && *at <= hour
@@ -219,17 +219,17 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
     let mut lanes: BTreeMap<u32, Lane> = regions.iter().map(|&region| (region, Lane::default())).collect();
-    for (i, bucket) in read.closed.iter().enumerate() {
+    for i in 0..read.closed.len() {
         let start = i32::try_from(bucket_start(read.first + i as i64, shift)).unwrap_or(i32::MIN).max(first);
         let mut by_region: BTreeMap<u32, BTreeMap<u64, Reading>> = BTreeMap::new();
-        for (&key, summary) in bucket.iter() {
+        read.closed.for_each_in_bucket(i, |key, summary| {
             if key == RECORDED {
-                continue;
+                return;
             }
-            if let Some(reading) = bucket_reading(summary) {
+            if let Some(reading) = bucket_reading(&summary) {
                 by_region.entry(split_series_key(key).0).or_default().insert(side_of(key), reading);
             }
-        }
+        });
         for (region, lane) in lanes.iter_mut() {
             lane.at(start, by_region.get(region).and_then(|readings| tile(readings, &kept)));
         }

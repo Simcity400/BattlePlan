@@ -964,6 +964,29 @@ fn officer_key(officers: &[String]) -> Vec<u8> {
     key
 }
 
+pub fn read_tags(layers: &ResolvedLayers) -> io::Result<IdeaTags> {
+    let mut database = Database::default();
+    let names = layers.key_names()?;
+    let names = names.at(Point::IdeaTags);
+    for path in script_files::paths(layers, "common/idea_tags/", Some(".txt"))? {
+        let read = read_file(&path.read(layers)?, database.groups(Loader::Tags, &[]), &names);
+        let known = database.tags.categories.len();
+        database.apply(read.declared);
+        if let Some(stop) = read.stop
+            && database.tags.cut.is_none()
+        {
+            database.tags.cut = Some((
+                known + stop.categories,
+                Gap {
+                    path: path.to_string(),
+                    cause: stop.cause,
+                },
+            ));
+        }
+    }
+    Ok(database.finish().0)
+}
+
 pub fn catalogue(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc<IdeaCatalogue>> {
     layers.retained_product("political ideas and advisor templates", 1, &officer_key(officers), |layers| {
         let (ideas, advisors, warnings) = read(layers, officers)?;
@@ -1740,5 +1763,26 @@ mod tests {
         );
         assert_eq!(file.ideas[0].token, "open");
         assert_eq!(file.ideas[0].removal_cost, None);
+    }
+
+    #[test]
+    fn read_tags_matches_full_read_without_parsing_ideas() {
+        content_reader_script::test_game::enter();
+        let root = std::env::temp_dir().join(format!("ideas-read-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("common/idea_tags/00_idea.txt", "idea_categories = { country = { national_spirit = yes } economy = { slot = economy } }");
+        write("common/ideas/00_ideas.txt", "ideas = { country = { sp = { } } economy = { eco = { } } }");
+        let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+        let tags_only = read_tags(&layers).unwrap();
+        let (full, _, _) = read(&layers, &[]).unwrap();
+        assert_eq!(tags_only.resolve("country").unwrap().is_some(), full.tags.resolve("country").unwrap().is_some());
+        assert_eq!(tags_only.resolve("economy").unwrap().is_some(), full.tags.resolve("economy").unwrap().is_some());
+        assert_eq!(tags_only.resolve("missing").unwrap().is_some(), full.tags.resolve("missing").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

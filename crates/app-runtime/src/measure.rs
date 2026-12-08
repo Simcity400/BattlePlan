@@ -585,6 +585,7 @@ pub struct PeakState {
     since: Option<Instant>,
     private: u64,
     working: u64,
+    private_working: u64,
     at_peak: Value,
 }
 
@@ -595,12 +596,14 @@ pub fn sample_memory(peak: &Peak, shell: &Shell) {
     let mut state = peak.borrow_mut();
     let since = *state.since.get_or_insert_with(Instant::now);
     state.working = state.working.max(now.working_set);
+    state.private_working = state.private_working.max(now.private_working_set);
     if now.private > state.private {
         state.private = now.private;
         state.at_peak = json!({
             "ms": round(since.elapsed().as_secs_f64() * 1000.0),
             "appPrivateBytes": now.private,
             "workingSetBytes": now.working_set,
+            "privateWorkingSetBytes": now.private_working_set,
             "allocatorCommittedBytes": engine_heap::committed(),
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
@@ -609,15 +612,73 @@ pub fn sample_memory(peak: &Peak, shell: &Shell) {
     }
 }
 
+fn reader_owners(shell: &Shell) -> Vec<Value> {
+    shell
+        .readers
+        .iter()
+        .map(|(role, reader)| {
+            let native = reader.native();
+            let (memory, followers_kept) = native.memory();
+            let live = native.live_memory();
+            json!({
+                "role": role.0,
+                "directory": memory.directory,
+                "cache": memory.cache,
+                "cacheCap": memory.cache_cap,
+                "materialised": memory.materialised,
+                "materialisedCap": memory.materialised_cap,
+                "kept": memory.kept,
+                "keptEpochs": memory.kept_epochs,
+                "followedOwn": memory.followed_own,
+                "followersKept": followers_kept,
+                "lexicons": memory.lexicons,
+                "facts": memory.facts,
+                "marks": memory.marks,
+                "hasMapReader": native.has_map_reader(),
+                "live": {
+                    "followedBytes": live.followed_bytes,
+                    "formedCount": live.formed_count,
+                    "formedBytes": live.formed_bytes,
+                    "standingsBytes": live.standings_bytes,
+                    "walksKept": live.walks_kept,
+                    "windowsStocks": live.windows_stocks,
+                    "windowsShutBuckets": live.windows_shut_buckets,
+                    "windowsShutEntries": live.windows_shut_entries,
+                    "windowsShutBytes": live.windows_shut_bytes,
+                    "windowsOpenEntries": live.windows_open_entries,
+                    "windowsOpenBytes": live.windows_open_bytes,
+                    "windowsKeptHeld": live.windows_kept_held,
+                    "windowsKeptBytes": live.windows_kept_bytes,
+                    "windowsCursorBytes": live.windows_cursor_bytes,
+                    "spansCount": live.spans_count,
+                    "logsCount": live.logs_count,
+                    "rawLogsCount": live.raw_logs_count,
+                },
+            })
+        })
+        .collect()
+}
+
 fn memory(shell: &Shell, state: &PeakState) -> Value {
-    let peak = (state.private, state.working);
+    let peak = (state.private, state.working, state.private_working);
     let now = platform::meter::memory();
     let renderer = shell.renderer_memory();
+    let heap = engine_heap::stats().map(|s| {
+        json!({
+            "mimallocCommittedBytes": s.mimalloc_committed,
+            "pagesCommittedBytes": s.pages_committed,
+            "pagesKeptBytes": s.pages_kept,
+            "windowsHeapCommittedBytes": s.windows_heap_committed,
+            "totalCommittedBytes": s.total_committed(),
+        })
+    });
     json!({
         "privateBytes": now.private,
         "workingSetBytes": now.working_set,
+        "privateWorkingSetBytes": now.private_working_set,
         "peakPrivateBytes": peak.0.max(now.private),
         "peakWorkingSetBytes": peak.1.max(now.working_set),
+        "peakPrivateWorkingSetBytes": peak.2.max(now.private_working_set),
         "processPeakPrivateBytes": now.peak_private,
         "atPeak": state.at_peak,
         "owners": {
@@ -626,6 +687,8 @@ fn memory(shell: &Shell, state: &PeakState) -> Value {
             "rendererCpuBytes": renderer.cpu.tracked_total(),
             "openReaders": shell.readers.len(),
             "allocatorCommittedBytes": engine_heap::committed(),
+            "heap": heap,
+            "readers": reader_owners(shell),
             "notNamed": NOT_NAMED,
         },
     })
@@ -634,7 +697,6 @@ fn memory(shell: &Shell, state: &PeakState) -> Value {
 pub const NOT_NAMED: &[&str] = &[
     "the floor's split (device and driver, egui and fonts, pool stacks, swapchain): no counters",
     "the map's CPU owners: no typed census, only per-subsystem counters in viewer crates",
-    "the reader's directory and block-cache bytes: no counters",
     "copies of the recording's facts and the art catalogue: not counted",
     "widget models: not sized",
 ];

@@ -7704,6 +7704,72 @@ fn present_audio(
     owner.frame(source, frame);
 }
 
+impl Viewer {
+    pub(crate) fn take_teardown(&mut self) -> Box<dyn FnOnce() + Send> {
+        if let Some(loading) = &self.loading {
+            loading.request_stop();
+        }
+        self.early.request_stop();
+        if let Some(build) = &self.scene_build {
+            build.request_stop();
+        }
+        if let Some(parts) = &self.scene_parts {
+            parts.request_stop();
+        }
+        let scene_parts = self.scene_parts.take();
+        let scene_build = self.scene_build.take();
+        self.close_playhead();
+        self.forget_overlay_builds();
+        let mut early = std::mem::take(&mut self.early);
+        let scene = self.scene.take();
+        let document = self.document.take();
+        let startup_content = self.startup_content.take();
+        self.faction_highlight = Default::default();
+        let looks = self.looks.take();
+        let window_layout = self.window_layout.take();
+        let placements = self.placements.take();
+        let visual_check = self.visual_check.take();
+        let overlay_frame = self.overlay_frame.take();
+        let overlay_tables = self.overlay_tables.take();
+        let overlay_lay_ins = self.overlay_lay_ins.take();
+        let overlay_shown = self.overlay_shown.take();
+        let loading = self.loading.take();
+        let dropper = self.dropper.take();
+        let worker_pool = self.worker_pool.take();
+        let shared_pool = self.shared_pool.take();
+        Box::new(move || {
+            drop(scene_build);
+            early.shutdown();
+            if let Some(document) = &document {
+                document.content.release_loading();
+            }
+            drop((
+                scene,
+                document,
+                startup_content,
+                looks,
+                window_layout,
+                placements,
+                visual_check,
+                overlay_frame,
+                overlay_tables,
+                overlay_lay_ins,
+                overlay_shown,
+            ));
+            if let Some(parts) = scene_parts {
+                parts.shutdown();
+            }
+            if let Some(loading) = loading {
+                loading.shutdown();
+            }
+            if let Some(dropper) = dropper {
+                dropper.flush();
+            }
+            drop((worker_pool, shared_pool));
+        })
+    }
+}
+
 impl Drop for Viewer {
     fn drop(&mut self) {
         if self.capture.as_ref().is_some_and(|capture| capture.exit) {

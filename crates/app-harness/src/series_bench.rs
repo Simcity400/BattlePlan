@@ -112,9 +112,7 @@ fn project(read: &Read, last: i32, stacked: bool) -> Valid<TimeChartModel> {
     let mut b = if stacked { TimeChartBuilder::stacked(origin, last, "Score", Format::Integer) } else { TimeChartBuilder::lines(origin, last, "Score", Format::Integer) };
     b.step();
     let mut keys: BTreeSet<u64> = read.entered.keys().copied().collect();
-    for bucket in &read.closed {
-        keys.extend(bucket.keys().copied());
-    }
+    read.closed.keys_in(&mut keys);
     for g in &read.gains {
         if let Gain::Hour { changes, .. } = g {
             keys.extend(changes.iter().map(|(k, _)| *k));
@@ -135,7 +133,7 @@ fn project(read: &Read, last: i32, stacked: bool) -> Valid<TimeChartModel> {
             b.line(&format!("{key}"), who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| m.get(&key).map_or(Summary::EMPTY, |b| b.sum.summary())).collect();
+        let sums: Vec<Summary> = (0..read.closed.len()).map(|i| read.closed.sum_at(i, key).map_or(Summary::EMPTY, |s| s.summary())).collect();
         let enter = read.entered.get(&key).map(|h| (read.edge.from - 1, held_value(h)));
         b.line(&format!("{key}"), who).window(shift, origin, sums, None, enter).readings(readings);
     }

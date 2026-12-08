@@ -1230,13 +1230,19 @@ impl From<Icon> for dataset::definitions::Picture {
     }
 }
 
+const MAX_CHOSEN_PICTURES: usize = 1_024;
+
 fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
     recording_facts::definitions::registries()?;
     let layers = &stack.content.layers;
     let units = Database::shared_complete(layers).map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
     let scripted = crate::catalogue::read_scripted_content(Arc::clone(&stack.content), stack.language.clone());
     let registry = content_reader_gui::gui::native::resources::Registry::load(layers.presentation()).map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))?;
-    IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"))
+    let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+    drop(scripted);
+    drop(registry);
+    layers.release_caches();
+    built
 }
 
 pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
@@ -1265,7 +1271,11 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
                 query_icon(content, query).map(|icon| icon.map(Picture::from))
             }),
         };
-        chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.clone(), shown.clone());
+        let mut cache = chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAX_CHOSEN_PICTURES {
+            cache.clear();
+        }
+        cache.insert(query.clone(), shown.clone());
         shown
     };
     dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures(Arc::new(choose))), ..facts }

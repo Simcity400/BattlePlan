@@ -234,7 +234,7 @@ impl Window {
             Gain::Log { entries, .. } => entries.capacity() * size_of::<dataset::log::Entry>(),
         };
         let base = match &self.base {
-            Base::Series(read) => read.closed.iter().map(|b| b.len() * (size_of::<u64>() + size_of::<dataset::level::Bucket>()) + size_of::<std::collections::BTreeMap<u64, dataset::level::Bucket>>()).sum::<usize>() + read.entered.len() * (size_of::<u64>() + size_of::<dataset::level::Held>()),
+            Base::Series(read) => read.closed.bytes() + read.entered.len() * (size_of::<u64>() + size_of::<dataset::level::Held>()),
             Base::History { .. } => 0,
             Base::Log(page) => page.rows.capacity() * size_of::<dataset::log_read::Row>(),
         };

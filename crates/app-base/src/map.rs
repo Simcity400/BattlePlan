@@ -274,6 +274,18 @@ impl MapView {
         }
     }
 
+    pub fn destroy_async(&mut self, token: Token) -> Option<Box<dyn FnOnce() + Send>> {
+        if !self.held.as_ref().is_some_and(|held| held.token == token) {
+            return None;
+        }
+        self.refused = None;
+        self.layers_refused = None;
+        self.given = None;
+        let held = self.held.take()?;
+        self.destroyed += 1;
+        Some(held.map.into_teardown())
+    }
+
     fn drop_held(&mut self) {
         self.refused = None;
         self.layers_refused = None;

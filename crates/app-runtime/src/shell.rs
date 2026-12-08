@@ -164,6 +164,11 @@ impl Gpu {
         Self::from_embed(map, None, None)
     }
 
+    pub fn open_recycled(format: wgpu::TextureFormat) -> Result<Self, String> {
+        let map = embed::Gpu::open_recycled()?;
+        Self::from_embed(map, None, Some(format))
+    }
+
     pub fn open_for_window(window: Arc<winit::window::Window>) -> Result<(Self, wgpu::Surface<'static>), String> {
         let (map, surface) = embed::Gpu::open_with(|instance| {
             dashboard_base::stamps::span("window: surface", || {
@@ -193,6 +198,101 @@ impl Gpu {
 
     pub fn mark_lost(&self, why: &str) {
         *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.to_owned());
+    }
+}
+
+type RecycledGpu = (Gpu, Option<Vec<u8>>);
+
+#[derive(Default)]
+struct GpuRecycle {
+    pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    retiring: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl GpuRecycle {
+    fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, format: wgpu::TextureFormat, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
+        if self.pending.is_some() {
+            self.run_teardown(teardown);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new()
+            .name("battleplan gpu recycle".into())
+            .spawn(move || {
+                teardown();
+                engine_heap::purge_all();
+                let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
+                let result = Gpu::open_recycled(format).map(|gpu| (gpu, pipeline_cache_bytes));
+                let _ = tx.send(result);
+                wake();
+                engine_heap::purge_all();
+            })
+            .is_ok()
+        {
+            self.pending = Some(rx);
+        }
+    }
+
+    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
+        self.retiring.retain(|handle| !handle.is_finished());
+        if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
+            teardown();
+            engine_heap::purge_all();
+        }) {
+            self.retiring.push(handle);
+        }
+    }
+
+    fn poll(&mut self) -> Option<RecycledGpu> {
+        let rx = self.pending.as_ref()?;
+        match rx.try_recv() {
+            Ok(Ok(ready)) => {
+                self.pending = None;
+                Some(ready)
+            }
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                None
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
+    fn wait_open(&mut self) -> Option<RecycledGpu> {
+        let rx = self.pending.take()?;
+        rx.recv().ok().and_then(Result::ok)
+    }
+
+    fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
+        self.retiring.retain(|handle| !handle.is_finished());
+        if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
+            viewer::embed::drop_device(old.device());
+            old.queue().submit(std::iter::empty());
+            let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
+            {
+                let _held = shader_pipeline::gpu::device_lifecycle();
+                old.device().destroy();
+                drop(old);
+                drop(old_instance);
+                drop(prev_shared);
+            }
+            recording::broadcast_workers(engine_heap::return_freed);
+            dashboard_engine::broadcast_workers(engine_heap::return_freed);
+            engine_heap::purge_all();
+        }) {
+            self.retiring.push(handle);
+        }
+    }
+
+    fn wait_retire(&mut self) {
+        for handle in self.retiring.drain(..) {
+            let _ = handle.join();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.pending = None;
+        self.wait_retire();
     }
 }
 
@@ -618,6 +718,8 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     army: crate::details::army::Army,
     army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
+    gpu_recycle: GpuRecycle,
+    last_trim: std::time::Instant,
     cache_writer: Option<std::thread::JoinHandle<()>>,
     exit: bool,
 }
@@ -887,7 +989,7 @@ impl Shell {
         }
         let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
         let wake_pool = Arc::clone(&wake);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(2, 4);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
             let projector = dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?;
@@ -1068,6 +1170,8 @@ impl Shell {
         } else {
             None
         };
+        shader_pipeline::artwork::share_device(gpu.device().clone(), gpu.queue().clone());
+        recording::set_spare_cap(1 << 20);
         chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
         let gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
         let mut shell = Self {
@@ -1239,6 +1343,8 @@ impl Shell {
             army: crate::details::army::Army::default(),
             army_pressed: None,
             leader_pressed: None,
+            gpu_recycle: GpuRecycle::default(),
+            last_trim: std::time::Instant::now(),
             cache_writer,
             pin_calendar: None,
             exit: false,
@@ -1315,6 +1421,11 @@ impl Shell {
                 None => break,
             }
         }
+        self.gpu_recycle.wait_retire();
+        content_reader_layers::release_playback_caches();
+        recording::broadcast_workers(engine_heap::return_freed);
+        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+        engine_heap::purge_all();
     }
 
     pub fn fail_jobs(&mut self, jobs: u32) {
@@ -1423,6 +1534,7 @@ impl Shell {
 
     pub fn shutdown(&mut self) {
         self.updates.shutdown();
+        self.gpu_recycle.shutdown();
         if let Some(writer) = self.cache_writer.take() {
             let _ = writer.join();
         }
@@ -1610,6 +1722,32 @@ impl Shell {
         self.gpu.lost().is_some()
     }
 
+    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let (gpu, cache) = self.gpu_recycle.poll()?;
+        if self.map.is_open() {
+            self.gpu_recycle.retire(gpu, None, None);
+            return None;
+        }
+        Some((gpu, cache))
+    }
+
+    pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let (gpu, cache) = self.gpu_recycle.wait_open()?;
+        if self.map.is_open() {
+            self.gpu_recycle.retire(gpu, None, None);
+            return None;
+        }
+        Some((gpu, cache))
+    }
+
+    pub fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
+        self.gpu_recycle.retire(old, old_instance, prev_shared);
+    }
+
+    pub fn wait_gpu_retire(&mut self) {
+        self.gpu_recycle.wait_retire();
+    }
+
     fn lose_device(&mut self, why: String) {
         self.counts.device_losses += 1;
         self.redraw = true;
@@ -1631,22 +1769,51 @@ impl Shell {
         }
     }
 
-    pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<(), String> {
+    pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+        self.dashboard.forget();
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
-        self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| unstarted(&error))?;
+        self.art.drop_atlas();
+        self.frame_scenes.clear();
+        self.menu_scene = None;
+        self.popout_menu_scene = None;
+        self.brand_art = None;
+        self.renderer_size = [0, 0];
+        let pipeline_cache = if gpu.device().features().contains(wgpu::Features::PIPELINE_CACHE) {
+            let adapter_info = gpu.map.adapter.get_info();
+            let shader_digest = crate::gpu_startup::shader_digest(&scene_render::SHADER_SOURCES);
+            let pipeline_key = crate::gpu_startup::pipeline_cache_key(&adapter_info, gpu.format, shader_digest);
+            let cached = pipeline_cache_bytes.and_then(|bytes| crate::gpu_startup::decode_pipeline_cache(bytes, &pipeline_key));
+            // SAFETY: wgpu validates or ignores driver cache data via fallback: true, and decode_pipeline_cache verified the adapter, format, and shader digest match.
+            Some(unsafe {
+                gpu.device().create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("battleplan scene pipeline cache"),
+                    data: cached,
+                    fallback: true,
+                })
+            })
+        } else {
+            None
+        };
+        self.renderer = Renderer::new_with_cache(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text), pipeline_cache.as_ref()).map_err(|error| unstarted(&error))?;
         self.details.forget();
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
         self.popout_chrome = None;
+        self.overlaying = None;
+        self.export_texture = None;
+        self.map_still = None;
         self.tables.forget();
         self.army.forget();
         self.gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
-        self.gpu = gpu;
+        shader_pipeline::artwork::share_device(gpu.device().clone(), gpu.queue().clone());
+        let prev_shared = shader_pipeline::gpu::share_instance(gpu.instance().clone());
+        let old = std::mem::replace(&mut self.gpu, gpu);
+        self.redraw = true;
         self.dress();
-        Ok(())
+        Ok((old, prev_shared))
     }
 
     fn previewed(&self) -> app_state::settings::Settings {
@@ -1815,6 +1982,7 @@ impl Shell {
         let dt = self.resting + input.dt;
         self.time += input.dt;
         self.renderer.set_clock(self.time);
+        engine_heap::collect_periodic();
         self.redraw = false;
         self.deadline = f64::INFINITY;
         self.window_ppp = input.pixels_per_point;
@@ -1948,6 +2116,12 @@ impl Shell {
         let mut out = out;
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
+        }
+        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+            self.last_trim = std::time::Instant::now();
+            engine_heap::return_freed();
+            recording::broadcast_workers(engine_heap::return_freed);
+            dashboard_engine::broadcast_workers(engine_heap::return_freed);
         }
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
@@ -6447,6 +6621,11 @@ impl Shell {
                 if self.dashboard.shown().is_some_and(|key| key.role == role && key.recording == recording) {
                     self.dashboard.clear(&mut self.renderer);
                 }
+                content_reader_layers::release_playback_caches();
+                shader_pipeline::artwork::release_caches();
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
             }
             AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
                 self.pool.run(move || {
@@ -6493,7 +6672,20 @@ impl Shell {
                 }));
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
-            AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
+            AppEffect::Map(_, MapEffect::Destroy { token }) => {
+                let Some(teardown) = self.map.destroy_async(token) else { return };
+                for reader in self.readers.values() {
+                    reader.native().release_map_caches();
+                }
+                content_reader_layers::release_playback_caches();
+                shader_pipeline::artwork::release_caches();
+                if !self.map.is_open() {
+                    let cache_path = self.folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE);
+                    self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
+                } else {
+                    self.gpu_recycle.run_teardown(teardown);
+                }
+            }
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
                 self.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
@@ -6607,8 +6799,12 @@ impl Shell {
         }
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
+        let received = !done.is_empty();
         for one in done {
             self.reply(one);
+        }
+        if received && self.pool.in_flight() == 0 {
+            content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
         if !update_events.is_empty() {
@@ -7269,11 +7465,19 @@ impl Shell {
         if !self.details_shown() {
             return;
         }
+        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
+        if !any_game_window && self.games.is_empty() {
+            return;
+        }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);
         let service = self.games.bind(&device, &queue, format);
         let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok());
+        let reading = if any_game_window {
+            self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok())
+        } else {
+            None
+        };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
@@ -7285,6 +7489,9 @@ impl Shell {
             }
         }
         self.games.panels(&device, &queue, format);
+        if self.games.is_empty() {
+            self.games.release_unused();
+        }
     }
 
     fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer::game_windows::Service>) {

@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 dashboard-live.workspace = true
 dataset.workspace = true
+engine-allocation.workspace = true
 platform.workspace = true
 rayon.workspace = true
 recorder-forms.workspace = true

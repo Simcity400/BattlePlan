@@ -16,6 +16,7 @@ pub fn map_entering<T: Sync, R: Send>(
 ) -> Vec<R> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
+        .min(6)
         .min(items.len());
     if workers <= 1 {
         return items.iter().map(work).collect();
@@ -44,6 +45,7 @@ pub fn map_entering<T: Sync, R: Send>(
                             loop {
                                 let index = next.fetch_add(1, Ordering::Relaxed);
                                 let Some(item) = items.get(index) else {
+                                    engine_allocation::collect();
                                     return done;
                                 };
                                 done.push((index, work(item)));

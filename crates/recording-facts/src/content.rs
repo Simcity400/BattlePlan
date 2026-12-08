@@ -4,16 +4,29 @@ use std::sync::{Arc, OnceLock};
 use content_reader_events::events::LazyEvents;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackSource};
-use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback};
-use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue};
+use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaTags};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
 use dataset::army::Groups;
 use dataset::Names;
 use engine_executable::executable_tables::{self, Tables};
+use recording::FactSlice;
 use replay_data::identity::Identity;
 
-use crate::definitions::{Holder, Politics};
+use crate::definitions::Holder;
+
+pub(crate) struct SlicePackSource(pub(crate) FactSlice);
+
+impl PackSource for SlicePackSource {
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, out)
+    }
+
+    fn release(&self) {
+        self.0.release();
+    }
+}
 
 struct Opened {
     content: Arc<ResolvedContent>,
@@ -28,32 +41,39 @@ pub struct Scripting<'a> {
 }
 
 pub(crate) struct Content {
-    pack: Arc<Vec<u8>>,
+    pack: FactSlice,
+    pack_digest: OnceLock<[u8; 32]>,
     identity: Identity,
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
-    politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>, NameLists), String>>,
+    idea_tags: OnceLock<Result<IdeaTags, String>>,
+    ideas: OnceLock<Result<Arc<IdeaCatalogue>, String>>,
+    characters: OnceLock<Result<Arc<CharacterCatalogue>, String>>,
+    names: OnceLock<Result<NameLists, String>>,
     stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
     events: OnceLock<LazyEvents>,
 }
 
 impl Content {
-    pub(crate) fn new(pack: Arc<Vec<u8>>, identity: Identity) -> Self {
-        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
+    pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
+        Self { pack, pack_digest: OnceLock::new(), identity, opened: OnceLock::new(), localisation: OnceLock::new(), idea_tags: OnceLock::new(), ideas: OnceLock::new(), characters: OnceLock::new(), names: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
         self.opened
             .get_or_init(|| {
-                let source: Arc<dyn PackSource> = Arc::clone(&self.pack) as Arc<dyn PackSource>;
-                let pack = Pack::open(source, 0, self.pack.len() as u64).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+                let length = self.pack.len();
+                let source: Arc<dyn PackSource> = Arc::new(SlicePackSource(self.pack.clone()));
+                let pack = Pack::open(source, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
                 if let Some(why) = pack.binding_differs(&self.identity) {
                     return Err(why);
                 }
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
-                let content = playback(&self.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-                Ok(Opened { content: Arc::new(content), tables })
+                let content = playback_shared(&self.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
+                content.layers.release_caches();
+                self.pack.release();
+                Ok(Opened { content, tables })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -64,17 +84,35 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
-    pub(crate) fn pack(&self) -> &[u8] {
-        &self.pack
+    pub(crate) fn pack_digest(&self) -> [u8; 32] {
+        *self.pack_digest.get_or_init(|| {
+            let mut hasher = blake3::Hasher::new();
+            let total = self.pack.len();
+            let mut buf = vec![0u8; (total as usize).min(64 << 10)];
+            let mut at = 0u64;
+            while at < total {
+                let take = ((total - at) as usize).min(buf.len());
+                if self.pack.read_at(at, &mut buf[..take]).is_err() {
+                    break;
+                }
+                hasher.update(&buf[..take]);
+                at += take as u64;
+            }
+            self.pack.release();
+            *hasher.finalize().as_bytes()
+        })
     }
 
     fn localised(&self) -> &Result<Arc<Localisation>, String> {
         self.localisation.get_or_init(|| {
             let opened = self.opened()?;
-            executable_tables::scope(opened.tables, || {
+            let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
             })
-            .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
+            .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
+            opened.content.layers.release_caches();
+            self.pack.release();
+            result
         })
     }
 
@@ -104,10 +142,13 @@ impl Content {
     pub(crate) fn groups(&self) -> Groups {
         let Ok(opened) = self.opened() else { return Groups::default() };
         let localisation = self.localised().as_deref().ok();
-        executable_tables::scope(opened.tables, || {
+        let groups = executable_tables::scope(opened.tables, || {
             let units = content_reader_key_names::unit_leader::sub_units(&opened.content.layers).ok();
             crate::groups::groups(units.as_ref(), localisation.as_deref())
-        })
+        });
+        opened.content.layers.release_caches();
+        self.pack.release();
+        groups
     }
 }
 
@@ -124,9 +165,30 @@ impl Holder for Content {
         self.localised().as_deref().map_err(Clone::clone)
     }
 
-    fn politics(&self) -> Result<Politics<'_>, String> {
-        let (ideas, characters, names) = self
-            .politics
+    fn idea_tags(&self) -> Result<&IdeaTags, String> {
+        if let Some(Ok(ideas)) = self.ideas.get() {
+            return Ok(&ideas.ideas.tags);
+        }
+        self.idea_tags
+            .get_or_init(|| {
+                let opened = self.opened()?;
+                let layers = &opened.content.layers;
+                executable_tables::scope(opened.tables, || {
+                    crate::definitions::registries().map_err(std::io::Error::other)?;
+                    let tags = content_reader_politics::ideas::read_tags(layers)?;
+                    layers.release_caches();
+                    self.pack.release();
+                    std::io::Result::Ok(tags)
+                })
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, String> {
+        let ideas = self
+            .ideas
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
@@ -135,15 +197,55 @@ impl Holder for Content {
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
                     let ideas = content_reader_politics::ideas::catalogue(layers, &officers)?;
-                    let characters = content_reader_politics::ideas::characters(layers, &officers)?;
-                    let names = content_reader_politics::names::read(layers)?;
-                    std::io::Result::Ok((ideas, characters, names))
+                    layers.release_caches();
+                    self.pack.release();
+                    std::io::Result::Ok(ideas)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        Ok(Politics { ideas: &ideas.ideas, characters: &characters.characters, names })
+        Ok(&ideas.ideas)
+    }
+
+    fn characters(&self) -> Result<&content_reader_key_names::characters::Characters, String> {
+        let characters = self
+            .characters
+            .get_or_init(|| {
+                let opened = self.opened()?;
+                let layers = &opened.content.layers;
+                executable_tables::scope(opened.tables, || {
+                    crate::definitions::registries().map_err(std::io::Error::other)?;
+                    let defines = content_reader_defines::defines::for_layers(layers)?;
+                    let officers = crate::definitions::officers(&defines)?;
+                    let characters = content_reader_politics::ideas::characters(layers, &officers)?;
+                    layers.release_caches();
+                    self.pack.release();
+                    std::io::Result::Ok(characters)
+                })
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(&characters.characters)
+    }
+
+    fn names(&self) -> Result<&NameLists, String> {
+        self.names
+            .get_or_init(|| {
+                let opened = self.opened()?;
+                let layers = &opened.content.layers;
+                executable_tables::scope(opened.tables, || {
+                    crate::definitions::registries().map_err(std::io::Error::other)?;
+                    let names = content_reader_politics::names::read(layers)?;
+                    layers.release_caches();
+                    self.pack.release();
+                    std::io::Result::Ok(names)
+                })
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn events(&self) -> Result<&LazyEvents, String> {

@@ -3,8 +3,9 @@
     python tools/dev.py <task> --help        each task's arguments
 
 Tasks:
-  app         build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
-  bench       time a warm headless shot and a one-line visual edit against ADR 1416
+  app           build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
+  bench         time a warm headless shot and a one-line visual edit against ADR 1416
+  memory-bench  measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
@@ -62,6 +63,7 @@ sys.path[:0] = [str(ROOT / "tools" / "local")]
 import app_loop
 import frame_cost
 import machine
+import memory_bench
 import record
 import recordings
 import scratch
@@ -386,6 +388,25 @@ def bench_task(args):
         return 0 if passed else 1
 
 
+def memory_bench_task(args):
+    exe = Path(args.exe) if args.exe else ROOT / "target/release/battleplan.exe"
+    if not exe.is_file():
+        print(f"FAIL: release binary not found at {exe}; pass --exe PATH to a built release battleplan.exe")
+        return 2
+    rec_path = Path(args.recording)
+    if not rec_path.is_file():
+        folder = scratch.root(args.scratch)
+        rec_path = recordings.path_of(folder, args.recording)
+    if not rec_path.is_file():
+        print(f"FAIL: recording not found: {args.recording}")
+        return 2
+    scratch_dir = scratch.root(args.scratch) if args.scratch or os.environ.get(scratch.SCRATCH_ENV) else None
+    if args.out:
+        return memory_bench.run_bench(exe, rec_path, args.page, args.size, Path(args.out), game=args.game, user=args.user)
+    with tempfile.TemporaryDirectory(prefix="battleplan-mem-bench-", dir=scratch_dir) as folder:
+        return memory_bench.run_bench(exe, rec_path, args.page, args.size, Path(folder), game=args.game, user=args.user)
+
+
 def startup_bench_task(args):
     work = scratch.root(args.scratch)
     budget = startup_bench.load_budget(ROOT / "docs/adr/1430-desktop-cold-start.md")
@@ -445,6 +466,15 @@ def parse(argv):
     one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
     one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
     frame_cost.add_parser(tasks)
+    one = tasks.add_parser("memory-bench", help="measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431")
+    one.add_argument("--exe", help="path to a release battleplan.exe (default target/release/battleplan.exe)")
+    one.add_argument("--recording", required=True, help="recording name in scratch (`dev.py recordings --add`) or .battleplan path")
+    one.add_argument("--page", default="economy", help="analytics page to measure (default economy)")
+    one.add_argument("--size", default="1920x1080", help="headless viewport size (default 1920x1080)")
+    one.add_argument("--game", help="game install directory")
+    one.add_argument("--user", help="Paradox user directory")
+    one.add_argument("--out", help="directory for captures and summary.json (default temporary folder in scratch)")
+    one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
     one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
     one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
     one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")
@@ -500,6 +530,7 @@ TASKS = {
     "app": app_task,
     "bench": bench_task,
     "frame-cost": frame_cost.run,
+    "memory-bench": memory_bench_task,
     "recordings": recordings_task,
     "run": run_task,
     "runs": runs_task,

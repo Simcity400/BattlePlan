@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use content_reader_layers::content::facts::{Pack, PackSource};
 use engine_executable::executable_tables::{self, Tables};
-use recording::Reader;
+use recording::{FactSlice, Reader};
 
+use crate::content::SlicePackSource;
 use crate::session::{SESSION_FACTS, SESSION_FACTS_FORMAT};
 
 #[derive(Clone, Copy, Default)]
@@ -11,14 +12,18 @@ pub struct Scope(Option<Tables>);
 
 impl Scope {
     pub fn of(reader: &Reader) -> Scope {
-        let pack = reader.facts().shared(SESSION_FACTS).filter(|(format, _)| *format == SESSION_FACTS_FORMAT);
-        pack.and_then(|(_, pack)| Scope::held(pack).ok()).unwrap_or_default()
+        let pack = reader.facts().slice(SESSION_FACTS).filter(|(format, _)| *format == SESSION_FACTS_FORMAT);
+        pack.and_then(|(_, pack)| Scope::sliced(pack).ok()).unwrap_or_default()
+    }
+
+    pub fn sliced(pack: FactSlice) -> Result<Scope, String> {
+        let length = pack.len();
+        let pack = Pack::open(Arc::new(SlicePackSource(pack)) as Arc<dyn PackSource>, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+        pack.tables().map(|tables| Scope(Some(tables)))
     }
 
     pub fn held(pack: Arc<Vec<u8>>) -> Result<Scope, String> {
-        let length = pack.len() as u64;
-        let pack = Pack::open(pack as Arc<dyn PackSource>, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
-        pack.tables().map(|tables| Scope(Some(tables)))
+        Self::sliced(FactSlice::Bytes(pack))
     }
 
     pub fn run<T>(self, work: impl FnOnce() -> T) -> T {

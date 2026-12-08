@@ -485,11 +485,175 @@ impl Facts {
     }
 }
 
+fn cmp_ascii_lower(orig: &[u8], lower: &[u8]) -> std::cmp::Ordering {
+    for (&a, &b) in orig.iter().zip(lower.iter()) {
+        let ord = a.to_ascii_lowercase().cmp(&b);
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    orig.len().cmp(&lower.len())
+}
+
+#[derive(Clone, Debug, Default)]
+struct PathList {
+    bytes: Box<[u8]>,
+    ends: Box<[u32]>,
+}
+
+impl PathList {
+    fn from_set(paths: BTreeSet<InventoryPath>) -> Self {
+        let total: usize = paths.iter().map(|p| p.len()).sum();
+        let mut bytes = Vec::with_capacity(total);
+        let mut ends = Vec::with_capacity(paths.len());
+        for path in paths {
+            bytes.extend_from_slice(&path);
+            ends.push(u32::try_from(bytes.len()).expect("path list fits in u32"));
+        }
+        Self { bytes: bytes.into_boxed_slice(), ends: ends.into_boxed_slice() }
+    }
+
+    fn entry(&self, index: usize) -> &[u8] {
+        let start = index.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+        let end = self.ends[index] as usize;
+        &self.bytes[start..end]
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.ends.len()).map(|i| self.entry(i))
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
+        let mut bytes = Vec::new();
+        let mut ends = Vec::new();
+        for i in 0..self.ends.len() {
+            let path = self.entry(i);
+            if keep(path) {
+                bytes.extend_from_slice(path);
+                ends.push(u32::try_from(bytes.len()).expect("path list fits in u32"));
+            }
+        }
+        self.bytes = bytes.into_boxed_slice();
+        self.ends = ends.into_boxed_slice();
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FolderMap {
+    bytes: Box<[u8]>,
+    ends: Box<[u32]>,
+}
+
+impl FolderMap {
+    fn from_folded(folded: BTreeMap<InventoryPath, InventoryPath>) -> Self {
+        let total: usize = folded.values().map(|p| p.len()).sum();
+        let mut bytes = Vec::with_capacity(total);
+        let mut ends = Vec::with_capacity(folded.len());
+        for path in folded.into_values() {
+            bytes.extend_from_slice(&path);
+            ends.push(u32::try_from(bytes.len()).expect("folder map fits in u32"));
+        }
+        Self { bytes: bytes.into_boxed_slice(), ends: ends.into_boxed_slice() }
+    }
+
+    fn entry(&self, index: usize) -> &[u8] {
+        let start = index.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+        let end = self.ends[index] as usize;
+        &self.bytes[start..end]
+    }
+
+    fn get(&self, lower: &[u8]) -> Option<&[u8]> {
+        let (mut lo, mut hi) = (0, self.ends.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match cmp_ascii_lower(self.entry(mid), lower) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(self.entry(mid)),
+            }
+        }
+        None
+    }
+
+    fn values(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.ends.len()).map(|i| self.entry(i))
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
+        let mut bytes = Vec::new();
+        let mut ends = Vec::new();
+        for i in 0..self.ends.len() {
+            let path = self.entry(i);
+            if keep(path) {
+                bytes.extend_from_slice(path);
+                ends.push(u32::try_from(bytes.len()).expect("folder map fits in u32"));
+            }
+        }
+        self.bytes = bytes.into_boxed_slice();
+        self.ends = ends.into_boxed_slice();
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct EffectiveList {
+    bytes: Box<[u8]>,
+    ends: Box<[u32]>,
+    layers: Box<[u32]>,
+}
+
+impl EffectiveList {
+    fn from_map(effective: BTreeMap<LayerPath, EffectiveFile>) -> Self {
+        let total: usize = effective.values().map(|f| f.path.len()).sum();
+        let mut bytes = Vec::with_capacity(total);
+        let mut ends = Vec::with_capacity(effective.len());
+        let mut layers = Vec::with_capacity(effective.len());
+        for file in effective.into_values() {
+            bytes.extend_from_slice(&file.path);
+            ends.push(u32::try_from(bytes.len()).expect("effective list fits in u32"));
+            layers.push(u32::try_from(file.layer).expect("layer index fits in u32"));
+        }
+        Self { bytes: bytes.into_boxed_slice(), ends: ends.into_boxed_slice(), layers: layers.into_boxed_slice() }
+    }
+
+    fn entry(&self, index: usize) -> &[u8] {
+        let start = index.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+        let end = self.ends[index] as usize;
+        &self.bytes[start..end]
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.ends.len()).map(|i| self.entry(i))
+    }
+
+    fn values(&self) -> impl Iterator<Item = (&[u8], usize)> {
+        (0..self.ends.len()).map(|i| (self.entry(i), self.layers[i] as usize))
+    }
+
+    #[cfg(test)]
+    fn get_layer(&self, lower: &[u8]) -> Option<usize> {
+        let (mut lo, mut hi) = (0, self.ends.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match cmp_ascii_lower(self.entry(mid), lower) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(self.layers[mid] as usize),
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, lower: &[u8]) -> bool {
+        self.get_layer(lower).is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedLayer {
     content_digest: [u8; 32],
     inventory_witnesses: Arc<generation::Witnesses>,
-    inventory_paths: Option<Arc<BTreeSet<InventoryPath>>>,
+    inventory_paths: Option<Arc<PathList>>,
     coverage: CoveragePolicy,
     pub role: LayerRole,
     facts: Option<Facts>,
@@ -549,7 +713,7 @@ struct Member {
 
 #[derive(Clone, Debug, Default)]
 struct LookupIndex {
-    folders: BTreeMap<InventoryPath, InventoryPath>,
+    folders: FolderMap,
     folder_aliases: Arc<std::sync::Mutex<BTreeMap<LayerPath, LayerPath>>>,
     #[cfg(windows)]
     short_names: BTreeMap<(String, String), String>,
@@ -788,7 +952,7 @@ pub struct ResolvedLayers {
     presentation_defines: Option<std::sync::Arc<ResolvedLayers>>,
     defines_visible: bool,
     overlay_reads: OverlayReads,
-    effective: Arc<BTreeMap<LayerPath, EffectiveFile>>,
+    effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
 }
@@ -1853,7 +2017,7 @@ impl ResolvedLayer {
                         )?;
                     }
                 }
-                self.inventory_paths = Some(Arc::new(paths));
+                self.inventory_paths = Some(Arc::new(PathList::from_set(paths)));
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
@@ -1912,7 +2076,7 @@ impl ResolvedLayer {
         if let LayerSource::Folder(root) = &self.source {
             let verifies = self.verifies();
             let lookup = std::sync::Arc::make_mut(&mut self.lookup);
-            lookup.folders = folded;
+            lookup.folders = FolderMap::from_folded(folded);
             #[cfg(windows)]
             if verifies {
                 lookup.short_names = collect_folder_short_names(root, &self.files)?;
@@ -2595,6 +2759,29 @@ impl ResolvedLayers {
         Ok(paths)
     }
 
+    pub fn release_caches(&self) {
+        self.derived
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values
+            .clear();
+        self.generation.release_all();
+        for layer in &self.layers {
+            if let Some(facts) = &layer.facts {
+                facts.pack.clear_kept();
+            }
+        }
+        if let Some(presentation) = &self.presentation {
+            presentation.release_caches();
+        }
+        if let Some(defines) = &self.presentation_defines {
+            defines.release_caches();
+        }
+        if let Some(Ok(recorded)) = self.recorded_projection.get() {
+            recorded.release_caches();
+        }
+    }
+
     pub fn derived<T: Default + Send + Sync + 'static>(&self) -> std::sync::Arc<T> {
         let mut derived = self
             .derived
@@ -3121,7 +3308,7 @@ impl ResolvedLayers {
                 },
             )?;
         }
-        self.effective = Arc::new(effective);
+        self.effective = Arc::new(EffectiveList::from_map(effective));
         Ok(())
     }
 
@@ -3234,20 +3421,22 @@ impl ResolvedLayers {
             layers.layers.push(layer);
         }
         layers.finish()?;
+    for layer in &mut layers.layers {
+        if layer.facts.is_some() {
+            layer.files = Default::default();
+        }
+    }
         Ok(layers)
     }
 
     pub fn paths(&self) -> io::Result<impl Iterator<Item = &[u8]>> {
         self.refuse_listing(b"", &[])?;
-        Ok(self.effective.values().map(|file| file.path.as_slice()))
+        Ok(self.effective.paths())
     }
 
     pub fn effective_paths(&self) -> io::Result<impl Iterator<Item = (&[u8], usize)>> {
         self.refuse_listing(b"", &[])?;
-        Ok(self
-            .effective
-            .values()
-            .map(|file| (file.path.as_slice(), file.layer)))
+        Ok(self.effective.values())
     }
 
     pub fn art_paths(&self) -> impl Iterator<Item = &[u8]> {
@@ -3257,8 +3446,7 @@ impl ResolvedLayers {
             .find_map(|layer| layer.facts.as_ref())
             .map(|facts| Arc::clone(&facts.pack));
         self.effective
-            .values()
-            .map(|file| file.path.as_slice())
+            .paths()
             .filter(move |path| {
                 pack.as_ref()
                     .is_none_or(|pack| !fact_class(path) || pack.is_art(path))
@@ -5595,7 +5783,10 @@ pub fn playback(
                     Arc::make_mut(&mut layer.files).retain(|path, _| pack.is_art(path));
                     Arc::make_mut(&mut layer.lookup)
                         .folders
-                        .retain(|_, path| pack.is_art(path));
+                        .retain(|path| pack.is_art(path));
+                    if let Some(paths) = &mut layer.inventory_paths {
+                        Arc::make_mut(paths).retain(|path| pack.is_art(path));
+                    }
                 }
             }
             Err(why) => {
@@ -5615,6 +5806,11 @@ pub fn playback(
         layers.layers.push(layer);
     }
     layers.finish()?;
+    for layer in &mut layers.layers {
+        if layer.facts.is_some() {
+            layer.files = Default::default();
+        }
+    }
     notes.push(
         "Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own."
             .to_owned(),
@@ -5638,19 +5834,44 @@ pub fn playback(
     })
 }
 
+enum SharedPlaybackEntry {
+    Building(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>),
+    Ready(std::sync::Weak<ResolvedContent>),
+}
+
+static SHARED_PLAYBACK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<[u8; 32], SharedPlaybackEntry>>> = std::sync::OnceLock::new();
+
+pub fn release_playback_caches() {
+    let Some(cache) = SHARED_PLAYBACK.get() else {
+        return;
+    };
+    let live: Vec<Arc<ResolvedContent>> = {
+        let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+        map.retain(|_, entry| match entry {
+            SharedPlaybackEntry::Building(_) => true,
+            SharedPlaybackEntry::Ready(weak) => weak.strong_count() > 0,
+        });
+        map.values()
+            .filter_map(|entry| match entry {
+                SharedPlaybackEntry::Ready(weak) => weak.upgrade(),
+                SharedPlaybackEntry::Building(_) => None,
+            })
+            .collect()
+    };
+    for content in live {
+        content.layers.release_caches();
+    }
+}
+
 pub fn playback_shared(
     identity: &Identity,
     facts: Result<Arc<facts::Pack>, String>,
     options: &ResolveOptions,
 ) -> io::Result<Arc<ResolvedContent>> {
     use std::collections::HashMap;
-    use std::sync::{Condvar, Mutex, OnceLock, Weak};
-    enum Entry {
-        Building(Arc<(Mutex<bool>, Condvar)>),
-        Ready(Weak<ResolvedContent>),
-    }
+    use std::sync::{Condvar, Mutex};
     struct Guard<'a> {
-        cache: &'a Mutex<HashMap<[u8; 32], Entry>>,
+        cache: &'a Mutex<HashMap<[u8; 32], SharedPlaybackEntry>>,
         key: [u8; 32],
         wait: Arc<(Mutex<bool>, Condvar)>,
         armed: bool,
@@ -5659,7 +5880,7 @@ pub fn playback_shared(
         fn drop(&mut self) {
             if self.armed {
                 let mut map = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-                if matches!(map.get(&self.key), Some(Entry::Building(held)) if Arc::ptr_eq(held, &self.wait)) {
+                if matches!(map.get(&self.key), Some(SharedPlaybackEntry::Building(held)) if Arc::ptr_eq(held, &self.wait)) {
                     map.remove(&self.key);
                 }
             }
@@ -5668,7 +5889,6 @@ pub fn playback_shared(
             signal.notify_all();
         }
     }
-    static SHARED: OnceLock<Mutex<HashMap<[u8; 32], Entry>>> = OnceLock::new();
     let key = {
         let mut hasher = Sha256::new();
         let identity_text = format!("{identity:?}");
@@ -5693,27 +5913,27 @@ pub fn playback_shared(
         let digest: [u8; 32] = hasher.finalize().into();
         digest
     };
-    let cache = SHARED.get_or_init(Mutex::default);
+    let cache = SHARED_PLAYBACK.get_or_init(Mutex::default);
     let wait = loop {
         let existing = {
             let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
             map.retain(|_, entry| match entry {
-                Entry::Building(_) => true,
-                Entry::Ready(weak) => weak.strong_count() > 0,
+                SharedPlaybackEntry::Building(_) => true,
+                SharedPlaybackEntry::Ready(weak) => weak.strong_count() > 0,
             });
             match map.get(&key) {
-                Some(Entry::Ready(weak)) => match weak.upgrade() {
+                Some(SharedPlaybackEntry::Ready(weak)) => match weak.upgrade() {
                     Some(shared) => Ok(shared),
                     None => {
                         let wait = Arc::new((Mutex::new(false), Condvar::new()));
-                        map.insert(key, Entry::Building(Arc::clone(&wait)));
+                        map.insert(key, SharedPlaybackEntry::Building(Arc::clone(&wait)));
                         break wait;
                     }
                 },
-                Some(Entry::Building(wait)) => Err(Arc::clone(wait)),
+                Some(SharedPlaybackEntry::Building(wait)) => Err(Arc::clone(wait)),
                 None => {
                     let wait = Arc::new((Mutex::new(false), Condvar::new()));
-                    map.insert(key, Entry::Building(Arc::clone(&wait)));
+                    map.insert(key, SharedPlaybackEntry::Building(Arc::clone(&wait)));
                     break wait;
                 }
             }
@@ -5724,7 +5944,7 @@ pub fn playback_shared(
                     return Ok(shared);
                 }
                 let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-                if matches!(map.get(&key), Some(Entry::Ready(weak)) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
+                if matches!(map.get(&key), Some(SharedPlaybackEntry::Ready(weak)) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
                     map.remove(&key);
                 }
             }
@@ -5741,7 +5961,7 @@ pub fn playback_shared(
     let built = Arc::new(playback(identity, facts, options)?);
     {
         let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-        map.insert(key, Entry::Ready(Arc::downgrade(&built)));
+        map.insert(key, SharedPlaybackEntry::Ready(Arc::downgrade(&built)));
         guard.armed = false;
     }
     Ok(built)
@@ -5987,7 +6207,7 @@ fn gather_selected(
             generation: Default::default(),
             coverage,
             layers: vec![vanilla],
-            effective: Arc::new(BTreeMap::new()),
+            effective: Arc::new(EffectiveList::default()),
             uncovered_reads: Default::default(),
             derived: Default::default(),
             read_trace: None,
@@ -6241,6 +6461,11 @@ fn gather_selected(
             })
             .collect::<io::Result<Vec<_>>>()?;
         layers.finish()?;
+    for layer in &mut layers.layers {
+        if layer.facts.is_some() {
+            layer.files = Default::default();
+        }
+    }
         Ok(GatheredContent {
             vanilla_hash,
             dlc,

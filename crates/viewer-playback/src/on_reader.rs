@@ -12,15 +12,15 @@ pub struct OnReader {
     main: BranchId,
 }
 
-struct ReaderFacts(Arc<Recorded>);
+struct SliceFacts(recording::FactSlice);
 
-impl PackSource for ReaderFacts {
+impl PackSource for SliceFacts {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        let pack = self.0.facts().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_FACTS))?;
-        let start = usize::try_from(offset).map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        let held = start.checked_add(out.len()).and_then(|end| pack.get(start..end)).ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        out.copy_from_slice(held);
-        Ok(())
+        self.0.read_at(offset, out)
+    }
+
+    fn release(&self) {
+        self.0.release();
     }
 }
 
@@ -109,8 +109,9 @@ impl OnReader {
     }
 
     pub fn facts(&self) -> Result<Arc<Pack>, String> {
-        let length = self.recorded.facts().ok_or(NO_FACTS)?.len() as u64;
-        let pack = Pack::open(Arc::new(ReaderFacts(Arc::clone(&self.recorded))), 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+        let (_, slice) = self.recorded.reader().facts().slice(replay::campaign::file::SESSION_FACTS).ok_or(NO_FACTS)?;
+        let length = slice.len();
+        let pack = Pack::open(Arc::new(SliceFacts(slice)), 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
         if let Some(why) = pack.binding_differs(&self.recorded.identity) {
             return Err(why);
         }

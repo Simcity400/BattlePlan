@@ -772,7 +772,7 @@ fn relink(entry: &mut EpochEntry, laid: &[EpochEntry], from: u64, dead: u64, pos
     if parts.iter().any(inside) {
         return Err(io::Error::other("a cycle left an epoch's part in the part it gives up"));
     }
-    entry.parts = parts;
+    entry.parts = crate::directory::EpochParts::from_vec(parts);
     Ok(true)
 }
 

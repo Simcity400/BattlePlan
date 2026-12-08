@@ -1481,6 +1481,18 @@ impl<T: Clone> Cells<T> {
         cell
     }
 
+    fn has_range(&self, start: i64, end: i64) -> bool {
+        if start >= end {
+            return true;
+        }
+        if self.cells.is_empty() || start < self.base {
+            return false;
+        }
+        let lo = usize::try_from(start - self.base).unwrap_or(usize::MAX);
+        let hi = usize::try_from(end - self.base).unwrap_or(usize::MAX);
+        hi <= self.cells.len() && self.cells[lo..hi].iter().all(Option::is_some)
+    }
+
     fn keep(&mut self, buckets: &Range<i64>) {
         let end = usize::try_from(buckets.end.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
         self.cells.truncate(end);
@@ -1490,18 +1502,13 @@ impl<T: Clone> Cells<T> {
     }
 }
 
+const MAX_KEPT_LINES: usize = 48;
+
 #[derive(Debug, Default)]
 struct Columns {
-    present: BTreeMap<u64, BTreeSet<i64>>,
     cover: Cells<Cover>,
-    lines: HashMap<(u64, Scale), Cells<Summed>>,
-    seen: BTreeSet<i64>,
-}
-
-impl Columns {
-    fn holds(&self, buckets: &Range<i64>) -> bool {
-        usize::try_from(buckets.end - buckets.start).is_ok_and(|wanted| self.seen.range(buckets.clone()).count() == wanted)
-    }
+    lines: HashMap<(u64, Scale), (u64, Cells<Summed>)>,
+    tick: u64,
 }
 
 #[derive(Debug, Default)]
@@ -1512,40 +1519,35 @@ pub struct Kept {
 }
 
 impl Kept {
-    pub fn saw(&self, bucket: i64, buckets: &BTreeMap<u64, Bucket>) {
-        let mut columns = self.lock();
-        columns.seen.insert(bucket);
-        for key in buckets.keys().copied().filter(|key| *key != RECORDED) {
-            columns.present.entry(key).or_default().insert(bucket);
-        }
-    }
+    pub fn saw(&self, _bucket: i64, _buckets: &BTreeMap<u64, Bucket>) {}
 
     pub fn keep(&self, buckets: Range<i64>) {
         let mut columns = self.lock();
-        let inside = |at: &BTreeSet<i64>| at.first().is_none_or(|first| buckets.contains(first)) && at.last().is_none_or(|last| buckets.contains(last));
-        if !inside(&columns.seen) {
-            let mut seen = columns.seen.split_off(&buckets.start);
-            seen.split_off(&buckets.end);
-            columns.seen = seen;
-        }
-        columns.present.retain(|_, at| {
-            if !inside(at) {
-                let mut kept = at.split_off(&buckets.start);
-                kept.split_off(&buckets.end);
-                *at = kept;
-            }
-            !at.is_empty()
-        });
         columns.cover.keep(&buckets);
-        columns.lines.retain(|_, cells| {
+        columns.lines.retain(|_, (_, cells)| {
             cells.keep(&buckets);
             !cells.cells.is_empty()
         });
     }
 
+    pub fn clear(&self) {
+        let mut columns = self.lock();
+        columns.cover = Cells::default();
+        columns.lines.clear();
+        columns.lines.shrink_to_fit();
+    }
+
     pub fn held(&self) -> usize {
         let columns = self.lock();
-        columns.seen.len() + columns.present.values().map(BTreeSet::len).sum::<usize>() + columns.cover.cells.len() + columns.lines.values().map(|cells| cells.cells.len()).sum::<usize>()
+        columns.cover.cells.len() + columns.lines.values().map(|(_, cells)| cells.cells.len()).sum::<usize>()
+    }
+
+    pub fn bytes(&self) -> usize {
+        let columns = self.lock();
+        let cover = columns.cover.cells.capacity() * std::mem::size_of::<Option<Cover>>();
+        let lines = columns.lines.capacity() * (std::mem::size_of::<((u64, Scale), (u64, Cells<Summed>))>() + 8)
+            + columns.lines.values().map(|(_, cells)| cells.cells.capacity() * std::mem::size_of::<Option<Summed>>()).sum::<usize>();
+        cover + lines
     }
 
     pub fn tally(&self) -> (u64, u64) {
@@ -1576,29 +1578,72 @@ impl<'a> Closed<'a> {
 
     fn stored(&self, entered: &[u64]) -> BTreeSet<u64> {
         let mut stored: BTreeSet<u64> = entered.iter().copied().collect();
-        let window = self.read.first..self.read.first + self.read.closed.len() as i64;
-        match &self.kept {
-            Some((_, columns)) if columns.holds(&window) => {
-                stored.extend(columns.present.iter().filter(|(_, at)| at.range(window.clone()).next().is_some()).map(|(key, _)| *key));
-            }
-            _ => {
-                for bucket in &self.read.closed {
-                    stored.extend(bucket.keys().copied());
-                }
-                stored.remove(&RECORDED);
-            }
-        }
+        self.read.closed.keys_in(&mut stored);
+        stored.remove(&RECORDED);
         stored
+    }
+
+    fn prime_keys(&mut self, keys: &[u64]) {
+        let Some((_, columns)) = &mut self.kept else { return };
+        if keys.is_empty() || keys.len() > MAX_KEPT_LINES {
+            return;
+        }
+        let (read, scale) = (self.read, self.scale);
+        let mut missing_keys = Vec::with_capacity(keys.len());
+        read.closed.for_each_slice(|base, chunk, skip, take| {
+            let start = read.first + base as i64;
+            let end = start + i64::from(take);
+            missing_keys.clear();
+            for &key in keys {
+                let cached = columns.lines.get(&(key, scale)).is_some_and(|(_, cells)| cells.has_range(start, end));
+                if !cached {
+                    missing_keys.push(key);
+                }
+            }
+            if missing_keys.is_empty() {
+                return;
+            }
+            columns.tick = columns.tick.wrapping_add(1);
+            let tick = columns.tick;
+            for &key in &missing_keys {
+                if !columns.lines.contains_key(&(key, scale)) && columns.lines.len() >= MAX_KEPT_LINES {
+                    if let Some(oldest) = columns.lines.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k) {
+                        columns.lines.remove(&oldest);
+                    }
+                }
+                let entry = columns.lines.entry((key, scale)).or_insert_with(|| (tick, Cells::default()));
+                entry.0 = tick;
+            }
+            chunk.sums_for_keys(&missing_keys, skip, take, |key, rel, own| {
+                let at = start + i64::from(rel);
+                if let Some((_, cells)) = columns.lines.get_mut(&(key, scale)) {
+                    cells.get(at, &mut self.filled, || {
+                        (own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |s| s.summary_at(scale)), own.map_or((0, 0), |s| s.extent()))
+                    });
+                }
+            });
+        });
     }
 
     fn summed(&mut self, i: usize, key: u64) -> Summed {
         let (read, scale, at) = (self.read, self.scale, self.read.first + i as i64);
         let fill = || {
-            let own = read.closed[i].get(&key);
-            (held(own, scale), own.map_or((0, 0), |b| b.sum.extent()))
+            let own = read.closed.sum_at(i, key);
+            (own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |s| s.summary_at(scale)), own.map_or((0, 0), |s| s.extent()))
         };
         match &mut self.kept {
-            Some((_, columns)) => columns.lines.entry((key, scale)).or_default().get(at, &mut self.filled, fill),
+            Some((_, columns)) => {
+                columns.tick = columns.tick.wrapping_add(1);
+                let tick = columns.tick;
+                if !columns.lines.contains_key(&(key, scale)) && columns.lines.len() >= MAX_KEPT_LINES {
+                    if let Some(oldest) = columns.lines.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k) {
+                        columns.lines.remove(&oldest);
+                    }
+                }
+                let entry = columns.lines.entry((key, scale)).or_insert_with(|| (tick, Cells::default()));
+                entry.0 = tick;
+                entry.1.get(at, &mut self.filled, fill)
+            }
             None => fill(),
         }
     }
@@ -1606,7 +1651,7 @@ impl<'a> Closed<'a> {
     fn cover(&mut self, i: usize) -> Cover {
         let (read, at) = (self.read, self.read.first + i as i64);
         let fill = || {
-            let recorded = read.closed[i].get(&RECORDED);
+            let recorded = read.closed.recorded_at(i);
             Cover { dark: recorded.filter(|b| dark_only(&b.sum.summary())).map(band_of), partly: partly(recorded) }
         };
         match &mut self.kept {
@@ -2052,6 +2097,19 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     let plan = lines.plan(&keys, first, hour.max(first), values.as_deref());
     let colours = lines.paints_of(&plan.lines);
     let hourly = if shift == 0 { read.hourly() } else { None };
+    if !read.closed.is_empty() && hourly.is_none() {
+        let mut needed: Vec<u64> = plan
+            .lines
+            .iter()
+            .flat_map(|line| line.segs.iter().map(|(k, ..)| *k))
+            .chain(plan.unattributed.iter().map(|(k, ..)| *k))
+            .chain(plan.other.iter().map(|(k, ..)| *k))
+            .filter(|k| stored.contains(k))
+            .collect();
+        needed.sort_unstable();
+        needed.dedup();
+        closed.prime_keys(&needed);
+    }
     let (form, area) = lines.form();
     let mut b = match form {
         Form::Lines => TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone()),
@@ -2559,4 +2617,39 @@ fn step_scaled_with(
         delta
     };
     model.apply(&delta).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+    use dataset::chart_read::Read;
+    use dataset::closed::ClosedChunk;
+    use dataset::level::{Held, RECORDED};
+    use timeline::Span;
+
+    #[test]
+    fn kept_lines_cache_stays_bounded_and_clears() {
+        let span = Span::new(0, 128).unwrap();
+        let mut init = vec![(RECORDED, Held::Value(1))];
+        for k in 1..=(MAX_KEPT_LINES as u64 + 16) {
+            init.push((k, Held::Value(k as i64)));
+        }
+        let changes = vec![(0, init)];
+        let chunks = ClosedChunk::from_changes(span, 0, &changes, 2, 0..16, false).unwrap();
+        let closed_buckets = dataset::closed::ClosedBuckets::from_slices(
+            chunks.into_iter().map(|(_, c)| { let n = c.len() as u8; (c, 0, n) }).collect(),
+        );
+        let read = Read::assembled(2, 0, closed_buckets, BTreeMap::new(), 64, 64);
+        let kept = Kept::default();
+        {
+            let mut closed = Closed::of(&read, Scale::ONE, Some(&kept));
+            for k in 1..=(MAX_KEPT_LINES as u64 + 16) {
+                let _ = closed.summed(0, k);
+            }
+        }
+        assert!(kept.lock().lines.len() <= MAX_KEPT_LINES, "kept lines exceeded bound");
+        assert!(kept.held() > 0);
+        kept.clear();
+        assert_eq!(kept.held(), 0);
+    }
 }

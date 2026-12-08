@@ -63,6 +63,23 @@ pub fn window_button_sprite(
     Ok(name.to_owned())
 }
 
+pub fn window_button_sprite_in_layers(
+    layers: &content_reader_layers::ResolvedLayers,
+    window: &str,
+    button: &str,
+    warnings: &mut Vec<String>,
+) -> io::Result<String> {
+    let mut local_warnings = Vec::new();
+    if let Ok(narrow) = native::read_window_layers(layers, window)
+        && let Ok(name) = window_button_sprite(&narrow, window, button, &mut local_warnings)
+    {
+        warnings.extend(local_warnings);
+        return Ok(name);
+    }
+    let full = native::read_layers(layers)?;
+    window_button_sprite(&full, window, button, warnings)
+}
+
 pub fn window_icon_sprite(
     guis: &native::Guis,
     window: &str,

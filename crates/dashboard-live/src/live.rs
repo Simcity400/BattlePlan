@@ -79,8 +79,9 @@ pub const NOT_LIVE: &str = "not read live";
 pub const ANOTHER_LINE: &str = "another recording or line";
 pub const UNREADABLE: &str = "unreadable";
 
-const WINDOWS_KEPT: usize = 128;
-const SPANS_KEPT: usize = 64;
+const WINDOWS_KEPT: usize = 16;
+const WINDOWS_BYTES_CAP: usize = 12 << 20;
+const SPANS_KEPT: usize = 16;
 
 pub type SeriesOf = fn(&Instance) -> Option<CountrySeries>;
 
@@ -98,7 +99,50 @@ fn guarded_window<T>(instance: &Instance, hour: i32, work: impl FnOnce() -> Resu
     }
 }
 
-const LOGS_KEPT: usize = 64;
+const LOGS_KEPT: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveMemory {
+    pub followed_bytes: usize,
+    pub formed_count: usize,
+    pub formed_bytes: usize,
+    pub standings_bytes: usize,
+    pub walks_kept: usize,
+    pub windows_stocks: usize,
+    pub windows_shut_buckets: usize,
+    pub windows_shut_entries: usize,
+    pub windows_shut_bytes: usize,
+    pub windows_open_entries: usize,
+    pub windows_open_bytes: usize,
+    pub windows_kept_held: usize,
+    pub windows_kept_bytes: usize,
+    pub windows_cursor_bytes: usize,
+    pub spans_count: usize,
+    pub logs_count: usize,
+    pub raw_logs_count: usize,
+}
+
+impl std::ops::AddAssign for LiveMemory {
+    fn add_assign(&mut self, other: Self) {
+        self.followed_bytes += other.followed_bytes;
+        self.formed_count += other.formed_count;
+        self.formed_bytes += other.formed_bytes;
+        self.standings_bytes += other.standings_bytes;
+        self.walks_kept += other.walks_kept;
+        self.windows_stocks += other.windows_stocks;
+        self.windows_shut_buckets += other.windows_shut_buckets;
+        self.windows_shut_entries += other.windows_shut_entries;
+        self.windows_shut_bytes += other.windows_shut_bytes;
+        self.windows_open_entries += other.windows_open_entries;
+        self.windows_open_bytes += other.windows_open_bytes;
+        self.windows_kept_held += other.windows_kept_held;
+        self.windows_kept_bytes += other.windows_kept_bytes;
+        self.windows_cursor_bytes += other.windows_cursor_bytes;
+        self.spans_count += other.spans_count;
+        self.logs_count += other.logs_count;
+        self.raw_logs_count += other.raw_logs_count;
+    }
+}
 
 pub struct Live {
     on: Arc<OnReader>,
@@ -148,12 +192,62 @@ impl Live {
         self.windows.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, stock)| stock.kept_held()).sum()
     }
 
+    pub fn release_inactive_caches(&self) {
+        self.on.release_inactive_caches();
+        for (_, stock) in self.windows.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+            stock.drop_active_state();
+        }
+        self.spans.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        dataset::closed::clear_decompressed_cache();
+    }
+
+    pub fn memory(&self) -> LiveMemory {
+        let (formed_count, formed_bytes) = self.on.formed_stats();
+        let mut out = LiveMemory {
+            followed_bytes: self.on.kept_bytes(),
+            formed_count,
+            formed_bytes,
+            standings_bytes: self.on.standings_bytes(),
+            walks_kept: self.on.walking().kept,
+            spans_count: self.spans.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            logs_count: self.logs.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            raw_logs_count: self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            ..LiveMemory::default()
+        };
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        out.windows_stocks = windows.len();
+        for (_, stock) in windows.iter() {
+            let mem = stock.memory();
+            out.windows_shut_buckets += mem.shut_buckets;
+            out.windows_shut_entries += mem.shut_entries;
+            out.windows_shut_bytes += mem.shut_bytes;
+            out.windows_open_entries += mem.open_entries;
+            out.windows_open_bytes += mem.open_bytes;
+            out.windows_kept_held += mem.kept_held;
+            out.windows_kept_bytes += mem.kept_bytes;
+            out.windows_cursor_bytes += mem.cursor_bytes;
+        }
+        out
+    }
+
     fn put_stock(&self, instance: Instance, shift: u32, stock: Stock) {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|((kept, at), _)| !(*kept == instance && *at == shift));
+        for ((kept, _), other) in held.iter_mut() {
+            if *kept == instance {
+                other.drop_active_state();
+            }
+        }
         held.push(((instance, shift), stock));
-        if held.len() > WINDOWS_KEPT {
+        while held.len() > WINDOWS_KEPT {
             held.remove(0);
+        }
+        let mut total_bytes: usize = held.iter().map(|(_, s)| s.memory().total_bytes()).sum();
+        while held.len() > 1 && total_bytes > WINDOWS_BYTES_CAP {
+            let evicted = held.remove(0).1;
+            total_bytes = total_bytes.saturating_sub(evicted.memory().total_bytes());
         }
     }
 

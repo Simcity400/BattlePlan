@@ -12,7 +12,7 @@ const HOURS: i32 = YEARS * 8_766;
 
 fn commanded(plan: &Plan, first: i32, last: i32, scanned: &Arc<Scanned>) -> dataset::Commands {
     let packets = plan.packets();
-    let records = Records { sessions: packets.sessions, branches: Vec::new(), controls: packets.controls };
+    let records = Records { sessions: packets.sessions, branches: Vec::new(), controls: Arc::from(packets.controls) };
     let scanned = Arc::clone(scanned);
     dataset::Commands::lazy(move || {
         let pieces = [LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];

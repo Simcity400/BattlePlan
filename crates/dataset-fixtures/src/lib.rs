@@ -72,13 +72,14 @@ pub fn states(campaign: &Campaign, registration: Registration, instance: &Instan
 pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance) -> SeriesHours {
     let read = chart(campaign, registration, instance, campaign.span.first(), campaign.span.last(), 0);
     let mut hours = BTreeMap::new();
-    for (offset, buckets) in read.closed.into_iter().enumerate() {
+    for offset in 0..read.closed.len() {
+        let buckets = read.closed.to_map(offset);
         let hour = i32::try_from(read.first + offset as i64).unwrap();
         let dark = match buckets.get(&RECORDED).map(|b| &b.end) {
             Some(Held::Dark(dark)) => Some(dark.clone()),
             _ => None,
         };
-        let keys = std::sync::Arc::unwrap_or_clone(buckets)
+        let keys = buckets
             .into_iter()
             .filter(|(k, b)| *k != RECORDED && b.end != Held::Absent)
             .map(|(k, b)| (k, b.end))

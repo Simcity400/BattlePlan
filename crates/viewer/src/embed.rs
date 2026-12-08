@@ -23,6 +23,12 @@ pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
 
+pub fn drop_device(device: &wgpu::Device) {
+    viewer_runtime::device_shared::drop_device(device);
+    shader_pipeline::gpu::drop_device(device);
+    viewer_borders::border_pass::drop_device(device);
+}
+
 #[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -45,16 +51,30 @@ impl Gpu {
             Some(select) => select(&adapters, compatible),
             None => Err("The map names no adapter choice".to_owned()),
         })?;
+        drop(adapters);
         let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
         let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
             pollster::block_on(adapter.request_device(&descriptor))
         })
         .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
         drop(lifecycle);
+        let adapters = vec![adapter.clone()];
         Ok(Self { instance: instance.clone(), adapter, adapters, device, queue })
     }
 
-    pub fn open_with<F>(mut make_surface: F) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
+    pub fn open_with<F>(make_surface: F) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
+    where
+        F: FnMut(&wgpu::Instance) -> Result<Option<wgpu::Surface<'static>>, String>,
+    {
+        Self::open_inner(make_surface, true)
+    }
+
+    pub fn open_recycled() -> Result<Self, String> {
+        let (gpu, _) = Self::open_inner(|_| Ok(None), false)?;
+        Ok(gpu)
+    }
+
+    fn open_inner<F>(mut make_surface: F, share: bool) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
     where
         F: FnMut(&wgpu::Instance) -> Result<Option<wgpu::Surface<'static>>, String>,
     {
@@ -64,26 +84,33 @@ impl Gpu {
         let select = setup.native_adapter_selector.as_ref().ok_or_else(|| "The map names no adapter choice".to_owned())?;
         let has_override = std::env::var_os("WGPU_BACKEND").is_some_and(|value| !value.is_empty());
         if !cfg!(windows) || has_override {
-            let instance = dashboard_base::stamps::span("gpu: instance", instance);
+            let instance = dashboard_base::stamps::span("gpu: instance", || {
+                if share {
+                    instance()
+                } else {
+                    shader_pipeline::gpu::instance_for(wgpu::Backends::all())
+                }
+            });
             let surface = make_surface(&instance)?;
             let gpu = Self::new(&instance, surface.as_ref())?;
             return Ok((gpu, surface));
         }
 
-        let probe = |backends: wgpu::Backends, make_surface: &mut F| -> Result<(wgpu::Instance, Option<wgpu::Surface<'static>>, Vec<wgpu::Adapter>, wgpu::Adapter), String> {
+        let probe = |backends: wgpu::Backends, make_surface: &mut F| -> Result<(wgpu::Instance, Option<wgpu::Surface<'static>>, wgpu::Adapter), String> {
             let instance = dashboard_base::stamps::span("gpu: instance", || shader_pipeline::gpu::instance_for(backends));
             let surface = make_surface(&instance)?;
             let adapters = dashboard_base::stamps::span("gpu: enumerate adapters", || {
                 pollster::block_on(instance.enumerate_adapters(backends))
             });
             let adapter = dashboard_base::stamps::span("gpu: select adapter", || select(&adapters, surface.as_ref()))?;
-            Ok((instance, surface, adapters, adapter))
+            drop(adapters);
+            Ok((instance, surface, adapter))
         };
 
         let lifecycle = shader_pipeline::gpu::device_lifecycle();
         let vulkan = probe(wgpu::Backends::VULKAN, &mut make_surface);
         let chosen = match vulkan {
-            Ok(found) if found.3.get_info().device_type != wgpu::DeviceType::Cpu => Ok(found),
+            Ok(found) if found.2.get_info().device_type != wgpu::DeviceType::Cpu => Ok(found),
             vulkan_software_or_err => match probe(wgpu::Backends::DX12, &mut make_surface) {
                 Ok(dx12) => Ok(dx12),
                 Err(dx12_err) => match vulkan_software_or_err {
@@ -92,14 +119,17 @@ impl Gpu {
                 },
             },
         };
-        let (instance, surface, adapters, adapter) = chosen?;
+        let (instance, surface, adapter) = chosen?;
         let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
         let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
             pollster::block_on(adapter.request_device(&descriptor))
         })
         .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
         drop(lifecycle);
-        shader_pipeline::gpu::share_instance(instance.clone());
+        if share {
+            shader_pipeline::gpu::share_instance(instance.clone());
+        }
+        let adapters = vec![adapter.clone()];
         Ok((Self { instance, adapter, adapters, device, queue }, surface))
     }
 
@@ -312,14 +342,35 @@ pub struct Map(Option<Held>);
 
 impl Drop for Map {
     fn drop(&mut self) {
-        let Some(Held { ctx, viewer, frame, state, .. }) = self.0.take() else { return };
-        drop((viewer, frame, ctx));
-        let _held = shader_pipeline::gpu::device_lifecycle();
-        drop(state);
+        if self.0.is_some() {
+            (Map(self.0.take()).into_teardown())();
+        }
     }
 }
 
 impl Map {
+    pub fn into_teardown(mut self) -> Box<dyn FnOnce() + Send> {
+        let Some(Held { ctx, mut viewer, frame, state, .. }) = self.0.take() else {
+            return Box::new(|| {});
+        };
+        let viewer_teardown = viewer.take_teardown();
+        drop((viewer, frame, ctx));
+        Box::new(move || {
+            let device = state.device.clone();
+            let queue = state.queue.clone();
+            viewer_teardown();
+            {
+                let _held = shader_pipeline::gpu::device_lifecycle();
+                drop(state);
+            }
+            viewer_runtime::device_shared::prune();
+            shader_pipeline::gpu::prune_caches();
+            viewer_borders::border_pass::prune_planned();
+            queue.submit(std::iter::empty());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            drop((queue, device));
+        })
+    }
     pub fn open(
         gpu: &Gpu,
         target_format: wgpu::TextureFormat,

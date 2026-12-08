@@ -19,6 +19,7 @@ impl Lane {
 pub(crate) struct Load<T> {
     receiver: mpsc::Receiver<Result<T, String>>,
     stop: Stop,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl<T> Load<T> {
@@ -26,9 +27,22 @@ impl<T> Load<T> {
         self.receiver.try_recv()
     }
 
+    pub(crate) fn request_stop(&self) {
+        self.stop.request();
+    }
+
+    pub(crate) fn shutdown(mut self) {
+        self.stop.request();
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn of(receiver: mpsc::Receiver<Result<T, String>>) -> Self {
-        Self { receiver, stop: Stop::default() }
+        Self { receiver, stop: Stop::default(), handle: None }
     }
 
     #[cfg(test)]
@@ -51,7 +65,7 @@ pub(crate) fn start<T: Send + 'static>(
     let (sender, receiver) = mpsc::channel();
     let stop = Stop::default();
     let job = stop.clone();
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("native map content".into())
         .spawn_carried(move || {
             if job.requested() {
@@ -74,7 +88,7 @@ pub(crate) fn start<T: Send + 'static>(
                 wake();
             }
         })?;
-    Ok(Load { receiver, stop })
+    Ok(Load { receiver, stop, handle: Some(handle) })
 }
 
 #[cfg(test)]

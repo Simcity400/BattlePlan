@@ -1,5 +1,8 @@
 
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+};
 
 fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "a kept buffer is damaged")
@@ -200,6 +203,339 @@ impl Table {
     }
 }
 
+const SHORT_VALUE_MAX: usize = 96;
+const SHORT_BLOCK_ENTRIES: usize = 32;
+const LONG_BLOCK_ENTRIES: usize = 16;
+
+struct CompressedBlock {
+    len: u16,
+    uncompressed_len: u32,
+    compressed_start: u32,
+    compressed_end: u32,
+    decoded: OnceLock<Box<[u8]>>,
+}
+
+static KEPT_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("kept-table");
+
+impl CompressedBlock {
+    fn decode(&self, pool: &[u8]) -> &[u8] {
+        self.decoded.get_or_init(|| {
+            let slice = &pool[self.compressed_start as usize..self.compressed_end as usize];
+            let Ok(mut decompressor) = engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) else {
+                return Box::new([]);
+            };
+            let mut out = vec![0u8; self.uncompressed_len as usize];
+            let Ok(len) = decompressor.decompress(&mut out, slice) else {
+                return Box::new([]);
+            };
+            out.truncate(len);
+            out.into_boxed_slice()
+        })
+    }
+
+    fn slot(&self, pool: &[u8], slot: usize) -> Option<&[u8]> {
+        let bytes = self.decode(pool);
+        let data = usize::from(self.len) * 8;
+        let end = |at: usize| -> Option<usize> {
+            let off = at.checked_mul(4)?;
+            let raw = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?);
+            usize::try_from(raw).ok()
+        };
+        let start = match slot.checked_sub(1) {
+            Some(before) => end(before)?,
+            None => 0,
+        };
+        let stop = end(slot)?;
+        bytes.get(data.checked_add(start)?..data.checked_add(stop)?)
+    }
+
+    fn key(&self, pool: &[u8], index: usize) -> Option<&[u8]> {
+        (index < usize::from(self.len)).then(|| self.slot(pool, 2 * index)).flatten()
+    }
+
+    fn value(&self, pool: &[u8], index: usize) -> Option<&[u8]> {
+        (index < usize::from(self.len)).then(|| self.slot(pool, 2 * index + 1)).flatten()
+    }
+
+    fn find(&self, pool: &[u8], key: &[u8]) -> Option<usize> {
+        let (mut low, mut high) = (0, usize::from(self.len));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.key(pool, middle)?.cmp(key) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return Some(middle),
+            }
+        }
+        None
+    }
+}
+
+struct BlockGroup {
+    count: usize,
+    block_entries: usize,
+    first_keys: Box<[u8]>,
+    first_key_ends: Box<[u32]>,
+    blocks: Box<[CompressedBlock]>,
+}
+
+impl BlockGroup {
+    fn first_key(&self, block: usize) -> &[u8] {
+        let start = block.checked_sub(1).map_or(0, |b| self.first_key_ends[b] as usize);
+        let end = self.first_key_ends[block] as usize;
+        &self.first_keys[start..end]
+    }
+
+    fn get<'a>(&'a self, pool: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let (mut low, mut high) = (0, self.blocks.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.first_key(mid) <= key {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let block = &self.blocks[low.checked_sub(1)?];
+        let local = block.find(pool, key)?;
+        block.value(pool, local)
+    }
+
+    fn entry<'a>(&'a self, pool: &'a [u8], index: usize) -> Option<(&'a [u8], &'a [u8])> {
+        if index >= self.count {
+            return None;
+        }
+        let block = &self.blocks[index / self.block_entries];
+        let local = index % self.block_entries;
+        Some((block.key(pool, local)?, block.value(pool, local)?))
+    }
+
+    fn metadata_bytes(&self) -> usize {
+        self.first_keys.len()
+            + self.first_key_ends.len() * size_of::<u32>()
+            + self.blocks.len() * size_of::<CompressedBlock>()
+    }
+
+    fn decoded_count(&self) -> usize {
+        self.blocks.iter().filter(|block| block.decoded.get().is_some()).count()
+    }
+}
+
+struct GroupBuilder {
+    block_entries: usize,
+    count: usize,
+    first_keys: Vec<u8>,
+    first_key_ends: Vec<u32>,
+    blocks: Vec<CompressedBlock>,
+}
+
+impl GroupBuilder {
+    fn new(block_entries: usize) -> Self {
+        Self {
+            block_entries,
+            count: 0,
+            first_keys: Vec::new(),
+            first_key_ends: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    fn flush<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+        &mut self,
+        batch: &mut Vec<(K, V)>,
+        compressor: &mut engine_allocation::zstd::Compressor,
+        compressed_pool: &mut Vec<u8>,
+        scratch: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.first_keys.extend_from_slice(batch[0].0.as_ref());
+        self.first_key_ends
+            .push(u32::try_from(self.first_keys.len()).map_err(|_| damaged())?);
+
+        let len = batch.len();
+        let data = len * 8;
+        let payload: usize = batch.iter().map(|(k, v)| k.as_ref().len() + v.as_ref().len()).sum();
+        scratch.clear();
+        scratch.reserve(data + payload);
+        scratch.resize(data, 0);
+        for (index, (key, value)) in batch.iter().enumerate() {
+            scratch.extend_from_slice(key.as_ref());
+            let key_end = u32::try_from(scratch.len() - data).map_err(|_| damaged())?.to_le_bytes();
+            scratch.extend_from_slice(value.as_ref());
+            let val_end = u32::try_from(scratch.len() - data).map_err(|_| damaged())?.to_le_bytes();
+            let at = index * 8;
+            scratch[at..at + 4].copy_from_slice(&key_end);
+            scratch[at + 4..at + 8].copy_from_slice(&val_end);
+        }
+        let uncompressed_len = u32::try_from(scratch.len()).map_err(|_| damaged())?;
+        let bound = engine_allocation::zstd::bound(scratch.len());
+        if out.len() < bound {
+            out.resize(bound, 0);
+        }
+        let compressed_len = compressor.compress(&mut out[..bound], scratch)?;
+        let compressed_start = u32::try_from(compressed_pool.len()).map_err(|_| damaged())?;
+        compressed_pool.extend_from_slice(&out[..compressed_len]);
+        let compressed_end = u32::try_from(compressed_pool.len()).map_err(|_| damaged())?;
+        self.blocks.push(CompressedBlock {
+            len: len as u16,
+            uncompressed_len,
+            compressed_start,
+            compressed_end,
+            decoded: OnceLock::new(),
+        });
+        batch.clear();
+        Ok(())
+    }
+
+    fn finish(self) -> BlockGroup {
+        BlockGroup {
+            count: self.count,
+            block_entries: self.block_entries,
+            first_keys: self.first_keys.into_boxed_slice(),
+            first_key_ends: self.first_key_ends.into_boxed_slice(),
+            blocks: self.blocks.into_boxed_slice(),
+        }
+    }
+}
+
+struct CompressedTableInner {
+    count: usize,
+    compressed_pool: Box<[u8]>,
+    short: BlockGroup,
+    long: BlockGroup,
+}
+
+#[derive(Clone)]
+pub struct CompressedTable(Arc<CompressedTableInner>);
+
+impl std::fmt::Debug for CompressedTable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompressedTable")
+            .field("count", &self.0.count)
+            .field("short_blocks", &self.0.short.blocks.len())
+            .field("long_blocks", &self.0.long.blocks.len())
+            .finish()
+    }
+}
+
+pub struct CompressedTableIter<'a> {
+    table: &'a CompressedTableInner,
+    short_at: usize,
+    long_at: usize,
+}
+
+impl<'a> Iterator for CompressedTableIter<'a> {
+    type Item = (&'a [u8], &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let short = self.table.short.entry(&self.table.compressed_pool, self.short_at);
+        let long = self.table.long.entry(&self.table.compressed_pool, self.long_at);
+        match (short, long) {
+            (Some(s), Some(l)) => {
+                if s.0 <= l.0 {
+                    self.short_at += 1;
+                    Some(s)
+                } else {
+                    self.long_at += 1;
+                    Some(l)
+                }
+            }
+            (Some(s), None) => {
+                self.short_at += 1;
+                Some(s)
+            }
+            (None, Some(l)) => {
+                self.long_at += 1;
+                Some(l)
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+impl CompressedTable {
+    pub fn pack<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+        entries: impl Iterator<Item = (K, V)>,
+    ) -> io::Result<Self> {
+        let mut compressor = engine_allocation::zstd::Compressor::new(&KEPT_ZSTD, 6)?;
+        let _ = compressor.cap_window(6, 16);
+        let mut count = 0usize;
+        let mut compressed_pool = Vec::new();
+        let mut short = GroupBuilder::new(SHORT_BLOCK_ENTRIES);
+        let mut long = GroupBuilder::new(LONG_BLOCK_ENTRIES);
+        let mut short_batch: Vec<(K, V)> = Vec::with_capacity(SHORT_BLOCK_ENTRIES);
+        let mut long_batch: Vec<(K, V)> = Vec::with_capacity(LONG_BLOCK_ENTRIES);
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+
+        for (key, value) in entries {
+            count += 1;
+            if value.as_ref().len() <= SHORT_VALUE_MAX {
+                short.count += 1;
+                short_batch.push((key, value));
+                if short_batch.len() == SHORT_BLOCK_ENTRIES {
+                    short.flush(&mut short_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+                }
+            } else {
+                long.count += 1;
+                long_batch.push((key, value));
+                if long_batch.len() == LONG_BLOCK_ENTRIES {
+                    long.flush(&mut long_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+                }
+            }
+        }
+        short.flush(&mut short_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+        long.flush(&mut long_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+
+        Ok(Self(Arc::new(CompressedTableInner {
+            count,
+            compressed_pool: compressed_pool.into_boxed_slice(),
+            short: short.finish(),
+            long: long.finish(),
+        })))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.count == 0
+    }
+
+    pub fn compressed_bytes(&self) -> usize {
+        self.0.compressed_pool.len()
+            + self.0.short.metadata_bytes()
+            + self.0.long.metadata_bytes()
+    }
+
+    pub fn decoded_blocks(&self) -> (usize, usize) {
+        (self.0.short.decoded_count(), self.0.long.decoded_count())
+    }
+
+    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
+        self.0
+            .short
+            .get(&self.0.compressed_pool, key)
+            .or_else(|| self.0.long.get(&self.0.compressed_pool, key))
+    }
+
+    pub fn iter(&self) -> CompressedTableIter<'_> {
+        CompressedTableIter {
+            table: &self.0,
+            short_at: 0,
+            long_at: 0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +574,50 @@ mod tests {
         };
         assert!(empty.is_empty());
         assert_eq!(empty.find(b""), None);
+    }
+
+    #[test]
+    fn compressed_table_round_trips_and_decodes_lazily() {
+        let empty = CompressedTable::pack(std::iter::empty::<(&[u8], &[u8])>()).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.get(b""), None);
+        assert_eq!(empty.iter().next(), None);
+
+        let entries: Vec<(String, String)> = (0..400)
+            .map(|i| {
+                let value = if i % 5 == 0 {
+                    format!(
+                        "Long description {i}: {}",
+                        "repeated historical essay text ünïcode ".repeat(8)
+                    )
+                } else {
+                    format!("Short label {i} ünïcode")
+                };
+                (format!("KEY_{i:04}"), value)
+            })
+            .collect();
+        let table = CompressedTable::pack(entries.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()))).unwrap();
+        assert_eq!(table.len(), entries.len());
+        let raw_bytes: usize = entries.iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(table.compressed_bytes() < raw_bytes, "compressed table shrinks repeated strings");
+        assert_eq!(table.decoded_blocks(), (0, 0));
+
+        assert_eq!(table.get(b"KEY_0001"), Some(entries[1].1.as_bytes()));
+        assert_eq!(table.get(b"KEY_0254"), Some(entries[254].1.as_bytes()));
+        assert_eq!(table.decoded_blocks().1, 0, "short lookups never decode long blocks");
+
+        assert_eq!(table.get(b"KEY_0000"), Some(entries[0].1.as_bytes()));
+        assert_eq!(table.get(b"KEY_0255"), Some(entries[255].1.as_bytes()));
+        assert_eq!(table.get(b"KEY_0399"), Some(entries[399].1.as_bytes()));
+        assert_eq!(table.get(b""), None);
+        assert_eq!(table.get(b"KEY_0255_extra"), None);
+        assert_eq!(table.get(b"ZZZ"), None);
+
+        let collected: Vec<(&[u8], &[u8])> = table.iter().collect();
+        assert_eq!(collected.len(), entries.len());
+        for ((k, v), (ek, ev)) in collected.iter().zip(entries.iter()) {
+            assert_eq!(*k, ek.as_bytes());
+            assert_eq!(*v, ev.as_bytes());
+        }
     }
 }
