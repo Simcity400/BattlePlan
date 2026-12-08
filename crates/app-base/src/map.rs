@@ -357,6 +357,16 @@ impl MapView {
         held.map.settings(settings).then_some(held.token)
     }
 
+    pub fn keys(&mut self, keys: &viewer::keys::Keys) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.keys(keys);
+        }
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Vec<(String, String)>> {
+        self.held.as_mut().map(|held| held.map.game_buttons())
+    }
+
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
     }

@@ -365,6 +365,18 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn keys(&mut self, keys: &crate::keys::Keys) {
+        let held = self.held();
+        if held.viewer.keys != *keys {
+            held.viewer.keys = keys.clone();
+            held.ctx.request_repaint();
+        }
+    }
+
+    pub fn game_buttons(&mut self) -> Vec<(String, String)> {
+        self.held().viewer.game_buttons.clone()
+    }
+
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
         held.viewer.host_diagnostics(shown);

@@ -26,8 +26,8 @@ pub fn mods(modifiers: egui::Modifiers) -> Mods {
     Mods { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, logo: modifiers.mac_cmd }
 }
 
-pub const NUM_PLUS: egui::Key = egui::Key::F34;
-pub const NUM_MINUS: egui::Key = egui::Key::F35;
+pub use viewer::keys::{NUM_MINUS, NUM_PLUS};
+use app_state::keys::{self as keymap, Bound, GameDefaults, GameKey, Keymap, Overrides, Source};
 
 pub fn code(key: egui::Key, physical: Option<egui::Key>) -> u32 {
     physical.unwrap_or(key) as u32
@@ -129,6 +129,60 @@ pub fn names_key(event: &egui::Event, chords: &[app_state::keys::Chord]) -> bool
 
 pub fn pressed(event: &egui::Event, chords: &[app_state::keys::Chord]) -> bool {
     matches!(event, egui::Event::Key { repeat: false, .. }) && chord_of(event).and_then(|(key, mods)| app_state::keys::Chord::of(key, mods)).is_some_and(|chord| chords.contains(&chord))
+}
+
+pub fn viewer_chord(chord: keymap::Chord) -> Option<viewer::keys::Chord> {
+    let (key, _) = egui_key(chord.key)?;
+    let key = match chord.key {
+        Key::NumPlus => NUM_PLUS,
+        Key::NumMinus => NUM_MINUS,
+        _ => key,
+    };
+    Some(viewer::keys::Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, key, game: keymap::game_text(chord) })
+}
+
+pub fn viewer_keys(keymap: &Keymap, overrides: &Overrides) -> viewer::keys::Keys {
+    let mut keys = viewer::keys::Keys::default();
+    for action in keymap::ACTIONS.into_iter().filter(|action| !matches!(action.scope(), keymap::Scope::App | keymap::Scope::Playback)) {
+        let authored = matches!(action.source(), Source::Game(GameKey::Button(_) | GameKey::Slot(_) | GameKey::Minimap));
+        if authored && !overrides.contains_key(action.id()) {
+            continue;
+        }
+        keys.set(action.id(), keymap.chords(action).iter().copied().filter_map(viewer_chord).collect());
+    }
+    keys
+}
+
+pub const CHOOSE_FOLDERS: &str = "Choose The Game And Paradox User Folders To Read The Game’s Keys";
+
+pub type GameKeybinds = Result<content_reader_settings::keybinds::Keybinds, String>;
+
+pub fn read_keybinds(game: Option<&std::path::Path>, user: Option<&std::path::Path>) -> GameKeybinds {
+    match (game, user) {
+        (Some(game), Some(user)) => content_reader_settings::keybinds::read_keybinds(game, user),
+        _ => Err(CHOOSE_FOLDERS.to_owned()),
+    }
+}
+
+pub const INTERFACE_FILES: &str = "The Game’s Interface Files";
+
+pub fn game_defaults(buttons: Option<&[(String, String)]>, keybinds: &Result<content_reader_settings::keybinds::Keybinds, String>) -> GameDefaults {
+    let mut game = GameDefaults::new();
+    for action in keymap::ACTIONS {
+        let bound = match action.source() {
+            Source::Ours(_) | Source::Game(GameKey::Zoom { .. }) => continue,
+            Source::Game(GameKey::Keybind(name)) => match keybinds {
+                Ok(read) => read.named.get(name).map_or(Bound::Keys(Vec::new()), |keybind| keymap::game_chords(&keybind.file, &keybind.keys.iter().map(String::as_str).collect::<Vec<_>>())),
+                Err(why) => Bound::NotRead(why.clone()),
+            },
+            Source::Game(_) => match buttons {
+                Some(buttons) => buttons.iter().find(|(id, _)| id == action.id()).map_or(Bound::Keys(Vec::new()), |(_, text)| keymap::game_chords(INTERFACE_FILES, &[text.as_str()])),
+                None => continue,
+            },
+        };
+        game.insert(action, bound);
+    }
+    game
 }
 
 pub enum Routed {

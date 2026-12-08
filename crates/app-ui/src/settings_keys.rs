@@ -209,8 +209,9 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<Act
     let mut reset_all = None;
     m.boxed(toolbar, |m| {
         m.boxed(build::grow(build::row(0.0)), |m| {
-            let search = m.search(egui::Id::new("key bindings find"), &mut query, FIND, FIND, None);
-            if search.field.has_focus() && ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !query.is_empty() {
+            let extras = crate::menu::controls::FieldExtras { icon: Some(Icon::Search), ..Default::default() };
+            let field = m.field_with(egui::Id::new("key bindings find"), &mut query, FIND, FIND, extras);
+            if (field.has_focus() || field.lost_focus()) && ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !query.is_empty() {
                 query.clear();
                 m.scope.consume_escape();
             }
@@ -313,31 +314,39 @@ fn row(m: &mut Menu<'_>, keymap: &Keymap, action: Action, first: bool, query: &s
     let hovered = m.prev_rect(row_id(action)).is_some_and(|rect| m.ctx().pointer_hover_pos().is_some_and(|at| rect.contains(at)));
     let ground = (hovered && recording.is_none()).then_some(c.row_hover_band);
     crate::settings_page::settings_row_in(m, action.id(), first, Height::Tight, ground, |m| {
-        m.keyed(row_id(action), Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Mark::Box);
-        let changed = keymap.changed(action);
         let gap = m.kit.space(SpaceRole::Xs);
-        m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, |m| {
-            if changed {
-                let dot = c.campaign_dot_size;
-                m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Shape { fill: Some(ColourRole::Accent), line: None, radius: dot / 2.0, corners: scene_marks::Corners::ROUND });
-            }
-            label(m, action.label(), query);
-            if changed {
-                let tip = reset_tip(action, keymap.defaulted(action));
-                out.reset = m.icon_button(row_id(action).with("reset"), Icon::Undo, &tip, false, Availability::Open).clicked();
-            }
-            m.filler();
-        });
-        if let Some((other, _)) = keymap.outside(action) {
-            let winner = Keymap::winner(action, other);
-            let tip = outside_tip(winner, if winner == action { other } else { action });
-            m.boxed(build::centred(build::fixed(c.catalogue_clear_size, c.catalogue_clear_size)), |m| m.icon(Icon::Alert, c.catalogue_clear_glyph_size, c.warning_ink, false));
-            let response = m.interact(row_id(action).with("outside"), egui::Sense::hover());
-            kit_ui::on_hover_tooltip(response, &m.kit, &tip, false);
-        }
-        keys_slot(m, keymap, action, query, recording, hovered, &mut out);
+        let line = m.keyed(row_id(action), Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, Mark::Box);
+        m.inside(line, |m| row_line(m, keymap, action, query, recording, hovered, &mut out));
     });
     out
+}
+
+fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, recording: Option<Recording>, hovered: bool, out: &mut RowOut) {
+    let c = m.kit.c;
+    let changed = keymap.changed(action);
+    let gap = m.kit.space(SpaceRole::Xs);
+    m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, |m| {
+        if changed {
+            let dot = c.campaign_dot_size;
+            m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Shape { fill: Some(ColourRole::Accent), line: None, radius: dot / 2.0, corners: scene_marks::Corners::ROUND });
+        }
+        label(m, action.label(), query);
+        if changed {
+            let tip = reset_tip(action, keymap.defaulted(action));
+            out.reset = m.icon_button(row_id(action).with("reset"), Icon::Undo, &tip, false, Availability::Open).clicked();
+        }
+        m.filler();
+    });
+    if let Some((other, _)) = keymap.outside(action) {
+        let winner = Keymap::winner(action, other);
+        let tip = outside_tip(winner, if winner == action { other } else { action });
+        let id = row_id(action).with("outside");
+        let at = m.keyed(id, build::centred(build::fixed(c.catalogue_clear_size, c.catalogue_clear_size)), Mark::Box);
+        m.inside(at, |m| m.icon(Icon::Alert, c.catalogue_clear_glyph_size, c.warning_ink, false));
+        let response = m.interact(id, egui::Sense::hover());
+        kit_ui::on_hover_tooltip(response, &m.kit, &tip, false);
+    }
+    keys_slot(m, keymap, action, query, recording, hovered, out);
 }
 
 fn label(m: &mut Menu<'_>, title: &str, query: &str) {
@@ -375,8 +384,10 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
         }
         match keymap.bound(action) {
             Bound::NotRead(why) => {
-                m.text(NOT_READ, TypeRole::Body, c.warning_ink);
-                let response = m.interact(row_id(action).with("not read"), egui::Sense::hover());
+                let id = row_id(action).with("not read");
+                let at = m.keyed(id, build::row(0.0), Mark::Box);
+                m.inside(at, |m| m.text(NOT_READ, TypeRole::Body, c.warning_ink));
+                let response = m.interact(id, egui::Sense::hover());
                 kit_ui::on_hover_tooltip(response, &m.kit, why, false);
             }
             Bound::Keys(chords) if chords.is_empty() => {
