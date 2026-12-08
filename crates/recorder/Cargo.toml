@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [[bin]]
-name = "recorder"
+name = "battleplan-recorder-cli"
 path = "src/main.rs"
 test = false
 

@@ -29,7 +29,7 @@ Plan JSON:
     { "name": "candidate", "frozen": "candidate-bin" }
   ]
 }
-"frozen" is a directory holding recorder.exe and collector.dll. A recorder
+"frozen" is a directory holding battleplan-recorder-cli.exe and collector.dll. A recorder
 candidate's "capture_mode" ("full" or "map", default the recorder's own) is passed
 to it as --capture-mode. "speed" is the native game speed 0-4 (default 4). "max_hours"
 defaults to 420; choose a cap above the expected progress for a full-duration run.
@@ -43,7 +43,7 @@ through its menu as "save_name" (default BENCH_H<hour>) in the user directory, a
 resumes; the pause counts toward neither the screen's duration nor its elapsed time.
 The name is a plain file name; a trailing .hoi4 is dropped. The UI config then needs
 save_menu, save_name and save_confirm.
--ClockDirectory holds the recorder.exe whose clock command reads the game clock
+-ClockDirectory holds the battleplan-recorder-cli.exe whose clock command reads the game clock
 (default: this checkout's target/release); it is also passed to smoke.ps1.
 Ordinary recorder candidates require -MetricsTool pointing to a reader built for
 their replay format. Missing or incomplete metrics, failed drains, drops and write
@@ -58,7 +58,7 @@ Supply a separately built ladder.dll and ladder-inject.exe with -LadderDir;
 the DLL's own per-hour timings are folded into the results.
 
 Every screen samples hoi4.exe private bytes and working set once per second
-with the game hour; recorder screens also sample recorder.exe private bytes
+with the game hour; recorder screens also sample battleplan-recorder-cli.exe private bytes
 through detach and finalization. Recorder screens record the finalization
 summary: raw encoded, spool and replay bytes per recorded hour, and each
 table's raw encoded bytes and read times (tables.json in the screen directory).
@@ -342,7 +342,7 @@ function Get-BuildProcesses { @(Get-Process -Name $buildNames -ErrorAction Silen
 
 $OtherCpuMachineShare = 0.08
 $OtherCpuProcessCores = 1.0
-$OtherCpuExcluded = @('the game', 'recorder', 'Idle', 'System')
+$OtherCpuExcluded = @('the game', 'battleplan-recorder-cli', 'Idle', 'System')
 function Get-OtherCpuSnapshot {
     $snapshot = @{}
     foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
@@ -509,7 +509,7 @@ function Start-Candidate($candidate, [string]$runDir) {
     $diagnostic = [bool]($candidate.PSObject.Properties['diagnostic'] -and $candidate.diagnostic)
     if ($diagnostic -and [string]$candidate.name -notlike 'diag-*') { throw 'Diagnostic candidates must be named diag-*.' }
     $frozen = [string]$candidate.frozen
-    $recorderExe = Join-Path $frozen 'recorder.exe'
+    $recorderExe = Join-Path $frozen 'battleplan-recorder-cli.exe'
     if (-not (Test-Path -LiteralPath $recorderExe) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'collector.dll'))) { throw "Frozen candidate incomplete: $frozen" }
     if (@($script:game.Modules | Where-Object { $_.ModuleName -ieq 'collector.dll' }).Count -ne 0) { throw 'A collector is already loaded; detach it first.' }
     $recording = Join-Path $runDir 'recording'
@@ -607,7 +607,7 @@ function Update-RecorderPeak($attached) {
 }
 function Begin-Stop($attached, [string]$runDir) {
     if ($attached.PSObject.Properties['detach'] -and $attached.detach) { return }
-    $recorderExe = Join-Path $attached.frozen 'recorder.exe'
+    $recorderExe = Join-Path $attached.frozen 'battleplan-recorder-cli.exe'
     $detach = Invoke-WithRecorderCache $runDir {
         Start-Process -FilePath $recorderExe -ArgumentList @('detach', '--out', ('"' + $attached.recording + '"')) -WorkingDirectory $attached.frozen -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput (Join-Path $runDir 'detach.stdout.log') -RedirectStandardError (Join-Path $runDir 'detach.stderr.log')

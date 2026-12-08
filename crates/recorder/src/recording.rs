@@ -945,13 +945,13 @@ fn usage() -> String {
     format!(
         "BattlePlan command-line recorder
 
-recorder [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
-recorder detach [--out <directory>]
-recorder refresh [--out <directory>]
-recorder finalize <session-directory> [--out <directory>]
-recorder inspect <campaign.battleplan>
-recorder commands <recording.battleplan> [--branch <id>] [--events]
-recorder inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
+battleplan-recorder-cli [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
+battleplan-recorder-cli detach [--out <directory>]
+battleplan-recorder-cli refresh [--out <directory>]
+battleplan-recorder-cli finalize <session-directory> [--out <directory>]
+battleplan-recorder-cli inspect <campaign.battleplan>
+battleplan-recorder-cli commands <recording.battleplan> [--branch <id>] [--events]
+battleplan-recorder-cli inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
 {}
 {}
@@ -2899,7 +2899,7 @@ pub(crate) fn capture(
         );
         match auto_save {
             None => println!(
-                "; `recorder finalize \"{}\" --out \"{}\"` saves them.",
+                "; `battleplan-recorder-cli finalize \"{}\" --out \"{}\"` saves them.",
                 directory.display(),
                 target.display()
             ),
@@ -4615,7 +4615,7 @@ fn ensure_finalizable(directory: &Path) -> Result<(Option<Process>, SessionStart
         Err(error) => return Err(error),
     };
     if collector_loaded != Some(false) && !done {
-        return Err("collector is still loaded without done; its spool may still change; use recorder detach or quit the game before finalizing".into());
+        return Err("collector is still loaded without done; its spool may still change; use battleplan-recorder-cli detach or quit the game before finalizing".into());
     }
     let process_exited = process.handle.signaled()?;
     HistoryRequest::retire_session(directory, collector_loaded == Some(false), process_exited);
@@ -4852,7 +4852,7 @@ fn end_session(
     );
     if !terminal.recovery_allowed {
         return Ok(Abandoned::Refused(format!(
-            "{}; recover it with recorder finalize",
+            "{}; recover it with battleplan-recorder-cli finalize",
             terminal.issues.join("; ")
         )));
     }
