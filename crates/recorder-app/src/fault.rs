@@ -69,7 +69,8 @@ impl From<String> for Fault {
 pub enum Fix {
     Again,
     ChooseFolder,
-    ChooseUserFolder,
+    ShowFolder,
+    OpenBattlePlan,
     Refresh,
     ShowFiles,
     Dismiss,
@@ -79,7 +80,9 @@ impl Fix {
     pub fn label(self) -> &'static str {
         match self {
             Fix::Again => "Try Again",
-            Fix::ChooseFolder | Fix::ChooseUserFolder => "Choose Folder",
+            Fix::ChooseFolder => "Change Folder",
+            Fix::ShowFolder => "Show Folder",
+            Fix::OpenBattlePlan => "Open BattlePlan",
             Fix::Refresh => "Refresh Recordings",
             Fix::ShowFiles => "Show Files",
             Fix::Dismiss => "Dismiss",

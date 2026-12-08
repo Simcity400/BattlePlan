@@ -448,7 +448,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Open { prompted } => self.open(event_loop, None, prompted, true),
             AppEvent::Toggle(anchor, clicked) => self.toggle(event_loop, anchor, clicked),
-            AppEvent::Menu(tray::Item::Open) => self.open(event_loop, None, false, true),
+            AppEvent::Menu(tray::Item::Show) => self.open(event_loop, None, false, true),
             AppEvent::Menu(item) => {
                 let (recorder, host) = (Arc::clone(self.host.recorder()), self.host.clone());
                 self.off_thread("recorder-tray-menu", move || match item {
@@ -456,7 +456,12 @@ impl ApplicationHandler<AppEvent> for App {
                     tray::Item::Save => recorder.save(&host),
                     tray::Item::Discard => recorder.ask_discard(&host),
                     tray::Item::Quit => recorder.quit(&host),
-                    tray::Item::Open => {}
+                    tray::Item::OpenBattlePlan => {
+                        if let Err(fault) = commands::open_replay(None) {
+                            eprintln!("BattlePlan couldn’t open: {:?}", fault.details);
+                        }
+                    }
+                    tray::Item::Show => {}
                 });
             }
             AppEvent::Update(state) => {
@@ -558,6 +563,9 @@ fn main() {
         return;
     }
     let Some(_instance) = startup::single_instance() else {
+        if launch == panel::Launch::Shown && !tray::show_running() {
+            eprintln!("BattlePlan Recorder is already running, but its tray icon didn’t answer.");
+        }
         return;
     };
     startup::mark_start_with_windows();

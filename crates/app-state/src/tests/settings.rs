@@ -21,8 +21,19 @@ fn settings(n: u32) -> Settings {
 #[test]
 fn settings_round_trip_and_refuse_an_unknown_version() {
     let mut value = Settings::default().with_theme(theme("dusk", "Dusk", "#ff8800"), None);
-    value.folders.recordings = Some("recordings".into());
+    value.folders.game = Some("game".into());
     super::document::unknown_version_is_refused_by_name(value);
+}
+
+#[test]
+fn the_recordings_and_user_folders_live_in_the_shared_store_and_leave_the_settings_file() {
+    let mut value = Settings::default();
+    value.folders = crate::settings::Folders { game: Some(r"C:\Game".into()), user: Some(r"C:\User".into()), recordings: Some(r"D:\Recordings".into()) };
+    let text = serde_json::to_string(&crate::document::Stored(value)).unwrap();
+    assert!(text.contains("\"game\"") && !text.contains("\"user\"") && !text.contains("\"recordings\""), "{text}");
+    let older = text.replacen("\"game\":", "\"user\":\"/old\",\"recordings\":\"/library\",\"game\":", 1);
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+    assert_eq!((restored.0.folders.user, restored.0.folders.recordings), (None, None), "an older file’s folders are read only by the shared store’s migration");
 }
 
 #[test]

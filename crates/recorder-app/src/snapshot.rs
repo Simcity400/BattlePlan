@@ -1,5 +1,5 @@
 use crate::{
-    fault::Notice,
+    fault::{Notice, Tone},
     flags::{FlagImage, flag_keys},
     words,
 };
@@ -55,6 +55,9 @@ pub struct Snapshot {
     pub behind: Option<u64>,
     pub session_key: Option<u64>,
     pub prompt: Option<crate::panel::Prompt>,
+    pub waiting: usize,
+    pub waiting_name: Option<String>,
+    pub folders_unread: Option<String>,
     pub revision: u64,
 }
 
@@ -113,24 +116,64 @@ pub fn read_live(status: &Value) -> Live {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Light {
-    Ready,
+    Idle,
     Recording,
     Saving,
-    Problem,
+    Attention,
+    RecordingAttention,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Top {
+    Error(Notice),
+    Question(crate::panel::Prompt),
+    Waiting,
+    Behind(u64),
+    UnknownBuild,
+    Warning(Notice),
+    Phase(Phase),
 }
 
 impl Snapshot {
+    pub fn live(&self) -> bool {
+        self.phase == Phase::Recording && !self.stopping
+    }
+
+    pub fn top(&self) -> Top {
+        if let Some(problem) = self.problem.as_ref().filter(|problem| problem.failure()) {
+            return Top::Error(problem.clone());
+        }
+        if let Some(prompt) = self.prompt {
+            return Top::Question(prompt);
+        }
+        if self.waiting > 0 {
+            return Top::Waiting;
+        }
+        if let Some(behind) = self.behind.filter(|_| self.live()) {
+            return Top::Behind(behind);
+        }
+        if self.build_warning.is_some() {
+            return Top::UnknownBuild;
+        }
+        if let Some(problem) = self.problem.as_ref().filter(|problem| problem.tone == Tone::Warning) {
+            return Top::Warning(problem.clone());
+        }
+        Top::Phase(self.phase)
+    }
+
     pub fn light(&self) -> Light {
-        if self.problem.is_some() {
-            Light::Problem
-        } else {
-            match self.phase {
-                Phase::Recording => Light::Recording,
-                Phase::Saving => Light::Saving,
-                _ => Light::Ready,
-            }
+        match self.top() {
+            Top::Error(_) => Light::Error,
+            Top::Question(_) | Top::Waiting | Top::Warning(_) => Light::Attention,
+            Top::Behind(_) => Light::RecordingAttention,
+            Top::UnknownBuild if self.live() => Light::RecordingAttention,
+            Top::UnknownBuild => Light::Attention,
+            Top::Phase(Phase::Recording) => Light::Recording,
+            Top::Phase(Phase::Saving) => Light::Saving,
+            Top::Phase(_) => Light::Idle,
         }
     }
 }
@@ -138,7 +181,6 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fault::Tone;
     use serde_json::json;
 
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
@@ -166,7 +208,7 @@ mod tests {
         assert_eq!(live.hour, Some(59_000_000));
         assert_eq!((live.hours, live.spool_bytes), (Some(12), Some(4096)));
         let lost = live.problem.expect("lost hours are a problem");
-        assert_eq!((lost.tone, lost.title.as_str(), lost.quantity.as_deref()), (Tone::Warning, "Hours Not Recorded", Some("2 Hours")));
+        assert_eq!((lost.tone, lost.title.as_str(), lost.quantity.as_deref()), (Tone::Error, "Hours Not Recorded", Some("2 Hours")));
         assert_eq!((lost.reason, lost.details.as_deref()), (None, Some("queue full")));
         let one = read_live(
             &json!({"campaign": CAMPAIGN, "hours": 3, "last_hour": 1, "dropped_frames": 1}),
@@ -242,21 +284,34 @@ mod tests {
     fn tray_light_follows_phase_with_problems_first() {
         let mut snapshot = Snapshot::default();
         for (phase, light) in [
-            (Phase::Waiting, Light::Ready),
-            (Phase::NotRecording, Light::Ready),
-            (Phase::Saved, Light::Ready),
-            (Phase::Discarded, Light::Ready),
-            (Phase::Unsaved, Light::Ready),
+            (Phase::Waiting, Light::Idle),
+            (Phase::NotRecording, Light::Idle),
+            (Phase::Saved, Light::Idle),
+            (Phase::Discarded, Light::Idle),
+            (Phase::Unsaved, Light::Idle),
             (Phase::Recording, Light::Recording),
             (Phase::Saving, Light::Saving),
         ] {
             snapshot.phase = phase;
             assert_eq!(snapshot.light(), light, "{phase:?}");
         }
-        snapshot.problem = Some(Notice::warning("Hours Not Recorded").quantity("2 Hours"));
-        for phase in [Phase::Waiting, Phase::Recording, Phase::Saving] {
-            snapshot.phase = phase;
-            assert_eq!(snapshot.light(), Light::Problem, "{phase:?}");
+        let recording = Snapshot { phase: Phase::Recording, ..Snapshot::default() };
+        let error = Notice::failed("Hours Not Recorded").quantity("2 Hours");
+        let warning = Notice::warning("Name Not Applied");
+        let prompt = crate::panel::Prompt { id: 1, quitting: false, discarding: true, session_key: 1 };
+        let ladder = [
+            (Snapshot { problem: Some(error), prompt: Some(prompt), waiting: 1, behind: Some(9), build_warning: Some("x".into()), ..recording.clone() }, Light::Error),
+            (Snapshot { prompt: Some(prompt), waiting: 1, behind: Some(9), build_warning: Some("x".into()), problem: Some(warning.clone()), ..recording.clone() }, Light::Attention),
+            (Snapshot { waiting: 1, behind: Some(9), problem: Some(warning.clone()), ..recording.clone() }, Light::Attention),
+            (Snapshot { behind: Some(9), problem: Some(warning.clone()), ..recording.clone() }, Light::RecordingAttention),
+            (Snapshot { build_warning: Some("x".into()), ..recording.clone() }, Light::RecordingAttention),
+            (Snapshot { build_warning: Some("x".into()), phase: Phase::NotRecording, ..recording.clone() }, Light::Attention),
+            (Snapshot { problem: Some(warning), ..recording.clone() }, Light::Attention),
+            (Snapshot { behind: Some(9), phase: Phase::Saving, ..recording.clone() }, Light::Saving),
+            (recording, Light::Recording),
+        ];
+        for (at, (snapshot, light)) in ladder.into_iter().enumerate() {
+            assert_eq!(snapshot.light(), light, "rung {at}: error > question > waiting > attention > saving > recording > idle");
         }
     }
 }
