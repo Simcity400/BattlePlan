@@ -43,6 +43,7 @@ pub struct Content {
     pub lazy: Arc<LazyTextures>,
     pub trigger_content: Arc<TriggerContent>,
     pub occupation: Arc<Result<Occupation, String>>,
+    pub naval_battle_names: Arc<Result<super::battle_name::NavalBattleNames, String>>,
 }
 
 pub struct Occupation {

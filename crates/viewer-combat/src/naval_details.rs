@@ -908,6 +908,11 @@ fn group_pride(
     missing.map_or(Ok(false), Err)
 }
 
+pub(super) fn ships_bound(frame: &DecodedFrame) -> io::Result<bool> {
+    let table = rows::<tables::NavalCombatShips>(frame)?;
+    Ok(!table.rows().is_empty() || table.is_complete())
+}
+
 fn active(
     out: &mut Bindings,
     static_content: &StaticContent,
@@ -916,10 +921,10 @@ fn active(
     flags: &Flags,
     vision: &Vision,
 ) -> io::Result<()> {
-    let table = rows::<tables::NavalCombatShips>(frame)?;
-    if table.rows().is_empty() && !table.is_complete() {
+    if !ships_bound(frame)? {
         return Ok(());
     }
+    let table = rows::<tables::NavalCombatShips>(frame)?;
     let organisation_admitted = match replay_derive::fixed_layout::validate_recording(
         frame,
         replay_derive::fixed_layout::SHIP_ORGANISATION,

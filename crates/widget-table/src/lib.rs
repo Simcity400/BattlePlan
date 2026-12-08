@@ -5,8 +5,6 @@ mod fit;
 mod layout;
 mod marks;
 
-#[cfg(test)]
-pub(crate) use widget_models::table::{build, codec, valid};
 pub(crate) use widget_models::table::{facts, model, order};
 
 #[cfg(test)]

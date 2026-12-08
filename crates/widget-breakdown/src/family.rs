@@ -79,7 +79,7 @@ pub fn back(state: &BreakdownState) -> BreakdownState {
     s.list.hover = None;
     s.list.pinned = None;
     s.list.focus = None;
-    s.list.scroll = 0.0;
+    s.list.scroll = widget_core::Scroll::default();
     s
 }
 
@@ -164,6 +164,10 @@ impl Family for Breakdown {
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
         let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_) | Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
         held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
+    }
+
+    fn scroll(state: &mut BreakdownState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {

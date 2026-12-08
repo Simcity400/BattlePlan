@@ -287,6 +287,7 @@ pub struct Live {
 
 impl Live {
     pub fn new(kind: Kind, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let panel = match kind {
             Kind::Chart(c) => Panels::Chart(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size)), Box::new(Feed::new(c))),
             _ => Panels::Bars(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size))),
@@ -345,7 +346,7 @@ impl Live {
                     self.zoomed = true;
                     let at = Point::new(b.x0 + b.width() * 0.4, b.centre().y);
                     for _ in 0..6 {
-                        panel.wheel(cx, at, Point::new(0.0, -1.0));
+                        panel.wheel(cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
                     }
                     rebuilt |= panel.rebuild(cx, fades);
                 }

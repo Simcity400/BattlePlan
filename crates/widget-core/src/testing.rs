@@ -198,8 +198,8 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) ->
         Poke::Key(nav) => p.key(cx, *nav, Mods::default(), time_ms),
         Poke::Move(at) => p.pointer_move(cx, *at),
         Poke::Leave => p.pointer_leave(cx),
-        Poke::Wheel(delta) => p.wheel(cx, Point::new(0.0, 0.0), *delta),
-        Poke::WheelAt(at, delta) => p.wheel(cx, *at, *delta),
+        Poke::Wheel(delta) => p.wheel(cx, Point::new(0.0, 0.0), *delta, crate::family::Step::Free),
+        Poke::WheelAt(at, delta) => p.wheel(cx, *at, *delta, crate::family::Step::Free),
         Poke::Click(at) => {
             let mut i = p.press(cx, *at, Button::Primary);
             i.extend(p.release(cx, *at, Button::Primary));
@@ -664,10 +664,18 @@ mod tests {
     use crate::body::{Body, Subject};
     use crate::ctx::Ctx;
     use crate::family::{Family, Input, Intent};
-    use crate::frame::FrameContent;
+    use crate::frame::{FrameContent, FrameImpl, FrameLayout};
     use crate::out::Out;
     use crate::panel::Panel;
     use crate::tooltip::Tooltip;
+
+    fn bare_frame() {
+        fn layout(_: &FrameContent, width: f32, height: f32, _: bool, _: &Ctx<'_>) -> FrameLayout {
+            let body = Rect::new(0.0, 0.0, width, height);
+            FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() }
+        }
+        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {} });
+    }
 
     struct Echo;
 
@@ -687,7 +695,7 @@ mod tests {
             s.push(match input {
                 Input::Press { at, .. } => format!("press {} {}", at.x, at.y),
                 Input::Release { at, .. } => format!("release {} {}", at.x, at.y),
-                Input::Wheel { at, delta } => format!("wheel {} {} by {}", at.x, at.y, delta.y),
+                Input::Wheel { at, delta, .. } => format!("wheel {} {} by {}", at.x, at.y, delta.y),
                 other => format!("{other:?}"),
             });
             (s, Vec::new())
@@ -708,6 +716,7 @@ mod tests {
 
     #[test]
     fn a_click_presses_and_releases_and_a_placed_wheel_turns_where_it_is() {
+        bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
         let text = MonoMeasure { em: 0.5 };

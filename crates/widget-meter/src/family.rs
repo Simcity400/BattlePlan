@@ -78,6 +78,10 @@ impl Family for Meters {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn scroll(state: &mut MeterState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
     fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {
         MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }

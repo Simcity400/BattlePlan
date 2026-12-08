@@ -963,6 +963,11 @@ fn colours_carry_srgb_and_linear_light() {
     assert!((Colour::opaque(hex("#808080")).linear()[0] - 0.215_861).abs() < 1e-5);
     assert_eq!(hex("#A1B2C3").to_hex(), "#a1b2c3");
     assert!(Srgb8::from_hex("#12345").is_err() && Srgb8::from_hex("#12345g").is_err());
+    let (blue, lavender) = (hex("#245fd4"), hex("#bcb8e2"));
+    assert_eq!((blue.mixed(hex("#ffffff"), 0.0), blue.mixed(hex("#ffffff"), 1.0)), (blue, hex("#ffffff")));
+    let turned = blue.with_hue_of(lavender).oklch();
+    assert!((turned.h - lavender.oklch().h).abs() < 2.0 && (turned.l - blue.oklch().l).abs() < 0.01, "{turned:?}");
+    assert_eq!(blue.with_hue_of(hex("#808080")), blue, "a grey has no hue to lend");
 }
 
 #[test]

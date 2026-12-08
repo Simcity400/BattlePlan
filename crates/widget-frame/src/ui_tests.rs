@@ -391,9 +391,9 @@ fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
     let (s, _) = s.reduce(&key(Nav::Down), &Five, &rules);
     assert_eq!(s.focus, Some(0));
     let (s, _) = s.reduce(&key(Nav::End), &Five, &rules);
-    assert_eq!((s.focus, s.scroll), (Some(4), 60.0));
+    assert_eq!((s.focus, s.scroll.target()), (Some(4), 60.0));
     let (s, _) = s.reduce(&key(Nav::Home), &Five, &rules);
-    assert_eq!((s.focus, s.scroll), (Some(0), 0.0));
+    assert_eq!((s.focus, s.scroll.target()), (Some(0), 0.0));
     let (s, e) = s.reduce(&key(Nav::Activate), &Five, &rules);
     assert_eq!(e, vec![ListEvent::Activate(0)]);
     let (s, _) = s.reduce(&key(Nav::Pin), &Five, &rules);
@@ -415,8 +415,8 @@ fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
     let (s, _) = s.reduce(&Input::Move { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)) }, &Five, &rules);
     let (s, e) = s.reduce(&Input::Release { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)), button: Button::Primary }, &Five, &rules);
     assert!(e.is_empty(), "a drag is not a click");
-    let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0) }, &Five, &rules);
-    assert_eq!(s.scroll, 60.0, "the wheel stops at the end");
+    let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0), step: widget_core::Step::Free }, &Five, &rules);
+    assert_eq!(s.scroll.at(), 60.0, "the wheel stops at the end");
 }
 
 struct NoRows;
@@ -460,7 +460,7 @@ fn a_row_that_left_the_model_is_no_longer_focused_hovered_or_pinned() {
     assert!(e.is_empty(), "no activation of a removed row");
     let (s, _) = focused.reduce(&key(Nav::Pin), &NoRows, &rules);
     assert_eq!(s.pinned, None, "a removed row cannot be pinned");
-    let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0) }, &NoRows, &rules);
+    let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0), step: widget_core::Step::Free }, &NoRows, &rules);
     assert_eq!((s.hover, s.focus, s.pinned, s.pointed(&NoRows)), (None, None, None, None));
     assert_eq!((hovered.pointed(&NoRows), hovered.pointed(&Five)), (None, Some(4)), "a tooltip resolves only a row the list still holds");
 }

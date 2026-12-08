@@ -99,7 +99,7 @@ fn a_zoom_window_and_its_hours_follow_the_recording_onto_a_new_branch() {
     let plot = panel.layout().unwrap().plot;
     let at = Point::new(plot.x0 + plot.width() * 0.1, plot.centre().y);
     for _ in 0..40 {
-        let _ = panel.wheel(&cx, at, Point::new(0.0, -1.0));
+        let _ = panel.wheel(&cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
         panel.rebuild(&cx, Fades::NONE);
     }
     let Some(crate::Zoom::Window(a, z)) = panel.state().zoom else { panic!("{:?}", panel.state().zoom) };
@@ -218,8 +218,8 @@ fn poke_panel(panel: &mut widget_core::Panel<TimeChart>, cx: &Ctx<'_>, p: &widge
         Poke::Key(nav) => panel.key(cx, *nav, Mods::default(), t),
         Poke::Move(at) => panel.pointer_move(cx, *at),
         Poke::Leave => panel.pointer_leave(cx),
-        Poke::Wheel(d) => panel.wheel(cx, Point::new(0.0, 0.0), *d),
-        Poke::WheelAt(at, d) => panel.wheel(cx, *at, *d),
+        Poke::Wheel(d) => panel.wheel(cx, Point::new(0.0, 0.0), *d, widget_core::Step::Free),
+        Poke::WheelAt(at, d) => panel.wheel(cx, *at, *d, widget_core::Step::Free),
         Poke::Click(at) => {
             let mut i = panel.press(cx, *at, widget_core::Button::Primary);
             i.extend(panel.release(cx, *at, widget_core::Button::Primary));
@@ -308,7 +308,7 @@ fn a_zoom_made_at_a_later_hour_keeps_its_requested_end_when_the_shown_hour_moves
     panel.set_model(model(H1936 + 26), None);
     panel.rebuild(&cx, Fades::NONE);
     panel.set_model(model(H1936 + 24), None);
-    let _ = panel.wheel(&cx, Point::new(79.94, 85.2), Point::new(0.0, -1.0));
+    let _ = panel.wheel(&cx, Point::new(79.94, 85.2), Point::new(0.0, -1.0), widget_core::Step::Free);
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(names_only_what_is_displayed(&panel), Ok(()));
     assert!(matches!(panel.state().zoom, Some(crate::Zoom::Window(a, z)) if a <= H1936 + 24 && z > H1936 + 24), "the zoom keeps the end it was given: {:?}", panel.state().zoom);
@@ -515,7 +515,7 @@ fn zoomed_and_dragged(kit: &Kit) -> (widget_core::Panel<TimeChart>, Point, Optio
     let plot = panel.layout().unwrap().plot;
     let from = Point::new(plot.x0 + 0.25 * plot.width(), plot.centre().y);
     for _ in 0..6 {
-        let _ = panel.wheel(&cx, from, Point::new(0.0, -1.0));
+        let _ = panel.wheel(&cx, from, Point::new(0.0, -1.0), widget_core::Step::Free);
         panel.rebuild(&cx, Fades::NONE);
     }
     assert!(matches!(panel.state().zoom, Some(crate::Zoom::Window(..))));
