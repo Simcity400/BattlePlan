@@ -364,7 +364,7 @@ impl MapView {
     }
 
     pub fn game_buttons(&mut self) -> Option<Vec<(String, String)>> {
-        self.held.as_mut().map(|held| held.map.game_buttons())
+        self.held.as_mut().and_then(|held| held.map.game_buttons())
     }
 
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
