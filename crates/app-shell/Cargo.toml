@@ -97,7 +97,7 @@ widget-table.workspace = true
 widget-core.workspace = true
 widget-frame.workspace = true
 dashboard-host.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 app-update = { workspace = true }

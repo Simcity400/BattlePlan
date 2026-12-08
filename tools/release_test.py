@@ -697,6 +697,21 @@ class Publishing(package_release_test.Fixture):
         self.assertIn(f"`dpkg-deb -f {names[1]} Version Architecture` must print `0.2.0~nightly.20261202.5` and `amd64`", body)
         self.assertIn(self.key_id[::-1].hex().upper(), body)
 
+    def test_a_dry_run_drafts_every_asset_and_both_feeds_and_leaves_the_channels_feed_alone(self):
+        dry = argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
+                                 version="", draft=True, public_key=None, signer=[sys.executable, str(self.signer)])
+        self.assertEqual(release.publish(dry), 0)
+        self.assertNotIn("nightly", self.store.releases, "a dry run never moves the channel's feed")
+        [(tag, draft)] = self.store.releases.items()
+        self.assertTrue(draft["draft"] and tag.startswith(f"dry-run-{package_release_test.VERSION}-"), tag)
+        names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        self.assertEqual(sorted(draft["assets"]), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json", "latest.json", "latest-linux.json"]))
+        feed = json.loads(draft["assets"]["latest.json"].read_text(encoding="utf-8"))
+        installer = feed["platforms"]["windows-x86_64"]
+        self.assertEqual(installer["signature"], draft["assets"][names[0] + ".sig"].read_text())
+        self.assertEqual(release.verify_signature(draft["assets"][names[0]], draft["assets"][names[0] + ".sig"], feed["version"], self.public),
+                         self.key_id[::-1].hex().upper(), "the drafted feed's installer verifies against the key the apps carry")
+
     def test_the_signer_takes_the_key_only_from_its_environment(self):
         self.publish()
         secret = os.environ["TAURI_SIGNING_PRIVATE_KEY"]
