@@ -69,6 +69,11 @@ pub trait Family {
         state.clone()
     }
 
+    fn scroll(state: &mut Self::State) -> Option<&mut crate::list::Scroll> {
+        let _ = state;
+        None
+    }
+
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
@@ -183,13 +188,21 @@ pub struct Rest<T> {
     pub over: Option<Hit<T>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Step {
+    #[default]
+    Free,
+    Notches(i32),
+    Pages(i32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input<T> {
     Move { at: Point, over: Option<Hit<T>> },
     Leave,
     Press { at: Point, over: Option<Hit<T>>, button: Button },
     Release { at: Point, over: Option<Hit<T>>, button: Button },
-    Wheel { at: Point, delta: Point },
+    Wheel { at: Point, delta: Point, step: Step },
     Key { nav: Nav, mods: Mods, time_ms: u64 },
     Focus { on: bool },
 }

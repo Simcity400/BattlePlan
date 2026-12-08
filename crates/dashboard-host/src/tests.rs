@@ -848,7 +848,7 @@ fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_sc
         page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    let down = |rect: Rect| Input::Wheel { at: scene_marks::Point::new(rect.x0 + 200.0, rect.y0 + 80.0), delta: scene_marks::Point::new(0.0, 40.0) };
+    let down = |rect: Rect| Input::Wheel { at: scene_marks::Point::new(rect.x0 + 200.0, rect.y0 + 80.0), delta: scene_marks::Point::new(0.0, 40.0), step: widget_core::Step::Free };
     assert!(page.input(0, &kit.cx(), down(short)).used, "a table taller than its widget scrolls its own body");
     assert!(!page.input(1, &kit.cx(), down(tall)).used, "a race that fits has nothing to scroll, so the page scrolls");
 }

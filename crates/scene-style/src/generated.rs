@@ -2409,6 +2409,9 @@ pub struct FrameStyle {
     pub chip_flag_h: f32,
     pub click_slop: f32,
     pub typeahead_reset_ms: u32,
+    pub scroll_motion: MotionRole,
+    pub scroll_rest_ms: u32,
+    pub row_tighten: f32,
     pub loading_label_delay_ms: u32,
     pub pulse_ms: u32,
     pub pulse_low_opacity: f32,
@@ -2558,6 +2561,9 @@ impl FrameStyle {
         chip_flag_h: 13.0,
         click_slop: 4.0,
         typeahead_reset_ms: 700,
+        scroll_motion: MotionRole::Settle,
+        scroll_rest_ms: 120,
+        row_tighten: 1.0,
         loading_label_delay_ms: 2000,
         pulse_ms: 1800,
         pulse_low_opacity: 0.35,
@@ -2700,6 +2706,9 @@ impl FrameStyle {
             chip_flag_h: scale.px(d.chip_flag_h),
             click_slop: scale.px(d.click_slop),
             typeahead_reset_ms: d.typeahead_reset_ms,
+            scroll_motion: d.scroll_motion,
+            scroll_rest_ms: d.scroll_rest_ms,
+            row_tighten: scale.px(d.row_tighten),
             loading_label_delay_ms: d.loading_label_delay_ms,
             pulse_ms: d.pulse_ms,
             pulse_low_opacity: d.pulse_low_opacity,
@@ -2806,7 +2815,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "stateButtonHeight", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "menuDotSize", "menuDotGap", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "stateIconStroke", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "viewMenuRadius", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateLabelInk", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateWarningBand", "stateWarningMark", "stateFailureBand", "stateFailureMark", "stateInfoBand", "stateInfoMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipFlagRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "crumbHeight", "fitSlack", "crumbFont", "crumbInk", "crumbQuietInk", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "stateButtonHeight", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "menuDotSize", "menuDotGap", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "stateIconStroke", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "viewMenuRadius", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateLabelInk", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateWarningBand", "stateWarningMark", "stateFailureBand", "stateFailureMark", "stateInfoBand", "stateInfoMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipFlagRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "crumbHeight", "fitSlack", "crumbFont", "crumbInk", "crumbQuietInk", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2844,6 +2853,9 @@ impl FrameStyle {
             chip_flag_h: t.real("chipFlagH")?,
             click_slop: t.real("clickSlop")?,
             typeahead_reset_ms: t.whole("typeaheadResetMs")?,
+            scroll_motion: t.role("scrollMotion", &MotionRole::ALL, MotionRole::name)?,
+            scroll_rest_ms: t.whole("scrollRestMs")?,
+            row_tighten: t.real("rowTighten")?,
             loading_label_delay_ms: t.whole("loadingLabelDelayMs")?,
             pulse_ms: t.whole("pulseMs")?,
             pulse_low_opacity: t.real("pulseLowOpacity")?,
