@@ -419,6 +419,14 @@ impl Viewer {
     pub(crate) fn take_apart_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
         std::mem::take(&mut self.apart_shapes)
     }
+
+    fn loading_cover(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        loading_cover(self.host_canvas, visuals)
+    }
+}
+
+fn loading_cover(host_canvas: Option<egui::Color32>, visuals: &egui::Visuals) -> egui::Color32 {
+    host_canvas.unwrap_or(visuals.panel_fill)
 }
 
 pub(crate) fn map_overlay(
@@ -759,6 +767,7 @@ pub struct Viewer {
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
     pub(crate) chrome_apart: bool,
+    pub(crate) host_canvas: Option<egui::Color32>,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -1346,6 +1355,7 @@ impl Viewer {
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
             chrome_apart: false,
+            host_canvas: None,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -6988,6 +6998,7 @@ impl Viewer {
             || self.combat.is_loading()
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
+        let map_painter = ui.painter().clone();
         let apart = self.chrome_apart.then(apart_layer);
         let mut apart_ui = apart.map(|layer| ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(ui.max_rect())));
         let ui: &mut egui::Ui = match apart_ui.as_mut() {
@@ -7119,9 +7130,9 @@ impl Viewer {
         }
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
-            ui.painter().rect_filled(cover, 0.0, ui.visuals().panel_fill);
-            ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            map_painter.rect_filled(cover, 0.0, self.loading_cover(ui.visuals()));
             if !self.dashboard_map {
+                ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
                 self.scene_target.request = None;
                 self.rendered = None;
                 return Ok(());
