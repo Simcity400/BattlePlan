@@ -1463,6 +1463,7 @@ pub struct Widget {
     pub entry_template: Option<String>,
     pub entry_templates: BTreeMap<usize, String>,
     pub entries: Vec<Values>,
+    pub trait_row: Option<i32>,
 }
 pub type Values = BTreeMap<String, Widget>;
 pub(crate) const INLINE_FLAG: char = RESOLVED_FLAG;
