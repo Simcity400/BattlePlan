@@ -90,14 +90,6 @@ impl FormDecl {
     }
 
     pub(crate) fn read(bytes: &mut Bytes<'_>) -> Result<FormDecl, Refused> {
-        Self::read_with(bytes, false)
-    }
-
-    pub(crate) fn read_v18(bytes: &mut Bytes<'_>) -> Result<FormDecl, Refused> {
-        Self::read_with(bytes, true)
-    }
-
-    fn read_with(bytes: &mut Bytes<'_>, legacy_v18: bool) -> Result<FormDecl, Refused> {
         let bad = |detail: &'static str| Refused::damaged("a form's declaration", detail);
         let name = String::from_utf8(bytes.blob()?.to_vec()).map_err(|_| bad("has a name that is not UTF-8"))?;
         let kind = match bytes.u8()? {
@@ -122,14 +114,9 @@ impl FormDecl {
             _ => return Err(bad("names an unknown seed")),
         };
         let carry_table = bytes.u8()? != 0;
-        let (version, derived) = if legacy_v18 {
-            (0, !name.starts_with("recorder."))
-        } else {
-            let version = bytes.varint_u32()?;
-            let derived = bytes.u8()? != 0;
-            crate::directory::skip_extensions(bytes)?;
-            (version, derived)
-        };
+        let version = bytes.varint_u32()?;
+        let derived = bytes.u8()? != 0;
+        crate::directory::skip_extensions(bytes)?;
         Ok(FormDecl { name, kind, carry, seed, carry_table, version, derived })
     }
 }

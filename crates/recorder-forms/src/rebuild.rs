@@ -11,7 +11,7 @@ use dataset::{Facts, Identities, Names, Registration};
 use rayon::prelude::*;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    CUTOVER_FORMAT, Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, ReadAt,
+    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, ReadAt,
     RecordingFile, RunDir, RunId, ShardWriter, Sink, Standing, TableDir, TableId, Value as FValue,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
@@ -242,7 +242,6 @@ pub struct RebuildReport {
     pub dropped_orphans: usize,
     pub runs: usize,
     pub total_hours: usize,
-    pub legacy_v18: bool,
 }
 
 #[derive(Clone, Default)]
@@ -378,7 +377,6 @@ fn rebuild_into_writer<S: Sink>(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot rebuild derived forms while runs are still open"));
     }
     check_cancelled(options.cancel.as_deref())?;
-    let legacy_v18 = src.format() < CUTOVER_FORMAT;
     let stale = stale_forms_with(src, &options.force_stale);
     let total_hours: usize = src.runs().iter().map(|run| (run.through - run.first + 1).max(0) as usize).sum();
     let report = RebuildReport {
@@ -387,7 +385,6 @@ fn rebuild_into_writer<S: Sink>(
         dropped_orphans: stale.orphans.len(),
         runs: src.runs().len(),
         total_hours,
-        legacy_v18,
     };
     let tracker = ProgressTracker {
         forms_total: stale.groups.len(),
@@ -442,7 +439,7 @@ fn rebuild_into_writer<S: Sink>(
             .collect::<io::Result<Vec<_>>>()?;
         for (dir, shards, extra_lexicon) in built {
             check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
         }
         check_cancelled(tracker.cancel_flag())?;
         writer.finish_rebuilt()?;
@@ -459,7 +456,7 @@ fn rebuild_into_writer<S: Sink>(
                 rebuild_run(src, &dir, committed.as_ref(), &facts, &stale, chunk_hours, codec, &tracker)?
             };
             check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
             let is_last = idx + 1 == run_count;
             let need_publish = is_last || stale.any_branch_carried;
             if need_publish {
