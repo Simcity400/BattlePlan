@@ -76,7 +76,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         }
     };
     let hovered = |rect: Rect| held.pane_pointer.is_some_and(|[x, y]| x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1);
-    let hour = held.shown_hour().unwrap_or(look.as_of);
+    let hour = held.clock.as_ref().map_or(look.as_of, Local::hour);
 
     let header = arranged.header;
     let rule = c.control_stroke;
