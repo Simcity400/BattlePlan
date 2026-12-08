@@ -8,7 +8,7 @@ pub const TITLE_VIDEO: &str = "Export Video";
 pub const TITLE_PICTURE: &str = "Export Picture";
 pub const MISSING: &str = "Missing";
 pub const CANCELLED: &str = "The export was cancelled";
-pub const NO_MAP_AUDIO: &str = "Map audio is not part of the native export: the map gives no sound for an exported frame, so turn audio off";
+pub const NO_MAP_AUDIO: &str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames. The standalone viewer's export includes it.";
 pub const NO_AUDIO_SOURCE: &str = "A page or widget export has no audio source: the native app has no map widget to take sound from, so turn audio off";
 pub const CROP_MAP_ONLY: &str = "Only a map export can be cropped";
 

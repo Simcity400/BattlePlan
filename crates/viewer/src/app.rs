@@ -136,9 +136,15 @@ fn takes_map_keys(
 #[derive(Debug, Default)]
 struct Presented {
     texture: Option<egui::TextureId>,
-    generation: u64,
+    bound: Option<(Drawer, u64)>,
     request: Option<DrawnMapRequest>,
     stamp: Option<Stamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawer {
+    Early,
+    Map,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,16 +175,16 @@ struct DrawnMapRequest {
 }
 
 impl Presented {
-    fn stale(&self, generation: u64) -> bool {
-        self.texture.is_none() || self.generation != generation
+    fn stale(&self, drawer: Drawer, generation: u64) -> bool {
+        self.texture.is_none() || self.bound != Some((drawer, generation))
     }
 
     fn kept(&self, generation: Option<u64>) -> Option<egui::TextureId> {
-        generation.filter(|&generation| !self.stale(generation)).and(self.texture)
+        generation.filter(|&generation| !self.stale(Drawer::Map, generation)).and(self.texture)
     }
 
     fn take(&mut self) -> Option<egui::TextureId> {
-        self.generation = 0;
+        self.bound = None;
         self.request = None;
         self.stamp = None;
         self.texture.take()
@@ -189,17 +195,21 @@ impl Presented {
 #[test]
 fn a_map_retired_and_shown_again_registers_its_new_target() {
     let mut presented = Presented::default();
-    assert!(presented.stale(1));
+    assert!(presented.stale(Drawer::Map, 1));
     assert_eq!(presented.kept(Some(1)), None, "nothing drawn yet: nothing to keep");
     presented.texture = Some(egui::TextureId::User(7));
-    presented.generation = 1;
-    assert!(!presented.stale(1));
+    presented.bound = Some((Drawer::Map, 1));
+    assert!(!presented.stale(Drawer::Map, 1));
     assert_eq!(presented.kept(Some(1)), Some(egui::TextureId::User(7)), "the picture last drawn stays on screen");
     assert_eq!(presented.kept(Some(2)), None, "a new target holds no picture yet");
     assert_eq!(presented.kept(None), None, "nor does a map without a scene");
-    assert!(presented.stale(2));
+    assert!(presented.stale(Drawer::Map, 2));
     assert_eq!(presented.take(), Some(egui::TextureId::User(7)));
-    assert!(presented.stale(1));
+    assert!(presented.stale(Drawer::Map, 1));
+    presented.texture = Some(egui::TextureId::User(8));
+    presented.bound = Some((Drawer::Early, 1));
+    assert!(presented.stale(Drawer::Map, 1), "the map scene's first target is not the early preview's, though each scene counts its own first target as one");
+    assert_eq!(presented.kept(Some(1)), None, "nor is the early preview kept as the map's picture");
 }
 
 fn profile_hover_point(
@@ -841,6 +851,7 @@ pub struct Viewer {
     overlay_generation: Option<u64>,
     overlay_clock_unavailable: bool,
     overlay_drawn_fraction: Option<f32>,
+    pub(crate) chrome_hidden: bool,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
     overlay_checked: u64,
@@ -1442,6 +1453,7 @@ impl Viewer {
             overlay_layered: None,
 
             overlay_drawn_fraction: None,
+            chrome_hidden: false,
             overlay_lookups: None,
 
             overlay_installed: 0,
@@ -3165,7 +3177,7 @@ impl Viewer {
         self.seek_owed = false;
         self.last_view = None;
         self.profile_frame = 0;
-        self.scene_target.generation = 0;
+        self.scene_target.bound = None;
         self.error = None;
         self.map_error = None;
         self.playing = false;
@@ -6849,7 +6861,7 @@ impl Viewer {
             crate::screen_count::readout::count(&state.device, &state.queue, scene);
         }
         let [animate, overlay_upload, encode, submit] = scene.render_laps();
-        if self.scene_target.stale(scene.generation()) {
+        if self.scene_target.stale(Drawer::Map, scene.generation()) {
             let view = scene.view().ok_or("Map target was not created")?;
             if let Some(host) = crate::renderer_host::local(state) {
                 let target = crate::renderer_host::Target {
@@ -6878,7 +6890,7 @@ impl Viewer {
                     ));
                 }
             }
-            self.scene_target.generation = scene.generation();
+            self.scene_target.bound = Some((Drawer::Map, scene.generation()));
         }
         render_cpu.finish();
         self.stamp_picture();
@@ -7038,7 +7050,7 @@ impl Viewer {
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
         let diagnostics = self.diagnostics_shown();
-        if loading_art || diagnostics {
+        if !self.chrome_hidden && (loading_art || diagnostics) {
             let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;
             map_overlay(
@@ -7063,7 +7075,7 @@ impl Viewer {
                 },
             );
         }
-        if pinned.is_none() {
+        if pinned.is_none() && !self.chrome_hidden {
             let hud_rect = rect.intersect(ui.clip_rect());
             let hud_now = self.started.elapsed().as_secs_f64();
             if self.start_pick.choosing() {
