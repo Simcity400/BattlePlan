@@ -332,10 +332,8 @@ fn confirm_menu(ctx: &egui::Context, kit: &Kit, asked: crate::frame::Ctl, confir
 }
 
 fn control_anchor(c: &scene_style::ChromeStyle, spot: &Spot, popover: Popover, bar: f32) -> AnchorRect {
-    let fallback = egui::Rect::from_min_size(
-        egui::pos2(spot.rect.right() - c.popover_action_size - c.popover_gap, spot.rect.top() + f32::midpoint(bar - c.popover_action_size, 0.0)),
-        Vec2::splat(c.popover_action_size),
-    );
+    let action = chrome_controls::metrics::icon_button(c, chrome_controls::Density::Regular).hit;
+    let fallback = egui::Rect::from_min_size(egui::pos2(spot.rect.right() - action - c.popover_gap, spot.rect.top() + f32::midpoint(bar - action, 0.0)), Vec2::splat(action));
     let rect = match popover {
         Popover::Settings => spot.controls.menu,
         Popover::Countries => spot.controls.country.or(spot.controls.menu),

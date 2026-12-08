@@ -707,15 +707,31 @@ impl Menu<'_> {
         }
     }
 
-    pub fn icon_toggle(&mut self, id: Id, icon: Icon, label: &str, pressed: bool) -> Response {
+    pub fn icon_toggle(&mut self, id: Id, icon: Icon, label: &str, pressed: bool, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let size = self.kit.icon_button();
-        let (response, ()) = self.hit(id, Look::Nav { current: pressed }, Sense::click(), centred(fixed(size.hit, size.hit)), |m, response| {
-            let ink = if pressed || response.hovered() || focus::ring(response) { c.overlay_ink } else { c.overlay_quiet_ink };
-            m.icon(icon, size.glyph, ink, false);
+        let open = availability.open();
+        let (response, ()) = self.hit(id, Look::Nav { current: pressed }, sense(availability, Sense::click()), centred(fixed(size.hit, size.hit)), |m, response| {
+            let ink = if open && (pressed || response.hovered() || focus::ring(response)) { c.overlay_ink } else { c.overlay_quiet_ink };
+            m.icon(icon, size.glyph, ink, !open);
         });
-        access::pressed(&response, label, pressed, Availability::Open);
-        kit_ui::on_hover_tooltip(response, &self.kit, label, false)
+        access::pressed(&response, label, pressed, availability);
+        let tip = availability.reason().filter(|why| !why.is_empty()).unwrap_or(label);
+        kit_ui::on_hover_tooltip(response, &self.kit, tip, false)
+    }
+
+    pub fn quiet_trigger(&mut self, id: Id, label: &str, shown: &str, role: TypeRole, open: bool, availability: Availability<'_>) -> Response {
+        let c = self.kit.c;
+        let button = self.kit.button(ButtonSize::Small);
+        let glyph = self.kit.icon_button().glyph;
+        let style = Style { size: Size { width: auto(), height: length(button.height) }, padding: pad(button.pad_x, 0.0), ..row(c.menu_item_gap) };
+        let (trigger, ()) = self.hit(id, Look::Button(ButtonKind::Quiet), sense(availability, Sense::click()), style, |m, _| {
+            m.text(shown, role, c.overlay_ink);
+            m.icon(Icon::ChevronDown, glyph, c.overlay_quiet_ink, !availability.open());
+        });
+        self.light(id, open);
+        access::combo(&trigger, label, shown, open, availability);
+        trigger
     }
 
     pub fn disclosure_button(&mut self, id: Id, label: &str, open: bool) -> Response {
