@@ -25,7 +25,7 @@ use crate::drive::{Driver, Folding};
 use crate::engaged::EngagedForm;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
 
-pub const DEFAULT_CHUNK_HOURS: usize = 2160;
+pub const DEFAULT_CHUNK_HOURS: usize = 4320;
 
 const CELL_VALUE: u8 = 0;
 const CELL_MISSING: u8 = 1;
@@ -51,6 +51,7 @@ const HEAVY_FAMILIES: &[&str] = &[
     "wars.territory-transfers",
     "wars.faction-names",
     "production.spending-month-totals",
+    "production.spending",
     "production.produced",
     "production.produced-models",
     "production.repairs",
@@ -263,18 +264,25 @@ fn rebuild_into_writer<S: Sink>(
             })
             .collect::<io::Result<Vec<_>>>()?;
         for (dir, shards, extra_lexicon) in built {
-            writer.write_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
         }
+        writer.finish_rebuilt()?;
     } else {
         let mut committed: Option<RecordingFile> = None;
-        for dir in ordered_runs {
+        let run_count = ordered_runs.len();
+        for (idx, dir) in ordered_runs.into_iter().enumerate() {
             let (shards, extra_lexicon) = if stale.groups.is_empty() {
                 (Vec::new(), None)
             } else {
                 rebuild_run(src, &dir, committed.as_ref(), &facts, &stale, chunk_hours, codec)?
             };
-            writer.write_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
-            if stale.any_branch_carried {
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
+            let is_last = idx + 1 == run_count;
+            let need_publish = is_last || stale.any_branch_carried;
+            if need_publish {
+                writer.finish_rebuilt()?;
+            }
+            if !is_last && stale.any_branch_carried {
                 committed = Some(open_committed()?);
             }
         }
@@ -365,24 +373,58 @@ impl ColStream {
         Ok((self.epoch.is_some(), non_overlapping_snap))
     }
 
-    fn for_hour(&mut self, file: &RecordingFile, hour: Hour, mut f: impl FnMut(u32, FCell<'_>)) -> io::Result<()> {
-        let (has, snap) = self.ensure_epoch(file, hour)?;
-        if !has {
+    fn drain_range(&mut self, file: &RecordingFile, chunk_first: Hour, range_first: Hour, chunk_last: Hour, mut f: impl FnMut(u16, u32, FCell<'_>)) -> io::Result<()> {
+        if range_first > chunk_last {
             return Ok(());
         }
-        let ep = self.epoch.as_ref().expect("epoch present");
-        if snap {
-            for ord in 0..ep.keys() as u32 {
-                f(ord, ep.snapshot_cell(ord));
+        let mut cursor = range_first;
+        while cursor <= chunk_last {
+            if let Some(ep) = &self.epoch
+                && cursor > ep.last
+            {
+                self.prev_last = Some(ep.last);
+                self.epoch = None;
             }
-        }
-        while self.pos < ep.changes.len() && ep.changes.hours[self.pos] < hour {
-            self.pos += 1;
-        }
-        while self.pos < ep.changes.len() && ep.changes.hours[self.pos] == hour {
-            let (_, ord, cell) = ep.change(self.pos);
-            self.pos += 1;
-            f(ord, cell);
+            if self.epoch.is_none() {
+                while self.next_entry < self.entries.len() && self.entries[self.next_entry].last < cursor {
+                    self.next_entry += 1;
+                }
+                if self.next_entry >= self.entries.len() || self.entries[self.next_entry].first > chunk_last {
+                    break;
+                }
+                let entry = &self.entries[self.next_entry];
+                let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
+                if let Some(prev) = self.prev_last
+                    && prev < ep.first
+                    && ep.first >= cursor
+                    && ep.first <= chunk_last
+                {
+                    let off = (ep.first - chunk_first) as u16;
+                    for ord in 0..ep.keys() as u32 {
+                        f(off, ord, ep.snapshot_cell(ord));
+                    }
+                }
+                self.pos = ep.through(cursor - 1);
+                self.epoch = Some(ep);
+                self.next_entry += 1;
+            }
+            let ep = self.epoch.as_ref().expect("epoch present");
+            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] < cursor {
+                self.pos += 1;
+            }
+            while self.pos < ep.changes.len() {
+                let h = ep.changes.hours[self.pos];
+                if h > chunk_last {
+                    break;
+                }
+                let (_, ord, cell) = ep.change(self.pos);
+                self.pos += 1;
+                f((h - chunk_first) as u16, ord, cell);
+            }
+            if ep.last >= chunk_last {
+                break;
+            }
+            cursor = ep.last + 1;
         }
         Ok(())
     }
@@ -503,6 +545,34 @@ fn push_log_cell(data: &mut LogColData, cell: FCell<'_>) {
     }
 }
 
+fn extract_standings(tdir: &TableDir, last_standing: &mut Option<Standing>, run_first: Hour, chunk_first: Hour, chunk_last: Hour) -> Vec<(u16, Standing)> {
+    let mut standings = Vec::new();
+    let range_first = if chunk_first == run_first {
+        let st = tdir.standings.at(run_first).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
+        standings.push((0, st));
+        *last_standing = Some(st);
+        chunk_first + 1
+    } else {
+        chunk_first
+    };
+    if range_first <= chunk_last {
+        let runs = tdir.standings.runs();
+        let mut idx = runs.partition_point(|&(h, _)| h < range_first);
+        while idx < runs.len() {
+            let (h, st) = runs[idx];
+            if h > chunk_last {
+                break;
+            }
+            if *last_standing != Some(st) {
+                standings.push(((h - chunk_first) as u16, st));
+                *last_standing = Some(st);
+            }
+            idx += 1;
+        }
+    }
+    standings
+}
+
 impl TableStream {
     fn extract_chunk(&mut self, file: &RecordingFile, dir: &RunDir, run_first: Hour, chunk_first: Hour, chunk_last: Hour) -> io::Result<TableChunk> {
         let len = (chunk_last - chunk_first + 1).max(0) as usize;
@@ -510,7 +580,7 @@ impl TableStream {
             TableStream::Missing => Ok(TableChunk::Missing),
             TableStream::State(st) => {
                 let tdir = &dir.tables[st.tdir_idx];
-                let mut standings = Vec::new();
+                let standings = extract_standings(tdir, &mut st.last_standing, run_first, chunk_first, chunk_last);
                 let mut alive_events = Vec::new();
                 let mut slot_events = Vec::new();
                 let mut read_events = Vec::new();
@@ -526,79 +596,75 @@ impl TableStream {
                     })
                     .collect();
 
-                for offset in 0..len {
-                    let hour = chunk_first + offset as i32;
-                    let off_u16 = offset as u16;
-                    let is_first = hour == run_first;
-                    let standing = tdir.standings.at(hour).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
-                    if is_first || st.last_standing != Some(standing) {
-                        standings.push((off_u16, standing));
-                        st.last_standing = Some(standing);
-                    }
-                    if is_first {
-                        let (has_alive, _) = st.alive.ensure_epoch(file, hour)?;
-                        let has_slot = match st.slot_col.as_mut() {
-                            Some(sc) => sc.ensure_epoch(file, hour)?.0,
-                            None => false,
-                        };
-                        let has_read = match st.read_col.as_mut() {
-                            Some(rc) => rc.ensure_epoch(file, hour)?.0,
-                            None => false,
-                        };
-                        let mut born_ords = Vec::new();
-                        if has_alive {
-                            let ep = st.alive.epoch.as_ref().expect("alive epoch");
-                            let slot_ep = has_slot.then(|| st.slot_col.as_ref().expect("slot col").epoch.as_ref().expect("slot epoch"));
-                            let read_ep = has_read.then(|| st.read_col.as_ref().expect("read col").epoch.as_ref().expect("read epoch"));
-                            for ord in 0..ep.keys() as u32 {
-                                if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
-                                    alive_events.push((0, ord, true));
-                                    if let Some(sep) = slot_ep
-                                        && let FCell::Value(FValue::Number(v)) = sep.snapshot_cell(ord)
-                                        && let Ok(slot) = u32::try_from(v)
-                                    {
-                                        slot_events.push((0, ord, slot));
-                                    }
-                                    if let Some(rep) = read_ep
-                                        && matches!(rep.snapshot_cell(ord), FCell::Value(FValue::Number(1)))
-                                    {
-                                        read_events.push((0, ord, true));
-                                    }
-                                    born_ords.push(ord);
-                                }
-                            }
-                        }
-                        for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
-                            if cs.ensure_epoch(file, hour)?.0 {
-                                let ep = cs.epoch.as_ref().expect("val epoch");
-                                for &ord in &born_ords {
-                                    push_val_cell(&mut out.data, 0, ord, ep.snapshot_cell(ord));
-                                }
-                            }
-                        }
-                    } else {
-                        st.alive.for_hour(file, hour, |ord, cell| {
-                            alive_events.push((off_u16, ord, matches!(cell, FCell::Value(FValue::Number(_)))));
-                        })?;
-                        if let Some(sc) = st.slot_col.as_mut() {
-                            sc.for_hour(file, hour, |ord, cell| {
-                                if let FCell::Value(FValue::Number(v)) = cell
+                let range_first = if chunk_first == run_first {
+                    let hour = run_first;
+                    let (has_alive, _) = st.alive.ensure_epoch(file, hour)?;
+                    let has_slot = match st.slot_col.as_mut() {
+                        Some(sc) => sc.ensure_epoch(file, hour)?.0,
+                        None => false,
+                    };
+                    let has_read = match st.read_col.as_mut() {
+                        Some(rc) => rc.ensure_epoch(file, hour)?.0,
+                        None => false,
+                    };
+                    let mut born_ords = Vec::new();
+                    if has_alive {
+                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
+                        let slot_ep = has_slot.then(|| st.slot_col.as_ref().expect("slot col").epoch.as_ref().expect("slot epoch"));
+                        let read_ep = has_read.then(|| st.read_col.as_ref().expect("read col").epoch.as_ref().expect("read epoch"));
+                        for ord in 0..ep.keys() as u32 {
+                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
+                                alive_events.push((0, ord, true));
+                                if let Some(sep) = slot_ep
+                                    && let FCell::Value(FValue::Number(v)) = sep.snapshot_cell(ord)
                                     && let Ok(slot) = u32::try_from(v)
                                 {
-                                    slot_events.push((off_u16, ord, slot));
+                                    slot_events.push((0, ord, slot));
                                 }
-                            })?;
+                                if let Some(rep) = read_ep
+                                    && matches!(rep.snapshot_cell(ord), FCell::Value(FValue::Number(1)))
+                                {
+                                    read_events.push((0, ord, true));
+                                }
+                                born_ords.push(ord);
+                            }
                         }
-                        if let Some(rc) = st.read_col.as_mut() {
-                            rc.for_hour(file, hour, |ord, cell| {
-                                read_events.push((off_u16, ord, matches!(cell, FCell::Value(FValue::Number(1)))));
-                            })?;
+                    }
+                    for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
+                        if cs.ensure_epoch(file, hour)?.0 {
+                            let ep = cs.epoch.as_ref().expect("val epoch");
+                            for &ord in &born_ords {
+                                push_val_cell(&mut out.data, 0, ord, ep.snapshot_cell(ord));
+                            }
                         }
-                        for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
-                            cs.for_hour(file, hour, |ord, cell| {
-                                push_val_cell(&mut out.data, off_u16, ord, cell);
-                            })?;
-                        }
+                    }
+                    chunk_first + 1
+                } else {
+                    chunk_first
+                };
+
+                if range_first <= chunk_last {
+                    st.alive.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
+                        alive_events.push((off, ord, matches!(cell, FCell::Value(FValue::Number(_)))));
+                    })?;
+                    if let Some(sc) = st.slot_col.as_mut() {
+                        sc.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
+                            if let FCell::Value(FValue::Number(v)) = cell
+                                && let Ok(slot) = u32::try_from(v)
+                            {
+                                slot_events.push((off, ord, slot));
+                            }
+                        })?;
+                    }
+                    if let Some(rc) = st.read_col.as_mut() {
+                        rc.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
+                            read_events.push((off, ord, matches!(cell, FCell::Value(FValue::Number(1)))));
+                        })?;
+                    }
+                    for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
+                        cs.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
+                            push_val_cell(&mut out.data, off, ord, cell);
+                        })?;
                     }
                 }
                 Ok(TableChunk::State(StateChunk {
@@ -614,7 +680,7 @@ impl TableStream {
             }
             TableStream::Log { tdir_idx, cols, kinds, log, last_standing, .. } => {
                 let tdir = &dir.tables[*tdir_idx];
-                let mut standings = Vec::new();
+                let standings = extract_standings(tdir, last_standing, run_first, chunk_first, chunk_last);
                 let mut rows_per_hour = Vec::with_capacity(len + 1);
                 let mut keys = Vec::new();
                 let mut cells: Vec<LogColData> = kinds
@@ -628,13 +694,6 @@ impl TableStream {
 
                 for offset in 0..len {
                     let hour = chunk_first + offset as i32;
-                    let off_u16 = offset as u16;
-                    let is_first = hour == run_first;
-                    let standing = tdir.standings.at(hour).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
-                    if is_first || *last_standing != Some(standing) {
-                        standings.push((off_u16, standing));
-                        *last_standing = Some(standing);
-                    }
                     loop {
                         if log.cur.is_none() {
                             while log.next_block < log.blocks.len() && log.blocks[log.next_block].last < hour {
@@ -1161,12 +1220,31 @@ fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
         }
     }
     if !light.is_empty() {
-        let buckets = 32usize.min(light.len());
-        let mut grouped: Vec<Vec<Recorded>> = (0..buckets).map(|_| Vec::new()).collect();
-        for (idx, dataset) in light.into_iter().enumerate() {
-            grouped[idx % buckets].push(dataset);
+        // Cluster light forms by their primary non-holder input table so each worker maintains a small Store
+        // with high shared-table locality instead of mixing unrelated tables round-robin.
+        fn light_key(d: &Recorded) -> (usize, usize, &str) {
+            let primary = d
+                .registration
+                .inputs()
+                .iter()
+                .map(|i| i.table)
+                .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames))
+                .map_or(usize::MAX, RecordedTable::index);
+            (primary, d.registration.inputs().len(), d.name.as_str())
         }
-        heavy.extend(grouped.into_iter().filter(|g| !g.is_empty()));
+        light.sort_by(|a, b| light_key(a).cmp(&light_key(b)));
+        let buckets = 32usize.min(light.len());
+        let per = light.len().div_ceil(buckets);
+        let mut iter = light.into_iter();
+        while let Some(first) = iter.next() {
+            let mut group = Vec::with_capacity(per);
+            group.push(first);
+            for _ in 1..per {
+                let Some(next) = iter.next() else { break };
+                group.push(next);
+            }
+            heavy.push(group);
+        }
     }
     heavy
 }
