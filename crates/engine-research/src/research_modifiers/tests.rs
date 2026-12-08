@@ -1249,7 +1249,7 @@ fn governance_batch_modifier_sources_and_faults_keep_serial_rows_and_reasons() {
     let new = batch_capture(&after, 1, &inputs, false);
     assert!(matches!(old.0, Outcome::Rows { len } if len > 20));
     assert_eq!(new, old);
-    assert_eq!((before.count(), after.count()), (23, 19));
+    assert_eq!((before.count(), after.count()), (22, 18));
     println!(
         "ResearchModifiers with two idea and script sources: {} -> {} guarded calls/country",
         before.count(),

@@ -466,7 +466,7 @@ fn pool_identity(
             transport: None,
         },
     };
-    if defs.len() < 256 {
+    if defs.len() < 256 && defs.try_reserve(1).is_ok() {
         defs.push((pointer, resolved));
     }
     #[cfg(not(test))]
@@ -478,7 +478,10 @@ fn pool_identity(
             global.0 = base;
             global.1.clear();
         }
-        if global.1.len() < 256 && !global.1.iter().any(|&(ptr, _)| ptr == pointer) {
+        if global.1.len() < 256
+            && !global.1.iter().any(|&(ptr, _)| ptr == pointer)
+            && global.1.try_reserve(1).is_ok()
+        {
             global.1.push((pointer, resolved));
         }
     }

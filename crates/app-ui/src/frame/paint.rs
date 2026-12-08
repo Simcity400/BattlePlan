@@ -222,6 +222,13 @@ impl Painter<'_> {
         in_line
     }
 
+    fn action_fade(&self, placed: &Placed) -> f32 {
+        match self.owner(placed).map(|(ctl, ..)| ctl) {
+            Some(Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::Discard | Ctl::Done | Ctl::DoneMenu) => self.model.bar.actions_shown.clamp(0.0, 1.0),
+            _ => 1.0,
+        }
+    }
+
     fn hidden(&self, placed: &Placed) -> bool {
         let Some(at) = placed.owner else { return false };
         let Kind::Hidden(ctl) = self.laid.items[at].kind else { return false };
@@ -243,13 +250,18 @@ impl Painter<'_> {
         let lit = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && matches!(skin.hover, Hover::Glow | Hover::Fill | Hover::Close));
         let closing = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && skin.hover == Hover::Close);
         let dim = owner.is_some_and(|(ctl, ..)| !self.enabled(ctl));
-        let line = if self.dimmed_with_line(at) { self.line_dim() } else { 1.0 };
+        let line = if self.dimmed_with_line(at) { self.line_dim() } else { 1.0 } * self.action_fade(placed);
         let clip = placed.clip.map(|clip| out.b.clip(self.r(clip)));
         if let Some(clip) = clip {
             out.b.set_clip(clip);
         }
         match &placed.kind {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Span => {}
+            Kind::Step(k) => {
+                if let Some(steps) = self.model.bar.transport.as_ref().map(|transport| &transport.steps) {
+                    self.step(&mut out.b, key, placed.rect, *k, steps);
+                }
+            }
             Kind::Control(Ctl::Scrim, _) => {}
             Kind::Spinner => {
                 let r = self.r(placed.rect);
@@ -296,6 +308,8 @@ impl Painter<'_> {
                 let colour = faded(if dim { faded(colour, self.c.disabled_opacity) } else { colour }, line);
                 match (owner.map(|(ctl, ..)| ctl), self.model.bar.transport.as_ref().and_then(|t| t.speed_was.as_ref())) {
                     (Some(Ctl::Speed), Some((was, gone))) => {
+                        let (now, then) = (super::speed_parts(self.model.bar.transport.as_ref().map_or("", |t| t.speed.as_str())), super::speed_parts(was));
+                        let was = if text == now.0 { then.0 } else { then.1 };
                         self.text_in(&mut out.b, key.child("was"), was, *role, placed.rect, pose, faded(colour, *gone));
                         self.text_in(&mut out.b, key, text, *role, placed.rect, pose, faded(colour, 1.0 - gone));
                     }
@@ -381,7 +395,7 @@ impl Painter<'_> {
                 _ => None,
             };
             if let Some(fill) = fill {
-                let fill = if self.dimmed_with_line(at) { faded(fill, self.line_dim()) } else { fill };
+                let fill = faded(if self.dimmed_with_line(at) { faded(fill, self.line_dim()) } else { fill }, self.action_fade(placed));
                 out.b.rect(key, rect, &RectStyle::fill(fill).radius(radius));
             }
         }
@@ -391,6 +405,15 @@ impl Painter<'_> {
         };
         if selected {
             out.b.rect(key.child("selected"), rect, &RectStyle::fill(self.colour(self.c.range_band)).radius(radius));
+        }
+        if ctl == Ctl::Steps
+            && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some())
+        {
+            let (size, ring) = (self.c.speed_dot_size * self.s, self.c.speed_dot_ring * self.s);
+            let dot = Rect::new(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size);
+            let ringed = Rect::new(dot.x0 - ring, dot.y0 - ring, dot.x1 + ring, dot.y1 + ring);
+            out.b.rect(key.child("dot-ring"), ringed, &RectStyle::fill(self.colour(ColourRole::GlassChromeFlat)).radius(half(ringed.height())));
+            out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
             let ring = self.c.focus_stroke * self.s;
@@ -403,6 +426,30 @@ impl Painter<'_> {
             if self.look.focused == Some(ctl) {
                 out.b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(self.c.focus_stroke * self.s, self.colour(self.c.shell_focus_tint)));
             }
+        }
+    }
+
+    fn step(&self, b: &mut scene_marks::SceneBuilder, key: Key, column: Rect, k: u8, steps: &super::Steps) {
+        let c = self.c;
+        let hover = self.look.step_hover.filter(|_| self.look.hovered == Some(Ctl::Steps) || self.look.pressed == Some(Ctl::Steps));
+        let pressed = hover == Some(k) && self.look.pressed == Some(Ctl::Steps);
+        let r = self.r(column);
+        if hover == Some(k) {
+            let ground = if pressed { c.shell_press_ground } else { c.button_hover_band };
+            b.rect(key.child("column"), r, &RectStyle::fill(self.colour(ground)).radius(c.speed_column_radius * self.s));
+        }
+        let height = c.speed_step_height * if pressed { c.speed_press_scale_ratio } else { 1.0 };
+        let (cx, cy) = (mid(column.x0, column.x1), mid(column.y0, column.y1));
+        let bar = self.r(Rect::new(cx - half(c.speed_step_width), cy - half(height), cx + half(c.speed_step_width), cy + half(height)));
+        let radius = c.speed_step_radius * self.s;
+        let filled = (steps.filled - f32::from(k - 1)).clamp(0.0, 1.0);
+        b.rect(key.child("off"), bar, &RectStyle::fill(self.colour(c.speed_step_track)).radius(radius));
+        let on = self.colour(c.speed_step_on_mark);
+        if hover.is_some_and(|at| at >= k) && filled < 1.0 {
+            b.rect(key.child("preview"), bar, &RectStyle::fill(faded(on, c.speed_preview_opacity)).radius(radius));
+        }
+        if filled > 0.0 {
+            b.rect(key.child("on"), bar, &RectStyle::fill(faded(on, filled)).radius(radius));
         }
     }
 
@@ -449,6 +496,9 @@ impl Painter<'_> {
         }
         match plane {
             Plane::Bar => {
+                if self.model.page_veil > 0.0 {
+                    out.b.rect(Key::of("page-veil"), self.r(self.laid.main), &RectStyle::fill(faded(self.colour(ColourRole::SurfaceCanvas), self.model.page_veil.clamp(0.0, 1.0))));
+                }
                 for (name, rule) in [("main-rule", self.laid.rule), ("side-edge", self.laid.edge)] {
                     if let Some(rule) = rule {
                         self.divider(&mut out.b, Key::of(name), rule);
@@ -645,6 +695,10 @@ impl Painter<'_> {
             let ring = c.focus_stroke * self.s;
             let r = self.r(rect);
             out.b.rect(Key::of("knob-focus"), Rect::new(r.x0 - ring, r.y0 - ring, r.x1 + ring, r.y1 + ring), &RectStyle::fill(Color::TRANSPARENT).radius(c.line_knob_radius * self.s + ring).stroke(ring, self.colour(c.shell_focus_tint)));
+        }
+        if dim < 1.0 {
+            let r = self.r(rect);
+            out.b.rect(Key::of("knob-dim"), r, &RectStyle::fill(faded(self.colour(ColourRole::GlassChromeFlat), 1.0 - dim)).radius(c.line_knob_radius * self.s));
         }
         let ink = faded(self.ink(Ink::Tint), dim);
         let hour = timeline.position.floor() as i32;

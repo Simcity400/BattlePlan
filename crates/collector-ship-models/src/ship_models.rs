@@ -19,7 +19,7 @@ use std::{
 };
 
 pub const MAX_PARTS: usize = 8;
-const SHIPS_PER_PART: usize = 256;
+const SHIPS_PER_PART: usize = 512;
 
 pub fn parts_for(ships: usize) -> usize {
     ships.div_ceil(SHIPS_PER_PART).clamp(1, MAX_PARTS)

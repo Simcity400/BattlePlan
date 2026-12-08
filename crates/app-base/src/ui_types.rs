@@ -372,5 +372,6 @@ pub struct Out {
     pub repaint: Option<f64>,
     pub central: egui::Rect,
     pub typing: Option<app_state::input::Field>,
+    pub speed_keys: bool,
     pub platform: egui::PlatformOutput,
 }

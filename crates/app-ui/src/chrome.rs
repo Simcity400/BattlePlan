@@ -322,6 +322,16 @@ impl Chrome {
         self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives)
     }
 
+    fn speed_keys(&self, shown: &Shown<'_>) -> bool {
+        let app = shown.app;
+        app.campaigns().shown().is_some()
+            && matches!(app.location(), Location::Map | Location::Analytics)
+            && !kit_ui::any_popover_open(&self.ctx)
+            && self.ctx.memory(|memory| memory.top_modal_layer().is_none())
+            && crate::arrange::editing(app).is_none_or(|(_, panel)| matches!(panel, app_state::pages::Panel::Closed))
+            && self.frame.laid.as_ref().is_some_and(|laid| crate::frame::input::speed_keys_live(&self.ctx, laid))
+    }
+
     fn keep(&mut self, shown: &Shown<'_>, frame: crate::kept::Frame, ppp: f32) -> Option<Out> {
         let Self { ctx, kept, seen, work, published, mirror, time, fresh, playhead, model, .. } = self;
         let held = kept.as_mut()?;
@@ -371,7 +381,7 @@ impl Chrome {
         }
         *fresh = true;
         let platform = egui::PlatformOutput { cursor_icon: held.cursor, accesskit_update, ..Default::default() };
-        Some(Out { acts: Vec::new(), scroll: held.scroll, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, platform })
+        Some(Out { acts: Vec::new(), scroll: held.scroll, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, speed_keys: held.speed_keys, platform })
     }
 
     fn lay(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, scale: f32, dt: f32) {
@@ -646,6 +656,7 @@ impl Chrome {
                     focus,
                     cursor: output.platform_output.cursor_icon,
                     typing,
+                    speed_keys: false,
                     central,
                     scroll,
                     due: repaint.map(|delay| self.time + delay),
@@ -656,7 +667,11 @@ impl Chrome {
             }
         }
         self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
-        Out { acts, scroll, central, typing, repaint, platform: output.platform_output }
+        let speed_keys = self.speed_keys(shown);
+        if let Some(kept) = self.kept.as_mut() {
+            kept.speed_keys = speed_keys;
+        }
+        Out { acts, scroll, central, typing, speed_keys, repaint, platform: output.platform_output }
     }
 
     pub fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, pixels_per_point: f32, focused: bool) -> Out {
@@ -705,7 +720,7 @@ impl Chrome {
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
-                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_open: false, paused_by: 0.0, speed_was: None });
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
                 let timeline = timeline_of(shown.app, |position| position, 0.0);
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -719,7 +734,7 @@ impl Chrome {
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
         self.fresh = true;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
-        Out { acts, scroll: 0.0, central, typing: None, repaint, platform: output.platform_output }
+        Out { acts, scroll: 0.0, central, typing: None, speed_keys: false, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -1513,6 +1528,8 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         position: sample.map(|sample| sample.position),
         follow: sample.is_some_and(|sample| sample.playing) || frame.look.scrubbing,
         editing: crate::arrange::editing(app).is_some(),
+        level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
+        surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
     };
     frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
     frame.motion.step(dt);
@@ -1592,6 +1609,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             speed_open: kit_ui::popover_is_open(ctx, crate::frame::input::speed_id()),
             paused_by: motion.play.value(),
             speed_was: motion.speed.as_ref().map(|(was, fade)| (was.clone(), fade.value())),
+            steps: speed_steps(app, motion.level.value()),
         }
     });
     let bar = Bar {
@@ -1613,6 +1631,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             let lines = notice_lines(app);
             lines.first().map(|line| (line.tone, lines.len()))
         },
+        actions_shown: if crate::arrange::editing(app).is_some() { motion.edit.value() } else { 1.0 - motion.edit.value() },
     };
     Model {
         location,
@@ -1620,6 +1639,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         narrow: inputs.narrow,
         bar,
         timeline: (!settings_page && open).then(|| frame_timeline(shown, motion)).flatten(),
+        page_veil: motion.page.value(),
         maximised: shown.maximised,
         full_screen: shown.full_screen,
         brand: shown.brand,
@@ -2016,6 +2036,11 @@ fn no_campaign(ui: &mut egui::Ui, kit: &Kit, app: &App, salt: &str, acts: &mut V
     }
 }
 
+fn speed_steps(app: &App, filled: f32) -> crate::frame::Steps {
+    let (scale, chosen) = (app.speed_scale(), app.chosen_speed());
+    crate::frame::Steps { level: scale.level_of(chosen), filled, hovers: std::array::from_fn(|at| scale.hover(u8::try_from(at + 1).unwrap_or(u8::MAX))), missing: scale.missing().map(str::to_owned), spoken: scale.spoken(chosen) }
+}
+
 pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, acts: &mut Vec<Act>) {
     let (title, action) = crate::popout::plate(at);
     let pressed = kit_ui::empty_state(
@@ -2253,7 +2278,7 @@ mod tests {
                 })
                 .expect("an open request");
             let branch = Branch { id: 0, extent: playback_clock::Extent { first: 0, last: 10 }, gaps: Vec::new(), fork: None, joins: Vec::new(), main: true };
-            let recording = Recording { id: RecordingId(format!("id-{name}")), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new() };
+            let recording = Recording { id: RecordingId(format!("id-{name}")), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new(), map_levels: Default::default() };
             assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
         }
         app

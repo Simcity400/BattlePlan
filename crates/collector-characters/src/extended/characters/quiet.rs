@@ -12,7 +12,7 @@ pub struct QuietRoster {
     held: Option<Held>,
     pub(super) quiet: bool,
     pub(super) carry_begun: bool,
-    gathered: bool,
+    pub(super) gathered: bool,
     counts: Counts,
 }
 
@@ -77,6 +77,38 @@ pub(super) fn capture(
     gather: bool,
     token: Option<(u64, u64)>,
 ) {
+    capture_with(memory, ctx, job, gather, token, 1, None);
+}
+
+pub(super) fn capture_parallel(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    gather: bool,
+    token: Option<(u64, u64)>,
+    lanes: usize,
+    run_shards: &mut dyn FnMut(
+        Vec<census::RoleCensusShard>,
+        &mut dyn FnMut(),
+    ) -> Option<Vec<census::RoleCensusShard>>,
+) {
+    capture_with(memory, ctx, job, gather, token, lanes, Some(run_shards));
+}
+
+fn capture_with(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    gather: bool,
+    token: Option<(u64, u64)>,
+    lanes: usize,
+    mut run_shards: Option<
+        &mut dyn FnMut(
+            Vec<census::RoleCensusShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<census::RoleCensusShard>>,
+    >,
+) {
     let scope = (ctx.base, ctx.game_state);
     job.unit_carry.begin_hour();
     let roster = &mut job.roster;
@@ -87,13 +119,17 @@ pub(super) fn capture(
         && !ctx.force_full
         && token.is_some_and(|token| roster.held == Some(Held { token, scope }));
     let mut counts = Counts::default();
-    if matched && gather && quiet_pass(memory, ctx, job) {
+    if matched && gather && quiet_pass(memory, ctx, job, lanes, &mut run_shards) {
         job.roster.quiet = true;
         counts.quiet = true;
     } else {
-        copy_pass(memory, ctx, job, None);
+        copy_pass_with_roles(memory, ctx, job, None, gather);
         if gather && !job.roster.gathered {
-            gather_role_census(memory, ctx, job);
+            if let Some(run_shards) = run_shards {
+                gather_role_census_parallel(memory, ctx, job, lanes, run_shards);
+            } else {
+                gather_role_census(memory, ctx, job);
+            }
         }
         counts.read = true;
         let complete = job.census_current
@@ -108,7 +144,18 @@ pub(super) fn capture(
     job.roster.domain.record(Table::Characters, &counts);
 }
 
-fn quiet_pass(memory: &impl Memory, ctx: CharactersCopyContext, job: &mut CharactersJob) -> bool {
+fn quiet_pass(
+    memory: &impl Memory,
+    ctx: CharactersCopyContext,
+    job: &mut CharactersJob,
+    lanes: usize,
+    run_shards: &mut Option<
+        &mut dyn FnMut(
+            Vec<census::RoleCensusShard>,
+            &mut dyn FnMut(),
+        ) -> Option<Vec<census::RoleCensusShard>>,
+    >,
+) -> bool {
     job.carry
         .begin_hour(ctx.active[0] && !ctx.force_full && cfg!(feature = "character_changes"));
     job.roster.carry_begun = true;
@@ -134,7 +181,11 @@ fn quiet_pass(memory: &impl Memory, ctx: CharactersCopyContext, job: &mut Charac
     job.census_current = true;
     job.role_census_current = false;
     job.roster.gathered = true;
-    gather_role_census(memory, ctx, job);
+    if let Some(run_shards) = run_shards.as_deref_mut() {
+        gather_role_census_parallel(memory, ctx, job, lanes, run_shards);
+    } else {
+        gather_role_census(memory, ctx, job);
+    }
     if !job.role_census_current {
         job.census_current = false;
         return false;
@@ -148,7 +199,9 @@ fn quiet_pass(memory: &impl Memory, ctx: CharactersCopyContext, job: &mut Charac
     let carrying = ctx.active[3]
         && census.is_some_and(|census| {
             job.unit_carry
-                .certify(census.generation, census.len(), || leaders(census))
+                .certify_with(census.generation, census.len(), ctx.active[5], || {
+                    leaders(census)
+                })
         });
     let key = census.map(|census| program_key(ctx, source_mask, census));
     let planned = (!ctx.active[3] || ctx.active[5])
@@ -224,7 +277,11 @@ fn copy_units(
         job.character_demand.add(rows, bytes);
         if carrying {
             for (_, pointer, character, _) in leaders(census) {
-                if job.unit_carry.carries(pointer) {
+                if ctx.active[5] {
+                    if let Some((leader, experience)) = job.unit_carry.carried_experience(pointer) {
+                        job.experience.put((pointer, character, leader), experience);
+                    }
+                } else if job.unit_carry.carries(pointer) {
                     job.experience.touch(pointer, character);
                 }
             }

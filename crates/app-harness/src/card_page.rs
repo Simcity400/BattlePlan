@@ -314,6 +314,7 @@ pub struct CardLive {
 
 impl CardLive {
     pub fn new(kind: CardKind, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let mut panel = Panel::new(frame(kind, true), subject(), size);
         panel.set_body(Body::Picture);
         Self { kind, panel, reading: i32::MIN }

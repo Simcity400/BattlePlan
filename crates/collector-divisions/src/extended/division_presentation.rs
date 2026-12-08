@@ -658,6 +658,40 @@ pub struct MovementPass {
     status: bool,
 }
 
+pub struct MovementLandWork {
+    pub land: collector_division_parts::division_land::Captured,
+    pub outcome: Outcome,
+    pub ticks: u64,
+}
+
+impl MovementLandWork {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, rows: &[DivisionSeed]) {
+        self.ticks = self.land.capture(memory, base, rows, self.outcome);
+    }
+}
+
+pub struct MovementDigInWork {
+    pub dig_in: collector_division_parts::dig_in::Captured,
+    pub len: usize,
+    pub ticks: u64,
+}
+
+impl MovementDigInWork {
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, rows: &[DivisionSeed]) {
+        let _status_reads = collector_memory::read_accounting::table(TableId::DivisionStatus);
+        let start = qpc();
+        self.dig_in
+            .capture(memory, base, rows, Outcome::Rows { len: self.len });
+        self.ticks = qpc().saturating_sub(start).max(0) as u64;
+    }
+}
+
+pub type MovementParallelRunner<'a> = &'a mut dyn FnMut(
+    MovementLandWork,
+    MovementDigInWork,
+    &mut dyn FnMut(),
+) -> (Option<MovementLandWork>, Option<MovementDigInWork>);
+
 impl MovementPass {
     pub fn omit_status(&mut self) {
         self.status = false;
@@ -682,6 +716,18 @@ impl MovementPass {
         state: usize,
         sources: Sources<'_, DivisionSeed>,
         hour: Option<i32>,
+    ) -> CaptureReport {
+        self.capture_with_parallel(memory, base, state, sources, hour, None)
+    }
+
+    pub fn capture_with_parallel(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        sources: Sources<'_, DivisionSeed>,
+        hour: Option<i32>,
+        parallel: Option<MovementParallelRunner<'_>>,
     ) -> CaptureReport {
         let mut report = CaptureReport::default();
         self.land.reset();
@@ -712,54 +758,101 @@ impl MovementPass {
             self.land.fail(reason);
             return report;
         }
+        let mut run_movement = || {
+            let _movement_reads =
+                collector_memory::read_accounting::table(TableId::DivisionMovement);
+            let start = qpc();
+            let _ = self.geometry.begin(memory, base, state);
+            if hour.is_some() {
+                self.geometry.hold_identities(world);
+            }
+            let transport = &mut self.transport;
+            let mut ordinal = 0;
+            let movement = carmy::capture_movement_inputs_with_extra(
+                memory,
+                base,
+                state,
+                rows,
+                outcome,
+                &mut self.geometry,
+                &mut self.movement_packet,
+                hour,
+                |seed, row| {
+                    let index = ordinal;
+                    ordinal += 1;
+                    if row.naval_transfer != 0 {
+                        transport.push(memory, base, index, seed);
+                    }
+                },
+            );
+            let transport_inputs = &mut self.transport_inputs;
+            self.transport
+                .acquire(memory, base, state, |index, inputs| {
+                    transport_inputs.push((index, inputs.ok()));
+                });
+            self.movement.outcome = movement.outcome;
+            self.owned_pending = true;
+            self.paths.len = movement.paths_len;
+            self.paths.required = movement.required_paths;
+            qpc().saturating_sub(start).max(0) as u64
+        };
+        let movement_ticks;
         if self.status {
-            self.land_ticks = self.land.capture(memory, base, rows, outcome);
+            if let Some(runner) = parallel
+                && !rows.is_empty()
+            {
+                let land_work = MovementLandWork {
+                    land: std::mem::replace(
+                        &mut self.land,
+                        collector_division_parts::division_land::Captured::new(0),
+                    ),
+                    outcome,
+                    ticks: 0,
+                };
+                let dig_in_work = MovementDigInWork {
+                    dig_in: std::mem::replace(
+                        &mut self.dig_in,
+                        collector_division_parts::dig_in::Captured::new(0),
+                    ),
+                    len: rows.len(),
+                    ticks: 0,
+                };
+                let mut ticks = 0u64;
+                let (land_done, dig_in_done) = runner(land_work, dig_in_work, &mut || {
+                    ticks = run_movement();
+                });
+                movement_ticks = ticks;
+                if let Some(done) = land_done {
+                    self.land = done.land;
+                    self.land_ticks = done.ticks;
+                } else {
+                    self.land_ticks = self.land.capture(memory, base, rows, outcome);
+                }
+                if let Some(done) = dig_in_done {
+                    self.dig_in = done.dig_in;
+                    self.dig_in_ticks = done.ticks;
+                } else {
+                    let _status_reads =
+                        collector_memory::read_accounting::table(TableId::DivisionStatus);
+                    let start = qpc();
+                    self.dig_in
+                        .capture(memory, base, rows, Outcome::Rows { len: rows.len() });
+                    self.dig_in_ticks = qpc().saturating_sub(start).max(0) as u64;
+                }
+            } else {
+                self.land_ticks = self.land.capture(memory, base, rows, outcome);
+                movement_ticks = run_movement();
+                let _status_reads =
+                    collector_memory::read_accounting::table(TableId::DivisionStatus);
+                let start = qpc();
+                self.dig_in
+                    .capture(memory, base, rows, Outcome::Rows { len: rows.len() });
+                self.dig_in_ticks = qpc().saturating_sub(start).max(0) as u64;
+            }
         } else {
             self.land
                 .fail(collector_extended_support::outcomes::NOT_RECORDED);
-        }
-        let _movement_reads = collector_memory::read_accounting::table(TableId::DivisionMovement);
-        let start = qpc();
-        let _ = self.geometry.begin(memory, base, state);
-        if hour.is_some() {
-            self.geometry.hold_identities(world);
-        }
-        let transport = &mut self.transport;
-        let mut ordinal = 0;
-        let movement = carmy::capture_movement_inputs_with_extra(
-            memory,
-            base,
-            state,
-            rows,
-            outcome,
-            &mut self.geometry,
-            &mut self.movement_packet,
-            hour,
-            |seed, row| {
-                let index = ordinal;
-                ordinal += 1;
-                if row.naval_transfer != 0 {
-                    transport.push(memory, base, index, seed);
-                }
-            },
-        );
-        let transport_inputs = &mut self.transport_inputs;
-        self.transport
-            .acquire(memory, base, state, |index, inputs| {
-                transport_inputs.push((index, inputs.ok()));
-            });
-        self.movement.outcome = movement.outcome;
-        self.owned_pending = true;
-        self.paths.len = movement.paths_len;
-        self.paths.required = movement.required_paths;
-        let movement_ticks = qpc().saturating_sub(start).max(0) as u64;
-        drop(_movement_reads);
-        if self.status {
-            let _status_reads = collector_memory::read_accounting::table(TableId::DivisionStatus);
-            let start = qpc();
-            self.dig_in
-                .capture(memory, base, rows, Outcome::Rows { len: rows.len() });
-            self.dig_in_ticks = qpc().saturating_sub(start).max(0) as u64;
+            movement_ticks = run_movement();
         }
         report.ticks[0] = movement_ticks;
         report.ticks[1] = self.dig_in_ticks;
@@ -1562,8 +1655,19 @@ impl Captured {
         while self.preparation_parts.len() < count {
             self.preparation_parts.push(Default::default());
         }
-        for (index, part) in self.preparation_parts[..count].iter_mut().enumerate() {
-            part.range = divisions * index / count..divisions * (index + 1) / count;
+        if count >= 4 && divisions >= count * 2 {
+            let first_end = (divisions / count) / 2;
+            let rest = divisions - first_end;
+            let tail = count - 1;
+            self.preparation_parts[0].range = 0..first_end;
+            for (offset, part) in self.preparation_parts[1..count].iter_mut().enumerate() {
+                part.range = (first_end + rest * offset / tail)
+                    ..(first_end + rest * (offset + 1) / tail);
+            }
+        } else {
+            for (index, part) in self.preparation_parts[..count].iter_mut().enumerate() {
+                part.range = divisions * index / count..divisions * (index + 1) / count;
+            }
         }
         if let Some(store) = store {
             let held = self.preparation_store.get_or_insert_with(|| {

@@ -551,12 +551,16 @@ impl Bindings {
             return Ok(());
         };
         hide(&mut self.values, &format!("{prefix}/terrain_background"));
+        let title = super::battle_name::naval_title(static_content, frame, combat.province)?;
+        self.bind(&format!("{prefix}/naval_battle_title"), TEXT, title);
         let participants = rows::<tables::NavalCombatParticipants>(frame)?;
         let ships: BTreeMap<_, _> = rows::<tables::Ships>(frame)?
             .rows()
             .iter()
             .map(|r| (r.id, r))
             .collect();
+        let ships_bound = super::naval_details::ships_bound(frame)?;
+        let mut stand_ins = 0;
         for side in 0..2 {
             let label = if side == 0 { "attacker" } else { "defender" };
             let wnd = if side == 0 { "left" } else { "right" };
@@ -605,6 +609,9 @@ impl Bindings {
                 &format!("{prefix}/{wnd}_wnd/stat_anti_air"),
                 content_reader_parser::fixed5::fixed5_to_string(anti_air, 1),
             );
+            if ships_bound {
+                continue;
+            }
             for member in members {
                 let ship = ships.get(&member.ship).copied();
                 let category = ship.map(|s| s.category);
@@ -613,17 +620,14 @@ impl Bindings {
                     continue;
                 };
                 let sprite_category = if member.ship == 0 {
-                    Some("convoy")
+                    "convoy"
                 } else {
-                    ship_sprite(category)
+                    ship_sprite(category).unwrap_or_else(|| {
+                        stand_ins += 1;
+                        "unknown"
+                    })
                 };
-                let Some(name) = sprite_category.map(|c| format!("GFX_navalcombat_ship_icon_{c}"))
-                else {
-                    self.refuse(format!(
-                        "Naval combat {id} ship entry: ship category {category:?} has no verified ship icon; the entry is omitted."
-                    ));
-                    continue;
-                };
+                let name = format!("GFX_navalcombat_ship_icon_{sprite_category}");
                 let Some(asset) = static_content.assets.sprite_size(&name) else {
                     self.refuse(format!(
                         "Naval combat ship entry: the content lacks sprite {name}; the entry is omitted."
@@ -698,6 +702,11 @@ impl Bindings {
                     battle_slots: Vec::new(),
                 });
             }
+        }
+        if stand_ins > 0 {
+            self.refuse(format!(
+                "Naval combat {id}: {stand_ins} ship entries have no recorded hull category (no Ships row or an unmapped category), so each stands in with the game's unknown-ship icon."
+            ));
         }
         self.warnings.push("Combat UI: NavalCombatDetails/NavalCombatShips are not bound in this recording. Screening, phase, fleet/commander identity, ship names/maxima/damage frames, escape progress and results are empty or dash. NavalCombatParticipants supplies side/slot/ship/owner; raw state is not treated as a damage percentage. State 8 reverses the ship frame and shows the escape widget; state 32 uses the sunk strip. Category boxes use sprite-height row spacing. Submarine reveal, damage/model grouping and inline flag placement require NavalCombatShips and remain unverified; legacy slots stay separate. Ship strength/organisation are absolute values and cannot fill bars without maxima.".into());
         Ok(())

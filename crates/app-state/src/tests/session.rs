@@ -34,6 +34,7 @@ pub fn recording(at: &PathBuf, branches: u32) -> Recording {
             })
             .collect(),
         notices: Vec::new(),
+        map_levels: Default::default(),
     }
 }
 

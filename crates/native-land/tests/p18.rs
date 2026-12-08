@@ -502,12 +502,12 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert!(at.missing.is_none());
     let mut rows: Vec<(String, Option<i64>)> = at.table.rows().iter().map(|row| (row.key.as_str().to_owned(), whole_at(at, row.key.as_str(), "amount"))).collect();
     rows.sort();
-    let mut expected: Vec<(String, Option<i64>)> = [(jan, "ground", 600), (jan, "air", 100), (jan, "navy", 20), (feb, "ground", 310), (feb, "air", 45), (feb, "navy", 0)]
+    let mut expected: Vec<(String, Option<i64>)> = [(jan, "ground", 1488), (jan, "air", 988), (jan, "navy", 908), (feb, "ground", 310), (feb, "air", 45), (feb, "navy", 0)]
         .into_iter()
         .map(|(month, part, amount)| (format!("s0/m{month}/{part}"), Some(amount)))
         .collect();
     expected.sort();
-    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups and armies absent from the orders are left out");
+    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts");
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "slot"), Some(0));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "month"), Some(i64::from(jan)));
     assert_eq!(named(name_at(at, &format!("s0/m{feb}/air"))), Some("Air".to_owned()));
@@ -524,7 +524,7 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     let northern = format!("g{}", 3u64 << 32 | 1);
     assert_eq!(whole_at(at, &format!("s0/m{jan}/{northern}"), "amount"), Some(515), "an army's three sources add up under its army group");
     assert_eq!(whole_at(at, &format!("s0/m{feb}/{northern}"), "amount"), Some(355));
-    assert_eq!(whole_at(at, &format!("s0/m{jan}/unresolved"), "amount"), Some(205), "an army whose group was not read keeps its own bucket");
+    assert_eq!(whole_at(at, &format!("s0/m{jan}/unresolved"), "amount"), Some(2869), "armies whose group was never read, one with an unread parent and one with no order, share their own bucket");
     assert_eq!(at.table.rows().len(), 3);
     assert_eq!(named(name_at(at, &format!("s0/m{jan}/{northern}"))), Some("Northern Group".to_owned()));
     assert!(matches!(name_at(at, &format!("s0/m{jan}/unresolved")), Some(TextValue::NotRecorded(_))), "the unread army group has no name, never a guess");
@@ -589,7 +589,7 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["ground", "air", "navy"]);
     assert_eq!(model.name(&RowKey::new("air")).and_then(TextValue::text).map(|t| t.as_str()), Some("Air"));
-    assert_eq!((bar(&model, "ground", jan_close), bar(&model, "air", jan_close), bar(&model, "navy", jan_close)), (Some(600), Some(100), Some(20)), "January's bar is its closing as the log holds it");
+    assert_eq!((bar(&model, "ground", jan_close), bar(&model, "air", jan_close), bar(&model, "navy", jan_close)), (Some(1488), Some(988), Some(908)), "January's bar is its closing as the log holds it");
     assert_eq!((bar(&model, "ground", hour), bar(&model, "air", hour), bar(&model, "navy", hour)), (Some(310), Some(45), Some(0)), "the open month reads at the chart's hour");
 
     let true_time = (stepping.project)(&options("source", "true", "KRR"), &slice, &beside, hour).unwrap();
@@ -607,9 +607,9 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     let grouped = (stepping.project)(&options("army-group", "fold", "KRR"), &slice, &beside, hour).unwrap();
     let northern = format!("g{}", 3u64 << 32 | 1);
     let keys: Vec<&str> = grouped.keys().map(RowKey::as_str).collect();
-    assert_eq!(keys, [northern.as_str(), "unresolved"], "army groups ordered by their total losses");
+    assert_eq!(keys, ["unresolved", northern.as_str()], "army groups ordered by their total losses");
     assert_eq!(grouped.name(&RowKey::new(northern.clone())).and_then(TextValue::text).map(|t| t.as_str()), Some("Northern Group"));
-    assert_eq!((bar(&grouped, &northern, jan_close), bar(&grouped, "unresolved", jan_close)), (Some(515), Some(205)));
+    assert_eq!((bar(&grouped, &northern, jan_close), bar(&grouped, "unresolved", jan_close)), (Some(515), Some(2869)));
     assert_eq!((bar(&grouped, &northern, hour), bar(&grouped, "unresolved", hour)), (Some(355), Some(0)), "a part with no row in a held month is zero, as the game's page sums it");
 }
 
@@ -796,6 +796,55 @@ fn a_retired_army_s_month_read_before_the_game_prunes_its_log_keeps_the_figure_r
     for hour in [retired, LOSSES_FEB_START + 7] {
         assert_eq!(amount_at(&states[&hour], &format!("s0/m{feb}/t:zq_rifle")), items(150_000), "hour {hour}: the read the collector took of a retired army's log before the game pruned it gives the month's figure, which the month keeps after the prune");
         assert_eq!(amount_at(&states[&hour], &format!("s0/m{feb}/")), None, "hour {hour}: the month is no longer unknown");
+    }
+}
+
+#[test]
+fn a_retired_army_s_months_stay_with_the_army_group_it_was_last_read_in_after_its_order_and_its_group_s_are_gone() {
+    let (army, group) = (1u64 << 32 | 1, 3u64 << 32 | 1);
+    let retired = LOSSES_FEB_START + 3;
+    let pruned = LOSSES_FEB_START + 5;
+    let last = LOSSES_FEB_START + 7;
+    let recording = recording(2, move |synthetic, hour| {
+        let hour = hour as i32;
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        let orders = [
+            OrdersGroupRow { handle: army, country: 100, is_army_group: 0, parent: group, ..OrdersGroupRow::default() },
+            OrdersGroupRow { handle: group, country: 100, is_army_group: 1, name: Recorded::Value(Some(b"Northern Group".to_vec())), ..OrdersGroupRow::default() },
+        ];
+        snapshot(synthetic, TableId::OrdersGroups, if hour < retired { &orders[..] } else { &[] });
+        let held = hour < pruned;
+        let logged = CombatLogGroupRow { country: 100, group: army, ordinal: 0 };
+        snapshot(synthetic, TableId::CombatLogGroups, if held { std::slice::from_ref(&logged) } else { &[] });
+        let manpower = CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: JAN_DATE, losses_0: 420, losses_1: 80, losses_2: 15 };
+        snapshot(synthetic, TableId::CombatLogManpower, if held { std::slice::from_ref(&manpower) } else { &[] });
+        let header = CombatLogMonthRow { country: 100, group: 1, kind: 0, ordinal: 0, reason: 0, date: JAN_DATE, allow_zero: false };
+        snapshot(synthetic, TableId::CombatLogMonths, if held { std::slice::from_ref(&header) } else { &[] });
+        let month = game_model::calendar::month_index(JAN_DATE).rem_euclid(12) as u16;
+        let listed = CombatLogEquipmentRow { country: 100, group: 1, kind: 0, month, variant: 7, date: JAN_DATE, amount_raw: 150_000 };
+        snapshot(synthetic, TableId::CombatLogEquipment, if held { std::slice::from_ref(&listed) } else { &[] });
+        snapshot::<CombatLogDroppedRow>(synthetic, TableId::CombatLogDropped, &[]);
+        snapshot::<CombatLogEnemyEquipmentRow>(synthetic, TableId::CombatLogEnemyEquipment, &[]);
+        snapshot(synthetic, TableId::SliceReads, &[SliceReadRow { table: TableId::CombatLogEquipment.index() as u32, owner: 100, sample_hour: hour }]);
+        snapshot(synthetic, TableId::VariantDefinitions, &[VariantDefinitionRow { id: variant(7), equipment_token: 70, ..VariantDefinitionRow::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 70, literal: b"zq_rifle_1".to_vec() }]);
+    });
+    let facts = Facts { definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, LOSSES_FEB_START, last)], span: Span::new(LOSSES_FEB_START, last).unwrap(), witnessed: BTreeMap::new() };
+    let jan = month_bucket(JAN_DATE);
+    let (northern, unresolved) = (format!("s0/m{jan}/g{group}"), format!("s0/m{jan}/unresolved"));
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", "army-group")]).unwrap()));
+    let equipment = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", "combat"), ("stack", "army-group")]).unwrap()));
+    for hour in [LOSSES_FEB_START + 1, retired, retired + 1, pruned, last] {
+        let (totals, equipment) = (&totals[&hour], &equipment[&hour]);
+        assert_eq!(whole_at(totals, &northern, "amount"), Some(515), "hour {hour}: a retired army's month stays with the army group it was last read in");
+        assert_eq!(named(name_at(totals, &northern)), Some("Northern Group".to_owned()), "hour {hour}: the army group keeps the name last read after the game deletes it");
+        assert!(totals.table.row(&RowKey::new(unresolved.clone())).is_none(), "hour {hour}: a known army group is never re-filed as not read");
+        assert_eq!(amount_at(equipment, &northern), items(150_000), "hour {hour}: the equipment months keep the same army group");
+        assert_eq!(named(name_at(equipment, &northern)), Some("Northern Group".to_owned()), "hour {hour}");
+        assert!(equipment.table.row(&RowKey::new(unresolved.clone())).is_none(), "hour {hour}: the equipment months never re-file it as not read");
     }
 }
 

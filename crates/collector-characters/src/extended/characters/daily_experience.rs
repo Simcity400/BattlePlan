@@ -11,6 +11,7 @@ pub(super) struct Store {
     scope: (usize, usize),
     daily: bool,
     pub(super) generation: u64,
+    pub(super) reset_generation: u64,
     entries: Vec<(Key, i64, bool, u32)>,
     sorted: usize,
     charge: Option<collector_primitives::raw_memory::Charge>,
@@ -20,6 +21,7 @@ pub(super) static STORE: Mutex<Store> = Mutex::new(Store {
     scope: (0, 0),
     daily: false,
     generation: 0,
+    reset_generation: 0,
     entries: Vec::new(),
     sorted: 0,
     charge: None,
@@ -30,16 +32,28 @@ impl Store {
         self.scope = (0, 0);
         self.daily = false;
         self.generation = 0;
+        self.reset_generation = 0;
+        self.entries.clear();
+        self.sorted = 0;
+    }
+
+    pub(super) fn clear_daily(&mut self) {
+        self.daily = false;
         self.entries.clear();
         self.sorted = 0;
     }
 
     pub(super) fn begin(&mut self, scope: (usize, usize), full: bool, daily: bool) {
-        if full || self.scope != scope || self.generation == 0 || daily && !self.daily {
+        if full || self.scope != scope || self.reset_generation == 0 {
             self.entries.clear();
             self.sorted = 0;
             self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+            self.reset_generation = GENERATION.fetch_add(1, Ordering::Relaxed);
             self.scope = scope;
+        } else if self.generation == 0 || (daily && !self.daily) {
+            self.entries.clear();
+            self.sorted = 0;
+            self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         }
         self.daily = daily;
         for entry in &mut self.entries {
@@ -147,6 +161,7 @@ impl Store {
         self.sorted = self.entries.len();
         if !complete {
             self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+            self.reset_generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         }
         self.charge.get_or_insert_with(Default::default).set(
             collector_primitives::raw_memory::Capacity {

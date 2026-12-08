@@ -149,7 +149,7 @@ fn quiet_hours_look_up_no_character_and_carry_the_whole_table() {
         &99_u32.to_le_bytes(),
     );
     let moved = hour(&mut cache, &world, &world, &domain);
-    assert_eq!(domain.lookups(), characters);
+    assert_eq!(domain.lookups(), 0);
     assert_eq!(cache.counts.reused, characters);
     assert_eq!(moved.tables()[1], expected(&world));
     hour(&mut cache, &world, &world, &domain);

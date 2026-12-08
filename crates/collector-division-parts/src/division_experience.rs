@@ -204,6 +204,9 @@ pub struct Store<T = i64> {
     daily: bool,
 }
 impl<T: Clone> Store<T> {
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
     pub fn daily(&mut self, refresh: bool) {
         self.daily = true;
         if refresh {

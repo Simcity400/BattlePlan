@@ -422,6 +422,7 @@ pub struct HeatLive {
 
 impl HeatLive {
     pub fn new(kind: HeatKind, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let panel = if matrix(kind, JAN_1936).is_some() {
             HeatPanel::Matrix(Box::new(Panel::new(frame(kind, true), subject(), size)), None)
         } else {

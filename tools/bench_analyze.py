@@ -332,7 +332,73 @@ def summarize_dir(run_dir: Path):
 
     sl = get_path(end, "hour_stages", "slowest", default={})
     if sl:
-        print(f"Slowest non-forced hour: hour={sl.get('hour')} held={ms(sl.get('held_ns')):.2f}ms")
+        sl_hour = sl.get("hour")
+        sl_slot = f" slot={sl_hour % 24}" if isinstance(sl_hour, int) else ""
+        sl_stages = sl.get("stages") or []
+        top_sl = ""
+        if isinstance(sl_stages, list) and sl_stages:
+            top_pairs = sorted(
+                ((x.get("wall_ns") or 0, str(x.get("stage"))) for x in sl_stages if isinstance(x, dict)),
+                reverse=True,
+            )[:6]
+            top_sl = " top=" + ", ".join(f"{name}:{ms(ns):.2f}ms" for ns, name in top_pairs if ns > 0)
+        print(f"Slowest non-forced hour: hour={sl_hour}{sl_slot} held={ms(sl.get('held_ns')):.2f}ms{top_sl}")
+
+    ct_e = end.get("callback_tail") or {}
+    ct_s = start.get("callback_tail") or {}
+    hist_e = ct_e.get("histogram") or []
+    hist_s = ct_s.get("histogram") or []
+    labels = ["0-2", "2-4", "4-8", "8-16", "16-32", "32-50", "50-64", "64-100", "100-128", "128-256", "256-1k", "1k+"]
+    if len(hist_e) == len(labels):
+        deltas = [
+            max(0, (hist_e[i] or 0) - (hist_s[i] if i < len(hist_s) and hist_s[i] else 0))
+            for i in range(len(labels))
+        ]
+        parts = [f"{labels[i]}ms:{deltas[i]}" for i in range(len(labels)) if deltas[i] > 0]
+        if parts:
+            print("Callback histogram (window): " + "  ".join(parts))
+    slots_e = ct_e.get("by_slot") or []
+    slots_s = ct_s.get("by_slot") or []
+    if isinstance(slots_e, list) and len(slots_e) == 24:
+        s_rows = []
+        for i in range(24):
+            se = slots_e[i] or {}
+            ss = slots_s[i] if i < len(slots_s) and isinstance(slots_s[i], dict) else {}
+            cnt = max(0, (se.get("count") or 0) - (ss.get("count") or 0))
+            sum_ns = max(0, (se.get("sum_ns") or 0) - (ss.get("sum_ns") or 0))
+            o8 = max(0, (se.get("over_8ms") or 0) - (ss.get("over_8ms") or 0))
+            o16 = max(0, (se.get("over_16ms") or 0) - (ss.get("over_16ms") or 0))
+            mx = se.get("max_ns") or 0
+            if cnt > 0:
+                s_rows.append((sum_ns / cnt, o16, o8, mx, cnt, i))
+        if s_rows:
+            print("--- Callback by hour-of-day slot (top 10 slowest mean in window) ---")
+            for mean_ns, o16, o8, mx, cnt, sl_i in sorted(s_rows, reverse=True)[:10]:
+                print(
+                    f"  H%24={sl_i:02d}: mean={ms(mean_ns):5.2f}ms  >=8ms:{o8:3d}/{cnt:<3d}  "
+                    f">=16ms:{o16:3d}/{cnt:<3d}  cum_max={ms(mx):5.1f}ms"
+                )
+    over = ct_e.get("over_budget") or []
+    if over:
+        print(f"--- Callback over-budget hours ({len(over)} total, top 10 slowest) ---")
+        for item in sorted(over, key=lambda x: x.get("held_ns") or 0, reverse=True)[:10]:
+            hr = item.get("hour")
+            slot = f"H%24={hr % 24:02d}" if isinstance(hr, int) else "H%24=?"
+            sj = item.get("slowest_join") or {}
+            sj_s = f"{sj.get('role')}:{ms(sj.get('wait_ns')):.1f}ms" if sj else "-"
+            sr = item.get("slowest_ready") or {}
+            sr_s = f"{sr.get('step')}:{ms(sr.get('wait_ns')):.1f}ms" if sr else "-"
+            reasons = ",".join(item.get("full_reasons") or []) or ("forced" if item.get("force_full") else "steady")
+            tabs = ", ".join(
+                f"{t.get('table')}:{ms(t.get('ns')):.1f}ms" for t in (item.get("top_tables") or [])[:3]
+            )
+            print(
+                f"  h={hr} ({slot}, {reasons}): held={ms(item.get('held_ns')):.1f}ms "
+                f"[entry={ms(item.get('entry_ns')):.1f} grow={ms(item.get('frame_grow_ns')):.1f} "
+                f"setup={ms(item.get('setup_ns')):.1f} par={ms(item.get('parallel_ns')):.1f} "
+                f"res={ms(item.get('residual_ns')):.1f}] join={sj_s} ready={sr_s} "
+                f"heap={ms(item.get('heap_ns')):.1f}ms page={ms(item.get('page_ns')):.1f}ms | {tabs}"
+            )
 
     cols = get_path(end, "spool_work", "columnar", default=[])
     if cols and isinstance(cols, list):

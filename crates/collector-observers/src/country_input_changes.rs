@@ -942,11 +942,12 @@ pub(crate) fn observe_names() {
 pub(crate) fn rebuilding_name() -> crate::watch_registry::Notification<'static> {
     DOMAIN.names.notify(0)
 }
+const DEFAULT_COUNTRY_FLOOR: usize = 1536;
+
 pub fn presize_countries(ids: usize) {
-    IDS.fetch_max(ids, Ordering::Relaxed);
-    if ids != 0 {
-        DOMAIN.offer_countries(ids);
-    }
+    let target = ids.max(DEFAULT_COUNTRY_FLOOR);
+    IDS.fetch_max(target, Ordering::Relaxed);
+    DOMAIN.offer_countries(target);
 }
 
 pub fn presize() {
@@ -961,10 +962,8 @@ pub fn presize() {
             .load(Ordering::Relaxed)
             .max(DOMAIN.sharing.registered()),
     );
-    let ids = IDS.load(Ordering::Relaxed);
-    if ids != 0 {
-        DOMAIN.offer_countries(ids);
-    }
+    let ids = IDS.load(Ordering::Relaxed).max(DEFAULT_COUNTRY_FLOOR);
+    DOMAIN.offer_countries(ids);
 }
 
 pub fn collect() {

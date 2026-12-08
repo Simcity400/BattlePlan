@@ -335,14 +335,20 @@ fn conversion_preserves_native_precision_full_keys_and_raw_control_bytes() {
         .unwrap();
     let scratch = crate::projection::ProjectionScratch::default();
     let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+    fn complete_rows(input: &TableInput) -> &replay_data::rows::TableRows {
+        match input {
+            TableInput::Sampled(TableView::Complete(rows)) => rows,
+            TableInput::SharedComplete(rows) => rows.as_ref(),
+            other => panic!("expected complete table input, got {other:?}"),
+        }
+    }
     let original_inputs = captured.table_inputs(None);
     let inputs = captured.table_inputs(Some(&mut projection));
     for index in [2, 7, 8, 9, 10] {
-        assert_eq!(inputs[index], original_inputs[index]);
-        assert!(matches!(
-            inputs[index],
-            TableInput::Sampled(TableView::Complete(_))
-        ));
+        assert_eq!(
+            complete_rows(&inputs[index]),
+            complete_rows(&original_inputs[index])
+        );
     }
     captured.division_equipment.rows[0].template ^= 1;
     captured.groups.rows[0].priority ^= 1;
@@ -352,12 +358,14 @@ fn conversion_preserves_native_precision_full_keys_and_raw_control_bytes() {
     let inputs = captured.table_inputs(Some(&mut projection));
     let converted = captured.table_inputs(None);
     for index in [2, 7, 8, 9, 10] {
-        assert_eq!(inputs[index], converted[index]);
-        assert_ne!(inputs[index], original_inputs[index]);
-        assert!(matches!(
-            inputs[index],
-            TableInput::Sampled(TableView::Complete(_))
-        ));
+        assert_eq!(
+            complete_rows(&inputs[index]),
+            complete_rows(&converted[index])
+        );
+        assert_ne!(
+            complete_rows(&inputs[index]),
+            complete_rows(&original_inputs[index])
+        );
     }
 }
 

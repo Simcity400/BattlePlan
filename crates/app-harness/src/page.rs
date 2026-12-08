@@ -244,6 +244,7 @@ const CHART_SERIES: usize = 8;
 
 impl DemoPage {
     pub fn new(cfg: PageConfig) -> Self {
+        widget_frame::install();
         let theme = Theme::built_in(cfg.mode);
         let scale = Scale::new(cfg.scale).expect("positive scale");
         let tokens = Tokens::resolve(theme, scale);

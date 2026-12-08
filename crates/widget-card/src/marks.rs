@@ -62,7 +62,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
         widget_core::states::nothing("card", model.hour, &said, body, cx, out);
         return;
     }
-    let clip = out.b.clip(body);
+    let clip = out.b.clip(Rect::new(body.x0, body.y0, body.x1, body.y0 + l.window));
     out.b.set_clip(clip);
     out.clock(model.hour);
     let st = &cx.styles.card;

@@ -607,16 +607,16 @@ fn a_wheel_over_the_axis_zooms_around_the_pointer_and_horizontal_wheel_pans() {
     let l = p.layout().unwrap();
     let at = Point::new(f32::midpoint(l.geo.plot.0, l.geo.plot.1), l.geo.axis.centre().y);
     let full = l.window;
-    let _ = p.wheel(&cx, at, Point::new(0.0, -1.0));
+    let _ = p.wheel(&cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     let zoomed = p.layout().unwrap().window;
     assert!(zoomed.hours() < full.hours() && zoomed.start > full.start && zoomed.end < full.end, "{zoomed:?} inside {full:?}");
-    let _ = p.wheel(&cx, at, Point::new(-80.0, 0.0));
+    let _ = p.wheel(&cx, at, Point::new(-80.0, 0.0), widget_core::Step::Free);
     p.rebuild(&cx, Fades::NONE);
     let panned = p.layout().unwrap().window;
     assert!(panned.start < zoomed.start && panned.hours() == zoomed.hours(), "{panned:?}");
     for _ in 0..8 {
-        let _ = p.wheel(&cx, at, Point::new(0.0, 1.0));
+        let _ = p.wheel(&cx, at, Point::new(0.0, 1.0), widget_core::Step::Free);
     }
     p.rebuild(&cx, Fades::NONE);
     assert_eq!((p.state().zoom, p.layout().unwrap().window), (None, full), "zoomed out to the campaign");
@@ -983,7 +983,7 @@ fn the_keyboard_steps_from_a_lane_into_its_runs_and_back_and_a_zoomed_window_fol
     let l = p.layout().unwrap();
     let at = Point::new(l.geo.plot.0 + 1.0, l.geo.axis.centre().y);
     for _ in 0..4 {
-        let _ = p.wheel(&cx, at, Point::new(0.0, -1.0));
+        let _ = p.wheel(&cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
     }
     p.rebuild(&cx, Fades::NONE);
     let zoomed = p.layout().unwrap().window;
@@ -1071,7 +1071,7 @@ fn fifteen_hundred_lanes_place_only_the_visible_window() {
     }
     let m = b.build().unwrap().into_model();
     let mut state = TimelineState::default();
-    state.list.scroll = 1.0e9;
+    state.list.scroll = widget_core::Scroll::new(1.0e9);
     let d = draw_with(&kit, &kit.cx(), &m, None, &state, Rect::new(0.0, 0.0, 600.0, 400.0));
     assert!(d.layout.placed.len() < 20, "{}", d.layout.placed.len());
     assert_eq!(d.layout.placed.last().unwrap().key.as_str(), "c1499");
@@ -1551,7 +1551,7 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&g);
         let mut state = TimelineState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
         let a = draw_with(&kit, &kit.cx(), &m, None, &state, body);
         let b = draw_with(&kit, &kit.cx(), &m, None, &state, body);
