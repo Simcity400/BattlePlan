@@ -107,25 +107,6 @@ impl SharedKnown {
     }
 }
 
-fn library_changed(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Option<String> {
-    let (battleplan, recorder) = read.folders.merged.as_ref()?.library_changed()?;
-    let text = format!(
-        "Library Folder Changed: BattlePlan now uses {}, the folder BattlePlan Recorder saves to. Your earlier library, {}, is kept on disk; choose it again in Settings to use it.",
-        recorder.display(),
-        battleplan.display()
-    );
-    let marked = store.change(|folders| {
-        if let Some(merged) = &mut folders.merged {
-            merged.noticed = true;
-        }
-        Ok(())
-    });
-    if let Err(error) = marked {
-        eprintln!("battleplan: the library change notice couldn’t be marked as shown: {error}");
-    }
-    Some(text)
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
     pub game: Option<PathBuf>,
@@ -800,7 +781,7 @@ impl Shell {
                 for warning in &read.warnings {
                     eprintln!("battleplan: {warning}");
                 }
-                (SharedKnown::of(&folders.shared, read), library_changed(&folders.shared, read))
+                (SharedKnown::of(&folders.shared, read), None)
             }
             Err(error) => (SharedKnown { recordings: Some(folders.shared.default_recordings.clone()), ..SharedKnown::default() }, Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
         };
