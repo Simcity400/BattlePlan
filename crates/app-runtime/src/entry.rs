@@ -81,6 +81,11 @@ fn start_recorder(chosen: &platform::Folders) {
     }
 }
 
+fn reached(stage: &str) {
+    dashboard_base::stamps::mark(stage);
+    eprintln!("battleplan: {stage}");
+}
+
 fn run(args: Args) -> Result<(), String> {
     #[cfg(windows)]
     if !args.headless && app_update::refused_during_setup(app_update::app_name()) {
@@ -105,11 +110,11 @@ fn run(args: Args) -> Result<(), String> {
         let headless = move || {
             let instance = viewer::embed::instance();
             let gpu = Gpu::new(&instance, None, None)?;
-            dashboard_base::stamps::mark("device ready");
+            reached("device ready");
             let scale = args.scale.unwrap_or(1.0);
             let woken = crate::headless::Woken::default();
             let shell = Shell::new(gpu, folders, &overrides, size, scale, woken.wake())?;
-            dashboard_base::stamps::mark("shell ready");
+            reached("shell ready");
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
             let run = crate::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
             crate::headless::run(shell, &run, &instance)
@@ -212,6 +217,7 @@ pub fn main() -> ExitCode {
     };
     if parsed.headless {
         console::attach();
+        reached("headless run started");
     }
     match run(parsed) {
         Ok(()) => ExitCode::SUCCESS,
