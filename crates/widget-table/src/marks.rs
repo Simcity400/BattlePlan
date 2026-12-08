@@ -155,7 +155,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
-            let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
+            let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
             rank_cues(out, base.child("cues"), keys, mark, cx);
         }
