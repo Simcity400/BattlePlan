@@ -1,25 +1,32 @@
 use crate::{
     commands::SettingsPatch,
-    fault::{Fix, Notice},
+    fault::{Fix, Notice, Tone},
     flags::FlagImage,
-    kit::{self, Kind, Kit},
+    kit::{self, Icon, Kind, Kit},
     model::{Act, AskKind, Focus, Model, View},
     recordings::{Saved, Status as Row, Unsaved},
-    snapshot::Light,
-    words::{self, Dot, Head, HeadAction},
+    snapshot::{Light, Phase},
+    words::{self, CardAction, Dot},
 };
+use app_update::Action;
 use chrome_controls::status::{self, Hooks, Layout, Press, Status};
-use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
-use replay_data::scope::CaptureMode;
 use replay_settings::recorder_settings::NextLoad;
-use scene_style::{ColourRole, SpaceRole, TypeRole};
+use scene_style::{ColourRole, TypeRole};
 use std::collections::HashMap;
 
-pub const BROWSE: &str = "Choose…";
 const LIST_HEIGHT: f32 = 380.0;
 const FLAG: Vec2 = Vec2::new(30.0, 20.0);
 const ROW_FLAG: Vec2 = Vec2::new(21.0, 14.0);
+const GLYPH: f32 = 16.0;
+const BODY_PAD: i8 = 12;
+const BODY_GAP: f32 = 10.0;
+const CARD_RADIUS: u8 = 10;
+const ROW_HEIGHT: f32 = 36.0;
+const DIMMED: f32 = 0.45;
+const CARD_GAP: f32 = 10.0;
+const CARD_LINE_GAP: f32 = 2.0;
+const STRONG_FIT: f32 = 0.9;
 
 const KEPT_FRAMES: u64 = 60;
 
@@ -27,7 +34,7 @@ const KEPT_FRAMES: u64 = 60;
 pub struct Pictures {
     flags: HashMap<(u32, u32, u64, [u32; 2]), (TextureHandle, u64)>,
     frame: u64,
-    glyphs: HashMap<(u8, bool), TextureHandle>,
+    glyphs: HashMap<(Light, bool, u32), TextureHandle>,
 }
 
 fn hash(pixels: &[u8]) -> u64 {
@@ -61,10 +68,10 @@ impl Pictures {
     }
 
     fn glyph(&mut self, ctx: &egui::Context, light: Light, dark: bool) -> egui::TextureId {
-        let key = (light as u8, dark);
-        let texture = self.glyphs.entry(key).or_insert_with(|| {
-            let pixels = crate::tray::icon_pixels(light, 64, !dark);
-            ctx.load_texture("status", egui::ColorImage::from_rgba_unmultiplied([64, 64], &pixels), egui::TextureOptions::LINEAR)
+        let side = (GLYPH * ctx.pixels_per_point()).round().max(16.0) as u32;
+        let texture = self.glyphs.entry((light, dark, side)).or_insert_with(|| {
+            let pixels = crate::tray::icon_pixels(light, side, !dark);
+            ctx.load_texture("status", egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &pixels), egui::TextureOptions::LINEAR)
         });
         texture.id()
     }
@@ -85,17 +92,20 @@ struct Draw<'a> {
     out: Out,
 }
 
+fn text_width(ui: &Ui, font: &egui::FontId, text: &str) -> f32 {
+    ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+}
+
 fn short(ui: &Ui, kit: &Kit, text: &str, width: f32) -> String {
-    let font = kit.font(TypeRole::Body);
-    let fits = |text: &str| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x) <= width;
-    if fits(text) {
+    let font = kit.font(TypeRole::Label);
+    if text_width(ui, &font, text) <= width {
         return text.to_owned();
     }
     let mut cut: String = text.to_owned();
-    while !cut.is_empty() && !fits(&format!("{cut}…")) {
+    while !cut.is_empty() && text_width(ui, &font, &format!("{cut}\u{2026}")) > width {
         cut.pop();
     }
-    format!("{cut}…")
+    format!("{cut}\u{2026}")
 }
 
 impl Draw<'_> {
@@ -114,29 +124,38 @@ impl Draw<'_> {
         kit::button(ui, self.kit, kind, label, enabled).clicked()
     }
 
-    fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, name: &str, size: Vec2) {
+    fn dark(&self) -> bool {
+        self.kit.tokens.mode == scene_style::Mode::Dark
+    }
+
+    fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, name: &str, country: &str, size: Vec2) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        let painter = ui.painter();
         let line = egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.c.overlay_line));
         let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
+        let painter = ui.painter();
         match texture {
             Some(texture) => {
                 painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                response.on_hover_text("Flag from the current installation");
             }
             None => {
-                let short: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
-                let quiet = self.kit.ink(self.kit.c.quiet_ink);
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, short, self.kit.font(TypeRole::Micro), quiet);
-                response.on_hover_text("No flag is known for this country");
+                let letters: String = name.chars().filter(|c| c.is_alphanumeric()).take(3).collect::<String>().to_uppercase();
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, letters, self.kit.font(TypeRole::Micro), self.kit.ink(self.kit.c.quiet_ink));
             }
         }
         painter.rect_stroke(rect, egui::CornerRadius::same(1), line, egui::StrokeKind::Inside);
+        if !country.is_empty() {
+            response.on_hover_text(country);
+        }
     }
 
     fn dot(&mut self, ui: &mut Ui, dot: Dot) {
         if dot == Dot::Spin {
-            ui.add(egui::Spinner::new().size(10.0));
+            if self.kit.reduced {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_stroke(rect.center(), 4.0, egui::Stroke::new(1.5, self.kit.ink(self.kit.c.quiet_ink)));
+            } else {
+                ui.add(egui::Spinner::new().size(10.0));
+            }
             return;
         }
         let colour = match dot {
@@ -144,15 +163,16 @@ impl Draw<'_> {
             Dot::Green => self.kit.ink(ColourRole::TextPositive),
             _ => self.kit.ink(self.kit.c.quiet_ink),
         };
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 4.0, colour);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.0, colour);
     }
 
     fn fixed(fix: Fix, again: Option<Act>) -> Option<Act> {
         match fix {
             Fix::Again => again,
             Fix::ChooseFolder => Some(Act::SaveFolder),
-            Fix::ChooseUserFolder => Some(Act::UserFolder(true)),
+            Fix::ShowFolder => Some(Act::Folder),
+            Fix::OpenBattlePlan => Some(Act::Open(None)),
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),
@@ -161,17 +181,22 @@ impl Draw<'_> {
 
     fn status(&mut self, ui: &mut Ui, key: &str, notice: &Notice, again: Option<Act>, ready: bool) {
         let fix = notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some()));
-        let shown = Status {
-            tone: notice.tone,
-            title: &notice.title,
-            quantity: notice.quantity.as_deref(),
-            action: fix.map(Fix::label),
-            reason: notice.reason.as_deref(),
-            details: notice.details.as_deref(),
-        };
+        let shown = Status { tone: notice.tone, title: &notice.title, quantity: notice.quantity.as_deref(), action: fix.map(Fix::label), reason: notice.reason.as_deref(), details: notice.details.as_deref() };
         let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
-        match status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks) {
+        let pressed = if notice.tone == Tone::Error {
+            let [r, g, b, _] = self.kit.ink(ColourRole::Negative).to_srgba_unmultiplied();
+            let alpha = if self.dark() { 0.10 } else { 0.07 };
+            let plate = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0_f32).round() as u8);
+            egui::Frame::new().fill(plate).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+            })
+            .inner
+        } else {
+            status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+        };
+        match pressed {
             Some(Press::Action) => {
                 if let Some(act) = fix.and_then(|fix| Self::fixed(fix, again)) {
                     self.act(act);
@@ -192,29 +217,242 @@ impl Draw<'_> {
         }
     }
 
+    fn updating(&mut self, ui: &mut Ui) {
+        let Some(updating) = &self.model.updating else { return };
+        let shown = Status {
+            tone: Tone::Busy,
+            title: replay::campaign::recorded::UPDATING_RECORDING,
+            quantity: Some(&updating.quantity),
+            action: None,
+            reason: updating.hover.as_deref(),
+            details: None,
+        };
+        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let id = ui.id().with(("status", "updating recording"));
+        let _ = status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks);
+    }
+
     fn prompt_failure(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.model.prompt_failure.clone() {
             self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy);
         }
     }
 
-    fn snapshot_notices(&mut self, ui: &mut Ui) {
-        let snapshot = &self.model.snapshot;
-        if let Some(problem) = &snapshot.problem {
-            let files = problem.failure() && snapshot.session.is_some();
-            let problem = Notice { fix: problem.fix.or(files.then_some(Fix::ShowFiles)), ..problem.clone() };
-            self.status(ui, "problem", &problem, None, true);
-        }
-        if let Some(omitted) = words::omitted(self.model.snapshot.omitted.as_ref()) {
-            self.status(ui, "omitted", &omitted, None, true);
+    fn status_stack(&mut self, ui: &mut Ui) {
+        self.updating(ui);
+        for (key, notice, again) in rows(&self.model.snapshot) {
+            self.status(ui, key, &notice, again, true);
         }
     }
 
-    fn prompt_actions(&mut self, ui: &mut Ui) {
-        self.prompt_failure(ui);
-        let busy = self.model.prompt_busy;
+    fn header(&mut self, ui: &mut Ui) {
+        let c = &self.kit.c;
+        let width = ui.available_width();
+        let (rect, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height), Sense::drag());
+        if drag.drag_started() {
+            self.out.drag = true;
+        }
+        let glyph = self.pictures.glyph(ui.ctx(), self.model.snapshot.light(), self.dark());
+        let left = rect.left() + f32::from(BODY_PAD);
+        let glyph_rect = egui::Rect::from_center_size(egui::pos2(left + GLYPH / 2.0, rect.center().y), Vec2::splat(GLYPH));
+        ui.painter().image(glyph, glyph_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        let ink = self.kit.ink(ColourRole::TextSecondary);
+        let galley = ui.painter().layout_no_wrap("BattlePlan Recorder".to_owned(), self.kit.font(TypeRole::Label), ink);
+        ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
+        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
+        let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
+        if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, words::MINIMISE, false).clicked() {
+            self.act(Act::Minimise);
+        }
+        if kit::caption(ui, self.kit, close, Icon::Close, words::CLOSE, true).clicked() {
+            self.act(Act::Close);
+        }
+        let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
+        ui.painter().rect_filled(line, egui::CornerRadius::ZERO, self.kit.ink(ColourRole::Hairline));
+    }
+
+    fn body(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
+        egui::Frame::new().inner_margin(egui::Margin::same(BODY_PAD)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = BODY_GAP;
+            ui.set_width(ui.available_width());
+            add(self, ui);
+        });
+    }
+
+    fn card_frame(&self) -> egui::Frame {
+        let fill = if self.dark() { ColourRole::MenuControl } else { ColourRole::FillControl };
+        egui::Frame::new().fill(self.kit.ink(fill)).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10))
+    }
+
+    fn group_frame(&self) -> egui::Frame {
+        egui::Frame::new().stroke(egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(ColourRole::Hairline))).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::symmetric(10, 0))
+    }
+
+    fn row<R>(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_height(ROW_HEIGHT);
+            let shown = ui.label(self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
+            if let Some(hover) = hover {
+                shown.on_hover_text(hover);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(self, ui)).inner
+        })
+        .inner
+    }
+
+    fn rule(&self, ui: &mut Ui) {
+        kit::divider(ui, self.kit);
+    }
+
+    fn switch_row(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, on: bool) -> Option<bool> {
+        kit::switch_row(ui, self.kit, label, on, hover)
+    }
+
+    fn group<R>(&mut self, ui: &mut Ui, heading: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if let Some(heading) = heading {
+                kit::group(ui, self.kit, heading);
+            }
+            self.group_frame()
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_width(ui.available_width());
+                    add(self, ui)
+                })
+                .inner
+        })
+        .inner
+    }
+
+    fn card_name(&mut self, ui: &mut Ui, name: &str, temporary: bool, width: f32) {
+        let font = self.kit.font(TypeRole::Body);
+        let strong = width * STRONG_FIT;
+        let shown = words::fitted_name(name, |text| text_width(ui, &font, text) <= strong);
+        let cut = shown != name;
+        let label = ui.add(egui::Label::new(self.kit.strong(shown, TypeRole::Body, self.kit.c.overlay_ink)).truncate());
+        let hover = match (temporary, cut) {
+            (true, true) => Some(format!("{name}\n{}", words::NAMED_ON_SAVE)),
+            (true, false) => Some(words::NAMED_ON_SAVE.to_owned()),
+            (false, true) => Some(name.to_owned()),
+            (false, false) => None,
+        };
+        if let Some(hover) = hover {
+            label.on_hover_text(hover);
+        }
+    }
+
+    fn card(&mut self, ui: &mut Ui) {
+        let model = self.model;
+        let Some(card) = words::card(&model.snapshot, model.held_size) else {
+            self.waiting_row(ui);
+            return;
+        };
+        let asking = words::stop_prompt_visible(model.prompting(), &model.snapshot);
+        let country = words::name_parts(&card.name).0.to_owned();
+        self.card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.card_row(ui, &card, &country, asking);
+            if asking {
+                self.rule(ui);
+                self.question(ui);
+            }
+        });
+    }
+
+    fn card_row(&mut self, ui: &mut Ui, card: &words::Card, country: &str, asking: bool) {
+        let model = self.model;
+        let block = ui.id().with("card text block");
+        let height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(FLAG.y);
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let flag_rect = egui::Rect::from_min_size(egui::pos2(row.left(), row.center().y - FLAG.y / 2.0), FLAG);
+        let mut flag_ui = ui.new_child(egui::UiBuilder::new().max_rect(flag_rect));
+        self.flag(&mut flag_ui, card.flag.as_ref(), &card.name, country, FLAG);
+        let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let action = match card.action {
+            Some(CardAction::Stop) => {
+                let stop = kit::button(&mut action_ui, self.kit, if asking { Kind::Primary } else { Kind::Secondary }, "\u{25a0} Stop", true);
+                stop.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, asking, "Stop"));
+                self.focus(&stop, Focus::Stop);
+                if stop.clicked() {
+                    self.act(Act::ToggleAsk);
+                }
+                Some(stop.rect)
+            }
+            Some(CardAction::Record) => {
+                let record = kit::record_button(&mut action_ui, self.kit);
+                if record.clicked() {
+                    self.act(Act::Record);
+                }
+                Some(record.rect)
+            }
+            Some(CardAction::Open) => {
+                let open = kit::button(&mut action_ui, self.kit, Kind::Primary, "Open", true);
+                if open.clicked() {
+                    self.act(Act::Open(model.snapshot.recording.clone()));
+                }
+                Some(open.rect)
+            }
+            None => None,
+        };
+        let right = action.map_or(row.right(), |rect| rect.left() - CARD_GAP);
+        let text_rect = egui::Rect::from_min_max(egui::pos2(flag_rect.right() + CARD_GAP, row.top()), egui::pos2(right.max(flag_rect.right() + CARD_GAP), row.bottom()));
+        let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        let room = text_rect.width();
+        self.card_name(&mut text_ui, &card.name, card.temporary, room);
+        text_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+            self.dot(ui, card.dot);
+            ui.label(self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary));
+            if let Some(when) = &card.when {
+                ui.label(self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+            }
+        });
+        if let Some(bytes) = card.size {
+            text_ui.label(self.kit.text(format!("On Disk {}", words::size(bytes)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(words::SIZE_ON_DISK);
+        }
+        let measured = text_ui.min_rect().height().max(FLAG.y).ceil();
+        if (measured - height).abs() >= 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(block, measured));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn waiting_row(&mut self, ui: &mut Ui) {
+        let snapshot = &self.model.snapshot;
         ui.horizontal(|ui| {
-            if self.model.discarding() {
+            ui.label(self.kit.strong(words::phase_name(snapshot.phase), TypeRole::Body, self.kit.c.overlay_ink));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if snapshot.phase == Phase::NotRecording {
+                    if kit::record_button(ui, self.kit).clicked() {
+                        self.act(Act::Record);
+                    }
+                } else {
+                    kit::chip(ui, self.kit, if snapshot.automatic { words::AUTO_RECORD_ON } else { words::AUTO_RECORD_OFF });
+                }
+            });
+        });
+    }
+
+    fn question(&mut self, ui: &mut Ui) {
+        let model = self.model;
+        let snapshot = &model.snapshot;
+        let discarding = model.discarding();
+        ui.horizontal(|ui| {
+            ui.label(self.kit.strong(words::prompt_title(model.quitting(), discarding, snapshot.continued), TypeRole::Body, self.kit.c.overlay_ink));
+            if !model.quitting() {
+                ui.label(self.kit.text(words::session_length(snapshot.started_at, self.now), TypeRole::Label, ColourRole::TextSecondary));
+            }
+        });
+        if discarding {
+            kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
+        }
+        self.prompt_failure(ui);
+        let busy = model.prompt_busy;
+        ui.horizontal(|ui| {
+            if discarding {
                 let cancel = kit::button(ui, self.kit, Kind::Quiet, "Cancel", !busy);
                 if ui.memory(|memory| memory.focused().is_none()) {
                     cancel.request_focus();
@@ -222,399 +460,115 @@ impl Draw<'_> {
                 if cancel.clicked() {
                     self.act(Act::CancelDiscard);
                 }
-                if self.button(ui, Kind::Danger, "Discard", !busy) {
-                    self.act(Act::Stop(true));
-                }
-            } else {
-                if self.button(ui, Kind::Quiet, "Cancel", !busy) {
-                    self.act(Act::ToggleAsk);
-                }
-                let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard", !busy);
-                self.focus(&discard, Focus::Discard);
-                if discard.clicked() {
-                    self.act(Act::AskDiscard);
-                }
-                let save = kit::button(ui, self.kit, Kind::Primary, "Save", !busy);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.button(ui, Kind::Danger, "Discard", !busy) {
+                        self.act(Act::Stop(true));
+                    }
+                });
+                return;
+            }
+            if self.button(ui, Kind::Quiet, "Cancel", !busy) {
+                self.act(Act::ToggleAsk);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save = kit::button(ui, self.kit, Kind::Primary, if model.quitting() { "Save And Quit" } else { "Save" }, !busy);
                 if ui.memory(|memory| memory.focused().is_none()) {
                     save.request_focus();
                 }
                 if save.clicked() {
                     self.act(Act::Stop(false));
                 }
-            }
+                let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard\u{2026}", !busy);
+                self.focus(&discard, Focus::Discard);
+                if discard.clicked() {
+                    self.act(Act::AskDiscard);
+                }
+            });
         });
-    }
-
-    fn question(&mut self, ui: &mut Ui, name: Option<&str>) {
-        let model = self.model;
-        let snapshot = &model.snapshot;
-        let discarding = model.discarding();
-        ui.label(self.kit.strong(words::prompt_title(model.quitting(), discarding), TypeRole::Body, self.kit.c.overlay_ink));
-        if discarding {
-            kit::body(ui, self.kit, &words::discard_detail(name, snapshot.started_at, self.now));
-            kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
-        } else {
-            kit::quiet(ui, self.kit, &words::session_line(name, snapshot.started_at, self.now));
-        }
-        self.prompt_actions(ui);
     }
 
     fn compact(&mut self, ui: &mut Ui) {
         let model = self.model;
-        self.failure(ui);
-        if !words::stop_prompt_visible(model.prompting(), &model.snapshot) {
-            self.prompt_failure(ui);
-            return;
-        }
-        self.question(ui, model.snapshot.name.as_deref());
-    }
-
-    fn top(&mut self, ui: &mut Ui, back: View, title: &str) {
-        let response = ui
-            .horizontal(|ui| {
-                let back_button = kit::button(ui, self.kit, Kind::Quiet, "‹ Back", true);
-                back_button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
-                if back_button.clicked() {
-                    self.act(Act::View(back));
-                }
-                kit::heading(ui, self.kit, title);
-            })
-            .response;
-        if ui.interact(response.rect, ui.id().with("drag-top"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
-    }
-
-    fn footer(&mut self, ui: &mut Ui, more: impl FnOnce(&mut Self, &mut Ui)) {
-        kit::divider(ui, self.kit);
-        ui.horizontal(|ui| {
-            if self.button(ui, Kind::Quiet, "Open BattlePlan", true) {
-                self.act(Act::Open(None));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| more(self, ui));
-        });
-    }
-
-    fn switch(&mut self, ui: &mut Ui, label: &str, hint: Option<&str>, checked: bool) -> Option<bool> {
-        let mut on = checked;
-        let response = ui.checkbox(&mut on, self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
-        let changed = response.changed();
-        if let Some(hint) = hint {
-            response.on_hover_text(hint);
-        }
-        (changed && on != checked).then_some(on)
-    }
-
-    fn row<R>(&mut self, ui: &mut Ui, label: &str, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
-        ui.horizontal(|ui| {
-            ui.label(self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(self, ui)).inner
-        })
-        .inner
-    }
-
-    fn recordings(&mut self, ui: &mut Ui) {
-        self.top(ui, View::Main, "Recordings");
-        self.failure(ui);
-        let model = self.model;
-        match &model.recordings {
-            None => {
-                if model.failure.is_none() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new());
-                        kit::quiet(ui, self.kit, "Loading Recordings…");
-                    });
-                }
-            }
-            Some(recordings) => {
-                egui::ScrollArea::vertical().max_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        kit::group(ui, self.kit, "Not Saved Yet");
-                        if let Some(total) = words::spool_total_text(&recordings.unsaved) {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| kit::quiet(ui, self.kit, &total));
-                        }
-                    });
-                    if recordings.unsaved.is_empty() {
-                        kit::quiet(ui, self.kit, "Nothing Waiting");
-                    }
-                    for row in &recordings.unsaved {
-                        self.unsaved(ui, row);
-                    }
-                    ui.add_space(self.kit.space(SpaceRole::Sm));
-                    kit::group(ui, self.kit, "Saved");
-                    if let Some(unreadable) = &recordings.unreadable {
-                        self.status(ui, "unreadable", &words::unreadable(unreadable), Some(Act::Relist), !model.relisting);
-                    }
-                    if recordings.saved.is_empty() && recordings.unreadable.is_none() {
-                        kit::quiet(ui, self.kit, "No Saved Recordings");
-                    }
-                    let paths: Vec<String> = recordings.saved.iter().map(|row| row.path.clone()).collect();
-                    let folders = words::distinguishing_folders(&paths);
-                    for (row, folder) in recordings.saved.iter().zip(folders) {
-                        self.saved(ui, row, folder.as_deref());
-                    }
-                });
-            }
-        }
-        self.footer(ui, |draw, ui| {
-            if draw.button(ui, Kind::Quiet, "Open Recordings Folder", true) {
-                draw.act(Act::Folder);
-            }
-        });
-    }
-
-    fn unsaved(&mut self, ui: &mut Ui, row: &Unsaved) {
-        let key = format!("{}/{}", row.session, row.campaign);
-        let asking = self.model.confirming_waiting.as_deref() == Some(key.as_str()) && row.status == Row::Waiting;
-        let name = words::recording_name(row.name.as_deref());
-        ui.horizontal(|ui| {
-            self.flag(ui, row.flag.as_ref(), &name, ROW_FLAG);
-            ui.vertical(|ui| {
-                ui.label(self.kit.text(short(ui, self.kit, &name, ui.available_width() - 120.0), TypeRole::Body, self.kit.c.overlay_ink)).on_hover_text(&name);
-                if asking {
-                    let continued = row.recording.is_some();
-                    ui.label(self.kit.strong(words::waiting_discard_question(continued), TypeRole::Label, self.kit.c.overlay_ink));
-                    kit::body(ui, self.kit, words::discard_consequence(continued));
-                } else {
-                    ui.horizontal(|ui| {
-                        self.dot(ui, if row.status == Row::Recording { Dot::Red } else { Dot::Grey });
-                        kit::quiet(ui, self.kit, &words::unsaved_meta(row));
-                    });
-                }
-            });
-            if row.status != Row::Waiting {
+        self.header(ui);
+        self.body(ui, |draw, ui| {
+            draw.failure(ui);
+            if !words::stop_prompt_visible(model.prompting(), &model.snapshot) {
+                draw.prompt_failure(ui);
                 return;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if asking {
-                    if self.button(ui, Kind::Danger, "Discard", true) {
-                        self.act(Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: true });
-                    }
-                    let cancel = kit::button(ui, self.kit, Kind::Quiet, "Cancel", true);
-                    if ui.memory(|memory| memory.focused().is_none()) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() {
-                        self.act(Act::AskDiscardWaiting(None));
-                    }
-                } else {
-                    if self.button(ui, Kind::Primary, "Save", true) {
-                        self.act(Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false });
-                    }
-                    let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard", true);
-                    if self.model.focus == Some(Focus::WaitingDiscard) {
-                        discard.request_focus();
-                        self.out.focused = true;
-                    }
-                    if discard.clicked() {
-                        self.act(Act::AskDiscardWaiting(Some(key.clone())));
-                    }
-                }
-            });
+            draw.card(ui);
         });
     }
 
-    fn saved(&mut self, ui: &mut Ui, row: &Saved, folder: Option<&str>) {
-        let name = words::recording_display_name(&row.path);
-        let full = words::qualified_name(folder, &row.path);
-        ui.horizontal(|ui| {
-            self.flag(ui, row.flag.as_ref(), &name, ROW_FLAG);
-            ui.vertical(|ui| {
-                let shown = short(ui, self.kit, &name, ui.available_width() - 120.0);
-                let open = ui.add(egui::Button::new(self.kit.text(shown, TypeRole::Body, self.kit.c.overlay_ink)).frame(false));
-                let open = open.on_hover_text(format!("{full}\nOpen in BattlePlan"));
-                open.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{full}, open in BattlePlan")));
-                if open.clicked() {
-                    self.act(Act::Open(Some(row.path.clone())));
-                }
-                let meta = match folder {
-                    Some(folder) => format!("{folder} · {}", words::saved_meta(row)),
-                    None => words::saved_meta(row),
-                };
-                ui.add(egui::Label::new(self.kit.text(meta, TypeRole::Label, self.kit.c.quiet_ink)).wrap());
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.button(ui, Kind::Quiet, "Show In Folder", true) {
-                    self.act(Act::Reveal(row.path.clone()));
-                }
-            });
-        });
-    }
-
-    fn record(&mut self, ui: &mut Ui) {
+    fn campaign(&mut self, ui: &mut Ui) {
         let model = self.model;
-        let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What To Record");
-        self.failure(ui);
-        kit::group(ui, self.kit, "Capture Mode");
-        let fixed = words::capture_mode_fixed(&model.snapshot);
-        let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
-        for (value, title, holds, tag) in [(CaptureMode::Full, "Full", words::FULL_HOLDS, None), (CaptureMode::Map, "Map", words::MAP_HOLDS, Some(words::SMALLER_FILES))] {
-            let label = match tag {
-                Some(tag) => format!("{title} · {tag}"),
-                None => title.to_owned(),
-            };
-            let response = ui.add_enabled(!fixed, egui::RadioButton::new(mode == value, self.kit.strong(label, TypeRole::Body, self.kit.c.overlay_ink)));
-            if response.clicked() && mode != value {
-                self.act(Act::Settings(SettingsPatch { capture_mode: Some(value), ..SettingsPatch::default() }));
-            }
-            ui.indent(title, |ui| kit::quiet(ui, self.kit, holds));
-        }
-        kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_CHANGE });
-        self.footer(ui, |_, _| {});
-    }
-
-    fn settings(&mut self, ui: &mut Ui) {
-        let model = self.model;
-        let Some(view) = &model.settings else { return };
-        let settings = &view.settings;
-        self.top(ui, View::Main, "Settings");
-        self.failure(ui);
-        kit::group(ui, self.kit, "Recording");
-        if let Some(on) = self.switch(ui, "Auto Record", Some(words::AUTO_RECORD_HINT), settings.record_every_campaign) {
-            self.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
-        }
-        if let Some(on) = self.switch(ui, "Auto Save", Some(words::AUTO_SAVE_HINT), settings.auto_save) {
-            self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
-        }
-        self.row(ui, "What To Record", |draw, ui| {
-            let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
-            draw.focus(&opens, Focus::Opens(View::Record));
-            if opens.clicked() {
-                draw.act(Act::View(View::Record));
-            }
-        });
-        ui.add_space(self.kit.space(SpaceRole::Sm));
-        kit::group(ui, self.kit, "Folders");
-        self.row(ui, "Recordings Folder", |draw, ui| {
-            if draw.button(ui, Kind::Secondary, BROWSE, true) {
-                draw.act(Act::SaveFolder);
-            }
-            let name = words::folder_name(&view.effective_save_folder);
-            kit::quiet(ui, draw.kit, &short(ui, draw.kit, &name, 120.0)).on_hover_text(&view.effective_save_folder);
-        });
-        self.row(ui, "Paradox User Folder", |draw, ui| {
-            if draw.button(ui, Kind::Secondary, BROWSE, true) {
-                draw.act(Act::UserFolder(true));
-            }
-            match &settings.user_folder {
-                Some(folder) => {
-                    let text = folder.display().to_string();
-                    if draw.button(ui, Kind::Quiet, "Automatic", true) {
-                        draw.act(Act::UserFolder(false));
-                    }
-                    kit::quiet(ui, draw.kit, &short(ui, draw.kit, &words::folder_name(&text), 100.0)).on_hover_text(text);
-                }
-                None => {
-                    kit::quiet(ui, draw.kit, "Automatic");
-                }
-            }
-        });
-        ui.add_space(self.kit.space(SpaceRole::Sm));
-        kit::group(ui, self.kit, "Start Automatically");
-        if let Some(on) = self.switch(ui, "With Windows", None, view.start_with_windows) {
-            self.act(Act::Settings(SettingsPatch { start_with_windows: Some(on), ..SettingsPatch::default() }));
-        }
-        if let Some(on) = self.switch(ui, "With BattlePlan", None, settings.start_with_replay) {
-            self.act(Act::Settings(SettingsPatch { start_with_replay: Some(on), ..SettingsPatch::default() }));
-        }
-        ui.add_space(self.kit.space(SpaceRole::Sm));
-        self.update_section(ui);
-        if model.update_asked() {
-            self.update_ask(ui);
-        }
-        self.footer(ui, |_, _| {});
-    }
-
-    fn update_section(&mut self, ui: &mut Ui) {
-        let model = self.model;
-        let state = model.update.as_ref();
-        kit::group(ui, self.kit, "Updates");
-        let unread = state.is_none() && model.update_read.is_some();
-        ui.label(self.kit.text(format!("BattlePlan Recorder {}", state.map(|state| state.current_version).unwrap_or_default()).trim_end(), TypeRole::Body, self.kit.c.overlay_ink));
-        if let Some(error) = model.update_read.as_deref().filter(|_| unread) {
-            self.status(ui, "updates unavailable", &words::updates_unavailable(error), Some(Act::UpdateRetry), true);
-        } else if let Some(failure) = words::update_failure(state) {
-            self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
-        } else {
-            if let Some((label, hover)) = words::update_state(state) {
-                let shown = kit::quiet(ui, self.kit, &label);
-                if let Some(hover) = hover {
-                    shown.on_hover_text(hover);
-                }
-            }
-            let primary = words::update_action(state) == Some(Action::Install);
-            let kind = if primary { Kind::Primary } else { Kind::Secondary };
-            let enabled = !words::update_disabled(state) && !model.update_pending;
-            let press = kit::button(ui, self.kit, kind, &words::update_button_label(state), enabled).on_hover_text(words::update_tooltip(state));
-            self.focus(&press, Focus::UpdateSettings);
-            if press.clicked() {
-                self.act(Act::UpdatePress);
-            }
-        }
-        if let Some(state) = state.filter(|state| state.available_version.is_some() || state.downloaded_version.is_some()) {
-            self.notes(ui, state);
-        }
-        self.row(ui, "Channel", |draw, ui| match state {
-            Some(state) if state.enabled => {
-                let locked = words::channel_locked(Some(state), model.update_pending);
-                if let Some(channel) = kit::tabs(ui, draw.kit, "Update Channel", state.channel, &[(Channel::Stable, "Stable"), (Channel::Nightly, "Nightly")], !locked) {
-                    draw.act(Act::UpdateChannel(channel));
-                }
-            }
-            Some(state) => {
-                kit::quiet(ui, draw.kit, words::channel_label(state.channel));
-            }
-            None => {
-                kit::quiet(ui, draw.kit, if unread { "Unavailable" } else { "—" });
-            }
-        });
-        if let Some(notice) = words::channel_notice(state) {
-            self.status(ui, "channel", &notice, None, true);
-        }
-    }
-
-    fn notes(&mut self, ui: &mut Ui, state: &UpdateState) {
-        if state.releases.is_empty() && !state.unlisted {
+        let snapshot = &model.snapshot;
+        let (Some(campaign), Some(view)) = (&snapshot.campaign, &model.settings) else { return };
+        if words::card(snapshot, None).is_none() || matches!(snapshot.phase, Phase::Saved | Phase::Discarded) {
             return;
         }
-        let link = format!("{} ↗", words::RELEASE_LINK);
-        let offered = state.downloaded_version.as_ref().or(state.available_version.as_ref());
-        if let Some(offered) = offered.filter(|offered| !state.releases.iter().any(|notes| &notes.version == *offered)) {
-            kit::quiet(ui, self.kit, words::CHANGES_NOT_LISTED);
-            if state.enabled && self.button(ui, Kind::Quiet, &link, true) {
-                self.act(Act::OpenRelease(offered.clone()));
+        self.group(ui, Some("This Campaign"), |draw, ui| {
+            if let Some(record) = draw.switch_row(ui, "Auto Record", None, words::records_automatically(&view.settings, campaign)) {
+                draw.act(Act::Campaign(campaign.clone(), Some(record), None));
             }
+            draw.rule(ui);
+            draw.row(ui, "Next Time It Loads", None, |draw, ui| {
+                if let Some(next) = kit::tabs(ui, draw.kit, "Next Time It Loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
+                    draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
+                }
+            });
+        });
+    }
+
+    fn waiting_group(&mut self, ui: &mut Ui) {
+        let Some(recordings) = &self.model.recordings else { return };
+        let waiting: Vec<&Unsaved> = recordings.unsaved.iter().filter(|row| row.status != Row::Recording).collect();
+        if waiting.is_empty() {
+            return;
         }
-        for notes in &state.releases {
-            if Some(&notes.version) != offered {
-                ui.label(self.kit.strong(words::release_heading(&notes.version, &state.releases, self.now), TypeRole::Label, self.kit.c.overlay_ink));
+        self.group(ui, Some("Waiting To Save"), |draw, ui| {
+            for (at, row) in waiting.into_iter().enumerate() {
+                if at > 0 {
+                    draw.rule(ui);
+                }
+                draw.unsaved(ui, row);
             }
-            let view = words::release_view(notes, 6);
-            for (label, text) in &view.items {
-                let line = match label {
-                    Some(label) => format!("• {label}. {text}"),
-                    None => format!("• {text}"),
-                };
-                kit::body(ui, self.kit, &line);
-            }
-            if let Some(text) = &view.footer {
-                kit::quiet(ui, self.kit, text);
-            }
-            if state.enabled && self.button(ui, Kind::Quiet, &link, true) {
-                self.act(Act::OpenRelease(notes.version.clone()));
-            }
+        });
+    }
+
+    fn update_ready(&mut self, ui: &mut Ui) {
+        let model = self.model;
+        let state = model.update.as_ref();
+        if model.update_asked() {
+            self.update_ask(ui);
+            return;
         }
-        if state.unlisted && !state.releases.is_empty() {
-            kit::quiet(ui, self.kit, words::EARLIER_NOT_LISTED);
+        if words::update_action(state) != Some(Action::Install) {
+            return;
         }
+        let Some(version) = state.and_then(|state| state.downloaded_version.clone()) else { return };
+        if let Some(failure) = words::update_failure(state) {
+            self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(self.kit.text("Update Ready", TypeRole::Body, self.kit.c.overlay_ink));
+            ui.label(self.kit.text(version, TypeRole::Label, ColourRole::TextSecondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let press = kit::button(ui, self.kit, Kind::Secondary, words::restart_label(state), !words::update_disabled(state) && !model.update_pending);
+                self.focus(&press, Focus::Update);
+                if press.clicked() {
+                    self.act(Act::UpdatePress);
+                }
+            });
+        });
     }
 
     fn update_ask(&mut self, ui: &mut Ui) {
         let model = self.model;
         let (Some(state), Some(ask)) = (model.update.as_ref(), model.update_ask.as_ref()) else { return };
         let version = state.downloaded_version.clone().or_else(|| state.available_version.clone()).unwrap_or_default();
-        egui::Frame::new().fill(self.kit.ink(self.kit.c.overlay_ground)).corner_radius(self.kit.radius(self.kit.c.control_radius)).inner_margin(8_i8).show(ui, |ui| {
+        self.card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(self.kit.strong(words::restart_question(&version, state.downgrade), TypeRole::Body, self.kit.c.overlay_ink));
             match words::blocked_reason(Some(state)) {
@@ -633,176 +587,363 @@ impl Draw<'_> {
                 if later.clicked() {
                     self.act(Act::UpdateDismiss);
                 }
-                if self.button(ui, Kind::Primary, words::restart_label(Some(state)), state.install_blocked.is_none() && !model.update_pending) {
-                    self.act(Act::UpdateRestart);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.button(ui, Kind::Primary, "Restart", state.install_blocked.is_none() && !model.update_pending) {
+                        self.act(Act::UpdateRestart);
+                    }
+                });
             });
         });
     }
 
-    fn head(&mut self, ui: &mut Ui, shown: &Head) {
+    fn footer(&mut self, ui: &mut Ui) {
+        self.rule(ui);
         let model = self.model;
-        let dark = self.kit.tokens.mode == scene_style::Mode::Dark;
-        let response = ui
-            .horizontal(|ui| {
-                if shown.glyph {
-                    let glyph = self.pictures.glyph(ui.ctx(), model.snapshot.light(), dark);
-                    ui.add(egui::Image::new((glyph, Vec2::splat(28.0))));
-                } else {
-                    self.flag(ui, shown.flag.as_ref(), &shown.title, FLAG);
+        ui.horizontal(|ui| {
+            if kit::icon_label_button(ui, self.kit, Icon::Monitor, "Open BattlePlan").clicked() {
+                self.act(Act::Open(None));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let settings = kit::icon_button(ui, self.kit, Icon::Settings, "Settings", model.settings.is_some(), None);
+                self.focus(&settings, Focus::Opens(View::Settings));
+                if settings.clicked() {
+                    self.act(Act::View(View::Settings));
                 }
-                ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width() - 90.0);
-                    let title = short(ui, self.kit, &shown.title, ui.available_width());
-                    let label = ui.label(self.kit.strong(title, TypeRole::Body, self.kit.c.overlay_ink));
-                    if label.rect.width() + 1.0 < ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(shown.title.clone(), self.kit.font(TypeRole::Body), Color32::WHITE).size().x) {
-                        label.on_hover_text(&shown.title);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(dot) = shown.dot {
-                            self.dot(ui, dot);
-                        }
-                        if let Some(label) = &shown.label {
-                            ui.label(self.kit.strong(label, TypeRole::Label, self.kit.c.overlay_ink));
-                        }
-                        if let Some(detail) = &shown.detail {
-                            kit::quiet(ui, self.kit, detail);
-                        }
-                    });
-                    if let Some(sizes) = &shown.sizes {
-                        kit::quiet(ui, self.kit, sizes);
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| match shown.action {
-                    Some(HeadAction::Stop) => {
-                        let asking = model.prompting();
-                        let stop = kit::button(ui, self.kit, if asking { Kind::Primary } else { Kind::Secondary }, "■ Stop", true);
-                        stop.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, asking, "Stop"));
-                        self.focus(&stop, Focus::Stop);
-                        if stop.clicked() {
-                            self.act(Act::ToggleAsk);
-                        }
-                    }
-                    Some(HeadAction::Record) => {
-                        if self.button(ui, Kind::Secondary, "● Record", true) {
-                            self.act(Act::Record);
-                        }
-                    }
-                    Some(HeadAction::Open) => {
-                        if self.button(ui, Kind::Primary, "Open", true) {
-                            self.act(Act::Open(model.snapshot.recording.clone()));
-                        }
-                    }
-                    None => {}
-                });
-            })
-            .response;
-        if ui.interact(response.rect, ui.id().with("drag-head"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
+                let waiting = model.recordings.as_ref().map_or(0, |recordings| words::waiting_count(&recordings.unsaved));
+                let label = if waiting > 0 { format!("Recordings, {waiting} Waiting To Save") } else { "Recordings".to_owned() };
+                let recordings = kit::icon_button(ui, self.kit, Icon::List, &label, true, (waiting > 0).then_some(waiting));
+                self.focus(&recordings, Focus::Opens(View::Recordings));
+                if recordings.clicked() {
+                    self.act(Act::View(View::Recordings));
+                }
+            });
+        });
     }
 
     fn main(&mut self, ui: &mut Ui) {
         let model = self.model;
-        let snapshot = &model.snapshot;
-        let shown = words::head(snapshot);
-        self.head(ui, &shown);
-        self.failure(ui);
-        self.snapshot_notices(ui);
-        let prompt = words::stop_prompt_visible(model.prompting(), snapshot);
-        if prompt {
-            egui::Frame::new().fill(self.kit.ink(self.kit.c.overlay_ground)).corner_radius(self.kit.radius(self.kit.c.control_radius)).inner_margin(8_i8).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.question(ui, None);
-            });
-        }
-        ui.add_enabled_ui(!prompt, |ui| {
-            if !prompt {
-                self.prompt_failure(ui);
-            }
-            if shown.campaign
-                && let (Some(campaign), Some(view)) = (&snapshot.campaign, &model.settings)
-            {
-                ui.add_space(self.kit.space(SpaceRole::Sm));
-                kit::group(ui, self.kit, "This Campaign");
-                if let Some(record) = self.switch(ui, "Auto Record", None, words::records_automatically(&view.settings, campaign)) {
-                    self.act(Act::Campaign(campaign.clone(), Some(record), None));
-                }
-                self.row(ui, "Next Time It Loads", |draw, ui| {
-                    if let Some(next) = kit::tabs(ui, draw.kit, "Next Time It Loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
-                        draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
+        let asking = words::stop_prompt_visible(model.prompting(), &model.snapshot) || model.update_asked();
+        self.header(ui);
+        self.body(ui, |draw, ui| {
+            draw.card(ui);
+            let dim = if asking { DIMMED } else { 1.0 };
+            ui.scope(|ui| {
+                ui.set_opacity(dim);
+                ui.add_enabled_ui(!asking, |ui| {
+                    ui.spacing_mut().item_spacing.y = BODY_GAP;
+                    draw.failure(ui);
+                    if !asking {
+                        draw.prompt_failure(ui);
                     }
+                    draw.status_stack(ui);
+                    draw.campaign(ui);
+                    draw.waiting_group(ui);
+                });
+            });
+            draw.update_ready(ui);
+            ui.scope(|ui| {
+                ui.set_opacity(dim);
+                ui.add_enabled_ui(!asking, |ui| draw.footer(ui));
+            });
+        });
+    }
+
+    fn top(&mut self, ui: &mut Ui, title: &str, trailing: impl FnOnce(&mut Self, &mut Ui)) {
+        ui.horizontal(|ui| {
+            let back = kit::icon_button(ui, self.kit, Icon::ChevronLeft, "Back", true, None);
+            self.focus(&back, Focus::Opens(View::Main));
+            if back.clicked() {
+                self.act(Act::View(View::Main));
+            }
+            kit::heading(ui, self.kit, title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| trailing(self, ui));
+        });
+    }
+
+    fn recordings(&mut self, ui: &mut Ui) {
+        self.header(ui);
+        self.body(ui, |draw, ui| {
+            draw.top(ui, "Recordings", |draw, ui| {
+                if kit::icon_button(ui, draw.kit, Icon::Folder, "Show Folder", true, None).clicked() {
+                    draw.act(Act::Folder);
+                }
+            });
+            draw.failure(ui);
+            let model = draw.model;
+            let Some(recordings) = &model.recordings else {
+                if model.failure.is_none() {
+                    draw.status(ui, "reading", &Notice::new(Tone::Busy, "Reading Recordings"), None, true);
+                }
+                return;
+            };
+            egui::ScrollArea::vertical().max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = BODY_GAP;
+                draw.waiting_group(ui);
+                if let Some(unreadable) = &recordings.unreadable {
+                    draw.status(ui, "unreadable", &words::unreadable(unreadable), Some(Act::Relist), !model.relisting);
+                }
+                if !recordings.saved.is_empty() {
+                    let paths: Vec<String> = recordings.saved.iter().map(|row| row.path.clone()).collect();
+                    let folders = words::distinguishing_folders(&paths);
+                    draw.group(ui, Some("Saved"), |draw, ui| {
+                        for (at, (row, folder)) in recordings.saved.iter().zip(folders).enumerate() {
+                            if at > 0 {
+                                draw.rule(ui);
+                            }
+                            draw.saved(ui, row, folder.as_deref());
+                        }
+                    });
+                }
+                if recordings.saved.is_empty() && recordings.unsaved.is_empty() && recordings.unreadable.is_none() {
+                    ui.vertical_centered(|ui| {
+                        ui.label(draw.kit.text("No Recordings", TypeRole::Body, ColourRole::TextTertiary));
+                    });
+                }
+            });
+        });
+    }
+
+    fn unsaved(&mut self, ui: &mut Ui, row: &Unsaved) {
+        let key = format!("{}/{}", row.session, row.campaign);
+        let asking = self.model.confirming_waiting.as_deref() == Some(key.as_str()) && row.status == Row::Waiting;
+        let name = words::recording_name(row.name.as_deref());
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(ROW_HEIGHT + 8.0);
+                self.flag(ui, row.flag.as_ref(), &name, words::name_parts(&name).0, ROW_FLAG);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let room = (ui.available_width() - 130.0).max(60.0);
+                    let font = self.kit.font(TypeRole::Body);
+                    let shown = words::fitted_name(&name, |text| text_width(ui, &font, text) <= room);
+                    let label = ui.label(self.kit.text(shown.clone(), TypeRole::Body, self.kit.c.overlay_ink));
+                    if shown != name {
+                        label.on_hover_text(&name);
+                    }
+                    ui.label(self.kit.text(words::unsaved_meta(row), TypeRole::Label, ColourRole::TextSecondary));
+                });
+                if row.status != Row::Waiting || asking {
+                    return;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.button(ui, Kind::Primary, "Save", true) {
+                        self.act(Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false });
+                    }
+                    let discard = kit::button(ui, self.kit, Kind::Quiet, "Discard\u{2026}", true);
+                    if self.model.focus == Some(Focus::WaitingDiscard) {
+                        discard.request_focus();
+                        self.out.focused = true;
+                    }
+                    if discard.clicked() {
+                        self.act(Act::AskDiscardWaiting(Some(key.clone())));
+                    }
+                });
+            });
+            if asking {
+                kit::body(ui, self.kit, words::waiting_discard_question(row.recording.is_some()));
+                ui.horizontal(|ui| {
+                    let cancel = kit::button(ui, self.kit, Kind::Quiet, "Cancel", true);
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() {
+                        self.act(Act::AskDiscardWaiting(None));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.button(ui, Kind::Danger, "Discard", true) {
+                            self.act(Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: true });
+                        }
+                    });
                 });
             }
         });
-        if model.update_asked() {
-            self.update_ask(ui);
+    }
+
+    fn saved(&mut self, ui: &mut Ui, row: &Saved, folder: Option<&str>) {
+        let name = words::recording_display_name(&row.path);
+        let full = words::qualified_name(folder, &row.path);
+        let menu_open = self.model.row_menu.as_deref() == Some(row.path.as_str());
+        let width = ui.available_width();
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT + 8.0), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(6), self.kit.ink(ColourRole::FillControlHover));
         }
-        let state = model.update.as_ref();
-        let ready = (model.update_ask.is_none() && words::update_action(state) == Some(Action::Install)).then(|| state.and_then(|state| state.downloaded_version.clone())).flatten();
-        if let Some(version) = &ready
-            && !prompt
-        {
-            match words::update_failure(state) {
-                Some(failure) => self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending),
-                None => {
-                    ui.horizontal(|ui| {
-                        let offer = if state.is_some_and(|state| state.downgrade) { "Version" } else { "Update" };
-                        ui.label(self.kit.text(format!("{offer} {version} Ready"), TypeRole::Body, self.kit.c.overlay_ink));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let press = kit::button(ui, self.kit, Kind::Secondary, words::restart_label(state), true);
-                            self.focus(&press, Focus::Update);
-                            if press.clicked() {
-                                self.act(Act::UpdatePress);
-                            }
-                        });
-                    });
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        inner.spacing_mut().item_spacing.x = 10.0;
+        self.flag(&mut inner, row.flag.as_ref(), &name, words::name_parts(&name).0, ROW_FLAG);
+        inner.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let room = (ui.available_width() - kit::icon_side(self.kit) - 8.0).max(60.0);
+            let font = self.kit.font(TypeRole::Body);
+            ui.label(self.kit.text(words::fitted_name(&name, |text| text_width(ui, &font, text) <= room), TypeRole::Body, self.kit.c.overlay_ink));
+            let meta = match folder {
+                Some(folder) => format!("{folder} \u{b7} {}", words::saved_meta(row)),
+                None => words::saved_meta(row),
+            };
+            ui.label(self.kit.text(meta, TypeRole::Label, ColourRole::TextSecondary));
+        });
+        let side = kit::icon_side(self.kit);
+        let more_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), Vec2::splat(side));
+        let more = kit::icon_button_at(&mut inner, self.kit, more_rect, Icon::More, "More");
+        if more.clicked() {
+            self.act(Act::RowMenu(if menu_open { None } else { Some(row.path.clone()) }));
+        } else if response.on_hover_text(format!("{full}\nOpen In BattlePlan")).clicked() {
+            self.act(Act::Open(Some(row.path.clone())));
+        }
+        if menu_open {
+            match kit::menu(ui, self.kit, egui::Id::new(("row menu", &row.path)), more_rect, &["Open In BattlePlan", "Show In Folder"]) {
+                Some(0) => {
+                    self.act(Act::RowMenu(None));
+                    self.act(Act::Open(Some(row.path.clone())));
                 }
+                Some(_) => self.act(Act::Reveal(row.path.clone())),
+                None => {}
             }
         }
-        let waiting = model.recordings.as_ref().map_or(0, |recordings| words::waiting_count(&recordings.unsaved));
-        self.footer(ui, |draw, ui| {
-            let settings = kit::button(ui, draw.kit, Kind::Quiet, "Settings", model.settings.is_some());
-            draw.focus(&settings, Focus::Opens(View::Settings));
-            if settings.clicked() {
-                draw.act(Act::View(View::Settings));
-            }
-            let label = if waiting > 0 { format!("Recordings ({waiting})") } else { "Recordings".to_owned() };
-            let recordings = kit::button(ui, draw.kit, Kind::Quiet, &label, true);
-            recordings.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, if waiting > 0 { format!("Recordings, {waiting} waiting to be saved") } else { "Recordings".to_owned() }));
-            draw.focus(&recordings, Focus::Opens(View::Recordings));
-            if recordings.clicked() {
-                draw.act(Act::View(View::Recordings));
-            }
-            if ready.is_none() && model.update_ask.is_none() && words::update_news(state) {
-                let tooltip = words::update_tooltip(state);
-                let glyph = match state.map(|state| state.status) {
-                    Some(app_update::Status::Downloading) => format!("↓ {}%", state.and_then(|state| state.download_percent).unwrap_or(0.0).floor()),
-                    _ if words::update_failure(state).is_some() => "↓ !".to_owned(),
-                    _ => "↓ •".to_owned(),
-                };
-                let enabled = !words::update_disabled(state) && !model.update_pending;
-                let press = kit::button(ui, draw.kit, Kind::Quiet, &glyph, enabled).on_hover_text(&tooltip);
-                press.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &tooltip));
-                if press.clicked() {
-                    draw.act(Act::UpdatePress);
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        self.header(ui);
+        self.body(ui, |draw, ui| {
+            draw.top(ui, "Settings", |_, _| {});
+            draw.failure(ui);
+            let model = draw.model;
+            let Some(view) = &model.settings else { return };
+            let settings = &view.settings;
+            draw.group(ui, Some("Recording"), |draw, ui| {
+                if let Some(on) = draw.switch_row(ui, "Auto Record", Some(words::AUTO_RECORD_HINT), settings.record_every_campaign) {
+                    draw.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
                 }
+                draw.rule(ui);
+                if let Some(on) = draw.switch_row(ui, "Auto Save", Some(words::AUTO_SAVE_HINT), settings.auto_save) {
+                    draw.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
+                }
+            });
+            let hover = format!("{}\n{}", view.recordings_folder, words::SHARED_WITH_BATTLEPLAN);
+            draw.group(ui, Some("Folders"), |draw, ui| {
+                draw.row(ui, "Recordings Folder", Some(&hover), |draw, ui| {
+                    if draw.button(ui, Kind::Secondary, "Change\u{2026}", true) {
+                        draw.act(Act::SaveFolder);
+                    }
+                    let name = words::folder_name(&view.recordings_folder);
+                    ui.label(draw.kit.text(short(ui, draw.kit, &name, 110.0), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(&hover);
+                });
+            });
+            if let Some(unread) = &view.folders_unread {
+                draw.status(ui, "folders", &words::folders_unreadable(unread), None, true);
+            }
+            draw.group(ui, Some("Start Automatically"), |draw, ui| {
+                if let Some(on) = draw.switch_row(ui, "With Windows", None, view.start_with_windows) {
+                    draw.act(Act::Settings(SettingsPatch { start_with_windows: Some(on), ..SettingsPatch::default() }));
+                }
+                draw.rule(ui);
+                if let Some(on) = draw.switch_row(ui, "With BattlePlan", None, settings.start_with_replay) {
+                    draw.act(Act::Settings(SettingsPatch { start_with_replay: Some(on), ..SettingsPatch::default() }));
+                }
+            });
+            draw.version(ui);
+            if model.update_asked() {
+                draw.update_ask(ui);
             }
         });
     }
+
+    fn version(&mut self, ui: &mut Ui) {
+        let model = self.model;
+        let state = model.update.as_ref();
+        let title = format!("BattlePlan Recorder {}", state.map(|state| state.current_version).unwrap_or_default()).trim_end().to_owned();
+        if let Some(error) = model.update_read.as_deref().filter(|_| state.is_none()) {
+            self.status(ui, "updates unavailable", &words::updates_unavailable(error), Some(Act::UpdateRetry), true);
+            return;
+        }
+        let failure = words::update_failure(state);
+        let row = words::version(state, model.update_pending);
+        self.group(ui, Some("Version"), |draw, ui| {
+            draw.row(ui, &title, None, |draw, ui| {
+                if failure.is_some() {
+                    return;
+                }
+                if let Some(label) = row.button {
+                    let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
+                    let press = kit::button(ui, draw.kit, kind, label, row.enabled);
+                    draw.focus(&press, Focus::UpdateSettings);
+                    if press.clicked() {
+                        draw.act(Act::UpdatePress);
+                    }
+                }
+                if let Some(quantity) = &row.quantity {
+                    ui.label(draw.kit.text(quantity, TypeRole::Label, ColourRole::TextSecondary));
+                }
+                ui.label(draw.kit.text(&row.status, TypeRole::Label, ColourRole::TextSecondary));
+                if row.busy {
+                    draw.dot(ui, Dot::Spin);
+                }
+            });
+        });
+        if let Some(failure) = failure {
+            self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
+        }
+    }
+}
+
+pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, Option<Act>)> {
+    let mut rows: Vec<(&'static str, Notice, Option<Act>)> = Vec::new();
+    if let Some(problem) = &snapshot.problem {
+        let files = problem.failure() && snapshot.session.is_some();
+        let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
+        let again = (problem.title == words::NOT_CONNECTED).then_some(Act::Record);
+        rows.push(("problem", Notice { fix, ..problem.clone() }, again));
+    }
+    if let Some(behind) = snapshot.behind.filter(|_| snapshot.live()) {
+        rows.push(("behind", Notice::warning("Falling Behind").quantity(words::hours_text(behind)).reason("The game is ahead of what has been written. It catches up when the game slows."), None));
+    }
+    if let Some(build) = &snapshot.build_warning {
+        rows.push(("build", Notice::warning("Unrecognised Game Build").details(build.as_str()), None));
+    }
+    if let Some(omitted) = words::omitted(snapshot.omitted.as_ref()) {
+        rows.push(("omitted", omitted, None));
+    }
+    if let Some(unread) = &snapshot.folders_unread {
+        rows.push(("folders", words::folders_unreadable(unread), None));
+    }
+    rows.sort_by_key(|(_, notice, _)| match notice.tone {
+        Tone::Error => 0,
+        Tone::Warning => 1,
+        Tone::Busy => 2,
+        Tone::Quiet => 3,
+    });
+    rows
 }
 
 pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
     let mut draw = Draw { kit, model, now, pictures, out: Out::default() };
+    ui.spacing_mut().item_spacing.y = 0.0;
     if model.compact {
         draw.compact(ui);
     } else {
         match model.view {
             View::Recordings => draw.recordings(ui),
-            View::Record if model.settings.is_some() => draw.record(ui),
             View::Settings if model.settings.is_some() => draw.settings(ui),
             _ => draw.main(ui),
         }
     }
     draw.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::Snapshot;
+
+    #[test]
+    fn falling_behind_and_an_unrecognised_build_reach_the_panels_status_rows_worst_first() {
+        let snapshot = Snapshot { phase: Phase::Recording, behind: Some(14), build_warning: Some("build 1.16.4 unknown".into()), problem: Some(Notice::failed(words::HOURS_NOT_RECORDED).quantity("2 Hours")), folders_unread: Some("folders.json: expected value".into()), ..Snapshot::default() };
+        let titles: Vec<String> = rows(&snapshot).into_iter().map(|(_, notice, _)| notice.title).collect();
+        assert_eq!(titles, [words::HOURS_NOT_RECORDED, "Falling Behind", "Unrecognised Game Build", words::FOLDERS_UNREADABLE]);
+        let quantity = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").and_then(|(_, notice, _)| notice.quantity);
+        assert_eq!(quantity.as_deref(), Some("14 Hours"));
+        assert!(rows(&Snapshot { phase: Phase::Recording, ..Snapshot::default() }).is_empty(), "nothing shows for a healthy recording");
+        let saving = Snapshot { phase: Phase::Saving, behind: Some(14), ..Snapshot::default() };
+        assert!(rows(&saving).is_empty(), "falling behind is only while recording");
+    }
 }

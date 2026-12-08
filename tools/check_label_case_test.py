@@ -78,6 +78,11 @@ class Refusals(unittest.TestCase):
         ])
 
     def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):
+        empties = """fn f(b: &mut TableBuilder) { b.empty("No raids match these settings.", None); b.empty(EMPTY, None); b.empty(&why, None); }
+const EMPTY: &str = "No Matching Raids";
+const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this date." };"""
+        found = [(site, label) for _, site, label, _ in lc.refusals(empties)]
+        self.assertEqual(found, [("empty label", "No raids match these settings."), ("TableLook empty", "No contracts at this date.")], "a widget's empty state is a short Title Case label, never a sentence")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))
@@ -181,6 +186,27 @@ class Scan(unittest.TestCase):
             path.write_text('const A: OptionSpec = OptionSpec { name: "a", label: "Area Fill", kind: K };\n', encoding="utf-8")
             pending = [line for line in lc.scan(root) if line.startswith(name)]
         self.assertEqual(pending, [f"{name}: listed in PENDING but every label is in Title Case; remove it from the list"])
+
+
+class StatusNames(unittest.TestCase):
+    STATUS = """fn plate(m: &mut Menu) {
+    let a = Status::failed("Map couldn’t open");
+    let b = Status::new(StatusTone::Busy, "Opening The Campaign").action("try again").quantity("2 chosen");
+    let c = chrome_controls::status::failure("Export Failed", "retry", why);
+    hud.show_pill("First person".into(), false, now);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "copy details"));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "a sentence a label may hold"));
+    feed.action("view");
+}
+"""
+
+    def test_status_names_and_hud_pills_are_read_everywhere_and_actions_and_button_names_where_the_user_sees_them(self):
+        found = lambda calls, tables: [(site, label) for _, site, label, _ in lc.refusals(self.STATUS, calls, tables)]
+        self.assertEqual(found(False, False), [("failed label", "Map couldn’t open"), ("failure label", "retry"), ("show_pill label", "First person")])
+        self.assertEqual(found(True, False), [("failed label", "Map couldn’t open"), ("failure label", "retry"), ("show_pill label", "First person"), ("labeled name", "copy details")])
+        self.assertIn(("action label", "try again"), found(True, True))
+        self.assertIn(("quantity label", "2 chosen"), found(True, True))
+        self.assertNotIn(("action label", "view"), found(True, False), "elsewhere .action(...) takes keys")
 
 
 if __name__ == "__main__":

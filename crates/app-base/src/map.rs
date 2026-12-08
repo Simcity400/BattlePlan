@@ -20,7 +20,7 @@ pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
 pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
-pub const COULD_NOT_OPEN: &str = "The Map Couldn’t Open This Campaign";
+pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
@@ -117,7 +117,7 @@ pub struct MapView {
     held: Option<Held>,
     pub given: Option<Given>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
-    style: Option<(scene_style::Tokens, scene_style::FamilyStyles)>,
+    style: Option<(scene_style::Tokens, scene_style::FamilyStyles, bool)>,
     pub refused: Option<String>,
     pub layers_refused: Option<String>,
     pub opened: u64,
@@ -150,10 +150,10 @@ impl MapView {
         Self { held: None, given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, destroyed: 0 }
     }
 
-    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
-        self.style = Some((tokens.clone(), styles.clone()));
+    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles, reduced: bool) {
+        self.style = Some((tokens.clone(), styles.clone(), reduced));
         if let Some(held) = &mut self.held {
-            held.map.restyle(tokens, styles);
+            held.map.restyle(tokens, styles, reduced);
         }
     }
 
@@ -167,8 +167,8 @@ impl MapView {
         let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
         map.muted(host.muted);
         map.diagnostics(host.diagnostics);
-        if let Some((tokens, styles)) = &self.style {
-            map.restyle(tokens, styles);
+        if let Some((tokens, styles, reduced)) = &self.style {
+            map.restyle(tokens, styles, *reduced);
         }
         apply(&mut map, &camera);
         map.context().enable_accesskit();
@@ -182,6 +182,18 @@ impl MapView {
             return video_export::Readiness::Failed(vec![video_export::readiness::Failed { placement: Some(placement), name: NO_MAP_OPEN.to_owned() }]);
         };
         held.map.export(view, frame, placement, given.showing.branch)
+    }
+
+    pub fn place(&mut self, place: Place) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.place(place.x, place.z, place.height);
+        }
+    }
+
+    pub fn interface_scale(&mut self, scale: Option<f32>) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.interface_scale(scale);
+        }
     }
 
     pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {

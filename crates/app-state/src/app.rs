@@ -142,6 +142,7 @@ pub enum AppEvent {
     Pages(PagesEvent),
     LayoutsWrite(SaveEvent<PagesDocument>),
     Frames(FramesEvent),
+    Expand(crate::frame::Expand),
     Assign(PlacementId, PathBuf),
     ResetWidget(PlacementId),
     ExportOf(Target),
@@ -152,6 +153,7 @@ pub enum AppEvent {
     Settings(Settings),
     MapChoice(crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
+    FoldersShared(Folders),
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
@@ -160,6 +162,8 @@ pub enum AppEvent {
     MapBorrowed(bool),
     Visible(bool),
     Width(u32),
+    #[serde(skip)]
+    TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
 }
 
@@ -186,8 +190,8 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::FoldersChecked { .. } => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -216,15 +220,16 @@ impl AppEvent {
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) | AppEvent::Speeds(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
-            AppEvent::Frames(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
+            AppEvent::Frames(_) | AppEvent::Expand(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
+            AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
         }
     }
@@ -264,10 +269,13 @@ pub struct App {
     input: Input,
     details: Details,
     width: u32,
+    timeline_span: Option<playback_clock::Extent>,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     map: Map,
     popout: PopOut,
     chosen: BTreeMap<crate::layout::PageId, PlacementId>,
+    expanded: BTreeMap<crate::layout::PageId, PlacementId>,
+    expanded_for: Option<RecordingId>,
     place: Option<MapSurface>,
     borrowed: bool,
     notices: Notices,
@@ -340,10 +348,13 @@ impl App {
             input: Input::default(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
+            timeline_span: None,
             headers: BTreeMap::new(),
             map: Map::default(),
             popout: PopOut::default(),
             chosen: BTreeMap::new(),
+            expanded: BTreeMap::new(),
+            expanded_for: None,
             place: None,
             borrowed: false,
             notices: Notices::new(notices),
@@ -420,7 +431,7 @@ impl App {
     }
 
     pub fn speed_surface(&self) -> crate::speeds::Surface {
-        if self.page() == Location::Map { crate::speeds::Surface::Map } else { crate::speeds::Surface::Pages }
+        if self.page() == Location::Map || self.place == Some(MapSurface::PopOut) { crate::speeds::Surface::Map } else { crate::speeds::Surface::Pages }
     }
 
     pub fn speed_scale(&self) -> Scale {
@@ -606,6 +617,10 @@ impl App {
         self.headers.iter().map(|(role, (_, header))| (*role, header))
     }
 
+    pub fn timeline_span(&self) -> Option<playback_clock::Extent> {
+        self.timeline_span
+    }
+
     pub fn map_options(&self) -> ViewerOptions {
         let kept = self.map.kept().options.clone().unwrap_or_default();
         let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {
@@ -624,6 +639,49 @@ impl App {
             _ => None,
         };
         MapWrite { status: self.settings.status(), why, unsaved: self.settings.value().map.choices.differing(&self.settings.disk().map.choices) }
+    }
+
+    pub fn expanded(&self) -> Option<PlacementId> {
+        let page = self.pages.shown();
+        if matches!(self.pages.edit(page), crate::pages::Edit::Editing { .. }) {
+            return None;
+        }
+        self.expanded.get(page).copied().filter(|id| self.pages.placement(*id).is_some())
+    }
+
+    fn expand(&mut self, event: crate::frame::Expand) -> Outcome<AppEffect> {
+        use crate::frame::Expand;
+        let page = self.pages.shown().clone();
+        match event {
+            Expand::Toggle(id) => {
+                if self.pages.placement(id).is_none() {
+                    return Outcome::refuse(crate::pages::NO_WIDGET);
+                }
+                if self.campaigns.shown().is_none() || matches!(self.pages.edit(&page), crate::pages::Edit::Editing { .. }) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                if self.expanded.get(&page) == Some(&id) {
+                    self.expanded.remove(&page);
+                    return Outcome::none();
+                }
+                self.expanded.insert(page, id);
+                Outcome::Applied(self.input.step(InputEvent::Focus(Surface::Widget(id))).effects().into_iter().map(AppEffect::Input).collect())
+            }
+            Expand::Restore => match self.expanded.remove(&page) {
+                Some(_) => Outcome::none(),
+                None => Outcome::Ignored(Ignored::Unchanged),
+            },
+        }
+    }
+
+    fn follow_expanded(&mut self) {
+        let recording = self.campaigns.shown().map(|(recording, _)| recording.id.clone());
+        if recording != self.expanded_for {
+            self.expanded.clear();
+            self.expanded_for = recording;
+        }
+        let pages = &self.pages;
+        self.expanded.retain(|page, id| pages.placements_of(page).is_some_and(|placed| placed.iter().any(|placement| placement.id == *id)));
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
@@ -720,6 +778,7 @@ impl App {
                 break;
             }
         }
+        self.follow_expanded();
         self.follow_header(at, effects);
         self.follow_maps(effects);
         self.follow_grab(effects);
@@ -1095,7 +1154,16 @@ impl App {
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
-            AppEvent::Pages(event) => self.paged(event),
+            AppEvent::Pages(event) => {
+                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
+                let page = self.pages.shown().clone();
+                let outcome = self.paged(event);
+                if restores && outcome.applied() {
+                    self.expanded.remove(&page);
+                }
+                outcome
+            }
+            AppEvent::Expand(event) => self.expand(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
                 if let Err(refusal) = self.assignable(id, &change) {
@@ -1119,7 +1187,7 @@ impl App {
                 let map = matches!(target, crate::export::Target::Map);
                 let place = map.then(|| self.map.kept().place).flatten();
                 let options = if map { self.map_options() } else { ViewerOptions::default() };
-                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: options };
+                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: Box::new(options), span: self.timeline_span, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1210,6 +1278,16 @@ impl App {
                     outcome => outcome,
                 }
             }
+            AppEvent::FoldersShared(shared) => {
+                let mut next = self.settings.value().clone();
+                let (shared, _) = shared.kept(self.paths);
+                next.folders.user = shared.user;
+                next.folders.recordings = shared.recordings;
+                match self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings) {
+                    Outcome::Ignored(Ignored::Unchanged) => Outcome::none(),
+                    outcome => outcome,
+                }
+            }
             AppEvent::Theme(ThemeEvent::Begin { .. }) if matches!(self.files.state(), crate::files::Files::Busy { job: Job::ImportTheme { .. }, .. }) => Outcome::refuse(WAIT_FOR_IMPORT),
             AppEvent::Theme(event) => match self.theme_step(event) {
                 Ok(effects) => Outcome::Applied(effects),
@@ -1248,6 +1326,13 @@ impl App {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 self.width = width;
+                Outcome::none()
+            }
+            AppEvent::TimelineSpan(span) => {
+                if self.timeline_span == span {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.timeline_span = span;
                 Outcome::none()
             }
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),

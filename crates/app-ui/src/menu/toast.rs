@@ -71,7 +71,7 @@ pub fn body(m: &mut Menu<'_>, toast: &Toast<'_>) -> Outcome {
             let reduced = m.kit.reduced;
             m.ring(c.menu_icon_size, countdown.share(reduced), c.overlay_ink);
         }
-        if toast.lasts && m.ghost(toast.id.with("close"), Icon::Close, CLOSE, false, c.button_small_height, c.popover_small_icon_size).clicked() {
+        if toast.lasts && m.icon_button(toast.id.with("close"), Icon::Close, CLOSE, false, crate::components::Availability::Open).clicked() {
             outcome = Outcome::Closed;
         }
     });

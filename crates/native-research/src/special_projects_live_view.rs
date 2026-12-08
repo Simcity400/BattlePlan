@@ -13,7 +13,7 @@ use crate::projects::{
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
-pub const NONE: &str = "No special projects at this date.";
+pub const NONE: &str = "No Special Projects";
 
 const READS: &[Read] = &[Read { dataset: &PROJECTS, params: &[] }, LABELS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY];

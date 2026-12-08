@@ -48,6 +48,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
     let time_prefix = format!("{title}: time, ");
     let view_prefix = format!("{title} view: ");
     let measure_prefix = format!("{title}: measure, ");
+    let expand_names = [widget_core::Expand::Expand, widget_core::Expand::Restore].map(|expand| format!("{} {title}", expand.label()));
     for node in semantics {
         if node.bounds.is_empty() {
             continue;
@@ -57,6 +58,8 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
             scene_marks::Role::Button => {
                 if node.name == menu_name {
                     controls.menu = Some(mapped);
+                } else if expand_names.contains(&node.name) {
+                    controls.expand = Some(mapped);
                 } else if node.name == grip_name {
                     controls.grip = Some(mapped);
                 } else if node.name == country_name {
@@ -96,7 +99,7 @@ impl Seen {
         self.rebuilt = 0;
         let mut moved = false;
         let mut live = HashSet::with_capacity(widgets.len());
-        for (at, widget) in widgets.iter().enumerate() {
+        for (at, widget) in widgets.iter().enumerate().filter(|(_, widget)| !widget.excluded) {
             live.insert(widget.placement);
             let epoch = dashboard.semantics_epoch(at);
             let shown = dashboard.shown_rect(widget);
@@ -145,10 +148,11 @@ impl Seen {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
             _ => None,
         };
-        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some() || !spot.held.is_empty()) || self.spots.len() != widgets.len() {
+        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some() || !spot.held.is_empty()) || self.spots.len() != live.len() {
             self.spots = widgets
                 .iter()
                 .enumerate()
+                .filter(|(_, widget)| !widget.excluded)
                 .filter_map(|(at, widget)| {
                     let held = self.widgets.get(&widget.placement)?;
                     let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten();
@@ -158,6 +162,13 @@ impl Seen {
                 })
                 .collect();
         }
+    }
+
+    pub fn on_header_background(&self, placement: PlacementId, px: [f32; 2]) -> bool {
+        let Some(held) = self.widgets.get(&placement) else { return false };
+        let at = scene_marks::Point::new(px[0] - held.rect.x0, px[1] - held.rect.y0);
+        let header = scene_marks::Rect::new(0.0, 0.0, held.rect.width(), held.scale.1);
+        header.contains(at) && !held.semantics.iter().any(|node| node.role == scene_marks::Role::Button && node.bounds.contains(at))
     }
 
     pub fn frames(&self) -> &[Frame] {

@@ -117,6 +117,8 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map: map.as_ref(),
         map_refused: None,
         map_loading,
+        pin_calendar: None,
+        updating: None,
         map_tile: None,
         grid_height: 0.0,
         semantics: &[],
@@ -615,7 +617,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
         .expect("the choice is written");
     app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(token, "Access is denied.".into())));
     run_chrome(&mut chrome, &app, None, Vec::new());
-    assert_eq!(app_shell::map_rows::failure_text(&app.map_write()).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
+    assert_eq!(app_shell::map_rows::failure_text(&app.map_write()).as_deref(), Some("Couldn’t save your change to shadows."), "the failure names the setting, and its cause is kept for Details");
     let retry = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
     let acts = run_chrome(&mut chrome, &app, None, vec![retry]);
     assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::SettingsWrite(SaveEvent::Retry))), "Try again writes the settings again");

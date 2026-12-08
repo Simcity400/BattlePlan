@@ -604,14 +604,14 @@ fn revision_of(value: &Value) -> Option<Revision> {
     })
 }
 
-fn recording_stem(replay: &Recorded, naming: Naming<'_>, multiplayer: bool) -> Result<String> {
+fn recording_name(replay: &Recorded, naming: Naming<'_>, multiplayer: bool) -> Result<crate::recording_name::RecordingName> {
     let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Publication);
     let name = crate::recording_name::recording_name(replay, naming.localisation, multiplayer)
         .map_err(|error| error.to_string())?;
     if let Some(report) = naming.report {
         report(name.by_tag.as_deref());
     }
-    Ok(name.stem())
+    Ok(name)
 }
 
 fn keeps_name(

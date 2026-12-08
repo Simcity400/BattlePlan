@@ -51,7 +51,8 @@ fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state
         }
     }
     let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
-    Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings }, set_aside))
+    let shared = replay_settings::shared_folders::Store::in_folders(entered).map_err(|error| error.to_string())?;
+    Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
 
 fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {

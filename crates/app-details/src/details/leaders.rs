@@ -41,7 +41,7 @@ pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
 pub const LIVE: &str = "Live";
-pub const PIN_HERE: &str = "Pin To This Date";
+pub const PIN_DATE: &str = "Pin To A Date…";
 pub const PINNED_AT: &str = "Pinned To";
 pub const TIME_NAME: &str = "Time";
 pub const SETTINGS_NAME: &str = "Window Settings";
@@ -114,7 +114,7 @@ pub enum Hit {
     Next,
     Time,
     Live,
-    PinHere,
+    PinDate,
     Pin,
     Gear,
     Columns(DossierColumns),
@@ -137,7 +137,7 @@ pub fn key(hit: Hit) -> Key {
         Hit::Next => Key::of("leader dossier next"),
         Hit::Time => Key::of("leader dossier time"),
         Hit::Live => Key::of("leader dossier live"),
-        Hit::PinHere => Key::of("leader dossier pin here"),
+        Hit::PinDate => Key::of("leader dossier pin date"),
         Hit::Pin => Key::of("leader dossier pin"),
         Hit::Gear => Key::of("leader dossier gear"),
         Hit::Columns(columns) => Key::of(("leader dossier columns", columns as u8)),
@@ -153,7 +153,7 @@ const FOCUS_ORDER: [Hit; 15] = [
     Hit::Next,
     Hit::Time,
     Hit::Live,
-    Hit::PinHere,
+    Hit::PinDate,
     Hit::Pin,
     Hit::Gear,
     Hit::Columns(DossierColumns::One),
@@ -337,6 +337,7 @@ struct Laid {
     build: Build,
     hits: Vec<(Rect, Hit)>,
     nodes: Vec<crate::access::Node>,
+    states: Vec<crate::access::Control>,
     body: Rect,
     content_height: f32,
     wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
@@ -347,6 +348,7 @@ pub struct Held {
     pub hour: i32,
     pub following: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scroll: f32,
     pub pin_notice: Option<String>,
     pub menu: Option<Menu>,
@@ -370,6 +372,7 @@ impl Held {
             hour,
             following,
             focus: None,
+            keys: false,
             scroll: 0.0,
             pin_notice: None,
             menu: None,
@@ -400,7 +403,12 @@ impl Held {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, reverse: bool) -> bool {
+        self.keys = true;
         let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| *h != Hit::Title && self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
@@ -547,6 +555,21 @@ impl Leaders {
             held.pin_notice = notice;
             held.drawn = None;
         }
+    }
+
+    pub fn pin_at(&mut self, id: DetailId, hour: i32) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.following = false;
+            held.hour = hour;
+            held.pin_notice = None;
+            held.drawn = None;
+        }
+    }
+
+    pub fn hit_rect(&self, id: DetailId, hit: Hit) -> Option<Rect> {
+        let held = self.held.get(&id)?;
+        let local = held.laid.as_ref()?.hits.iter().find(|(_, h)| *h == hit).map(|(rect, _)| *rect)?;
+        Some(Rect::new(held.rect.x0 + local.x0, held.rect.y0 + local.y0, held.rect.x0 + local.x1, held.rect.y0 + local.y1))
     }
 
     pub fn toggle_menu(&mut self, id: DetailId, menu: Menu) {
@@ -827,7 +850,7 @@ impl Leaders {
                     .filter(|node| node.bounds.y1 <= laid.body.y0 || (node.bounds.y1 > laid.body.y0 && node.bounds.y0 < laid.body.y1))
                     .map(|node| crate::access::Node { key: node.key, parent: node.parent, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes, controls: laid.states.clone() })
             })
             .collect()
     }
@@ -1069,6 +1092,8 @@ struct Pen<'a> {
     b: SceneBuilder,
     hits: Vec<(Rect, Hit)>,
     nodes: Vec<crate::access::Node>,
+    states: Vec<crate::access::Control>,
+    kit: super::controls::Look<'a>,
     wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
     tokens: &'a Tokens,
     text: &'a dyn TextMeasure,
@@ -1129,6 +1154,7 @@ impl Pen<'_> {
 
 struct Frame {
     focus: Option<Hit>,
+    keys: bool,
     pointer: Option<[f32; 2]>,
 }
 
@@ -1136,32 +1162,22 @@ impl Frame {
     fn hovered(&self, rect: Rect) -> bool {
         self.pointer.is_some_and(|p| contains(rect, p))
     }
+
+    fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
 }
 
-fn icon_button(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, hit: Hit, rect: Rect, icon: Icon, on: bool, disabled: bool) {
-    let c = &styles.chrome;
-    let radius = pen.tokens.radius.get(c.control_radius);
-    let band = if on { Some(c.button_press_band) } else if frame.hovered(rect) && !disabled { Some(c.button_hover_band) } else { None };
-    if let Some(band) = band {
-        let colour = pen.ink(band);
-        pen.b.rect(key(hit).child("band"), rect, &RectStyle::fill(colour).radius(radius));
-    }
-    let glyph = styles.frame.icon_size;
-    let inner = Rect::new(rect.x0 + (rect.width() - glyph) / 2.0, rect.y0 + (rect.height() - glyph) / 2.0, rect.x0 + (rect.width() + glyph) / 2.0, rect.y0 + (rect.height() + glyph) / 2.0);
-    let mut colour = pen.ink(ColourRole::TextSecondary);
-    if disabled {
-        colour = colour.with_alpha(c.disabled_opacity);
-    }
-    icons::paint(&mut pen.b, key(hit), inner, icon, colour);
-    focus_ring(pen, frame, styles, hit, rect);
+#[expect(clippy::too_many_arguments, reason = "draws one header icon button through the kit from its hit, place, glyph and state")]
+fn icon_button(pen: &mut Pen<'_>, frame: &Frame, hit: Hit, rect: Rect, icon: Icon, name: &str, on: bool, enabled: bool) -> crate::access::Node {
+    let kit = pen.kit;
+    super::controls::icon_button_at(&mut pen.b, &kit, &super::controls::IconButton { key: key(hit), rect, icon, name, enabled, focused: frame.ring(hit) }, super::controls::Pointer { hovered: frame.hovered(rect), pressed: on })
 }
 
-fn focus_ring(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, hit: Hit, rect: Rect) {
-    if frame.focus == Some(hit) {
-        let c = &styles.chrome;
-        let colour = pen.ink(c.focus_line);
-        let radius = pen.tokens.radius.get(c.control_radius);
-        pen.b.rect(key(hit).child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(c.focus_stroke, colour));
+fn focus_ring(pen: &mut Pen<'_>, frame: &Frame, hit: Hit, rect: Rect) {
+    if frame.ring(hit) {
+        let kit = pen.kit;
+        super::controls::ring(&mut pen.b, &kit, key(hit), rect);
     }
 }
 
@@ -1192,18 +1208,20 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, 
         rect
     };
     let close = place(&mut right);
-    icon_button(pen, frame, styles, Hit::Close, close, Icon::Close, false, false);
+    let node = icon_button(pen, frame, Hit::Close, close, Icon::Close, CLOSE_NAME, false, true);
+    pen.nodes.push(node);
     pen.hits.push((close, Hit::Close));
-    pen.node(key(Hit::Close), egui::accesskit::Role::Button, true, CLOSE_NAME, None, close);
     let gear = place(&mut right);
-    icon_button(pen, frame, styles, Hit::Gear, gear, Icon::Settings, held.menu == Some(Menu::Gear), false);
+    let node = icon_button(pen, frame, Hit::Gear, gear, Icon::Settings, SETTINGS_NAME, held.menu == Some(Menu::Gear), true);
+    pen.nodes.push(node);
+    pen.states.push(crate::access::Control::pressed(key(Hit::Gear), held.menu == Some(Menu::Gear)));
     pen.hits.push((gear, Hit::Gear));
-    pen.node(key(Hit::Gear), egui::accesskit::Role::Button, true, SETTINGS_NAME, None, gear);
     let pin = place(&mut right);
-    icon_button(pen, frame, styles, Hit::Pin, pin, Icon::Plus, false, pin_refused.is_some());
-    pen.hits.push((pin, Hit::Pin));
     let pin_name = pin_refused.map_or_else(|| PIN_NAME.to_owned(), |why| format!("Can’t pin: {why}"));
-    pen.node(key(Hit::Pin), egui::accesskit::Role::Button, pin_refused.is_none(), &pin_name, pin_refused.map(str::to_owned), pin);
+    let mut node = icon_button(pen, frame, Hit::Pin, pin, Icon::Plus, &pin_name, false, pin_refused.is_none());
+    node.value = pin_refused.map(str::to_owned);
+    pen.nodes.push(node);
+    pen.hits.push((pin, Hit::Pin));
     right -= f.title_gap;
 
     let chip_label = if held.following { LIVE.to_owned() } else { format_day(held.hour) };
@@ -1212,11 +1230,9 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, 
     let chevron = f.chevron_size;
     let chip_w = c.tab_pad_x + dot + c.tab_gap + shaped.width + c.tab_gap + chevron + c.tab_pad_x;
     let chip = Rect::new(right - chip_w, cy, right, cy + control);
-    let pill = pen.tokens.radius.get(c.round_radius);
     let open = held.menu == Some(Menu::Time);
-    let band = if open { c.button_press_band } else if frame.hovered(chip) { c.button_hover_band } else { c.button_band };
-    let (band, line) = (pen.ink(band), pen.ink(c.control_line));
-    pen.b.rect(key(Hit::Time).child("band"), chip, &RectStyle::fill(band).radius(pill).stroke(c.control_stroke, line));
+    let kit = pen.kit;
+    super::controls::chip_face(&mut pen.b, &kit, key(Hit::Time), chip, super::controls::Pointer { hovered: frame.hovered(chip), pressed: open }, frame.ring(Hit::Time));
     let dx = chip.x0 + c.tab_pad_x;
     let dot_rect = Rect::new(dx, chip.y0 + (control - dot) / 2.0, dx + dot, chip.y0 + (control + dot) / 2.0);
     let accent = pen.ink(ColourRole::Accent);
@@ -1229,8 +1245,7 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, 
     pen.b.text(key(Hit::Time), Point::new(dot_rect.x1 + c.tab_gap, baseline(chip.y0, control, &shaped)), &shaped, primary);
     let cx = chip.x1 - c.tab_pad_x - chevron;
     let tertiary = pen.ink(ColourRole::TextTertiary);
-    icons::paint(&mut pen.b, key(Hit::Time).child("chevron"), Rect::new(cx, chip.y0 + (control - chevron) / 2.0, cx + chevron, chip.y0 + (control + chevron) / 2.0), Icon::ChevronDown, tertiary);
-    focus_ring(pen, frame, styles, Hit::Time, chip);
+    icons::draw_marks(&mut pen.b, key(Hit::Time).child("chevron"), Rect::new(cx, chip.y0 + (control - chevron) / 2.0, cx + chevron, chip.y0 + (control + chevron) / 2.0), Icon::ChevronDown, tertiary);
     pen.hits.push((chip, Hit::Time));
     pen.node(key(Hit::Time), egui::accesskit::Role::ComboBox, true, TIME_NAME, Some(chip_label), chip);
     right = chip.x0 - f.title_gap;
@@ -1238,19 +1253,19 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, 
     if matches!(read, Some(Read::Ready(d)) if d.choices.len() > 1) {
         let next = place(&mut right);
         let prev = place(&mut right);
-        icon_button(pen, frame, styles, Hit::Prev, prev, Icon::ChevronLeft, false, false);
-        icon_button(pen, frame, styles, Hit::Next, next, Icon::ChevronRight, false, false);
+        let node = icon_button(pen, frame, Hit::Prev, prev, Icon::ChevronLeft, PREV_NAME, false, true);
+        pen.nodes.push(node);
+        let node = icon_button(pen, frame, Hit::Next, next, Icon::ChevronRight, NEXT_NAME, false, true);
+        pen.nodes.push(node);
         pen.hits.push((prev, Hit::Prev));
         pen.hits.push((next, Hit::Next));
-        pen.node(key(Hit::Prev), egui::accesskit::Role::Button, true, PREV_NAME, None, prev);
-        pen.node(key(Hit::Next), egui::accesskit::Role::Button, true, NEXT_NAME, None, next);
         right = prev.x0 - f.title_gap;
     }
 
     let glyph = f.icon_size;
     let mut x = f.header_pad_left;
     let secondary = pen.ink(ColourRole::TextSecondary);
-    icons::paint(&mut pen.b, Key::of("leader dossier header icon"), Rect::new(x, (height - glyph) / 2.0, x + glyph, (height + glyph) / 2.0), Icon::Medal, secondary);
+    icons::draw_marks(&mut pen.b, Key::of("leader dossier header icon"), Rect::new(x, (height - glyph) / 2.0, x + glyph, (height + glyph) / 2.0), Icon::Medal, secondary);
     x += glyph + f.title_gap;
     let title = window_title(read);
     let career = career_of(read);
@@ -1285,25 +1300,17 @@ fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, co
     let mut y = top + pad;
     pen.line(Key::of("leader dossier menu heading"), heading, c.group_font, c.group_ink, inner_x, y, row, Some(inner_x1 - inner_x));
     y += row;
-    let radius = pen.tokens.radius.get(c.control_radius);
     match which {
         Menu::Time => {
-            for (hit, label, on) in [(Hit::Live, LIVE, held.following), (Hit::PinHere, PIN_HERE, !held.following)] {
+            for (hit, label, on) in [(Hit::Live, LIVE, held.following), (Hit::PinDate, PIN_DATE, !held.following)] {
                 let r = Rect::new(x0 + pad, y, x1 - pad, y + row);
-                if on || frame.hovered(r) {
-                    let band = pen.ink(if on { c.menu_selected_band } else { c.row_hover_band });
-                    pen.b.rect(key(hit).child("band"), r, &RectStyle::fill(band).radius(radius));
-                }
-                let shown = if hit == Hit::PinHere && !held.following { format!("{PINNED_AT} {}", format_day(held.hour)) } else { label.to_owned() };
-                pen.line(key(hit), &shown, c.button_font, c.row_ink, inner_x, y, row, Some(inner_x1 - inner_x));
-                if on {
-                    let glyph = c.widget_menu_icon_size;
-                    let accent = pen.ink(ColourRole::Accent);
-                    icons::paint(&mut pen.b, key(hit).child("check"), Rect::new(inner_x1 - glyph, y + (row - glyph) / 2.0, inner_x1, y + (row + glyph) / 2.0), Icon::Check, accent);
-                }
-                focus_ring(pen, frame, styles, hit, r);
+                let shown = if hit == Hit::PinDate && !held.following { format!("{PINNED_AT} {}", format_day(held.hour)) } else { label.to_owned() };
+                let kit = pen.kit;
+                let (mut node, state) = super::controls::row(&mut pen.b, &kit, &super::controls::Row { key: key(hit), rect: r, label: &shown, selected: on, hovered: frame.hovered(r), focused: frame.ring(hit) });
+                node.value = on.then(|| "selected".to_owned());
+                pen.nodes.push(node);
+                pen.states.push(state);
                 pen.hits.push((r, hit));
-                pen.node(key(hit), egui::accesskit::Role::MenuItemRadio, true, &shown, on.then(|| "selected".to_owned()), r);
                 y += row;
             }
         }
@@ -1314,24 +1321,19 @@ fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, co
             let total = widths.iter().sum::<f32>() + c.tab_gap + c.tab_track_pad * 2.0;
             let seg = row - c.tab_track_pad * 2.0;
             let track = Rect::new(inner_x1 - total, y, inner_x1, y + row);
-            let chip = pen.tokens.radius.get(c.chip_radius);
-            let band = pen.ink(c.tab_track_band);
-            pen.b.rect(Key::of("leader dossier columns track"), track, &RectStyle::fill(band).radius(chip));
+            let kit = pen.kit;
+            super::controls::track(&mut pen.b, &kit, Key::of("leader dossier columns track"), track);
             let mut x = track.x0 + c.tab_track_pad;
             for ((which, label), width) in labels.into_iter().zip(widths) {
                 let r = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg);
                 let hit = Hit::Columns(which);
                 let on = columns == which;
-                if on || frame.hovered(r) {
-                    let band = pen.ink(if on { c.tab_selected_band } else { c.row_hover_band });
-                    pen.b.rect(key(hit).child("band"), r, &RectStyle::fill(band).radius(chip));
-                }
-                let shaped = pen.shape(label, c.tab_font, None);
-                let colour = pen.ink(if on { c.tab_selected_ink } else { c.tab_ink });
-                pen.b.text(key(hit), Point::new(r.x0 + (r.width() - shaped.width) / 2.0, baseline(r.y0, r.height(), &shaped)), &shaped, colour);
-                focus_ring(pen, frame, styles, hit, r);
+                let (mut node, state) = super::controls::segment(&mut pen.b, &kit, &super::controls::Segment { key: key(hit), rect: r, label, name: label, selected: on, enabled: true, hovered: frame.hovered(r), focused: frame.ring(hit) });
+                node.role = egui::accesskit::Role::RadioButton;
+                node.value = on.then(|| "selected".to_owned());
+                pen.nodes.push(node);
+                pen.states.push(state);
                 pen.hits.push((r, hit));
-                pen.node(key(hit), egui::accesskit::Role::RadioButton, true, label, on.then(|| "selected".to_owned()), r);
                 x += width + c.tab_gap;
             }
         }
@@ -1365,11 +1367,11 @@ fn fold_head(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Hel
     let chevron = styles.frame.chevron_size;
     let cx = col.x1 - chevron;
     let tertiary = pen.ink(ColourRole::TextTertiary);
-    icons::paint(&mut pen.b, key(hit).child("chevron"), Rect::new(cx, col.y + (h - chevron) / 2.0, col.x1, col.y + (h + chevron) / 2.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, tertiary);
+    icons::draw_marks(&mut pen.b, key(hit).child("chevron"), Rect::new(cx, col.y + (h - chevron) / 2.0, col.x1, col.y + (h + chevron) / 2.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, tertiary);
     if let Some(count) = count {
         pen.right(key(hit).child("count"), &format_int(count as i64), TypeRole::Label, ColourRole::TextTertiary, cx - styles.frame.title_gap, col.y, h);
     }
-    focus_ring(pen, frame, styles, hit, rect);
+    focus_ring(pen, frame, hit, rect);
     pen.hits.push((rect, hit));
     pen.node(key(hit), egui::accesskit::Role::Button, true, title, Some(if open { "expanded" } else { "collapsed" }.to_owned()), rect);
     col.y += h;
@@ -1650,8 +1652,8 @@ fn lay(
 ) -> Laid {
     let c = &styles.chrome;
     let (w, h) = size;
-    let mut pen = Pen { b: SceneBuilder::new(), hits: Vec::new(), nodes: Vec::new(), wants: Vec::new(), tokens, text, art };
-    let frame = Frame { focus: held.focus, pointer: held.pointer };
+    let mut pen = Pen { b: SceneBuilder::new(), hits: Vec::new(), nodes: Vec::new(), states: Vec::new(), kit: super::controls::Look { tokens, styles, text }, wants: Vec::new(), tokens, text, art };
+    let frame = Frame { focus: held.focus, keys: held.keys, pointer: held.pointer };
     plate(&mut pen.b, Key::of("leader dossier plate"), Rect::new(0.0, 0.0, w, h), tokens, tokens.radius.get(c.overlay_radius), true);
     let head = header(&mut pen, &frame, styles, held, read, pin_refused, w);
     let body = Rect::new(0.0, head.height, w, h);
@@ -1684,16 +1686,10 @@ fn lay(
             pen.node(Key::of("leader dossier failed"), egui::accesskit::Role::Label, false, why, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
             y += c.dossier_fact_height + c.dossier_tile_row_gap;
             let retry = Rect::new(x0, y, (x0 + c.dossier_retry_width).min(x1), y + c.dossier_retry_height);
-            let radius = tokens.radius.get(c.control_radius);
-            let band = pen.ink(if frame.hovered(retry) { c.button_hover_band } else { c.button_band });
-            let line = pen.ink(c.control_line);
-            pen.b.rect(key(Hit::Retry).child("band"), retry, &RectStyle::fill(band).radius(radius).stroke(c.control_stroke, line));
-            let shaped = pen.shape(TRY_AGAIN, c.button_font, None);
-            let ink = pen.ink(c.button_ink);
-            pen.b.text(key(Hit::Retry), Point::new(retry.x0 + (retry.width() - shaped.width) / 2.0, baseline(retry.y0, retry.height(), &shaped)), &shaped, ink);
-            focus_ring(&mut pen, &frame, styles, Hit::Retry, retry);
+            let kit = pen.kit;
+            let (node, _) = super::controls::button(&mut pen.b, &kit, &super::controls::Button { key: key(Hit::Retry), rect: retry, label: TRY_AGAIN, name: TRY_AGAIN, face: super::controls::Face::Action, enabled: true, focused: frame.ring(Hit::Retry) });
+            pen.nodes.push(node);
             pen.hits.push((retry, Hit::Retry));
-            pen.node(key(Hit::Retry), egui::accesskit::Role::Button, true, TRY_AGAIN, None, retry);
             y += c.dossier_retry_height;
         }
         Some(Read::Ready(dossier)) => {
@@ -1723,5 +1719,5 @@ fn lay(
     let content_height = (y - top + c.dossier_pad_top).max(0.0);
     pen.b.set_clip(ClipId::WIDGET);
     menu(&mut pen, &frame, styles, held, columns, career_of(read), w, head.height - c.widget_menu_pad);
-    Laid { build: pen.b.finish(), hits: pen.hits, nodes: pen.nodes, body, content_height, wants: pen.wants }
+    Laid { build: pen.b.finish(), hits: pen.hits, nodes: pen.nodes, states: pen.states, body, content_height, wants: pen.wants }
 }

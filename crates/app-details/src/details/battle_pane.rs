@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use game_model::battle_link::BattleKind;
@@ -84,7 +84,9 @@ pub struct Out {
     pub content_height: f32,
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
+    pub controls: Vec<crate::access::Control>,
     pub wants: Vec<(Arc<str>, ArtSize)>,
+    pub folds: Vec<(Section, f32)>,
 }
 
 #[derive(Clone)]
@@ -133,6 +135,13 @@ struct Pen<'a, 'b> {
     overflow: Option<Section>,
     expanded: &'b BTreeSet<(Section, u8)>,
     menu: Option<Overflow>,
+    kit: super::controls::Look<'b>,
+    states: Vec<crate::access::Control>,
+    clip: ClipId,
+    shares: &'b BTreeMap<Section, f32>,
+    heights: &'b BTreeMap<Section, f32>,
+    folding: Option<(Section, f32, f32)>,
+    measured: Vec<(Section, f32)>,
 }
 
 struct Overflow {
@@ -271,7 +280,19 @@ impl Pen<'_, '_> {
         self.y += height;
     }
 
+    fn end_fold(&mut self) {
+        if let Some((section, top, share)) = self.folding.take() {
+            let full = (self.y - top).max(0.0);
+            self.measured.push((section, full));
+            if share < 1.0 {
+                self.y = top + full * share;
+                self.b.set_clip(self.clip);
+            }
+        }
+    }
+
     fn fold(&mut self, section: Section, title: &str, count: Option<String>, segments: Option<(&[String], u8)>, open: bool) -> bool {
+        self.end_fold();
         let height = self.c.battle_fold_height;
         let top = self.y;
         self.rule(Key::of(("battle fold rule", section as u8)), top);
@@ -293,13 +314,25 @@ impl Pen<'_, '_> {
         if self.visible(chev.y0, chev.y1) {
             let colour = self.ink(ColourRole::TextTertiary);
             let icon = if open { widget_core::icons::Icon::ChevronDown } else { widget_core::icons::Icon::ChevronRight };
-            widget_core::icons::paint(self.b, Key::of(("battle fold chevron", section as u8)), chev, icon, colour);
+            widget_core::icons::draw_marks(self.b, Key::of(("battle fold chevron", section as u8)), chev, icon, colour);
         }
         let toggle = Rect::new(x.max(self.x0), top, self.x1, top + height);
         self.hits.push((toggle, Hit::Fold(section)));
         self.node(super::battle::key(Hit::Fold(section)), egui::accesskit::Role::Button, title, Some(if open { "Open".into() } else { "Closed".into() }), toggle);
         self.y += height;
-        open
+        let share = self.shares.get(&section).copied().unwrap_or(if open { 1.0 } else { 0.0 });
+        if share <= 0.0 {
+            return false;
+        }
+        if share < 1.0 {
+            let full = self.heights.get(&section).copied().unwrap_or(0.0);
+            let y1 = (self.y + full * share).min(self.view.y1).max(self.y.max(self.view.y0));
+            let band = Rect::new(self.view.x0, self.y.max(self.view.y0), self.view.x1, y1);
+            let clip = self.b.clip(band);
+            self.b.set_clip(clip);
+        }
+        self.folding = Some((section, self.y, share));
+        true
     }
 
     fn segments(&mut self, section: Section, labels: &[String], chosen: u8, top: f32, height: f32) -> f32 {
@@ -320,23 +353,20 @@ impl Pen<'_, '_> {
         let joins = if tail.is_some() && kept > 0 { c.tab_gap } else { 0.0 };
         let total = span(kept) + joins + tail_w;
         let track = Rect::new(self.x0, top + (height - h) / 2.0 - pad, self.x0 + total + pad * 2.0, top + (height + h) / 2.0 + pad);
-        let radius = self.tokens.radius.get(c.chip_radius);
+        let kit = self.kit;
         if self.visible(track.y0, track.y1) {
-            let band = self.ink(c.tab_track_band);
-            self.b.rect(Key::of(("battle seg track", section as u8)), track, &RectStyle::fill(band).radius(radius));
+            super::controls::track(self.b, &kit, Key::of(("battle seg track", section as u8)), track);
         }
         let mut x = track.x0 + pad;
         for (at, label) in labels.iter().enumerate().take(kept) {
             let w = widths[at];
             let rect = Rect::new(x, track.y0 + pad, x + w, track.y1 - pad);
             let on = at as u8 == chosen;
-            let hover = self.hovered(rect);
-            if self.visible(rect.y0, rect.y1) && (on || hover) {
-                let band = self.ink(if on { c.tab_selected_band } else { c.row_hover_band });
-                self.b.rect(Key::of(("battle seg band", section as u8, at as u8)), rect, &RectStyle::fill(band).radius(radius));
-            }
-            self.put(Key::of(("battle seg label", section as u8, at as u8)), label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink }, rect.x0 + rect.width() / 2.0, rect.y0, rect.height(), 0.5, Some(rect.width()));
             let hit = Hit::Segment(section, at as u8);
+            if self.visible(rect.y0, rect.y1) {
+                let (_, state) = super::controls::segment(self.b, &kit, &super::controls::Segment { key: super::battle::key(hit), rect, label, name: label, selected: on, enabled: true, hovered: self.hovered(rect), focused: false });
+                self.states.push(state);
+            }
             self.hits.push((rect, hit));
             self.node(super::battle::key(hit), egui::accesskit::Role::Tab, label, on.then(|| "selected".to_owned()), rect);
             x += w + c.tab_gap;
@@ -345,19 +375,19 @@ impl Pen<'_, '_> {
             let rect = Rect::new(x, track.y0 + pad, x + tail_w, track.y1 - pad);
             let on = usize::from(chosen) >= kept;
             let open = self.overflow == Some(section);
-            if self.visible(rect.y0, rect.y1) && (on || open || self.hovered(rect)) {
-                let band = self.ink(if on { c.tab_selected_band } else { c.row_hover_band });
-                self.b.rect(Key::of(("battle seg band", section as u8, u8::MAX)), rect, &RectStyle::fill(band).radius(radius));
-            }
             let ink = if on { c.tab_selected_ink } else { c.tab_ink };
             let chevron = c.battle_chevron_size;
             let text_w = rect.width() - chevron;
-            self.put(Key::of(("battle seg label", section as u8, u8::MAX)), &label, c.tab_font, ink, rect.x0 + text_w / 2.0, rect.y0, rect.height(), 0.5, Some(text_w));
+            if self.visible(rect.y0, rect.y1) {
+                let (_, state) = super::controls::segment(self.b, &kit, &super::controls::Segment { key: Key::of(("battle seg tail", section as u8)), rect, label: "", name: &label, selected: on, enabled: true, hovered: open || self.hovered(rect), focused: false });
+                self.states.push(state);
+            }
+            self.put(Key::of(("battle seg tail label", section as u8)), &label, c.tab_font, ink, rect.x0 + text_w / 2.0, rect.y0, rect.height(), 0.5, Some(text_w));
             let cx = rect.x1 - c.tab_pad_x - chevron / 2.0;
             let chev = Rect::new(cx - chevron / 2.0, rect.y0 + (rect.height() - chevron) / 2.0, cx + chevron / 2.0, rect.y0 + (rect.height() + chevron) / 2.0);
             if self.visible(chev.y0, chev.y1) {
                 let colour = self.ink(ink);
-                widget_core::icons::paint(self.b, Key::of(("battle seg chevron", section as u8)), chev, widget_core::icons::Icon::ChevronDown, colour);
+                widget_core::icons::draw_marks(self.b, Key::of(("battle seg chevron", section as u8)), chev, widget_core::icons::Icon::ChevronDown, colour);
             }
             let hit = Hit::Overflow(section);
             self.hits.push((rect, hit));
@@ -435,12 +465,20 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         overflow: held.overflow,
         expanded: &held.expanded,
         menu: None,
+        kit: super::controls::Look { tokens, styles: &styles, text },
+        states: Vec::new(),
+        clip,
+        shares: &held.fold_shares,
+        heights: &held.fold_heights,
+        folding: None,
+        measured: Vec::new(),
     };
     let start = pen.y;
     match held.kind {
         BattleKind::Land => land(&mut pen, input),
         BattleKind::Naval => naval(&mut pen, input),
     }
+    pen.end_fold();
     let content_height = pen.y - start + c.battle_pane_pad_top + c.battle_pane_pad_bottom;
     if let Some(card) = pen.card.take() {
         draw_card(&mut pen, &card, rect);
@@ -449,7 +487,7 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         draw_overflow(&mut pen, &menu, rect);
     }
     pen.b.set_clip(ClipId::WIDGET);
-    Out { content_height, hits: pen.hits, nodes: pen.nodes, wants: pen.wants }
+    Out { content_height, hits: pen.hits, nodes: pen.nodes, controls: pen.states, wants: pen.wants, folds: pen.measured }
 }
 
 fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
@@ -465,24 +503,14 @@ fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
     let rect = Rect::new(x0, y0, x0 + width, y0 + height);
     super::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
     pen.hits.push((rect, Hit::Pane));
-    let radius = pen.tokens.radius.get(c.control_radius);
+    let kit = pen.kit;
     let mut y = y0 + pad;
     for (at, label) in &menu.items {
         let r = Rect::new(x0 + pad, y, x0 + width - pad, y + row);
         let on = *at == menu.chosen;
-        if on || pen.hovered(r) {
-            let band = pen.ink(if on { c.menu_selected_band } else { c.row_hover_band });
-            pen.b.rect(Key::of(("battle overflow band", menu.section as u8, *at)), r, &RectStyle::fill(band).radius(radius));
-        }
-        let tx = r.x0 + c.widget_menu_row_pad_x;
-        pen.put(Key::of(("battle overflow label", menu.section as u8, *at)), label, c.button_font, c.row_ink, tx, y, row, 0.0, Some(r.x1 - tx));
-        if on {
-            let glyph = c.widget_menu_icon_size;
-            let accent = pen.ink(ColourRole::Accent);
-            let x1 = r.x1 - c.widget_menu_row_pad_x;
-            widget_core::icons::paint(pen.b, Key::of(("battle overflow check", menu.section as u8)), Rect::new(x1 - glyph, y + (row - glyph) / 2.0, x1, y + (row + glyph) / 2.0), widget_core::icons::Icon::Check, accent);
-        }
         let hit = Hit::Segment(menu.section, *at);
+        let (_, state) = super::controls::row(pen.b, &kit, &super::controls::Row { key: Key::of(("battle overflow row", menu.section as u8, *at)), rect: r, label, selected: on, hovered: pen.hovered(r), focused: false });
+        pen.states.push(state);
         pen.hits.push((r, hit));
         pen.node(super::battle::key(hit), egui::accesskit::Role::MenuItemRadio, label, on.then(|| "selected".to_owned()), r);
         y += row;

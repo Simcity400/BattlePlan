@@ -17,14 +17,15 @@ class CaptureGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             inside = str(Path(work) / "captures")
             dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
-            dev.capture_guard(["recorder.exe", "record", "--out", inside], Path(work))
+            dev.capture_guard(["battleplan-recorder-cli.exe", "record", "--out", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-GameExe", sys.executable, "-CaptureRoot", inside], Path(work))
-            for command in (["recorder.exe", "record"], ["recorder.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
-                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/recorder", "record"],
-                            ["recorder", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
-                            ["powershell", "-Command", "target/release/recorder.exe record"],
-                            ["recorder.exe", "finalize", str(Path(work).parent), "--out", inside]):
+            for command in (["battleplan-recorder-cli.exe", "record"], ["battleplan-recorder-cli.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
+                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/battleplan-recorder-cli", "record"],
+                            ["battleplan-recorder-cli", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
+                            ["powershell", "-Command", "target/release/battleplan-recorder-cli.exe record"],
+                            ["battleplan-recorder-cli.exe", "finalize", str(Path(work).parent), "--out", inside],
+                            ["recorder.exe", "record"], ["target/release/recorder", "record"]):
                 with self.assertRaises((RuntimeError, ValueError)):
                     dev.capture_guard(command, Path(work))
 
@@ -95,6 +96,51 @@ class AppLoop(unittest.TestCase):
 
 
 class Shot(unittest.TestCase):
+    def test_benchmark_reports_failure_for_over_budget_shot_or_missing_picture(self):
+        import contextlib
+        import io
+        import tempfile
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            adr = root / "docs/adr/1416-live-design-styles.md"
+            adr.parent.mkdir(parents=True)
+            adr.write_text((ROOT / adr.relative_to(root)).read_text(encoding="utf-8"), encoding="utf-8")
+            leaf = root / "crates/widget-frame/src/lib.rs"
+            leaf.parent.mkdir(parents=True)
+            original = br'format!("{READING} \u{b7} ")'
+            leaf.write_bytes(original)
+            cargo = Mock()
+            cargo.admission.return_value = contextlib.nullcontext(None)
+            cargo.run_local.return_value = 0
+            for duration, picture, result in [(1, True, 0), (100, True, 1), (1, False, 1)]:
+                def shot(args, build):
+                    out = Path(args.out)
+                    self.assertEqual(leaf.read_bytes() == original, out.name == "no-op")
+                    out.mkdir()
+                    if picture:
+                        (out / "end.png").write_bytes(b"png")
+                    return 0
+                with patch.object(dev, "ROOT", root), patch.object(dev, "shot_task", shot), \
+                        patch.object(dev.app_loop, "load_cargo_scheduler", return_value=(cargo, None)), \
+                        patch.object(dev.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 2 + duration]), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(dev.bench_task(dev.parse(["bench", "--scratch", temp])), result)
+                self.assertIn(("PASS" if result == 0 else "FAIL") + " leaf-edit", output.getvalue())
+                self.assertEqual(leaf.read_bytes(), original)
+
+    def test_benchmark_undoes_only_its_own_edit_even_after_a_failed_shot(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "lib.rs"
+            original = br'format!("{READING} \u{b7} ", date)' + b"\r\n"
+            path.write_bytes(original)
+            with self.assertRaises(InterruptedError), dev.bench_edit(path):
+                self.assertNotEqual(path.read_bytes(), original)
+                path.write_bytes(path.read_bytes() + b"another edit\r\n")
+                raise InterruptedError()
+            self.assertEqual(path.read_bytes(), original + b"another edit\r\n")
+
     def test_pictures_and_settings_stay_inside_scratch_and_every_run_has_its_own_folder(self):
         import tempfile
         with tempfile.TemporaryDirectory() as work:

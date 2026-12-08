@@ -31,6 +31,7 @@ pub struct TableLook {
     pub absent: &'static str,
     pub missing: &'static str,
     pub empty: &'static str,
+    pub noun: Option<(&'static str, &'static str)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -324,6 +325,9 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
     }
     if rows.is_empty() && missing.is_empty() {
         b.empty(look.empty, None);
+    }
+    if let Some((one, many)) = look.noun {
+        b.noun(one, many);
     }
     b.build().map_err(|e| e.to_string())
 }

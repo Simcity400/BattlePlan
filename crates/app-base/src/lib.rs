@@ -20,6 +20,7 @@ pub mod library_ops;
 pub mod map;
 pub mod map_settings;
 pub mod missing;
+pub mod notices;
 pub mod pool;
 pub mod popout;
 pub mod presets;

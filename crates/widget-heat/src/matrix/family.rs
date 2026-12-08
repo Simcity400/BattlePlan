@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::Rect;
-use widget_breakdown::{Breakdown, BreakdownState, Piece};
+use crate::breakdown::{Breakdown, BreakdownState, Piece};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -112,8 +112,6 @@ impl Family for HeatMatrix {
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
     type Hover = Option<MatrixTarget>;
-
-    const OWN_CRUMBS: bool = true;
 
     fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
         Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })
@@ -271,6 +269,10 @@ impl Family for HeatMatrix {
             MatrixTarget::Part(p) => state.parts.list.pinned.as_ref() == Some(p),
             _ => state.list.pinned.as_ref() == Some(target),
         }
+    }
+
+    fn foot(model: &MatrixModel, state: &MatrixState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
+        drilled_model(model, state).map_or_else(widget_core::frame::Foot::default, |m| <Breakdown as Family>::foot(&m, &parts_state(state), cx))
     }
 
     fn back(model: Option<&MatrixModel>, state: &MatrixState) -> Option<widget_core::frame::Drill> {

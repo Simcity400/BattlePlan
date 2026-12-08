@@ -438,7 +438,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if *ctl == Ctl::Steps {
             look.step_hover = step_at(&ctx, c, response);
         }
-        if response.has_focus() && kit_ui::keyboard_led(&ctx) {
+        if chrome_controls::focus::ring(response) {
             look.focused = Some(*ctl);
         }
         if matches!(*ctl, Ctl::Search | Ctl::Scrim) {
@@ -509,7 +509,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         && let Some((page, _)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(page_menu_id().with("page")))
         && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
     {
-        look.focused = Some(Ctl::Page(at));
+        look.hovered = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
     match over {
@@ -852,8 +852,9 @@ fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, (
             }
             let selected = model.bar.tools.as_ref().is_some_and(|tools| tools.selected(tool));
             if tool == Tool::Mute {
-                let mut muted = model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
-                if m.switch_row(ids[at], &mut muted, crate::chrome::MUTE).changed() {
+                let muted = model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
+                let flip = m.setting_row(crate::chrome::MUTE, crate::menu::build::Height::Row, |m| m.switch(ids[at], muted, crate::chrome::MUTE, chrome_controls::Availability::Open));
+                if flip.to.is_some() {
                     run_tool(shown, tool, acts);
                 }
                 continue;
@@ -998,6 +999,7 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
+        Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         Enter::More => ui.ctx().data_mut(|data| {
             let shelf = data.get_temp::<usize>(crate::chrome::shelf_id()).unwrap_or(app_state::library::FIRST_SHELF);
             data.insert_temp(crate::chrome::shelf_id(), shelf + app_state::library::MORE_SHELF);

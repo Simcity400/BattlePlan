@@ -6,12 +6,9 @@ use dashboard_engine::core::{Content, Decision, Reading, SourceId};
 use dashboard_engine::hosted::{Carried, Detached, Hosted, Measure, PENDING, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
 use dashboard_engine::page::{Handled, Input, Placement};
 use dataset::State;
-use dataset::log_read::Page;
-use dataset::rows::Population;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
 use views::stamp::Stamp;
-use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View, WindowSide};
-use widget_bars::{Bars, BarsModel, Bind};
+use views::{Beside, Gain, Options, Side, Slice, Stepping, View, WindowSide};
 use widget_core::body::Subject;
 use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
@@ -106,7 +103,7 @@ pub trait Projection: 'static {
     }
 }
 
-fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
+pub fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
     gains
         .iter()
         .map(|(_, gain)| match gain {
@@ -118,7 +115,7 @@ fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
         .sum()
 }
 
-fn window_rows(slice: &Slice, hour: i32) -> u64 {
+pub fn window_rows(slice: &Slice, hour: i32) -> u64 {
     let through = hour.min(slice.through);
     let gains = slice.window.gains(None, through, gain_rows);
     match &slice.window.base {
@@ -138,7 +135,7 @@ fn content_rows(content: &Content, hour: i32) -> u64 {
     }
 }
 
-const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
+pub const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stepped {
     Done,
@@ -166,7 +163,7 @@ impl Cost {
 
 const NOT_STEPPED: &str = "This family's model is projected again for each hour, not stepped";
 const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source answered a window";
-const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
+pub const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
 
 
 fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
@@ -177,7 +174,7 @@ fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
     }
 }
 
-fn table(content: &Content) -> Result<&State, String> {
+pub fn table(content: &Content) -> Result<&State, String> {
     content.table().map(|state| &**state).ok_or_else(|| NOT_A_TABLE.to_owned())
 }
 
@@ -279,191 +276,6 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     }
 }
 
-pub struct Logs {
-    program: views::log::LogProgram,
-    stamped: bool,
-    page: Option<(Arc<views::Window>, Page)>,
-}
-
-impl Logs {
-    pub fn new(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: false, page: None }
-    }
-
-    pub fn stamped(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: true, page: None }
-    }
-
-    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
-        log_table(&self.program, self.stamped, options, page, beside, hour)
-    }
-}
-
-fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, String> {
-    if stamped {
-        views::log::stamped(program.project, options, page, beside, hour)
-    } else {
-        (program.project)(options, page, beside, hour)
-    }
-}
-
-impl Projection for Logs {
-    type Family = widget_table::TableFamily;
-
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
-        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-        let options = views::log::options_for(&self.program, options, beside)?;
-        let page = views::log::page(slice, hour)?;
-        let model = self.table(&options, &page, beside, hour);
-        self.page = Some((Arc::clone(&slice.window), page));
-        model
-    }
-
-    fn stamps(&self) -> bool {
-        self.stamped
-    }
-
-    fn stamp(&self, model: &mut Model<Self>, hour: i32) -> Result<(), String> {
-        if !self.stamped {
-            return Err(NOT_RESTAMPED.to_owned());
-        }
-        views::stamp::stamp(model, hour)
-    }
-
-    fn steps(&self) -> bool {
-        true
-    }
-
-    fn hour_only(&mut self, slice: &Slice, from: i32, gains: &[(i32, Gain)], hour: i32) -> bool {
-        if !self.stamped {
-            return false;
-        }
-        let through = hour.min(slice.through);
-        let Some((window, page)) = self.page.as_mut() else { return false };
-        if !Arc::ptr_eq(window, &slice.window) || page.hour < from || page.hour > through {
-            return false;
-        }
-        let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
-        if !views::log::still(page, fresh, through) {
-            return false;
-        }
-        page.hour = through;
-        true
-    }
-
-    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, String> {
-        let options = views::log::options_for(&self.program, options, beside)?;
-        let through = hour.min(slice.through);
-        let held = self.page.take().filter(|(window, page)| Arc::ptr_eq(window, &slice.window) && page.hour >= from && page.hour <= through);
-        let (page, read) = match held {
-            Some((_, page)) => {
-                let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
-                (views::log::step(&page, fresh, through)?, gain_rows(fresh))
-            }
-            None => (views::log::page(slice, hour)?, window_rows(slice, hour)),
-        };
-        let rows = read + page.rows.len() as u64;
-        *model = self.table(&options, &page, beside, hour)?;
-        self.page = Some((Arc::clone(&slice.window), page));
-        Ok(rows)
-    }
-
-    fn rows(&self, state: &widget_table::TableState) -> Option<u32> {
-        state.seen.map(offset_for)
-    }
-
-    fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
-        content.slice().is_none_or(|slice| views::log::ready(&self.program, options, slice, answered))
-    }
-
-    fn detached(&self) -> Option<Detached<Model<Self>>> {
-        let (program, stamped) = (self.program, self.stamped);
-        Some(Arc::new(move |options, content, beside, hour| {
-            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-            let options = views::log::options_for(&program, options, beside)?;
-            let page = views::log::page(slice, hour)?;
-            let model = log_table(&program, stamped, &options, &page, beside, hour)?;
-            Ok((model, Some(Box::new((Arc::clone(&slice.window), page)) as Carried)))
-        }))
-    }
-
-    fn absorb(&mut self, carried: Carried) {
-        if let Ok(page) = carried.downcast::<(Arc<views::Window>, Page)>() {
-            self.page = Some(*page);
-        }
-    }
-}
-
-pub(crate) fn offset_for(seen: u64) -> u32 {
-    let step = u64::from(views::log::ROWS / 4).max(1);
-    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
-}
-
-#[derive(Clone)]
-pub enum BuiltProgram {
-    Bind(Box<Bind>),
-    PerHour(views::PerHour<BarsModel>),
-    Stamped(views::PerHour<BarsModel>),
-}
-
-impl BuiltProgram {
-    pub fn of(view: &View, options: &Options) -> Self {
-        match view.program {
-            Program::Bars(bind) => BuiltProgram::Bind(Box::new(bind(options))),
-            Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            Program::Stamped(views::Stamped::Bars(program)) => BuiltProgram::Stamped(program),
-            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned())),
-        }
-    }
-}
-
-const NOT_BARS: &str = "This view is not a bars view";
-
-pub fn model(built: &BuiltProgram, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    projected(built, options, state, &dataset::rows::population(state), beside, hour)
-}
-
-fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    match built {
-        BuiltProgram::Bind(bind) => {
-            let Population { refused, unplaced, breakdown } = population.clone();
-            let followed = bind.followed.is_some().then(|| views::common::followed((**bind).clone(), options, beside));
-            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
-        }
-        BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
-        BuiltProgram::Stamped(program) => views::stamp::project(*program, options, state, population, beside, hour),
-    }
-}
-
-impl Projection for BuiltProgram {
-    type Family = Bars;
-
-    fn retuned(&mut self, view: &'static View, options: &Options) {
-        *self = BuiltProgram::of(view, options);
-    }
-
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-        let state = table(content)?;
-        projected(self, options, state, &dataset::rows::population(state), beside, hour)
-    }
-
-    fn stamps(&self) -> bool {
-        matches!(self, BuiltProgram::Bind(_) | BuiltProgram::Stamped(_))
-    }
-
-    fn stamp(&self, model: &mut Valid<BarsModel>, hour: i32) -> Result<(), String> {
-        views::stamp::stamp(model, hour)
-    }
-
-    fn detached(&self) -> Option<Detached<Valid<BarsModel>>> {
-        let built = self.clone();
-        Some(Arc::new(move |options, content, beside, hour| {
-            let state = table(content)?;
-            projected(&built, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
-        }))
-    }
-}
-
 struct Kept<M> {
     content: Content,
     shows: i32,
@@ -472,7 +284,18 @@ struct Kept<M> {
     model: Option<M>,
 }
 
+pub trait PanelControls: Sync {
+    fn present(&self, panel: &mut dyn Any, current: &Presentation, presentation: &Presentation);
+    fn folded(&self, panel: &dyn Any) -> Option<Vec<String>>;
+    fn lanes_shown(&self, panel: &dyn Any) -> Option<usize>;
+    fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu>;
+    fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved>;
+    fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
+    fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
+}
+
 pub struct Widget<P: Projection> {
+    controls: &'static dyn PanelControls,
     placement: Placement,
     source: SourceId,
     sides: Vec<SourceId>,
@@ -539,6 +362,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         window: presentation.window.clone(),
         back: None,
         exported,
+        expand: presentation.expand.filter(|_| exported.is_none() && !presentation.editing),
     }
 }
 
@@ -598,7 +422,7 @@ where
     Model<P>: Send,
     <P::Family as Family>::State: Send,
 {
-    pub fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
+    pub fn boxed(projection: P, placement: Placement, source: SourceId, controls: &'static dyn PanelControls) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
         let panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
@@ -624,6 +448,7 @@ where
         let window_beside = vec![WindowSide::Without(Arc::from(UNSIDED)); wcount];
         let options = placement.options.clone();
         Box::new(Widget {
+            controls,
             options,
             placement,
             source,
@@ -1143,27 +968,7 @@ where
 
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
-            if presentation.table != self.presentation.table
-                && let Some(saved) = &presentation.table
-                && let Some(table) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_table::TableFamily>>()
-            {
-                let state = table.state().with_saved(saved);
-                table.set_state(state);
-            }
-            if presentation.folded != self.presentation.folded {
-                if let Some(card) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_card::Card>>()
-                    && card.state().saved() != presentation.folded
-                {
-                    let state = card.state().with_saved(&presentation.folded);
-                    card.set_state(state);
-                }
-                if let Some(meter) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_meter::Meters>>()
-                    && meter.state().saved() != presentation.folded
-                {
-                    let state = meter.state().with_saved(&presentation.folded);
-                    meter.set_state(state);
-                }
-            }
+            self.controls.present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
@@ -1178,8 +983,7 @@ where
     }
 
     fn folded(&self) -> Option<Vec<String>> {
-        let any = &self.panel as &dyn Any;
-        any.downcast_ref::<Panel<widget_card::Card>>().map(|card| card.state().saved()).or_else(|| any.downcast_ref::<Panel<widget_meter::Meters>>().map(|meter| meter.state().saved()))
+        self.controls.folded(&self.panel)
     }
 
     fn drilled(&self) -> Option<(Vec<String>, String)> {
@@ -1557,35 +1361,23 @@ where
     }
 
     fn lanes_shown(&self) -> Option<usize> {
-        let panel = (&self.panel as &dyn Any).downcast_ref::<Panel<widget_heat::HeatLanes>>()?;
-        Some(panel.model()?.lanes.len())
+        self.controls.lanes_shown(&self.panel)
     }
 
     fn table_menu(&self) -> Option<widget_models::table::Menu> {
-        let panel = (&self.panel as &dyn Any).downcast_ref::<Panel<widget_table::TableFamily>>()?;
-        Some(widget_table::menu_of(panel.model()?, panel.state()))
+        self.controls.table_menu(&self.panel)
     }
 
     fn table_saved(&self) -> Option<widget_models::table::Saved> {
-        let panel = (&self.panel as &dyn Any).downcast_ref::<Panel<widget_table::TableFamily>>()?;
-        panel.state().resizing.is_none().then(|| panel.state().saved())
+        self.controls.table_saved(&self.panel)
     }
 
     fn hovered_table_detail(&self) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)> {
-        let panel = (&self.panel as &dyn Any).downcast_ref::<Panel<widget_table::TableFamily>>()?;
-        let model = panel.model()?;
-        let layout = panel.layout()?;
-        let target = <widget_table::TableFamily as widget_core::Family>::pointed(model, panel.state(), layout)?;
-        let row_key = target.row()?;
-        let row = model.rows().position(row_key)?;
-        let detail = model.rows().info(row).detail.as_ref()?;
-        Some((Arc::clone(&detail.detail), Arc::clone(&detail.subject), scene_marks::Key::of(&*row_key.0).0, Some(model.hour())))
+        self.controls.hovered_table_detail(&self.panel)
     }
 
     fn chart_stats(&self) -> Option<(usize, u64)> {
-        let panel = (&self.panel as &dyn Any).downcast_ref::<Panel<widget_time_chart::TimeChart>>()?;
-        let lines = &panel.layout()?.lines;
-        Some((lines.len(), lines.iter().map(|line| line.points).sum()))
+        self.controls.chart_stats(&self.panel)
     }
 
     fn panel(&self) -> &dyn Any {

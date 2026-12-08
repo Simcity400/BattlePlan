@@ -304,7 +304,7 @@ fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     assert!(!at(H1936 + 30 * 24).has_value(), "and so does a negative value");
     assert!(at(H1936 + 35 * 24).has_value() && at(H1936 + 10 * 24).has_value());
     assert_eq!((crate::Scale::Log.point(0.0), crate::Scale::Log.point(100.0)), (None, Some(2.0)));
-    assert_eq!(l.unit.as_ref().map(|u| u.0.as_str()), None, "no unit, no unit row");
+    assert_eq!(crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).as_deref(), Some(crate::layout::LOG_SCALE), "with no unit the foot still says the scale is logarithmic");
 }
 
 const PART_LEFT: i32 = H1936 + 20 * 24;
@@ -1694,7 +1694,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one, overlays: one, unit: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one, overlays: one };
     for line in &mut l.lines {
         line.stamp = one;
     }
@@ -2230,18 +2230,23 @@ fn share_end_labels_follow_the_column_they_label() {
     b.unit("Factories");
     b.line("A", who("A", 0)).reading(H1936 + 100, known(30));
     b.line("B", who("B", 1)).reading(H1936 + 100, known(10));
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
+    let share = b.build().unwrap().into_model();
+    let d = draw(&kit, &share, None, &ChartState::default(), 600.0, 300.0);
     let printed: Vec<&str> = d.layout.labels.iter().map(|e| e.printed.as_str()).collect();
     assert_eq!(printed, ["75%", "25%"], "a share chart's end labels read each band's share");
-    assert_eq!(d.layout.unit.as_ref().map(|u| u.0.as_str()), Some("Share Of Factories"));
+    let foot = |m: &TimeChartModel| crate::layout::foot(m, &ChartState::default());
+    assert_eq!(foot(&share).scope.map(|s| s.text).as_deref(), Some("Share Of Factories"), "a share chart says what it is a share of in the foot");
     assert!(d.layout.legend.is_none(), "end labels name the bands, so no legend");
 
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.unit("Factories");
     b.line("A", who("A", 0)).reading(H1936 + 100, known(1200));
     b.line("B", who("B", 1)).reading(H1936 + 100, known(34));
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
-    assert_eq!(d.layout.unit.as_ref().map(|u| u.0.as_str()), Some("Factories \u{b7} Total 1,234"), "a stacked chart's unit row reads its total");
+    let model = b.build().unwrap().into_model();
+    let d = draw(&kit, &model, None, &ChartState::default(), 600.0, 300.0);
+    let stacked = foot(&model);
+    assert_eq!(stacked.total.map(|t| t.said()).as_deref(), Some("Total 1,234 Factories"), "a stacked chart's foot reads its total, with its unit");
+    assert_eq!(stacked.scope, None, "the unit is said once, in the total");
     assert_eq!(d.layout.labels.len(), 2);
 }
 

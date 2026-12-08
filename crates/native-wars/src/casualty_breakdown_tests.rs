@@ -590,3 +590,23 @@ fn the_dataset_names_each_war_by_its_label_or_its_enemies_and_tells_same_named_w
         assert_eq!(rows, folded, "hour {h}: the reader, naming each row alone, names the wars as the fold does");
     }
 }
+
+#[test]
+fn a_war_whose_enemy_has_no_recorded_name_names_an_unnamed_opponent_and_never_its_key() {
+    use widget_data::model::Column;
+    let columns: Vec<Column> = [dataset::parts::OWNER.key, dataset::parts::PART.key, dataset::parts::PARENT.key, dataset::parts::NAME.key, dataset::parts::VALUE].into_iter().map(|key| Column::new(key, key)).collect();
+    let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let unnamed = || Cell::Text(TextValue::NotRecorded(dataset::rows::reason("not named")));
+    let war = |key: &str| (RowKey::from(format!("Z00#0/{key}").as_str()), vec![text("Z00#0"), text(key), Cell::Empty, unnamed(), known(92_493)]);
+    let enemy = |war: &str, key: &str, n: i64| (RowKey::from(format!("Z00#0/{war}/{key}").as_str()), vec![text("Z00#0"), text(key), text(war), unnamed(), known(n)]);
+    let mut rows = vec![war("own:21.0"), enemy("own:21.0", "D01#365", 92_306), war("own:40.0"), enemy("own:40.0", "D01#365", 10), war("own:41.0"), enemy("own:41.0", "D01#365", 9)];
+    casualty_breakdown::finish_names(&columns, &mut rows);
+    let names: Vec<TextValue> = rows.iter().step_by(2).map(|(_, cells)| cells[3].text().cloned().unwrap()).collect();
+    for name in &names {
+        let shown = name.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
+        assert!(shown.starts_with("War With Unnamed Opponent"), "an enemy the recording does not name reads as an Unnamed Opponent: {shown}");
+        assert!(!shown.contains("D01"), "the enemy's internal key never reaches the war's name: {shown}");
+        assert!(matches!(name, TextValue::Partial { .. }), "the name is marked as not wholly recorded, with the reason kept");
+    }
+    assert_eq!(rows[1].1[4], known(92_306), "the opponent keeps its own casualties");
+}

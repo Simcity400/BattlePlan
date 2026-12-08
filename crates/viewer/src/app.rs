@@ -119,6 +119,7 @@ mod warning_lines_tests;
 mod spine_tests;
 
 const MAP_INPUT_OWNER: &str = "map camera input owner";
+pub const MAP_COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 
 const SETTLES: u32 = 8;
 
@@ -780,6 +781,7 @@ pub struct Viewer {
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
+    status_look: Option<Box<(scene_style::Tokens, scene_style::FamilyStyles)>>,
     pub(crate) chrome_apart: bool,
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
@@ -877,6 +879,7 @@ pub struct Viewer {
     overlay_generation: Option<u64>,
     overlay_clock_unavailable: bool,
     overlay_drawn_fraction: Option<f32>,
+    overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
     pub(crate) chrome_hidden: bool,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
@@ -1372,6 +1375,7 @@ impl Viewer {
             mode_handover: None,
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
+            status_look: None,
             chrome_apart: false,
             host_canvas: None,
             embedded: false,
@@ -1483,6 +1487,7 @@ impl Viewer {
             overlay_layered: None,
 
             overlay_drawn_fraction: None,
+            overlay_painted_at: None,
             chrome_hidden: false,
             overlay_lookups: None,
 
@@ -2037,8 +2042,10 @@ impl Viewer {
         &mut self,
         tokens: &scene_style::Tokens,
         styles: &scene_style::FamilyStyles,
+        reduced: bool,
     ) {
-        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles);
+        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles, reduced);
+        self.status_look = Some(Box::new((tokens.clone(), *styles)));
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
@@ -2220,6 +2227,7 @@ impl Viewer {
         self.overlay_unpainted = true;
         self.overlay_fraction = None;
         self.overlay_drawn_fraction = None;
+        self.overlay_painted_at = None;
         self.overlay_loading
             .push(format!("the overlay is withheld: {why}"));
     }
@@ -2359,6 +2367,7 @@ impl Viewer {
                 self.overlay_clock_unavailable = clock_unavailable;
                 self.overlay_fraction = Some(hour_fraction);
                 self.overlay_drawn_fraction = Some(hour_fraction);
+                self.overlay_painted_at = Some(at);
                 Ok(None)
             }
             PaintingPlaced::Refused(why) => {
@@ -2489,6 +2498,7 @@ impl Viewer {
         self.overlay_shifts.clear();
         self.overlay_placed_view = None;
         (self.overlay_shown, self.overlay_view, self.overlay_hour, self.overlay_drawn_fraction, self.overlay_lookups) = (None, None, None, None, None);
+        self.overlay_painted_at = None;
         self.overlay_generation = None;
         self.overlay_clock_unavailable = false;
         self.overlay_layered = None;
@@ -2686,6 +2696,17 @@ impl Viewer {
         furthest.into_iter().chain(pending).collect()
     }
 
+    pub(crate) fn place_camera(&mut self, placement: Placement) {
+        if self.camera != Some(placement) || !self.camera_manual {
+            self.camera = Some(placement);
+            self.camera_manual = true;
+        }
+    }
+
+    pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
+        self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
+    }
+
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
         let document = self.document.as_ref()?;
         let on = document.playback.recording();
@@ -2698,13 +2719,19 @@ impl Viewer {
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
         let target = Playhead { branch, hour, fraction };
-        let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
+        let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
         self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
-            && self.rendered.is_some_and(|rendered| rendered == target)
+            && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
-            && overlay
             && self.picture_whole(target, false)
+    }
+
+    fn export_shows(&self, branch: replay_data::BranchId, hour: i32, fraction: f64, overlay_coming: bool) -> bool {
+        let shown = viewer_gpu::icon_tracks::Head { hour, fraction: fraction as f32 };
+        let target = Playhead { branch, hour, fraction: f64::from(shown.fraction) };
+        let overlay = !overlay_coming || self.overlay_painted_at == Some(shown);
+        self.rendered.is_some_and(|rendered| rendered == target) && overlay
     }
 
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
@@ -2961,11 +2988,12 @@ impl Viewer {
         if self.map_warnings.is_empty() {
             return;
         }
-        if ui
-            .small_button(format!("{} data limitations", self.map_warnings.len()))
-            .clicked()
-        {
+        let (limits, copy) = ui.horizontal(|ui| (ui.small_button(format!("{} Data Limitations", self.map_warnings.len())).clicked(), ui.small_button(chrome_controls::status::COPY_DETAILS).clicked())).inner;
+        if limits {
             self.diagnostics_open = !self.diagnostics_open;
+        }
+        if copy {
+            ui.ctx().copy_text(self.map_warnings.join("\n"));
         }
         if self.diagnostics_open {
             viewer_runtime::diagnostics_panel::warning_list(ui, &self.map_warnings, max_height);
@@ -5796,6 +5824,7 @@ impl Viewer {
                         .map_err(|error| error.to_string())?;
                     self.overlay_fraction = Some(document.hour_fraction);
                     self.overlay_drawn_fraction = Some(document.hour_fraction);
+                    self.overlay_painted_at = Some(at);
                 } else {
                     viewer_runtime::redraws::note("made.draw", 1);
                     painted_now = true;
@@ -7805,13 +7834,16 @@ impl Viewer {
                             });
                         }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    } else if let Some(error) = self.reported_error() {
-                        let error_ink = self.overlay_style.error_ink;
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.heading("The map could not open");
-                            ui.colored_label(error_ink, error);
-                        });
+                    } else if let Some(error) = self.reported_error().map(str::to_owned) {
+                        let reduced = self.overlay_style.reduced;
+                        let held = self.status_look.get_or_insert_with(|| Box::new(hud::default_look()));
+                        let (tokens, styles) = (&held.0, &held.1);
+                        let shown = chrome_controls::status::failure(MAP_COULD_NOT_OPEN, "", &error);
+                        let hooks = chrome_controls::status::Hooks { reduced, ..chrome_controls::status::Hooks::plain() };
+                        let press = chrome_controls::status::status(ui, chrome_controls::status::Theme::of(styles, tokens), egui::Id::new("viewer map failed"), &shown, chrome_controls::status::Layout::Plate, &hooks);
+                        if let (Some(chrome_controls::status::Press::Copy), Some(details)) = (press, shown.details) {
+                            ui.ctx().copy_text(details.to_owned());
+                        }
                     }
                     false
                 })
@@ -9574,6 +9606,25 @@ pub(crate) mod tests {
                 .saved_overlay_camera_waiting(true, zoomed, [1600, 900], 1.0)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_export_frame_between_hours_is_taken_at_the_head_its_picture_and_overlay_were_painted_for() {
+        use viewer_gpu::{
+            camera::{MapDefines, MapSize, Placement},
+            icon_tracks::Head,
+        };
+        let camera = Placement::map([1000.0, 500.0], 110.0).on(MapSize::TEST, MapDefines::test());
+        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None);
+        viewer.overlay_placed = Some(camera);
+        viewer.overlay_placed_view = Some(([1600, 900], 1.0f32.to_bits()));
+        viewer.overlay = Some(viewer_native_gui::sprites::Batch::default());
+        let (branch, hour, fraction) = (7, 60_769_860, 0.4_f64 - 1.5e-9);
+        let head = Head { hour, fraction: fraction as f32 };
+        viewer.finish_painting(camera, [1600, 900], 1.0, head, 0.0, false, |_| Ok(false)).unwrap();
+        viewer.rendered = Some(Playhead { branch, hour, fraction: f64::from(head.fraction) });
+        assert!(viewer.export_shows(branch, hour, fraction, true), "the frame at {fraction} is the one painted at {head:?}, with its overlay");
+        assert!(!viewer.export_shows(branch, hour, 0.8, true), "nor is it taken for a later fraction of the same hour");
     }
 
     #[test]

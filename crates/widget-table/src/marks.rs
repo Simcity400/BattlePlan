@@ -5,7 +5,7 @@ use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, hatch, lift_plate, rank_cues};
+use widget_core::paint::{band, focus_ring, hatch, rank_cues};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -146,11 +146,8 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
-            let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
-            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down, lift: false });
-            out.b.set_slot(slots.plate);
-            let pane = &l.panes[p.pane];
-            lift_plate(out, lift, Rect::new(pane.x, 0.0, pane.x + pane.width, p.height), cx);
+            let (up, down) = (base.child("up"), base.child("down"));
+            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down });
             (up, down)
         });
         out.b.set_slot(slots[i]);
@@ -158,7 +155,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
-            let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
+            let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
             rank_cues(out, base.child("cues"), keys, mark, cx);
         }
@@ -276,18 +273,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         }
     }
 
-    if let Some(foot) = &l.foot {
-        let key = Key::of(("table", "end-note"));
-        let r = foot.rect;
-        let ink = cx.ink(st.tertiary_ink);
-        let x0 = r.x0 + st.row_margin_x + st.cell_pad_x;
-        out.b.text(key, Point::new(x0.round(), baseline(r.y0, r.height(), &foot.left)), &foot.left, ink);
-        if let Some(t) = &foot.right {
-            let x = r.x1 - st.row_margin_x - st.cell_pad_x - t.width;
-            out.b.text(key.child("unit"), Point::new(x.round(), baseline(r.y0, r.height(), t)), t, ink);
-        }
-        out.b.node_in(Node::new(key, Role::Label, r).name(foot.said.clone()), table_key());
-    }
 }
 
 fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {

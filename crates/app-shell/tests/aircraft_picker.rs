@@ -116,6 +116,8 @@ fn run_chrome(
         map: map.as_ref(),
         map_refused: None,
         map_loading: None,
+        pin_calendar: None,
+        updating: None,
         map_tile: None,
         grid_height: 0.0,
         semantics: &[],

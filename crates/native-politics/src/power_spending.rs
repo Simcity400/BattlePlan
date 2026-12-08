@@ -909,6 +909,11 @@ pub struct PowerSpending {
     population: Option<Population>,
     told: Scalars,
     keyed: Keyed,
+    cov_ready: bool,
+    cov_slots: HashSet<u32>,
+    covered_now: HashSet<u32>,
+    cov_holding_ver: u64,
+    cov_unplaced_base: u32,
 }
 
 impl PowerSpending {
@@ -932,6 +937,11 @@ impl PowerSpending {
             population: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            cov_ready: false,
+            cov_slots: HashSet::new(),
+            covered_now: HashSet::new(),
+            cov_holding_ver: u64::MAX,
+            cov_unplaced_base: 0,
         }
     }
 
@@ -1676,6 +1686,7 @@ impl Fold for PowerSpending {
         let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             self.ordinal_meta.clear();
+            self.cov_ready = false;
         }
         let parties = at.input(PARTIES);
         self.follow_parties(&parties);
@@ -1772,6 +1783,7 @@ impl Fold for PowerSpending {
         let gain_table_gap = (!gains.complete()).then(|| gains.refusal(TableId::PowerSpendGains));
 
         if !coverage.complete() {
+            self.cov_ready = false;
             let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
             let slots: Vec<u32> = self.holders.keys().copied().collect();
             for slot in slots {
@@ -1795,72 +1807,120 @@ impl Fold for PowerSpending {
             None
         };
 
-        let mut active_slots: BTreeSet<u32> = self.holders.keys().copied().collect();
+        let holders_clean = holders.holding().refused().is_none()
+            && !holders.whole()
+            && !holders.renamed()
+            && holders.changed().is_empty()
+            && holders.holding().version() == self.cov_holding_ver;
+        let fast_cov = self.cov_ready
+            && !self.refused
+            && coverage.quiet()
+            && !coverage.whole
+            && !coverage.moved
+            && spend_table_gap.is_none()
+            && gain_table_gap.is_none()
+            && holders_clean;
+
+        if fast_cov
+            && payments.quiet()
+            && !payments.whole
+            && days.quiet()
+            && !days.whole
+            && gains.quiet()
+            && !gains.whole
+            && self.dirty.is_empty()
+            && self.dirty_whole.is_empty()
+            && self.dirty_parts.is_empty()
+        {
+            return;
+        }
+
+        let mut extra_seen: HashSet<u32> = HashSet::new();
         let mut seen_this_hour: BTreeSet<u32> = BTreeSet::new();
-        let mut covered_now: BTreeSet<u32> = BTreeSet::new();
-        if holders.holding().refused().is_none() {
-            active_slots.extend(holders.slots());
-        }
-        for (_, key) in coverage.rows() {
-            let slot = key as u32;
-            active_slots.insert(slot);
-            seen_this_hour.insert(slot);
-        }
+        let mut covered_now_slow: BTreeSet<u32> = BTreeSet::new();
 
-        let cov_col = if self.currency == PowerCurrency::Political as u8 { self.fields.cov[0] } else { self.fields.cov[1] };
+        if !fast_cov {
+            let mut active_slots: BTreeSet<u32> = self.holders.keys().copied().collect();
+            if holders.holding().refused().is_none() {
+                active_slots.extend(holders.slots());
+            }
+            for (_, key) in coverage.rows() {
+                let slot = key as u32;
+                active_slots.insert(slot);
+                seen_this_hour.insert(slot);
+            }
 
-        for slot in active_slots {
-            let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
-            let (mut covered, mut why, mut backlog) = match coverage.find(u128::from(slot)) {
-                Some(row_slot) => {
-                    let ok = coverage.number(cov_col, row_slot) == Some(1);
-                    if ok {
-                        (true, None, false)
-                    } else {
-                        let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
-                        let extra = coverage.text(self.fields.cov[3], row_slot);
-                        (false, Some(coverage_reason(code, extra)), code == Some(usize::from(PowerSpendCoverageRow::BACKLOG)))
+            let cov_col = if self.currency == PowerCurrency::Political as u8 { self.fields.cov[0] } else { self.fields.cov[1] };
+
+            for slot in active_slots {
+                let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
+                let (mut covered, mut why, mut backlog) = match coverage.find(u128::from(slot)) {
+                    Some(row_slot) => {
+                        let ok = coverage.number(cov_col, row_slot) == Some(1);
+                        if ok {
+                            (true, None, false)
+                        } else {
+                            let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
+                            let extra = coverage.text(self.fields.cov[3], row_slot);
+                            (false, Some(coverage_reason(code, extra)), code == Some(usize::from(PowerSpendCoverageRow::BACKLOG)))
+                        }
                     }
+                    None if !held && spend_table_gap.is_none() => continue,
+                    None => (false, Some(COVERAGE_NOT_RECORDED.to_owned()), false),
+                };
+                if let Some(ref gap) = spend_table_gap {
+                    covered = false;
+                    why = Some(gap.clone());
+                    backlog = false;
                 }
-                None if !held && spend_table_gap.is_none() => continue,
-                None => (false, Some(COVERAGE_NOT_RECORDED.to_owned()), false),
-            };
-            if let Some(ref gap) = spend_table_gap {
-                covered = false;
-                why = Some(gap.clone());
-                backlog = false;
-            }
-            if covered {
-                covered_now.insert(slot);
-            }
-            let dirty = self.touch_coverage(slot, |hs| {
-                let mut dirty = false;
                 if covered {
-                    if !hs.seen_covered {
-                        hs.seen_covered = true;
-                        hs.pending_reason = None;
+                    covered_now_slow.insert(slot);
+                }
+                let dirty = self.touch_coverage(slot, |hs| {
+                    let mut dirty = false;
+                    if covered {
+                        if !hs.seen_covered {
+                            hs.seen_covered = true;
+                            hs.pending_reason = None;
+                            dirty = true;
+                        }
+                    } else if !(backlog && hs.seen_covered) && hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
                         dirty = true;
                     }
-                } else if !(backlog && hs.seen_covered) && hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
-                    dirty = true;
-                }
-                if let Some(ref gap) = gain_table_gap {
-                    if hs.record_gain_gap(gap) {
+                    if let Some(ref gap) = gain_table_gap {
+                        if hs.record_gain_gap(gap) {
+                            dirty = true;
+                        }
+                    } else if covered && !hs.gained.seen {
+                        hs.gained.seen = true;
+                        hs.lost_at_cap.seen = true;
                         dirty = true;
                     }
-                } else if covered && !hs.gained.seen {
-                    hs.gained.seen = true;
-                    hs.lost_at_cap.seen = true;
-                    dirty = true;
+                    dirty
+                });
+                if dirty {
+                    self.dirty.insert(slot);
                 }
-                dirty
-            });
-            if dirty {
-                self.dirty.insert(slot);
+            }
+
+            if spend_table_gap.is_none() && gain_table_gap.is_none() && holders.holding().refused().is_none() {
+                self.cov_slots.clear();
+                self.cov_slots.extend(seen_this_hour.iter().copied());
+                self.covered_now.clear();
+                self.covered_now.extend(covered_now_slow.iter().copied());
+                self.cov_holding_ver = holders.holding().version();
+                self.cov_unplaced_base = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+                self.cov_ready = true;
+            } else {
+                self.cov_ready = false;
             }
         }
 
-        if payments.complete() {
+        let is_covered = |slot: u32, fast: bool, fast_set: &HashSet<u32>, slow_set: &BTreeSet<u32>| {
+            if fast { fast_set.contains(&slot) } else { slow_set.contains(&slot) }
+        };
+
+        if payments.complete() && (payments.whole || !payments.quiet()) {
             let rows = if payments.whole { payments.rows() } else { payments.touched() };
             for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
@@ -1873,8 +1933,14 @@ impl Fold for PowerSpending {
                 if count_payments <= 0 {
                     continue;
                 }
-                seen_this_hour.insert(holder);
-                if !covered_now.contains(&holder) {
+                if fast_cov {
+                    if !self.cov_slots.contains(&holder) {
+                        extra_seen.insert(holder);
+                    }
+                } else {
+                    seen_this_hour.insert(holder);
+                }
+                if !is_covered(holder, fast_cov, &self.covered_now, &covered_now_slow) {
                     if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
@@ -1904,7 +1970,7 @@ impl Fold for PowerSpending {
             }
         }
 
-        if days.complete() {
+        if days.complete() && (days.whole || !days.quiet()) {
             let rows = if days.whole { days.rows() } else { days.touched() };
             for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
@@ -1922,8 +1988,14 @@ impl Fold for PowerSpending {
                 if count_payments <= 0 && credits > 0 {
                     continue;
                 }
-                seen_this_hour.insert(holder);
-                if !covered_now.contains(&holder) {
+                if fast_cov {
+                    if !self.cov_slots.contains(&holder) {
+                        extra_seen.insert(holder);
+                    }
+                } else {
+                    seen_this_hour.insert(holder);
+                }
+                if !is_covered(holder, fast_cov, &self.covered_now, &covered_now_slow) {
                     if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
@@ -1953,7 +2025,7 @@ impl Fold for PowerSpending {
             }
         }
 
-        if gains.complete() {
+        if gains.complete() && (gains.whole || !gains.quiet()) {
             let rows = if gains.whole { gains.rows() } else { gains.touched() };
             for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
@@ -1970,7 +2042,13 @@ impl Fold for PowerSpending {
                 if count_days <= 0 && unknown_days <= 0 && unmatched <= 0 && gained_raw == Some(0) && capped_raw == Some(0) {
                     continue;
                 }
-                seen_this_hour.insert(holder);
+                if fast_cov {
+                    if !self.cov_slots.contains(&holder) {
+                        extra_seen.insert(holder);
+                    }
+                } else {
+                    seen_this_hour.insert(holder);
+                }
                 let exact = unknown_days <= 0 && unmatched <= 0;
                 self.touch_coverage(holder, |hs| {
                     hs.gained.add(gained_raw, exact, GAIN_NOT_RECORDED);
@@ -1982,6 +2060,7 @@ impl Fold for PowerSpending {
         }
 
         if let Some(why) = holders.holding().refused() {
+            self.cov_ready = false;
             self.refuse(why);
             return;
         }
@@ -2011,7 +2090,14 @@ impl Fold for PowerSpending {
             }
         }
 
-        let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+        let unplaced = if fast_cov {
+            if !extra_seen.is_empty() {
+                self.cov_ready = false;
+            }
+            self.cov_unplaced_base + extra_seen.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32
+        } else {
+            seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32
+        };
         let unresolved = holders.holding().unresolved();
         let next_pop = Population {
             unplaced,
@@ -2030,12 +2116,14 @@ impl Fold for PowerSpending {
     }
 
     fn gap(&mut self, why: &str) {
+        self.cov_ready = false;
         self.miss();
         self.ruling_parties.clear();
         self.refuse(why);
     }
 
     fn joined(&mut self, missed: bool) {
+        self.cov_ready = false;
         self.ordinal_meta.clear();
         if missed {
             self.miss();
@@ -2098,6 +2186,7 @@ impl Fold for PowerSpending {
             return Err("the power spending's loose fields are not one record".to_owned());
         };
         self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.cov_ready = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         for id in self.shown.ids() {
@@ -2133,6 +2222,7 @@ impl Fold for PowerSpending {
             return Err("the power spending's loose fields are not one record".to_owned());
         };
         self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.cov_ready = false;
         self.told.import();
         self.holders.import_by_key(HOLDERS, records, holder_of)?;
         self.ordinal_meta.import_by_key(ORDINALS, records, resolved_of)?;
