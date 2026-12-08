@@ -522,7 +522,8 @@ fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) {
     let st = &cx.styles.heat_lanes;
     let font = cx.ty(TypeRole::Label);
     let measure = |s: &str| cx.text.width(s, &font);
-    let axis = widget_core::date_axis::Axis { from: geo.start, to: geo.end, width: geo.plot.width(), finest: widget_core::date_axis::Unit::Day, short: geo.short_years };
+    let clear: Vec<(f32, f32)> = chips.iter().map(|c| (c.x0 - st.date_chip_clear - geo.plot.x0, c.x1 + st.date_chip_clear - geo.plot.x0)).collect();
+    let axis = widget_core::date_axis::Axis { from: geo.start, to: geo.end, width: geo.plot.width(), finest: widget_core::date_axis::Unit::Day, short: geo.short_years, clear: &clear };
     let mut out: Vec<Tick> = Vec::new();
     let mut grid = Vec::new();
     for t in widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis) {
@@ -530,10 +531,8 @@ fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) {
         if x > geo.plot.x0 && x < geo.plot.x1 {
             grid.push(x);
         }
-        let Some(label) = t.label else { continue };
-        let text = cx.shape(&label, TypeRole::Label, None);
-        if !chips.iter().any(|c| x + text.width > c.x0 - st.date_chip_clear && x < c.x1 + st.date_chip_clear) {
-            out.push(Tick { x, text });
+        if let Some(label) = t.label {
+            out.push(Tick { x, text: cx.shape(&label, TypeRole::Label, None) });
         }
     }
     (out, grid)
