@@ -191,12 +191,13 @@ fn whole(store: &mut replay_columnar::store::Store, table: TableId, slot: u32, k
         Kind::U64List => Cell::U64List(&[]),
         Kind::Opaque => Cell::Opaque(&[]),
     };
-    let mut changes = store.table(table.index()).unwrap();
-    changes.insert_at(slot, key).unwrap();
-    for (column, kind) in replay_recording::column_kind::columns(table.schema()).unwrap().iter().enumerate() {
-        changes.write(slot, column, zero(kind)).unwrap();
+    {
+        let mut changes = store.table(table.index()).unwrap();
+        changes.insert_at(slot, key).unwrap();
+        for (column, kind) in replay_recording::column_kind::columns(table.schema()).unwrap().iter().enumerate() {
+            changes.write(slot, column, zero(kind)).unwrap();
+        }
     }
-    drop(changes);
     put(store, table, slot, None, cells);
 }
 

@@ -550,6 +550,7 @@ impl Chrome {
                     node.set_label(text);
                 });
             }
+            crate::theme_editor::closing(&ctx, &kit, app);
             match app.location() {
                 Location::Settings(section) => {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
@@ -1533,6 +1534,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         editing: crate::arrange::editing(app).is_some(),
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
+        actions: page_actions(app),
     };
     frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
     frame.motion.step(dt);
@@ -1546,8 +1548,17 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     frame_model(ctx, shown, &FrameInputs { float, width, search, narrow, motion: &frame.motion })
 }
 
+fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
+    use crate::frame::PageActions;
+    match (app.page() == Location::Analytics && app.campaigns().shown().is_some(), crate::arrange::editing(app)) {
+        (false, _) => PageActions::None,
+        (true, None) => PageActions::View { narrow: app.narrow() },
+        (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice(), dirty: draft != app.pages().placements() },
+    }
+}
+
 fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>) -> crate::frame::Model {
-    use crate::frame::{Bar, CampaignChip, Float, Model, PageActions, PageRow, Side, Transport};
+    use crate::frame::{Bar, CampaignChip, Float, Model, PageRow, Side, Transport};
     let app = shown.app;
     let settings = app.settings().value();
     let location = app.page();
@@ -1598,7 +1609,6 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     });
     let settings_page = false;
     let breadcrumb: Option<(String, String)> = None;
-    let analytics = location == Location::Analytics && app.campaigns().shown().is_some();
     let sample = app.sample();
     let transport = (!settings_page && open).then(|| {
         let (first, last) = app.playback().extent().map_or((0, 0), |extent| (extent.first, extent.last));
@@ -1621,11 +1631,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         country: shown.header.filter(|_| !settings_page && open).map(|header| country_chip(header, kit_ui::popover_is_open(ctx, header_country_popover_id(header.role)))),
         history: (!settings_page && open).then(|| history_shown(app)).flatten(),
         transport,
-        page_actions: match (analytics, crate::arrange::editing(app)) {
-            (false, _) => PageActions::None,
-            (true, None) => PageActions::View { narrow: app.narrow() },
-            (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice(), dirty: draft != app.pages().placements() },
-        },
+        page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
         tools: frame_tools(shown),
@@ -1634,6 +1640,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             lines.first().map(|line| (line.tone, lines.len()))
         },
         actions_shown: if crate::arrange::editing(app).is_some() { motion.edit.value() } else { 1.0 - motion.edit.value() },
+        actions_was: motion.actions_was,
     };
     Model {
         location,
@@ -1641,7 +1648,6 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         narrow: inputs.narrow,
         bar,
         timeline: (!settings_page && open).then(|| frame_timeline(shown, motion)).flatten(),
-        page_veil: motion.page.value(),
         maximised: shown.maximised,
         full_screen: shown.full_screen,
         brand: shown.brand,

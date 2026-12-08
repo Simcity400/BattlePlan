@@ -21,19 +21,7 @@ pub struct Kit {
     pub frame: scene_style::FrameStyle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Primary,
-    Secondary,
-    Quiet,
-    Danger,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Size {
-    Regular,
-    Small,
-}
+pub use chrome_controls::{Kind, Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -560,7 +548,7 @@ pub fn keyboard_led(ctx: &egui::Context) -> bool {
 }
 
 fn focus_ring(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
-    ui.painter().rect_stroke(rect, radius, Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), StrokeKind::Outside);
+    chrome_controls::focus_ring(ui, &kit.c, &kit.tokens, rect, radius);
 }
 
 pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
@@ -902,7 +890,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
         response.ctx.data_mut(|data| data.remove::<bool>(armed));
         return response;
     }
-    let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
+    let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
     let ready = response.ctx.data_mut(|data| {
         let held = data.get_temp_mut_or(armed, moved);
         *held |= moved;
@@ -916,30 +904,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Response {
-    let c = &kit.c;
-    let (band, ink) = match kind {
-        Kind::Primary => (kit.ink(c.primary_band), kit.ink(c.primary_ink)),
-        Kind::Secondary => (kit.ink(c.button_band), kit.ink(c.button_ink)),
-        Kind::Quiet => (Color32::TRANSPARENT, kit.ink(c.quiet_ink)),
-        Kind::Danger => (kit.faded(c.danger_band, c.danger_opacity), kit.ink(c.danger_ink)),
-    };
-    let (height, pad) = match size {
-        Size::Regular => (c.button_height, c.button_pad_x),
-        Size::Small => (c.button_small_height, c.button_small_pad_x),
-    };
-    let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, kit.ink(c.control_line)) } else { Stroke::NONE };
-    let radius = kit.radius(c.chip_radius);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(pad, 0.0);
-            ui.spacing_mut().interact_size = Vec2::new(height, height);
-            ui.add(egui::Button::new(kit.weighted(label, c.button_font, ink)).wrap_mode(egui::TextWrapMode::Extend).fill(band).stroke(line).corner_radius(radius).min_size(Vec2::new(height, height)))
-        })
-        .inner;
-    if response.has_focus() {
-        focus_ring(ui, kit, response.rect, radius);
-    }
-    response
+    chrome_controls::button(ui, &kit.c, &kit.tokens, kind, size, label)
 }
 
 pub fn button_with_icon(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, icon: Icon, label: &str) -> Response {

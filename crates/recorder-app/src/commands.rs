@@ -1,4 +1,5 @@
 use crate::{
+    fault::{Cause, Fault},
     host::Host,
     recordings::{Live, Recordings},
     startup,
@@ -28,28 +29,32 @@ pub struct SettingsView {
     pub warning: Option<String>,
 }
 
-fn view(settings: RecorderSettings) -> Result<SettingsView, String> {
+fn view(settings: RecorderSettings) -> Result<SettingsView, Fault> {
     let effective_save_folder = save_folder(&settings).display().to_string();
     Ok(SettingsView {
         settings,
         effective_save_folder,
-        start_with_windows: startup::starts_with_windows()?,
+        start_with_windows: startup::starts_with_windows().map_err(|error| Fault::new(Cause::Unknown, error))?,
         warning: None,
     })
 }
 
-fn update(change: impl FnOnce(&mut RecorderSettings)) -> Result<SettingsView, String> {
+fn update(change: impl FnOnce(&mut RecorderSettings)) -> Result<SettingsView, Fault> {
     change_settings(None, change)
+}
+
+fn settings_fault(error: &std::io::Error) -> Fault {
+    Fault::io(error, format!("{}: {error}", RecorderSettings::path().display()))
 }
 
 fn change_settings(
     start_with_windows: Option<bool>,
     change: impl FnOnce(&mut RecorderSettings),
-) -> Result<SettingsView, String> {
+) -> Result<SettingsView, Fault> {
     let applied = RecorderSettings::hold_at(&RecorderSettings::path(), |held| {
         patched(start_with_windows, &Windows, || held.update(change))
     })
-    .map_err(|error| format!("Recorder settings couldn’t be saved: {error}"))?;
+    .map_err(|error| settings_fault(&error))?;
     let warning = applied.warning;
     view(applied.value).map(|view| SettingsView { warning, ..view })
 }
@@ -94,9 +99,9 @@ fn patched(
     })
 }
 
-pub fn recorder_settings() -> Result<SettingsView, String> {
+pub fn recorder_settings() -> Result<SettingsView, Fault> {
     RecorderSettings::load()
-        .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))
+        .map_err(|error| settings_fault(&error))
         .and_then(view)
 }
 
@@ -109,7 +114,7 @@ pub struct SettingsPatch {
     pub capture_mode: Option<CaptureMode>,
 }
 
-pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, String> {
+pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, Fault> {
     let recorder = host.recorder();
     let receipt = recorder.admit(What::Change)?;
     let view = receipt.carry(|| {
@@ -131,9 +136,9 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
     Ok(view)
 }
 
-pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, String> {
+pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, Fault> {
     if !is_campaign_uuid(campaign.as_bytes()) {
-        return Err("Unknown campaign".into());
+        return Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier")));
     }
     let recorder = host.recorder();
     let receipt = recorder.admit(What::Change)?;
@@ -155,7 +160,7 @@ pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, ne
 
 pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
 
-pub fn choose_save_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, String> {
+pub fn choose_save_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
     let current = save_folder(&RecorderSettings::load().unwrap_or_default());
     let Some(folder) = pick("Choose where recordings are saved", &current) else {
         return Ok(None);
@@ -163,10 +168,10 @@ pub fn choose_save_folder(host: &Host, pick: Pick<'_>) -> Result<Option<Settings
     let receipt = host.recorder().admit(What::Change)?;
     let mut refused = None;
     let view = receipt.carry(|| update(|settings| refused = settings.choose_save_folder(folder).err()))?;
-    refused.map_or(Ok(Some(view)), |error| Err(error.to_string()))
+    refused.map_or(Ok(Some(view)), |error| Err(Fault::new(Cause::Unknown, error.to_string())))
 }
 
-pub fn set_user_folder(host: &Host, pick: Option<Pick<'_>>) -> Result<Option<SettingsView>, String> {
+pub fn set_user_folder(host: &Host, pick: Option<Pick<'_>>) -> Result<Option<SettingsView>, Fault> {
     let Some(pick) = pick else {
         let receipt = host.recorder().admit(What::Change)?;
         return receipt.carry(|| update(|settings| settings.user_folder = None)).map(Some);
@@ -183,24 +188,28 @@ pub fn set_user_folder(host: &Host, pick: Option<Pick<'_>>) -> Result<Option<Set
     receipt.carry(|| update(move |settings| settings.user_folder = Some(folder))).map(Some)
 }
 
-fn open_in_explorer(folder: &Path, what: &str) -> Result<(), String> {
+fn path_fault(error: &std::io::Error, path: &Path) -> Fault {
+    Fault::io(error, format!("{}: {error}", path.display()))
+}
+
+fn open_in_explorer(folder: &Path) -> Result<(), Fault> {
     Command::new("explorer")
         .arg(folder)
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("Couldn’t open {what}: {}: {error}", folder.display()))
+        .map_err(|error| path_fault(&error, folder))
 }
 
-pub fn open_recordings_folder() -> Result<(), String> {
+pub fn open_recordings_folder() -> Result<(), Fault> {
     let folder = save_folder(&RecorderSettings::load().unwrap_or_default());
-    std::fs::create_dir_all(&folder).map_err(|error| format!("Couldn’t open the recordings folder: {}: {error}", folder.display()))?;
-    open_in_explorer(&folder, "the recordings folder")
+    std::fs::create_dir_all(&folder).map_err(|error| path_fault(&error, &folder))?;
+    open_in_explorer(&folder)
 }
 
-pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Recordings, String> {
+pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Recordings, Fault> {
     let library = host.library();
     let view = library.view(panel, visit, open);
-    let settings = RecorderSettings::load().map_err(|error| format!("Recorder settings couldn’t be read: {error}"))?;
+    let settings = RecorderSettings::load().map_err(|error| settings_fault(&error))?;
     let recorder = host.recorder();
     let snapshot = recorder.snapshot();
     let (session, set_aside, names) = recorder.set_aside();
@@ -221,12 +230,12 @@ fn waiting_part(
     recorder: &Recorder,
     session: &str,
     campaign: &str,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<(PathBuf, Option<PathBuf>), Fault> {
     let session = PathBuf::from(session)
         .canonicalize()
-        .map_err(|error| format!("Couldn’t find that recording: {error}"))?;
+        .map_err(|error| path_fault(&error, Path::new(session)))?;
     if !is_campaign_uuid(campaign.as_bytes()) {
-        return Err("Couldn’t find that recording.".into());
+        return Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier")));
     }
     if let Some(target) = recorder.live_target(&session) {
         return Ok((session, Some(target)));
@@ -238,12 +247,12 @@ fn waiting_part(
             .is_ok_and(|sessions| session.parent() == Some(sessions.as_path()))
     });
     if !known {
-        return Err("Couldn’t find that recording.".into());
+        return Err(Fault::new(Cause::Gone, format!("{} isn’t in a recordings folder", session.display())));
     }
     Ok((session, None))
 }
 
-pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool) -> Result<Option<String>, String> {
+pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool) -> Result<Option<String>, Fault> {
     let recorder = host.recorder();
     let (session, live) = waiting_part(recorder, session, campaign)?;
     let target = live.or_else(|| recorder::controller::waiting_folder(&session, campaign).ok());
@@ -258,42 +267,33 @@ pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool)
         receipt.carry(|| finish_waiting(&waiting, discard))
     });
     recordings_changed(host);
-    result
+    result.map_err(Fault::from)
 }
 
 fn finish_waiting(waiting: &recorder::controller::WaitingLock, discard: bool) -> Result<Option<String>, String> {
     if discard {
         return waiting.discard().map(|()| None);
     }
-    waiting.save().map(|saved| {
-        saved.by_tag.map(|why| format!("Saved. Country names couldn’t be read, so countries show by tag: {why}"))
-    })
+    waiting.save().map(|saved| saved.by_tag)
 }
 
-pub fn reveal_recording(path: &str) -> Result<(), String> {
+pub fn reveal_recording(path: &str) -> Result<(), Fault> {
     let path = recording_file(path)?;
     Command::new("explorer")
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("Couldn’t show {} in its folder: {}: {error}", recording_name(&path), path.display()))
+        .map_err(|error| path_fault(&error, &path))
 }
 
-fn recording_file(path: &str) -> Result<PathBuf, String> {
+fn recording_file(path: &str) -> Result<PathBuf, Fault> {
     let path = PathBuf::from(path)
         .canonicalize()
-        .map_err(|error| format!("Couldn’t find that recording: {path}: {error}"))?;
+        .map_err(|error| path_fault(&error, Path::new(path)))?;
     if !path.is_file() || !replay_files::recording_files::is_recording(&path) {
-        return Err("Choose a BattlePlan recording.".into());
+        return Err(Fault::new(Cause::NotRecording, path.display().to_string()));
     }
     Ok(plain_path(path))
-}
-
-fn recording_name(path: &Path) -> String {
-    path.file_stem().map_or_else(
-        || path.display().to_string(),
-        |stem| stem.to_string_lossy().into_owned(),
-    )
 }
 
 fn plain_path(path: PathBuf) -> PathBuf {
@@ -304,10 +304,11 @@ fn plain_path(path: PathBuf) -> PathBuf {
     text.strip_prefix(r"\\?\").map_or(path, PathBuf::from)
 }
 
-pub fn show_session_files(host: &Host) -> Result<(), String> {
+pub fn show_session_files(host: &Host) -> Result<(), Fault> {
     match host.recorder().snapshot().session {
-        Some(session) if Path::new(&session).is_dir() => open_in_explorer(Path::new(&session), "the session’s files"),
-        _ => Err("This session’s files are no longer on disk.".into()),
+        Some(session) if Path::new(&session).is_dir() => open_in_explorer(Path::new(&session)),
+        Some(session) => Err(Fault::new(Cause::Gone, session)),
+        None => Err(Fault::bare(Cause::Gone)),
     }
 }
 
@@ -315,9 +316,9 @@ pub fn replay_arguments(recording: Option<&Path>) -> Vec<OsString> {
     recording.map_or_else(Vec::new, |recording| vec![RECORDING_ARGUMENT.into(), recording.as_os_str().to_owned()])
 }
 
-pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result<(), String> {
+pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result<(), Fault> {
     if !executable.is_file() {
-        return Err(format!("Couldn’t find BattlePlan: {} is missing.", executable.display()));
+        return Err(Fault::new(Cause::Missing, format!("{} is missing", executable.display())));
     }
     Command::new(executable)
         .args(replay_arguments(recording))
@@ -327,15 +328,15 @@ pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("Couldn’t start BattlePlan: {}: {error}", executable.display()))
+        .map_err(|error| path_fault(&error, executable))
 }
 
-pub fn launch_replay(recording: Option<&Path>) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name(REPLAY_EXECUTABLE);
+pub fn launch_replay(recording: Option<&Path>) -> Result<(), Fault> {
+    let executable = std::env::current_exe().map_err(|error| Fault::io(&error, error.to_string()))?.with_file_name(REPLAY_EXECUTABLE);
     launch_replay_from(&executable, recording)
 }
 
-pub fn open_replay(path: Option<&str>) -> Result<(), String> {
+pub fn open_replay(path: Option<&str>) -> Result<(), Fault> {
     let recording = path.map(recording_file).transpose()?;
     launch_replay(recording.as_deref())
 }
@@ -343,6 +344,7 @@ pub fn open_replay(path: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{Startup, launch_replay_from, patched, plain_path, replay_arguments};
+    use crate::fault::{Cause, Fault};
     use crate::startup::RunValue;
     use replay_settings::{exit::Exit, recorder_settings::RecorderSettings};
     use std::{cell::RefCell, ffi::OsStr, path::PathBuf};
@@ -475,6 +477,6 @@ mod tests {
         assert_eq!(arguments, [std::ffi::OsString::from("--recording"), path.as_os_str().to_owned()], "one argument for the path, spaces and all");
         assert!(replay_arguments(None).is_empty(), "Open BattlePlan passes nothing");
         let missing = std::env::temp_dir().join(format!("battleplan-recorder-missing-{}", std::process::id())).join("battleplan.exe");
-        assert_eq!(launch_replay_from(&missing, Some(path)), Err(format!("Couldn’t find BattlePlan: {} is missing.", missing.display())));
+        assert_eq!(launch_replay_from(&missing, Some(path)), Err(Fault::new(Cause::Missing, format!("{} is missing", missing.display()))), "the cause is named and the path kept for Details");
     }
 }

@@ -1,12 +1,14 @@
 use crate::{
     commands::SettingsPatch,
+    fault::{Fix, Notice},
     flags::FlagImage,
-    kit::{self, Kind, Kit, Severity},
+    kit::{self, Kind, Kit},
     model::{Act, AskKind, Focus, Model, View},
     recordings::{Saved, Status as Row, Unsaved},
-    snapshot::{Light, Problem},
+    snapshot::Light,
     words::{self, Dot, Head, HeadAction},
 };
+use chrome_controls::status::{self, Hooks, Layout, Press, Status};
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_data::scope::CaptureMode;
@@ -146,66 +148,65 @@ impl Draw<'_> {
         ui.painter().circle_filled(rect.center(), 4.0, colour);
     }
 
-    fn problem_actions(&mut self, ui: &mut Ui, problem: &Problem, files: bool) {
-        if problem.detail.is_empty() && !files {
-            return;
+    fn fixed(fix: Fix, again: Option<Act>) -> Option<Act> {
+        match fix {
+            Fix::Again => again,
+            Fix::ChooseFolder => Some(Act::SaveFolder),
+            Fix::ChooseUserFolder => Some(Act::UserFolder(true)),
+            Fix::Refresh => Some(Act::Relist),
+            Fix::ShowFiles => Some(Act::ShowFiles),
+            Fix::Dismiss => Some(Act::Dismiss),
         }
-        ui.horizontal_wrapped(|ui| {
-            if !problem.detail.is_empty() {
-                let open = self.model.disclosed.as_deref() == Some(problem.detail.as_str());
-                let response = kit::button(ui, self.kit, Kind::Quiet, "Details", true);
-                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Details"));
-                if response.clicked() {
-                    self.act(Act::Disclose(Some(problem.detail.clone())));
+    }
+
+    fn status(&mut self, ui: &mut Ui, key: &str, notice: &Notice, again: Option<Act>, ready: bool) {
+        let fix = notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some()));
+        let shown = Status {
+            tone: notice.tone,
+            title: &notice.title,
+            quantity: notice.quantity.as_deref(),
+            action: fix.map(Fix::label),
+            reason: notice.reason.as_deref(),
+            details: notice.details.as_deref(),
+        };
+        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let id = ui.id().with(("status", key));
+        match status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks) {
+            Some(Press::Action) => {
+                if let Some(act) = fix.and_then(|fix| Self::fixed(fix, again)) {
+                    self.act(act);
                 }
             }
-            if files && self.button(ui, Kind::Quiet, "Show Files", true) {
-                self.act(Act::ShowFiles);
+            Some(Press::Copy) => {
+                if let Some(details) = &notice.details {
+                    ui.ctx().copy_text(details.clone());
+                }
             }
-        });
-        if self.model.disclosed.as_deref() == Some(problem.detail.as_str()) && !problem.detail.is_empty() {
-            ui.add(egui::Label::new(self.kit.text(&problem.detail, TypeRole::Label, self.kit.c.quiet_ink)).wrap().selectable(true));
+            Some(Press::Details) | None => {}
         }
     }
 
-    fn notice(&mut self, ui: &mut Ui, shown: Option<(String, Option<String>, bool, bool)>) {
-        let Some((text, detail, failed, dismissible)) = shown else { return };
-        let tone = if failed { Severity::Error } else { Severity::Warning };
-        let ink = kit::notice_ink(self.kit, tone);
-        kit::notice(ui, self.kit, tone, |ui| {
-            ui.add(egui::Label::new(self.kit.text(&text, TypeRole::Body, ink)).wrap());
-            if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
-                ui.add(egui::Label::new(self.kit.text(detail, TypeRole::Label, self.kit.c.quiet_ink)).wrap().selectable(true));
-            }
-            if dismissible && self.button(ui, Kind::Quiet, "Dismiss", true) {
-                self.act(Act::Dismiss);
-            }
-        });
-    }
-
-    fn error_notice(&mut self, ui: &mut Ui) {
-        let shown = self.model.failure.as_ref().map(|failure| (failure.text.clone(), failure.detail.clone(), !failure.caveat, true));
-        self.notice(ui, shown);
-    }
-
-    fn failure_line(&mut self, ui: &mut Ui, text: &str, detail: Option<&str>, retry: Option<Act>, enabled: bool) {
-        kit::notice(ui, self.kit, Severity::Error, |ui| {
-            ui.add(egui::Label::new(self.kit.text(text, TypeRole::Body, self.kit.c.error_ink)).wrap());
-            if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
-                ui.add(egui::Label::new(self.kit.text(detail, TypeRole::Label, self.kit.c.quiet_ink)).wrap().selectable(true));
-            }
-            if let Some(retry) = retry
-                && self.button(ui, Kind::Secondary, "Try Again", enabled)
-            {
-                self.act(retry);
-            }
-        });
+    fn failure(&mut self, ui: &mut Ui) {
+        if let Some(failed) = self.model.failure.clone() {
+            self.status(ui, "failure", &failed.notice, failed.again, true);
+        }
     }
 
     fn prompt_failure(&mut self, ui: &mut Ui) {
-        if let Some(failure) = self.model.prompt_failure.clone() {
-            let enabled = !self.model.prompt_busy;
-            self.failure_line(ui, &failure.failure.text, failure.failure.detail.as_deref(), Some(Act::Retry(failure.retry)), enabled);
+        if let Some(failed) = self.model.prompt_failure.clone() {
+            self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy);
+        }
+    }
+
+    fn snapshot_notices(&mut self, ui: &mut Ui) {
+        let snapshot = &self.model.snapshot;
+        if let Some(problem) = &snapshot.problem {
+            let files = problem.failure() && snapshot.session.is_some();
+            let problem = Notice { fix: problem.fix.or(files.then_some(Fix::ShowFiles)), ..problem.clone() };
+            self.status(ui, "problem", &problem, None, true);
+        }
+        if let Some(omitted) = words::omitted(self.model.snapshot.omitted.as_ref()) {
+            self.status(ui, "omitted", &omitted, None, true);
         }
     }
 
@@ -244,30 +245,28 @@ impl Draw<'_> {
         });
     }
 
-    fn compact(&mut self, ui: &mut Ui) {
+    fn question(&mut self, ui: &mut Ui, name: Option<&str>) {
         let model = self.model;
         let snapshot = &model.snapshot;
-        if model.failure.is_some() {
-            self.error_notice(ui);
+        let discarding = model.discarding();
+        ui.label(self.kit.strong(words::prompt_title(model.quitting(), discarding), TypeRole::Body, self.kit.c.overlay_ink));
+        if discarding {
+            kit::body(ui, self.kit, &words::discard_detail(name, snapshot.started_at, self.now));
+            kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
+        } else {
+            kit::quiet(ui, self.kit, &words::session_line(name, snapshot.started_at, self.now));
         }
-        let prompt = words::stop_prompt_visible(model.prompting(), snapshot);
-        if !prompt {
+        self.prompt_actions(ui);
+    }
+
+    fn compact(&mut self, ui: &mut Ui) {
+        let model = self.model;
+        self.failure(ui);
+        if !words::stop_prompt_visible(model.prompting(), &model.snapshot) {
             self.prompt_failure(ui);
             return;
         }
-        let quitting = model.quitting();
-        let discarding = model.discarding();
-        ui.label(self.kit.strong(words::prompt_title(quitting, discarding), TypeRole::Body, self.kit.c.overlay_ink));
-        let lead = if discarding {
-            words::discard_detail(snapshot.name.as_deref(), snapshot.started_at, self.now)
-        } else {
-            words::stop_question(snapshot.name.as_deref(), snapshot.started_at, self.now)
-        };
-        kit::body(ui, self.kit, &lead);
-        if discarding {
-            kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
-        }
-        self.prompt_actions(ui);
+        self.question(ui, model.snapshot.name.as_deref());
     }
 
     fn top(&mut self, ui: &mut Ui, back: View, title: &str) {
@@ -296,11 +295,12 @@ impl Draw<'_> {
         });
     }
 
-    fn switch(&mut self, ui: &mut Ui, label: &str, description: Option<&str>, checked: bool) -> Option<bool> {
+    fn switch(&mut self, ui: &mut Ui, label: &str, hint: Option<&str>, checked: bool) -> Option<bool> {
         let mut on = checked;
-        let changed = ui.checkbox(&mut on, self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink)).changed();
-        if let Some(description) = description {
-            ui.indent(label, |ui| kit::quiet(ui, self.kit, description));
+        let response = ui.checkbox(&mut on, self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
+        let changed = response.changed();
+        if let Some(hint) = hint {
+            response.on_hover_text(hint);
         }
         (changed && on != checked).then_some(on)
     }
@@ -315,27 +315,27 @@ impl Draw<'_> {
 
     fn recordings(&mut self, ui: &mut Ui) {
         self.top(ui, View::Main, "Recordings");
-        self.error_notice(ui);
+        self.failure(ui);
         let model = self.model;
         match &model.recordings {
             None => {
                 if model.failure.is_none() {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new());
-                        kit::quiet(ui, self.kit, "Loading recordings…");
+                        kit::quiet(ui, self.kit, "Loading Recordings…");
                     });
                 }
             }
             Some(recordings) => {
                 egui::ScrollArea::vertical().max_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        kit::group(ui, self.kit, "Not saved yet");
+                        kit::group(ui, self.kit, "Not Saved Yet");
                         if let Some(total) = words::spool_total_text(&recordings.unsaved) {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| kit::quiet(ui, self.kit, &total));
                         }
                     });
                     if recordings.unsaved.is_empty() {
-                        kit::quiet(ui, self.kit, "Nothing is waiting to be saved.");
+                        kit::quiet(ui, self.kit, "Nothing Waiting");
                     }
                     for row in &recordings.unsaved {
                         self.unsaved(ui, row);
@@ -343,11 +343,10 @@ impl Draw<'_> {
                     ui.add_space(self.kit.space(SpaceRole::Sm));
                     kit::group(ui, self.kit, "Saved");
                     if let Some(unreadable) = &recordings.unreadable {
-                        let text = if unreadable.whole { "Couldn’t read the recordings folder." } else { "Couldn’t read some folders in the recordings folder." };
-                        self.failure_line(ui, text, Some(&unreadable.detail), Some(Act::Relist), !model.relisting);
+                        self.status(ui, "unreadable", &words::unreadable(unreadable), Some(Act::Relist), !model.relisting);
                     }
                     if recordings.saved.is_empty() && recordings.unreadable.is_none() {
-                        kit::quiet(ui, self.kit, "No saved recordings yet.");
+                        kit::quiet(ui, self.kit, "No Saved Recordings");
                     }
                     let paths: Vec<String> = recordings.saved.iter().map(|row| row.path.clone()).collect();
                     let folders = words::distinguishing_folders(&paths);
@@ -374,7 +373,8 @@ impl Draw<'_> {
                 ui.label(self.kit.text(short(ui, self.kit, &name, ui.available_width() - 120.0), TypeRole::Body, self.kit.c.overlay_ink)).on_hover_text(&name);
                 if asking {
                     let continued = row.recording.is_some();
-                    kit::body(ui, self.kit, &format!("{} {}", words::waiting_discard_question(continued), words::discard_consequence(continued)));
+                    ui.label(self.kit.strong(words::waiting_discard_question(continued), TypeRole::Label, self.kit.c.overlay_ink));
+                    kit::body(ui, self.kit, words::discard_consequence(continued));
                 } else {
                     ui.horizontal(|ui| {
                         self.dot(ui, if row.status == Row::Recording { Dot::Red } else { Dot::Grey });
@@ -444,15 +444,12 @@ impl Draw<'_> {
     fn record(&mut self, ui: &mut Ui) {
         let model = self.model;
         let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What to Record");
-        self.error_notice(ui);
+        self.top(ui, View::Settings, "What To Record");
+        self.failure(ui);
         kit::group(ui, self.kit, "Capture Mode");
         let fixed = words::capture_mode_fixed(&model.snapshot);
         let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
-        for (value, title, text, tag) in [
-            (CaptureMode::Full, "Full", "Everything: the map, battle windows, division details and every dashboard.", None),
-            (CaptureMode::Map, "Map", "Campaign map, counters and battle windows; no dashboards or division details.", Some("Smaller files")),
-        ] {
+        for (value, title, holds, tag) in [(CaptureMode::Full, "Full", words::FULL_HOLDS, None), (CaptureMode::Map, "Map", words::MAP_HOLDS, Some(words::SMALLER_FILES))] {
             let label = match tag {
                 Some(tag) => format!("{title} · {tag}"),
                 None => title.to_owned(),
@@ -461,9 +458,9 @@ impl Draw<'_> {
             if response.clicked() && mode != value {
                 self.act(Act::Settings(SettingsPatch { capture_mode: Some(value), ..SettingsPatch::default() }));
             }
-            ui.indent(title, |ui| kit::quiet(ui, self.kit, text));
+            ui.indent(title, |ui| kit::quiet(ui, self.kit, holds));
         }
-        kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_FREE });
+        kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_CHANGE });
         self.footer(ui, |_, _| {});
     }
 
@@ -472,15 +469,15 @@ impl Draw<'_> {
         let Some(view) = &model.settings else { return };
         let settings = &view.settings;
         self.top(ui, View::Main, "Settings");
-        self.error_notice(ui);
+        self.failure(ui);
         kit::group(ui, self.kit, "Recording");
-        if let Some(on) = self.switch(ui, "Auto Record", Some("Records each campaign when it loads."), settings.record_every_campaign) {
+        if let Some(on) = self.switch(ui, "Auto Record", Some(words::AUTO_RECORD_HINT), settings.record_every_campaign) {
             self.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
         }
-        if let Some(on) = self.switch(ui, "Auto Save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
+        if let Some(on) = self.switch(ui, "Auto Save", Some(words::AUTO_SAVE_HINT), settings.auto_save) {
             self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
         }
-        self.row(ui, "What to Record", |draw, ui| {
+        self.row(ui, "What To Record", |draw, ui| {
             let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
             draw.focus(&opens, Focus::Opens(View::Record));
             if opens.clicked() {
@@ -535,12 +532,17 @@ impl Draw<'_> {
         kit::group(ui, self.kit, "Updates");
         let unread = state.is_none() && model.update_read.is_some();
         ui.label(self.kit.text(format!("BattlePlan Recorder {}", state.map(|state| state.current_version).unwrap_or_default()).trim_end(), TypeRole::Body, self.kit.c.overlay_ink));
-        if unread {
-            self.failure_line(ui, words::UPDATE_READ_FAILED, model.update_read.as_deref(), Some(Act::UpdateRetry), true);
+        if let Some(error) = model.update_read.as_deref().filter(|_| unread) {
+            self.status(ui, "updates unavailable", &words::updates_unavailable(error), Some(Act::UpdateRetry), true);
         } else if let Some(failure) = words::update_failure(state) {
-            self.failure_line(ui, &failure.text, failure.detail.as_deref(), Some(Act::UpdatePress), !model.update_pending);
+            self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
         } else {
-            kit::quiet(ui, self.kit, &words::update_description(state));
+            if let Some((label, hover)) = words::update_state(state) {
+                let shown = kit::quiet(ui, self.kit, &label);
+                if let Some(hover) = hover {
+                    shown.on_hover_text(hover);
+                }
+            }
             let primary = words::update_action(state) == Some(Action::Install);
             let kind = if primary { Kind::Primary } else { Kind::Secondary };
             let enabled = !words::update_disabled(state) && !model.update_pending;
@@ -567,8 +569,8 @@ impl Draw<'_> {
                 kit::quiet(ui, draw.kit, if unread { "Unavailable" } else { "—" });
             }
         });
-        if let Some(note) = words::channel_description(state) {
-            kit::quiet(ui, self.kit, &note);
+        if let Some(notice) = words::channel_notice(state) {
+            self.status(ui, "channel", &notice, None, true);
         }
     }
 
@@ -576,10 +578,11 @@ impl Draw<'_> {
         if state.releases.is_empty() && !state.unlisted {
             return;
         }
+        let link = format!("{} ↗", words::RELEASE_LINK);
         let offered = state.downloaded_version.as_ref().or(state.available_version.as_ref());
         if let Some(offered) = offered.filter(|offered| !state.releases.iter().any(|notes| &notes.version == *offered)) {
-            kit::quiet(ui, self.kit, "This update’s changes aren’t listed here.");
-            if state.enabled && self.button(ui, Kind::Quiet, "Release on GitHub ↗", true) {
+            kit::quiet(ui, self.kit, words::CHANGES_NOT_LISTED);
+            if state.enabled && self.button(ui, Kind::Quiet, &link, true) {
                 self.act(Act::OpenRelease(offered.clone()));
             }
         }
@@ -595,15 +598,15 @@ impl Draw<'_> {
                 };
                 kit::body(ui, self.kit, &line);
             }
-            if let Some((text, strong)) = &view.footer {
-                if *strong { ui.label(self.kit.strong(text, TypeRole::Label, self.kit.c.overlay_ink)) } else { kit::quiet(ui, self.kit, text) };
+            if let Some(text) = &view.footer {
+                kit::quiet(ui, self.kit, text);
             }
-            if state.enabled && self.button(ui, Kind::Quiet, &format!("{} ↗", words::release_link(notes)), true) {
+            if state.enabled && self.button(ui, Kind::Quiet, &link, true) {
                 self.act(Act::OpenRelease(notes.version.clone()));
             }
         }
         if state.unlisted && !state.releases.is_empty() {
-            kit::quiet(ui, self.kit, "Earlier releases aren’t listed here.");
+            kit::quiet(ui, self.kit, words::EARLIER_NOT_LISTED);
         }
     }
 
@@ -643,42 +646,29 @@ impl Draw<'_> {
         let response = ui
             .horizontal(|ui| {
                 if shown.glyph {
-                    let light = if shown.problem.is_some() { Light::Problem } else { model.snapshot.light() };
-                    let glyph = self.pictures.glyph(ui.ctx(), light, dark);
+                    let glyph = self.pictures.glyph(ui.ctx(), model.snapshot.light(), dark);
                     ui.add(egui::Image::new((glyph, Vec2::splat(28.0))));
                 } else {
                     self.flag(ui, shown.flag.as_ref(), &shown.title, FLAG);
                 }
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - 90.0);
-                    let title_ink = if shown.problem.is_some() { self.kit.c.error_ink } else { self.kit.c.overlay_ink };
                     let title = short(ui, self.kit, &shown.title, ui.available_width());
-                    let label = ui.label(self.kit.strong(title, TypeRole::Body, title_ink));
+                    let label = ui.label(self.kit.strong(title, TypeRole::Body, self.kit.c.overlay_ink));
                     if label.rect.width() + 1.0 < ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(shown.title.clone(), self.kit.font(TypeRole::Body), Color32::WHITE).size().x) {
                         label.on_hover_text(&shown.title);
                     }
-                    match &shown.problem {
-                        Some(problem) => {
-                            if !problem.text.is_empty() {
-                                ui.add(egui::Label::new(self.kit.text(&problem.text, TypeRole::Label, self.kit.c.error_ink)).wrap());
-                            }
-                            let files = model.snapshot.session.is_some() && model.snapshot.problem.as_ref().is_some_and(|problem| problem.failed);
-                            self.problem_actions(ui, problem, files);
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(dot) = shown.dot {
+                            self.dot(ui, dot);
                         }
-                        None => {
-                            ui.horizontal_wrapped(|ui| {
-                                if let Some(dot) = shown.dot {
-                                    self.dot(ui, dot);
-                                }
-                                if let Some(label) = &shown.label {
-                                    ui.label(self.kit.strong(label, TypeRole::Label, self.kit.c.overlay_ink));
-                                }
-                                if let Some(detail) = &shown.detail {
-                                    kit::quiet(ui, self.kit, detail);
-                                }
-                            });
+                        if let Some(label) = &shown.label {
+                            ui.label(self.kit.strong(label, TypeRole::Label, self.kit.c.overlay_ink));
                         }
-                    }
+                        if let Some(detail) = &shown.detail {
+                            kit::quiet(ui, self.kit, detail);
+                        }
+                    });
                     if let Some(sizes) = &shown.sizes {
                         kit::quiet(ui, self.kit, sizes);
                     }
@@ -717,25 +707,13 @@ impl Draw<'_> {
         let snapshot = &model.snapshot;
         let shown = words::head(snapshot);
         self.head(ui, &shown);
-        let problem = model.failure.as_ref().map(|failure| (failure.text.clone(), failure.detail.clone(), !failure.caveat, true)).or_else(|| {
-            snapshot.problem.as_ref().filter(|_| shown.problem.is_none()).map(|problem| (problem.text.clone(), None, problem.failed, false))
-        });
-        let from_snapshot = model.failure.is_none() && shown.problem.is_none();
-        self.notice(ui, problem);
-        if from_snapshot && let Some(problem) = &snapshot.problem {
-            let files = snapshot.session.is_some() && problem.failed;
-            self.problem_actions(ui, problem, files);
-        }
+        self.failure(ui);
+        self.snapshot_notices(ui);
         let prompt = words::stop_prompt_visible(model.prompting(), snapshot);
         if prompt {
             egui::Frame::new().fill(self.kit.ink(self.kit.c.overlay_ground)).corner_radius(self.kit.radius(self.kit.c.control_radius)).inner_margin(8_i8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let length = words::session_length(snapshot.started_at, self.now);
-                ui.label(self.kit.strong(words::ask_question(model.quitting(), model.discarding(), &length), TypeRole::Body, self.kit.c.overlay_ink));
-                if model.discarding() {
-                    kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
-                }
-                self.prompt_actions(ui);
+                self.question(ui, None);
             });
         }
         ui.add_enabled_ui(!prompt, |ui| {
@@ -746,12 +724,12 @@ impl Draw<'_> {
                 && let (Some(campaign), Some(view)) = (&snapshot.campaign, &model.settings)
             {
                 ui.add_space(self.kit.space(SpaceRole::Sm));
-                kit::group(ui, self.kit, "This campaign");
+                kit::group(ui, self.kit, "This Campaign");
                 if let Some(record) = self.switch(ui, "Auto Record", None, words::records_automatically(&view.settings, campaign)) {
                     self.act(Act::Campaign(campaign.clone(), Some(record), None));
                 }
-                self.row(ui, "Next time it loads", |draw, ui| {
-                    if let Some(next) = kit::tabs(ui, draw.kit, "Next time it loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
+                self.row(ui, "Next Time It Loads", |draw, ui| {
+                    if let Some(next) = kit::tabs(ui, draw.kit, "Next Time It Loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
                         draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
                     }
                 });
@@ -765,24 +743,22 @@ impl Draw<'_> {
         if let Some(version) = &ready
             && !prompt
         {
-            ui.horizontal(|ui| {
-                match words::update_failure(state) {
-                    Some(failure) => {
-                        ui.add(egui::Label::new(self.kit.text(&failure.text, TypeRole::Body, self.kit.c.error_ink)).wrap()).on_hover_text(failure.detail.unwrap_or_default());
-                    }
-                    None => {
+            match words::update_failure(state) {
+                Some(failure) => self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending),
+                None => {
+                    ui.horizontal(|ui| {
                         let offer = if state.is_some_and(|state| state.downgrade) { "Version" } else { "Update" };
-                        ui.label(self.kit.text(format!("{offer} {version} is ready"), TypeRole::Body, self.kit.c.overlay_ink));
-                    }
+                        ui.label(self.kit.text(format!("{offer} {version} Ready"), TypeRole::Body, self.kit.c.overlay_ink));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let press = kit::button(ui, self.kit, Kind::Secondary, words::restart_label(state), true);
+                            self.focus(&press, Focus::Update);
+                            if press.clicked() {
+                                self.act(Act::UpdatePress);
+                            }
+                        });
+                    });
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let press = kit::button(ui, self.kit, Kind::Secondary, words::restart_label(state), true);
-                    self.focus(&press, Focus::Update);
-                    if press.clicked() {
-                        self.act(Act::UpdatePress);
-                    }
-                });
-            });
+            }
         }
         let waiting = model.recordings.as_ref().map_or(0, |recordings| words::waiting_count(&recordings.unsaved));
         self.footer(ui, |draw, ui| {
