@@ -1638,18 +1638,13 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
-            let look = crate::menu::Look::Row { checked: current, danger: false };
-            let (response, ()) = m.hit(id.with(("branch", other.id)), look, egui::Sense::click(), style, |m, _| {
+            let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
+            let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
                     m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
                     m.text(&history_span(other), TypeRole::Label, c.quiet_ink);
                 });
                 m.boxed(fixed(track_width, c.history_row_height), |m| history_track(m, other, (first, last)));
-                if current {
-                    m.icon(crate::icons::Icon::Check, c.menu_icon_size, c.row_ink, false);
-                } else {
-                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
-                }
             });
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str());
@@ -1683,7 +1678,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 continue;
             }
             for (k, choice) in join.choices.iter().enumerate() {
-                let response = m.row_choice(id.with(("join", at, k)), join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last));
+                let response = m.choice(id.with(("join", at, k)), &choice_row(choice.extent.first, choice.extent.last), join.parent == choice.segment);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
@@ -1691,7 +1686,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 }
             }
             if join.evidence == Evidence::Chosen {
-                let response = m.row_choice(id.with(("as recorded", at)), false, AS_RECORDED);
+                let response = m.choice(id.with(("as recorded", at)), AS_RECORDED, false);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));

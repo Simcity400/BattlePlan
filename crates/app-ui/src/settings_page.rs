@@ -12,7 +12,10 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind, Kit, Severity, Size};
 use crate::icons::Icon;
 pub use crate::menu::{eased, since};
-use crate::menu::{Kind as Mark, Look, Menu, build};
+use crate::components::Availability;
+pub use crate::menu::build::Height;
+use crate::menu::build::{Segments, Steps};
+use crate::menu::{Kind as Mark, Menu, build};
 
 pub const CHOOSE: &str = "Choose…";
 pub use app_base::chrome_host::{EXPORT_THEME, Encoders, IMPORT_THEME, STORE_IMAGE};
@@ -201,13 +204,12 @@ fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, ch
     let c = m.kit.c;
     let (height, pad_left) = if child { (c.settings_nav_child_height, c.settings_nav_child_inset) } else { (c.nav_row_height, c.nav_row_pad_x) };
     let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_row_pad_x), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_row_gap) };
-    let (response, ()) = m.hit(id, Look::Nav { current }, Sense::click(), style, |m, _| {
+    m.nav_row(id, current, style, |m| {
         if let Some(icon) = icon {
             m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, c.quiet_ink, false));
         }
         m.boxed(build::grow(build::row(0.0)), add);
-    });
-    response
+    })
 }
 
 fn nav_info(response: &egui::Response, label: &str, selected: bool) {
@@ -402,7 +404,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                         }
                         _ => m.label(section_label(at), TypeRole::BodyStrong, c.overlay_ink, false),
                     }
-                    close = m.ghost(egui::Id::new("settings close"), Icon::Close, CLOSE_SETTINGS, false, c.popover_action_size, c.popover_small_icon_size).clicked();
+                    close = m.icon_button(egui::Id::new("settings close"), Icon::Close, CLOSE_SETTINGS, false, Availability::Open).clicked();
                 });
                 hairline(m, true);
                 let body = (size.y - c.settings_modal_header_height - c.control_stroke).max(0.0);
@@ -478,12 +480,6 @@ fn flash(m: &Menu<'_>, target_id: &str) -> Option<(f32, bool)> {
     Some((strength, !flash.scrolled))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Height {
-    Row,
-    Tight,
-}
-
 pub fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, add: impl FnOnce(&mut Menu<'_>)) {
     settings_row_in(m, target_id, first, height, None, add);
 }
@@ -495,11 +491,7 @@ pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: H
     }
     let shown = flash(m, target_id);
     let key = m.auto_id();
-    let (min, pad_y) = match height {
-        Height::Row => (c.settings_row_min_height, c.settings_row_pad_y),
-        Height::Tight => (c.settings_row_tight_height, m.kit.space(SpaceRole::Xs)),
-    };
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(min) }, padding: build::pad(c.settings_row_pad_x, pad_y), justify_content: JustifyContent::CENTER, ..build::column(c.popover_compact_pad) };
+    let style = m.row_style(height);
     let kind = match (shown, ground) {
         (Some((strength, _)), _) => Mark::Fill { role: c.placeholder_band, radius: 0.0, opacity: strength },
         (None, Some(role)) => Mark::Fill { role, radius: 0.0, opacity: 1.0 },
@@ -520,28 +512,12 @@ pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: H
     }
 }
 
-pub fn row_label(m: &mut Menu<'_>, title: &str) {
-    let c = m.kit.c;
-    m.boxed(Style { flex_grow: 1.0, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
-}
-
-pub fn trailing(m: &mut Menu<'_>, control: impl FnOnce(&mut Menu<'_>)) {
-    let c = m.kit.c;
-    m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(c.button_gap) }, control);
-}
-
 pub fn row(m: &mut Menu<'_>, target_id: &str, first: bool, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
     lined(m, target_id, first, Height::Row, title, control);
 }
 
 pub fn lined(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
-    settings_row(m, target_id, first, height, |m| {
-        let gap = m.kit.c.menu_row_gap;
-        m.row(gap, |m| {
-            row_label(m, title);
-            trailing(m, control);
-        });
-    });
+    settings_row(m, target_id, first, height, |m| m.labelled(title, control));
 }
 
 fn status(m: &mut Menu<'_>, text: &str) {
@@ -623,8 +599,8 @@ fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: 
             held_tip(m, response, &saved);
         }
         if let Some(path) = given {
-            let size = c.popover_action_size;
-            let (clock, ()) = m.hit(id.with("session"), Look::Bare, Sense::hover(), build::centred(build::fixed(size, size)), |m, _| m.icon(Icon::Clock, c.popover_small_icon_size, c.warning_ink, false));
+            let size = m.kit.icon_button();
+            let (clock, ()) = m.hit(id.with("session"), crate::menu::Look::Bare, Sense::hover(), build::centred(build::fixed(size.hit, size.hit)), |m, _| m.icon(Icon::Clock, size.glyph, c.warning_ink, false));
             clock.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, for_this_session(path)));
             held_tip(m, clock, &for_this_session(path));
         }
@@ -659,10 +635,10 @@ fn folders(m: &mut Menu<'_>, app: &App, drafts: &mut BTreeMap<Folder, String>, a
     section(m, "Recordings", None, |_| {}, |m| folder_row(m, app, Folder::Recordings, true, drafts, acts));
 }
 
-pub fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: egui::Id, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
+pub fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: egui::Id, name: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
     let labels: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
     let selected = options.iter().position(|(value, _)| *value == current);
-    if let Some(at) = m.segments(id, &labels, &[], selected, false)
+    if let Some(at) = m.segments(id, &Segments::new(name, &labels, selected))
         && let Some((value, _)) = options.get(at)
         && *value != current
     {
@@ -675,27 +651,22 @@ pub fn select<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str,
     m.select(id, label, current, options, width)
 }
 
-pub fn readout(m: &mut Menu<'_>, text: &str) {
-    let c = m.kit.c;
-    let readout = Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) };
-    m.boxed(readout, |m| m.text(text, TypeRole::Data, c.quiet_ink));
-}
-
 pub fn percent_readout(value: f64) -> String {
     format!("{}%", value.round())
 }
 
+pub fn percent_steps(range: &std::ops::RangeInclusive<f32>) -> Steps<'static> {
+    Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text: &percent_readout }
+}
+
 pub fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: u16, range: std::ops::RangeInclusive<f32>) -> Option<u16> {
-    let c = m.kit.c;
     let mut shown = f64::from(value);
-    let response = m.slider(id, &mut shown, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, label);
-    readout(m, &percent_readout(shown));
+    let response = m.range(id, &mut shown, &percent_steps(&range), label, Availability::Open);
     (response.changed() && shown.round() as u16 != value).then_some(shown.round() as u16)
 }
 
 pub fn switch(m: &mut Menu<'_>, id: &str, value: bool, label: &str) -> Option<bool> {
-    let mut on = value;
-    m.switch(egui::Id::new(("settings switch", id)), &mut on, label).changed().then_some(on)
+    m.switch(egui::Id::new(("settings switch", id)), value, label, Availability::Open).to
 }
 
 pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, open: bool, title: &str, action: &str) -> bool {
@@ -760,12 +731,12 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
     );
     acts.extend(asked);
     section(m, "Motion", None, |_| {}, |m| {
-        row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
+        row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
         row(m, "appearance.chart_motion", false, "Chart Motion", |m| {
-            choice(m, egui::Id::new("settings chart motion"), look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
+            choice(m, egui::Id::new("settings chart motion"), "Chart Motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
         });
         row(m, "appearance.frame_rate", false, "Playback Frame Rate", |m| {
-            choice(m, egui::Id::new("settings frame rate"), look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
+            choice(m, egui::Id::new("settings frame rate"), "Playback Frame Rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
         });
     });
     section(m, "Text", None, |_| {}, |m| {
@@ -882,7 +853,7 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
             let warned: Vec<(usize, String)> = names.iter().enumerate().filter_map(|(at, (_, name))| encoder_unfound(inputs.encoders, name).map(|why| (at, why))).collect();
             let warn: Vec<(usize, &str)> = warned.iter().map(|(at, why)| (*at, why.as_str())).collect();
             let width = m.kit.c.settings_select_width;
-            if let Some(picked) = m.select_marked(egui::Id::new("settings encoder"), ENCODER, &chosen, &options, width, &crate::menu::build::Marks { rules: &[], warn: &warn, find: None }) {
+            if let Some(picked) = m.select_marked(egui::Id::new("settings encoder"), ENCODER, &chosen, &options, width, &crate::menu::build::Marks { warn: &warn, ..Default::default() }) {
                 let mut next = settings.clone();
                 next.export_backend = match picked {
                     Encoder::Auto => ExportBackend::Auto,

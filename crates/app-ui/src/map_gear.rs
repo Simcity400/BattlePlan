@@ -7,7 +7,8 @@ use dashboard_core::protocol::{CounterFilter, ResolvedMapSettings};
 use scene_style::TypeRole;
 use taffy::prelude::*;
 
-use crate::components::{self as kit_ui, AnchorRect, Kind, Kit, PopoverAlign, PopoverConfig, Size};
+use crate::components::{self as kit_ui, AnchorRect, Availability, Kind, Kit, PopoverAlign, PopoverConfig, Size};
+use crate::menu::build::{Height, Segments, Steps};
 use crate::menu::{Menu, build};
 use crate::icons::Icon;
 use crate::chrome::Act;
@@ -159,6 +160,10 @@ pub fn parts() -> impl Iterator<Item = (&'static str, &'static [(Switch, &'stati
     GROUPS.iter().flat_map(|(_, items)| items.iter()).filter(|item| !item.parts.is_empty()).map(|item| (item.label, item.parts)).chain(std::iter::once((AIR_MISSIONS_TITLE, AIR_MISSIONS)))
 }
 
+pub fn parent_of(title: &str) -> Option<Switch> {
+    GROUPS.iter().flat_map(|(_, items)| items.iter()).find(|item| item.label == title && !item.parts.is_empty()).map(|item| item.switch)
+}
+
 pub fn switch_label(switch: Switch) -> &'static str {
     let groups = GROUPS.iter().flat_map(|(_, items)| items.iter()).flat_map(|item| std::iter::once((item.switch, item.label)).chain(item.parts.iter().copied()));
     QUALITY.iter().copied().chain(groups).chain(AIR_MISSIONS.iter().copied()).find(|(held, _)| *held == switch).map_or("", |(_, label)| label)
@@ -289,63 +294,45 @@ fn scope_key(scope: &MapScope) -> String {
 }
 
 fn reset_button(m: &mut Menu<'_>, scoped: &Scoped, label: &str) -> bool {
-    let c = m.kit.c;
     let text = format!("Reset {} to {}", sentence(label), scoped.parent_label);
     let id = egui::Id::new(("map reset", scope_key(&scoped.scope), label.to_owned()));
-    m.ghost(id, Icon::Refresh, &text, false, c.popover_action_size, c.popover_small_icon_size).clicked()
-}
-
-pub fn line<R>(m: &mut Menu<'_>, label: &str, role: TypeRole, trailing: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    let c = m.kit.c;
-    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.widget_settings_row_height) }, ..build::row(c.menu_row_gap) }, |m| {
-        m.label(label, role, c.overlay_ink, false);
-        m.row(c.button_gap, trailing)
-    })
+    m.icon_button(id, Icon::Refresh, &text, false, Availability::Open).clicked()
 }
 
 pub fn switch_value(scoped: &Scoped, switch: Switch) -> Option<bool> {
     scoped.own.switches.get(&switch).copied().or_else(|| crate::map_settings::shown(&scoped.parent.graphics, switch))
 }
 
-pub fn switch_control(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, acts: &mut Vec<Act>) -> egui::Response {
+pub fn switch_control(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, held: Option<&str>, acts: &mut Vec<Act>) -> egui::Response {
     let own = scoped.own.switches.get(&switch).copied();
     let id = egui::Id::new(("map switch", scope_key(&scoped.scope), switch));
-    if own.is_some() && reset_button(m, scoped, label) {
+    if own.is_some() && held.is_none() && reset_button(m, scoped, label) {
         acts.push(scoped.set(MapChange::Switch(switch, None)));
     }
-    match switch_value(scoped, switch) {
-        Some(mut on) => {
-            let response = m.switch(id, &mut on, label);
-            if response.changed() {
-                acts.push(scoped.set(MapChange::Switch(switch, Some(on))));
-            }
-            response
-        }
-        None => m.switch_held(id, label),
+    let availability = held.map_or(Availability::Open, Availability::Held);
+    let flip = m.switch(id, switch_value(scoped, switch), label, availability);
+    if let Some(on) = flip.to {
+        acts.push(scoped.set(MapChange::Switch(switch, Some(on))));
     }
+    flip.response
 }
 
-pub fn switch_row(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, acts: &mut Vec<Act>) {
-    line(m, &scoped.label(label, Choice::Switch(switch)), TypeRole::Body, |m| {
-        switch_control(m, scoped, switch, label, acts);
+pub fn switch_row(m: &mut Menu<'_>, scoped: &Scoped, switch: Switch, label: &str, held: Option<&str>, acts: &mut Vec<Act>) {
+    m.setting_row(&scoped.label(label, Choice::Switch(switch)), Height::Row, |m| {
+        switch_control(m, scoped, switch, label, held, acts);
     });
 }
 
 fn tabs_row<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str, current: &T, options: &[(T, String)], mut set: impl FnMut(T)) {
-    let c = m.kit.c;
-    let style = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.menu_row_gap), height: length(c.popover_compact_pad) }, min_size: taffy::Size { width: auto(), height: length(c.widget_settings_row_height) }, ..build::row(c.menu_row_gap) };
-    m.boxed(style, |m| {
-        m.text(label, TypeRole::Body, c.overlay_ink);
-        m.filler();
-        let labels: Vec<&str> = options.iter().map(|(_, name)| name.as_str()).collect();
-        let selected = options.iter().position(|(value, _)| value == current);
-        if let Some(at) = m.segments(id, &labels, &[], selected, false)
-            && let Some((value, _)) = options.get(at)
-            && value != current
-        {
-            set(value.clone());
-        }
-    });
+    let labels: Vec<&str> = options.iter().map(|(_, name)| name.as_str()).collect();
+    let selected = options.iter().position(|(value, _)| value == current);
+    let picked = m.setting_row_wrapping(label, |m| m.segments(id, &Segments::new(label, &labels, selected)));
+    if let Some(at) = picked
+        && let Some((value, _)) = options.get(at)
+        && value != current
+    {
+        set(value.clone());
+    }
 }
 
 pub fn samples_options(scoped: &Scoped, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
@@ -423,7 +410,7 @@ pub fn counters_segments(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mu
     let (current, options) = counters_options(scoped);
     let labels: Vec<&str> = options.iter().map(|(_, name)| name.as_str()).collect();
     let selected = options.iter().position(|(value, _)| *value == current);
-    if let Some(at) = m.segments(egui::Id::new(("map counters", scope_key(&scoped.scope))), &labels, &[], selected, true)
+    if let Some(at) = m.segments(egui::Id::new(("map counters", scope_key(&scoped.scope))), &Segments::new(COUNTERS_SHOWN_FOR, &labels, selected).full())
         && let Some((value, _)) = options.get(at)
         && *value != current
     {
@@ -435,7 +422,7 @@ pub fn chosen_countries(m: &mut Menu<'_>, scoped: &Scoped, countries: &[crate::h
     let c = m.kit.c;
     let CounterFilter::Countries { tags } = scoped.counters() else { return };
     let count = tags.len();
-    m.note(&format!("{count} {}: add or remove", if count == 1 { "country" } else { "countries" }));
+    inset(m, |m| m.note(&format!("{count} {}: add or remove", if count == 1 { "country" } else { "countries" })));
     let id = egui::Id::new(("chosen countries", scope_key(&scoped.scope)));
     m.list(id, countries.len(), c.menu_row_min_height, c.popover_initial_extent, |m, at| {
         let country = &countries[at];
@@ -448,8 +435,11 @@ pub fn chosen_countries(m: &mut Menu<'_>, scoped: &Scoped, countries: &[crate::h
     });
 }
 
+pub fn volume_text(value: f64) -> String {
+    crate::settings_page::percent_readout(value / f64::from(app_state::map_settings::LOUDEST) * 100.0)
+}
+
 pub fn volume_control(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
     let own = scoped.own.volumes.get(&sound).copied();
     let value = own.map_or_else(|| crate::map_settings::volume(&scoped.parent.audio, sound), f32::from);
     let id = egui::Id::new(("map volume", scope_key(&scoped.scope), sound));
@@ -459,8 +449,7 @@ pub fn volume_control(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &s
         acts.push(scoped.set(MapChange::Volume(sound, None)));
     }
     let loudest = f64::from(app_state::map_settings::LOUDEST);
-    let response = m.slider(id.with("slider"), &mut moving, 0.0..=loudest, 1.0, c.settings_slider_width, label);
-    crate::settings_page::readout(m, &crate::settings_page::percent_readout(moving / loudest * 100.0));
+    let response = m.range(id.with("slider"), &mut moving, &Steps { low: 0.0, high: loudest, step: 1.0, text: &volume_text }, label, Availability::Open);
     if response.dragged() {
         ctx.data_mut(|data| data.insert_temp(id, moving as f32));
     } else {
@@ -473,7 +462,7 @@ pub fn volume_control(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &s
 }
 
 pub fn volume_row(m: &mut Menu<'_>, scoped: &Scoped, sound: Sound, label: &str, acts: &mut Vec<Act>) {
-    line(m, &scoped.label(label, Choice::Volume(sound)), TypeRole::Body, |m| volume_control(m, scoped, sound, label, acts));
+    m.setting_row(&scoped.label(label, Choice::Volume(sound)), Height::Row, |m| volume_control(m, scoped, sound, label, acts));
 }
 
 pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
@@ -581,9 +570,9 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
     let out = crate::menu::popover(ctx, kit, config, |m| {
         m.caption(MAP_SETTINGS);
         let c = m.kit.c;
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::column(c.popover_gap) }, |m| {
+        m.boxed(build::column(c.popover_gap), |m| {
             let Some(scope) = app.map_scope(MapSurface::Page) else {
-                m.note(NO_CAMPAIGN);
+                inset(m, |m| m.note(NO_CAMPAIGN));
                 return;
             };
             let scoped = Scoped::of(app, inputs, scope);
@@ -602,35 +591,42 @@ fn fog_row(m: &mut Menu<'_>, app: &App, scoped: &Scoped, acts: &mut Vec<Act>) {
         (MapScope::Campaign(_), Some((recording, _))) => app.notes().value().of(&recording.id).and_then(|notes| notes.map.fog),
         _ => None,
     };
-    let mut on = app.map_toggles(MapSurface::Page).fog;
-    line(m, FOG_OF_WAR, TypeRole::BodyStrong, |m| {
+    let on = app.map_toggles(MapSurface::Page).fog;
+    m.setting_row(FOG_OF_WAR, Height::Row, |m| {
         if own.is_some() && reset_button(m, scoped, FOG_OF_WAR) {
             acts.push(scoped.set(MapChange::Fog(None)));
         }
-        if m.switch(egui::Id::new(("map fog", scope_key(&scoped.scope))), &mut on, FOG_OF_WAR).changed() {
+        if let Some(on) = m.switch(egui::Id::new(("map fog", scope_key(&scoped.scope))), on, FOG_OF_WAR, Availability::Open).to {
             acts.push(scoped.set(MapChange::Fog(Some(on))));
         }
     });
 }
 
+pub fn inset<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+    let c = m.kit.c;
+    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::column(c.popover_gap) }, add)
+}
+
 pub fn body(m: &mut Menu<'_>, app: &App, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let title = if matches!(scoped.scope, MapScope::Tile(_)) { WIDGET_GRAPHICS } else { CAMPAIGN_GRAPHICS };
-    m.row(c.menu_row_gap, |m| {
-        m.text(title, TypeRole::BodyStrong, c.overlay_ink);
-        let pill = if scoped.own.overrides() { SOME_CHANGED.to_owned() } else { format!("Using {}", scoped.parent_label) };
-        m.label(&pill, TypeRole::Label, c.quiet_ink, false);
+    inset(m, |m| {
+        m.row(c.menu_row_gap, |m| {
+            m.text(title, TypeRole::BodyStrong, c.overlay_ink);
+            let pill = if scoped.own.overrides() { SOME_CHANGED.to_owned() } else { format!("Using {}", scoped.parent_label) };
+            m.label(&pill, TypeRole::Label, c.quiet_ink, false);
+        });
+        failure_line(m, scoped, acts);
     });
-    failure_line(m, scoped, acts);
     samples_row(m, scoped, dashboard_core::map_settings::sample_counts().as_deref(), acts);
     texture_row(m, scoped, acts);
     for (switch, label) in QUALITY {
-        switch_row(m, scoped, *switch, label, acts);
+        switch_row(m, scoped, *switch, label, None, acts);
     }
     for (group, items) in GROUPS {
-        m.group(group);
+        m.caption(group);
         for item in *items {
-            switch_row(m, scoped, item.switch, item.label, acts);
+            switch_row(m, scoped, item.switch, item.label, None, acts);
         }
     }
     counters_row(m, app, scoped, acts);
@@ -638,22 +634,24 @@ pub fn body(m: &mut Menu<'_>, app: &App, inputs: &Inputs<'_>, scoped: &Scoped, a
     let key = advanced_open_key(&scoped.scope);
     let ctx = m.ctx();
     let open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    if m.row_choice(key.with("row"), open, ADVANCED).clicked() {
+    if inset(m, |m| m.disclosure(key.with("row"), ADVANCED, open, Height::Row, |_| ())).0.clicked() {
         ctx.data_mut(|data| data.insert_temp(key, !open));
     }
     if open {
-        m.note(PARTS_NOTE);
+        inset(m, |m| m.note(PARTS_NOTE));
         for (title, rows) in parts() {
-            m.group(title);
+            m.caption(title);
+            let parent = parent_of(title).filter(|parent| switch_value(scoped, *parent) != Some(true));
+            let reason = parent.map(|_| crate::settings_map::held_reason(title));
             for (switch, label) in rows {
-                switch_row(m, scoped, *switch, label, acts);
+                switch_row(m, scoped, *switch, label, reason.as_deref(), acts);
             }
         }
     }
-    m.group(SOUND);
-    m.note(SOUND_NOTE);
+    m.caption(SOUND);
+    inset(m, |m| m.note(SOUND_NOTE));
     for (sound, label) in SOUNDS {
         volume_row(m, scoped, *sound, label, acts);
     }
-    reset_scope(m, scoped, &changed_groups(&scoped.own), acts);
+    inset(m, |m| reset_scope(m, scoped, &changed_groups(&scoped.own), acts));
 }

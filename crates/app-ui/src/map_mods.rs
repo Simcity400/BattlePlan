@@ -33,7 +33,7 @@ pub struct Row {
     pub chosen: bool,
 }
 
-pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str) -> Vec<Row> {
+pub fn rows_of(installed: &[InstalledMod], chosen: &[VisualMod], query: &str) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
     let present = installed.iter().map(|found| Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone(), chosen: is_chosen(&found.id) });
@@ -58,8 +58,29 @@ pub fn count(chosen: usize) -> String {
 }
 
 pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
     let chosen = chosen(scoped);
+    let rows = crate::map_gear::inset(m, |m| head(m, inputs, scoped, &chosen, acts));
+    let Some((installed, scope, query)) = rows else { return };
+    let shown = rows_of(installed, &chosen, &query);
+    for row in &shown {
+        let flip = m.setting_row(&row.name, crate::menu::build::Height::Row, |m| m.switch(egui::Id::new(("visual mod", scope.as_str(), row.id.as_str())), row.chosen, &row.name, crate::components::Availability::Open));
+        if flip.to.is_some() {
+            acts.push(Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(Some(toggled(&chosen, row))))));
+        }
+        if let Some(problem) = &row.problem {
+            crate::map_gear::inset(m, |m| m.note(problem));
+        }
+    }
+    crate::map_gear::inset(m, |m| {
+        if shown.is_empty() {
+            m.note(if query.trim().is_empty() { NONE_FOUND } else { NONE_MATCH });
+        }
+        inherit(m, scoped, &chosen, acts);
+    });
+}
+
+fn head<'a>(m: &mut Menu<'_>, inputs: &Inputs<'a>, scoped: &Scoped, chosen: &[VisualMod], acts: &mut Vec<Act>) -> Option<(&'a [InstalledMod], String, String)> {
+    let c = m.kit.c;
     m.row(c.menu_row_gap, |m| {
         m.group(VISUAL_MODS);
         m.filler();
@@ -74,17 +95,17 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
     let installed = match inputs.mods {
         Mods::Unread => {
             m.note(NO_FOLDERS);
-            return;
+            return None;
         }
         Mods::Reading { .. } => {
             m.note(READING);
-            return;
+            return None;
         }
         Mods::Failed { why, .. } => {
             if crate::map_gear::failure(m, &format!("{UNREAD} {why}")) {
                 acts.push(Act::RefreshVisualMods);
             }
-            return;
+            return None;
         }
         Mods::Read { mods, .. } => mods,
     };
@@ -96,26 +117,14 @@ pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mu
         if m.button_as(query_id.with("refresh"), Kind::Secondary, Size::Small, Some(Icon::Refresh), REFRESH, true).clicked() {
             acts.push(Act::RefreshVisualMods);
         }
-        if !installed.is_empty() && m.field(query_id.with("field"), &mut query, SEARCH, SEARCH, Some(Icon::Search)).changed() {
-            ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        if !installed.is_empty() {
+            let search = m.boxed(crate::menu::build::grow(crate::menu::build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, SEARCH, SEARCH, ""));
+            if search.field.changed() || search.cleared {
+                ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+            }
         }
     });
-    let shown = rows(installed, &chosen, &query);
-    for row in &shown {
-        crate::map_gear::line(m, &row.name, TypeRole::Body, |m| {
-            let mut on = row.chosen;
-            if m.switch(egui::Id::new(("visual mod", scope.as_str(), row.id.as_str())), &mut on, &row.name).changed() {
-                acts.push(Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(Some(toggled(&chosen, row))))));
-            }
-        });
-        if let Some(problem) = &row.problem {
-            m.note(problem);
-        }
-    }
-    if shown.is_empty() {
-        m.note(if query.trim().is_empty() { NONE_FOUND } else { NONE_MATCH });
-    }
-    inherit(m, scoped, &chosen, acts);
+    Some((installed, scope, query))
 }
 
 fn inherit(m: &mut Menu<'_>, scoped: &Scoped, chosen: &[VisualMod], acts: &mut Vec<Act>) {
@@ -151,13 +160,13 @@ mod tests {
     fn installed_mods_are_searched_chosen_and_a_chosen_mod_no_longer_installed_is_listed_by_its_name() {
         let installed = [found("mod/a.mod", "Alpha Flags", None), found("mod/b.mod", "Better Portraits", Some("Its folder is missing"))];
         let chosen = [VisualMod { id: "mod/b.mod".into(), name: "Better Portraits".into() }, VisualMod { id: "mod/gone.mod".into(), name: "Gone Fonts".into() }];
-        let all = rows(&installed, &chosen, "");
+        let all = rows_of(&installed, &chosen, "");
         assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_deref())).collect::<Vec<_>>(), [
             ("Alpha Flags", false, None),
             ("Better Portraits", true, Some("Its folder is missing")),
             ("Gone Fonts", true, Some(GONE)),
         ]);
-        assert_eq!(rows(&installed, &chosen, " flags ").len(), 1, "the search matches names, ignoring case and spaces");
+        assert_eq!(rows_of(&installed, &chosen, " flags ").len(), 1, "the search matches names, ignoring case and spaces");
         let on = toggled(&chosen, &all[0]);
         assert_eq!(on.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(), ["mod/b.mod", "mod/gone.mod", "mod/a.mod"]);
         let off = toggled(&chosen, &all[2]);
