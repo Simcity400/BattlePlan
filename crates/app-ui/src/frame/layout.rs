@@ -81,6 +81,7 @@ pub enum Region {
     BarRow,
     BarLeft,
     BarRight,
+    Actions,
     Line,
 }
 
@@ -131,6 +132,8 @@ pub struct Laid {
     pub folded: Vec<Tool>,
     pub aircraft_folded: bool,
     pub peeking: bool,
+    pub leaving: Vec<Placed>,
+    pub outgoing: bool,
 }
 
 impl Laid {
@@ -530,7 +533,7 @@ impl Builder<'_> {
         el(Style { size: tall(c.line_height), ..row(0.0) }, Kind::Region(Region::Line), kids)
     }
 
-    fn bar(&self, model: &Model, fold: usize) -> El {
+    fn bar(&self, model: &Model, fold: Fold) -> El {
         let c = self.c;
         let bar = &model.bar;
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
@@ -562,15 +565,21 @@ impl Builder<'_> {
         }
         let mut right = Vec::new();
         let list = bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
-        let keep = list.len() - fold.min(list.len());
-        for &tool in &list[..keep] {
-            let icon = if tool == Tool::Mute && bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) { Icon::VolumeOff } else { super::tool_icon(tool) };
+        let keep = list.len() - fold.tools.min(list.len());
+        for (at, &tool) in list[..keep].iter().enumerate() {
+            if at > 0 && list[at - 1].group() != tool.group() {
+                right.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
+            }
+            let icon = match tool {
+                Tool::Mute if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Icon::VolumeOff,
+                _ => super::tool_icon(tool),
+            };
             right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_icon_size));
         }
-        if fold > 0 {
+        if fold.tools > 0 || fold.aircraft {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_icon_size));
         }
-        if let Some(chip) = bar.aircraft.as_ref().filter(|_| fold <= list.len()) {
+        if let Some(chip) = bar.aircraft.as_ref().filter(|_| !fold.aircraft) {
             let mut kids = vec![self.icon(Icon::Plane, c.bar_icon_size, Ink::Quiet), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)];
             if let Some(dot) = chip.dot {
                 kids.push(el(Style { size: sq(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(dot), vec![]));
@@ -580,20 +589,21 @@ impl Builder<'_> {
             chip.style.flex_shrink = 0.0;
             right.push(chip);
         }
+        let mut actions = Vec::new();
         match bar.page_actions {
             super::PageActions::None => {}
             super::PageActions::View { narrow } => {
                 if narrow {
-                    right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
+                    actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
                 }
-                right.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
-                right.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
             }
             super::PageActions::Arranging { dirty, .. } => {
-                right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                right.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
-                right.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
-                right.push(el(
+                actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
+                actions.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
+                actions.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
                     Kind::Control(Ctl::Discard, Skin::plain(Hover::Fill, c.bar_chip_radius)),
                     vec![self.text(crate::arrange::DISCARD, c.bar_chip_font, Ink::Danger)],
@@ -605,8 +615,11 @@ impl Builder<'_> {
                 let done = el(Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) }, Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)), label);
                 let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
                 let menu = el(centred(c.bar_chip_height, c.bar_chip_height), Kind::Control(Ctl::DoneMenu, Skin::plain(Hover::Fill, c.bar_chip_radius)), vec![self.icon(Icon::ChevronDown, c.side_chev_size, Ink::Tint)]);
-                right.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
+                actions.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
             }
+        }
+        if !actions.is_empty() {
+            right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
         }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
@@ -711,7 +724,13 @@ fn docked_width(side: &super::Side) -> f32 {
     (side.width * side.shown.clamp(0.0, 1.0)).round()
 }
 
-fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: usize) -> (Vec<Placed>, (f32, f32)) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fold {
+    pub tools: usize,
+    pub aircraft: bool,
+}
+
+fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: Fold) -> (Vec<Placed>, (f32, f32)) {
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
     if let Some(side) = model.side.as_ref().filter(|side| side.float == Float::Docked && docked_width(side) >= 1.0) {
@@ -743,24 +762,30 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
 }
 
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
+    if model.full_screen {
+        let whole = Rect::new(0.0, 0.0, size.0, size.1);
+        return Laid { size, bar: Rect::new(0.0, 0.0, size.0, 0.0), main: whole, ..Laid::default() };
+    }
     let mut b = Builder { tokens, c, text, squeezed: false };
     let docked = model.side.as_ref().filter(|side| side.float == Float::Docked && docked_width(side) >= 1.0);
-    let (mut items, mut contents) = shell(&b, model, size, 0);
+    let (mut items, mut contents) = shell(&b, model, size, Fold::default());
     if docked.is_some() && settings_below(&items, 0, size.1) {
         b.squeezed = true;
-        (items, contents) = shell(&b, model, size, 0);
+        (items, contents) = shell(&b, model, size, Fold::default());
     }
     let mut folded = Vec::new();
     let mut aircraft_folded = false;
-    let over = deficit(&items, c);
+    let mut fold = Fold::default();
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
-    let most = list.len() + usize::from(model.bar.aircraft.is_some());
-    if over >= 1.0 && most > 0 {
-        let step = c.bar_ghost_size + c.bar_stub_gap;
-        let fold = (((over + step) / step).ceil() as usize).min(most);
+    if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
+        fold = Fold { tools: list.len().saturating_sub(1), aircraft: false };
         (items, contents) = shell(&b, model, size, fold);
-        folded = list[list.len() - fold.min(list.len())..].to_vec();
-        aircraft_folded = fold > list.len();
+        if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
+            fold.aircraft = true;
+            (items, contents) = shell(&b, model, size, fold);
+        }
+        folded = list[list.len() - fold.tools..].to_vec();
+        aircraft_folded = fold.aircraft;
     }
     let mut laid = Laid { size, folded, aircraft_folded, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
@@ -782,10 +807,6 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         laid.rule = Some(Rect::new(laid.main.x0, laid.main.y0 - b.hairline(), laid.main.x1, laid.main.y0));
     }
     centre_joined(&mut items);
-    if model.bar.map_loading {
-        let role = c.bar_chip_font;
-        note_beside_transport(&mut items, crate::map::LOADING_MAP, (b.width(crate::map::LOADING_MAP, role), b.line_height(role)), c.bar_left_gap, role);
-    }
     if let (Some(side), Some(at)) = (docked, side_box) {
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
@@ -817,8 +838,21 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             laid.tint = laid.tint.map(|(rect, clip)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0)));
         }
     }
+    if let Some(was) = model.bar.actions_was {
+        let mut old = model.clone();
+        old.bar.page_actions = was;
+        old.bar.actions_was = None;
+        let (old_items, _) = shell(&b, &old, size, fold);
+        laid.leaving = region(&old_items, 0, Region::Actions).map(|root| subtree(&old_items, root)).unwrap_or_default();
+    }
     laid.items = items;
     laid
+}
+
+fn subtree(items: &[Placed], root: usize) -> Vec<Placed> {
+    let kept: Vec<usize> = (0..items.len()).filter(|&at| at == root || ancestor(items, at, root)).collect();
+    let moved = |at: Option<usize>| at.and_then(|at| kept.iter().position(|&k| k == at));
+    kept.iter().map(|&at| Placed { parent: moved(items[at].parent), owner: moved(items[at].owner), ..items[at].clone() }).collect()
 }
 
 fn place_side(b: &Builder<'_>, side: &super::Side, (brand, head): (Option<scene_marks::ArtId>, f32), room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
@@ -852,24 +886,6 @@ fn centre_joined(items: &mut [Placed]) {
             items[at].rect = items[at].rect.translate(off, 0.0);
         }
     }
-}
-
-fn note_beside_transport(items: &mut Vec<Placed>, text: &str, (w, h): (f32, f32), gap: f32, role: TypeRole) {
-    let Some(joined) = items.iter().position(|p| p.kind == Kind::Joined && p.zone == Zone::Bar) else { return };
-    let Some(row_at) = items[joined].parent else { return };
-    let (row, j) = (items[row_at].rect, items[joined].rect);
-    let shown: Vec<Rect> = items.iter().enumerate().filter(|(at, q)| *at != joined && !matches!(q.kind, Kind::Box | Kind::Region(_)) && !ancestor(items, *at, joined) && ancestor(items, *at, row_at)).map(|(_, q)| q.rect).collect();
-    let left_end = shown.iter().filter(|r| r.x1 <= j.x0).map(|r| r.x1).fold(row.x0, f32::max);
-    let right_start = shown.iter().filter(|r| r.x0 >= j.x1).map(|r| r.x0).fold(row.x1, f32::min);
-    let x = if right_start - j.x1 >= w + gap + gap {
-        j.x1 + gap
-    } else if j.x0 - left_end >= w + gap + gap {
-        j.x0 - gap - w
-    } else {
-        return;
-    };
-    let y = (super::mid(j.y0, j.y1) - super::mid(0.0, h)).round();
-    items.push(Placed { kind: Kind::Text { text: text.to_owned(), role, ink: Ink::Quiet }, rect: Rect::new(x.round(), y, x.round() + w, y + h), zone: Zone::Bar, owner: None, parent: Some(row_at), clip: None });
 }
 
 fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
@@ -1003,12 +1019,12 @@ mod tests {
                 exporting: None,
                 notices: None,
                 actions_shown: 1.0,
-                map_loading: false,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
+                actions_was: None,
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
-            page_veil: 0.0,
             maximised: false,
+            full_screen: false,
             brand: None,
         }
     }
@@ -1334,6 +1350,7 @@ mod tests {
     fn map_tools_sit_in_the_bar_and_fold_into_more_only_when_the_bar_runs_out_of_room() {
         let m = model(Location::Map, 3, 3, false);
         let all = m.bar.tools.as_ref().expect("map tools").list();
+        assert_eq!(all, [Tool::Settings, Tool::PopOut, Tool::FullScreen, Tool::Camera(0), Tool::Camera(1), Tool::Camera(2), Tool::Overlays, Tool::Export, Tool::Mute], "Map Settings, Pop Out Map, Full Screen, then the camera, then Export Map and Mute");
         let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
         assert!(wide.folded.is_empty() && wide.find(Ctl::More).is_none(), "a wide bar shows every tool");
         let rects: Vec<Rect> = all.iter().map(|tool| wide.rect_of(Ctl::Tool(*tool)).expect("each tool is in the bar")).collect();
@@ -1341,7 +1358,9 @@ mod tests {
         let minimise = wide.rect_of(Ctl::Minimise).expect("window buttons");
         assert!(rects.iter().all(|rect| rect.x1 <= minimise.x0 && rect.y1 <= wide.line.expect("timeline").y0), "every tool sits in the bar row before the window buttons, never on the map");
         assert!(rects.iter().all(|rect| rect.y0 < wide.main.y0), "nothing rests on the map");
-        let narrow = laid(&m, (1000.0, 700.0), &Scroll::default());
+        let rules = wide.items.iter().filter(|p| p.kind == Kind::Rule && p.zone == Zone::Bar && p.rect.x0 >= rects[0].x0 && p.rect.x1 <= rects[rects.len() - 1].x1).count();
+        assert_eq!(rules, 2, "a rule sets the camera apart from the window tools and from export and mute");
+        let narrow = laid(&m, (800.0, 700.0), &Scroll::default());
         assert!(!narrow.folded.is_empty(), "a narrow bar folds tools into More");
         let more = narrow.rect_of(Ctl::More).expect("a More button");
         let speed = narrow.rect_of(Ctl::Speed).expect("speed");
@@ -1349,7 +1368,8 @@ mod tests {
         for tool in &narrow.folded {
             assert!(narrow.find(Ctl::Tool(*tool)).is_none(), "{tool:?} lives in More, not the bar");
         }
-        assert_eq!(&all[all.len() - narrow.folded.len()..], narrow.folded.as_slice(), "tools fold from the end");
+        assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
+        assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
     }
 
     #[test]
@@ -1364,34 +1384,13 @@ mod tests {
         for width in (700..=2400).rev().step_by(25) {
             let l = laid(&m, (width as f32, 900.0), &Scroll::default());
             assert_eq!(l.aircraft_folded, l.find(Ctl::Aircraft).is_none(), "{width}: the chip is either in the bar or in More");
-            assert!(!l.aircraft_folded || l.folded == all, "{width}: the chip folds only once every tool has");
+            assert!(!l.aircraft_folded || l.folded == all[1..], "{width}: the chip folds only once every tool but Map Settings has");
             if let (Some(chip), Some(speed)) = (l.rect_of(Ctl::Aircraft), l.rect_of(Ctl::Speed)) {
                 assert!(chip.x0 >= speed.x1, "{width}: the chip never slides under play and speed");
             }
         }
         let narrow = laid(&m, (760.0, 900.0), &Scroll::default());
         assert!(narrow.aircraft_folded && narrow.find(Ctl::More).is_some(), "out of room, the chip lives in More");
-    }
-
-    #[test]
-    fn a_loading_map_says_so_in_the_bar_and_nothing_sits_over_the_map() {
-        let mut m = model(Location::Map, 3, 3, false);
-        let label = |l: &Laid| l.items.iter().find(|p| matches!(&p.kind, Kind::Text { text, .. } if text == crate::map::LOADING_MAP)).map(|p| p.rect);
-        assert_eq!(label(&laid(&m, (1600.0, 900.0), &Scroll::default())), None, "a drawn map says nothing");
-        for width in [1600.0, 1100.0] {
-            m.bar.map_loading = false;
-            let still = laid(&m, (width, 900.0), &Scroll::default()).rect_of(Ctl::Play).expect("play");
-            m.bar.map_loading = true;
-            let l = laid(&m, (width, 900.0), &Scroll::default());
-            assert_eq!(l.rect_of(Ctl::Play).expect("play"), still, "{width}: play and speed never move when the label comes and goes");
-            let Some(at) = label(&l) else {
-                assert!(width < 1600.0, "a wide bar has room to say the map is loading");
-                continue;
-            };
-            assert!(at.y1 <= l.main.y0, "{width}: the label sits in the bar, above the map: {at:?} {:?}", l.main);
-            let clear = |r: Rect| r.x1 <= at.x0 || r.x0 >= at.x1 || r.y1 <= at.y0 || r.y0 >= at.y1;
-            assert!(l.items.iter().filter(|p| p.zone == Zone::Bar && !matches!(p.kind, Kind::Box | Kind::Region(_) | Kind::Joined | Kind::Text { .. })).all(|p| clear(p.rect)), "{width}: and covers no control");
-        }
     }
 
     #[test]
@@ -1421,6 +1420,18 @@ mod tests {
         assert!(l.items.iter().any(|p| p.kind == Kind::Dot(crate::frame::Dot::Unsaved) && p.rect.x0 >= done.x0 && p.rect.x1 <= done.x1), "an unsaved draft puts its dot inside Done");
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
+        assert!(l.leaving.is_empty(), "nothing fades out once the switch has settled");
+        m.bar.actions_was = Some(crate::frame::PageActions::View { narrow: false });
+        let crossing = laid(&m, (1600.0, 900.0), &Scroll::default());
+        assert_eq!(crossing.items, l.items, "the outgoing set never moves the incoming one");
+        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
+        let at = |items: &[Placed], ctl: Ctl| items.iter().find(|p| matches!(p.kind, Kind::Control(at, _) if at == ctl)).map(|p| p.rect);
+        for ctl in [Ctl::Edit, Ctl::ExportPage] {
+            assert_eq!(at(&crossing.leaving, ctl), view.rect_of(ctl), "{ctl:?} fades out where it stood before editing");
+            assert!(crossing.find(ctl).is_none(), "and can't be hit, focused or named while it goes");
+        }
+        let right = |items: &[Placed]| items.iter().find(|p| p.kind == Kind::Region(Region::Actions)).map(|p| p.rect.x1);
+        assert_eq!(right(&crossing.leaving), right(&crossing.items), "both sets end at the same right edge, so they overlap");
     }
 
     #[test]

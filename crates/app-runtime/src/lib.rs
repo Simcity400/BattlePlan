@@ -8,6 +8,7 @@ pub mod headless;
 pub mod instance;
 pub mod linux_update;
 pub mod measure;
+pub mod overlay_window;
 pub mod passes;
 #[cfg(windows)]
 pub mod recorder_launch;

@@ -7,15 +7,14 @@ use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, Kept, Ma
 use app_state::session::RecordingId;
 use viewer::embed;
 
-pub const IN_POPOUT: &str = "In the pop-out window";
-pub const IN_BATTLE: &str = "In the battle window";
-pub const IN_TILE: &str = "In another tile";
+pub const IN_POPOUT: &str = "In The Pop-Out Window";
+pub const IN_BATTLE: &str = "In The Battle Window";
+pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
-pub const CLOSE_POP_OUT: &str = "Close Pop-out Map";
-pub const NEXT_MONITOR: &str = "Move Pop-out to Next Monitor";
+pub const NEXT_MONITOR: &str = "Move To Next Monitor";
 pub const RESTART: &str = "Restart Map";
 pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
 pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
@@ -25,6 +24,40 @@ pub const COULD_NOT_OPEN: &str = "The Map Couldn’t Open This Campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
+
+const LOADING_PARTS_SHOWN: usize = 6;
+
+pub fn loading_parts(parts: &[&str]) -> String {
+    let title = |part: &str| part.split(' ').map(|word| {
+        let mut letters = word.chars();
+        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+    }).collect::<Vec<_>>().join(" ");
+    let mut distinct: Vec<&str> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !distinct.contains(part) {
+            distinct.push(part);
+        }
+    }
+    let shown = if distinct.len() > LOADING_PARTS_SHOWN { LOADING_PARTS_SHOWN - 1 } else { distinct.len() };
+    let mut line: Vec<String> = distinct[..shown].iter().map(|part| title(part)).collect();
+    if shown < distinct.len() {
+        line.push(format!("+{} More", distinct.len() - shown));
+    }
+    line.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_loading_chips_tooltip_names_the_parts_still_loading_in_title_case_and_folds_a_long_list() {
+        assert_eq!(super::loading_parts(&[]), "");
+        assert_eq!(super::loading_parts(&["rivers", "orders and arrows", "rivers"]), "Rivers, Orders And Arrows", "each part once, Title Case, no sentence or prefix");
+        let six = ["a", "b", "c", "d", "e", "f"];
+        assert_eq!(super::loading_parts(&six), "A, B, C, D, E, F", "six fit");
+        let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        assert_eq!(super::loading_parts(&nine), "A, B, C, D, E, +4 More", "more than six show the first five and how many more");
+    }
+}
 
 pub struct Folders {
     pub game: Option<PathBuf>,
@@ -38,12 +71,11 @@ struct Held {
     map: Box<embed::Map>,
     camera: Camera,
     shown: Option<embed::Shown>,
-    loading: bool,
+    loading: Option<Vec<&'static str>>,
     followed: bool,
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
     placed: Option<Place>,
-    missed: Option<String>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     host: Host,
@@ -65,7 +97,6 @@ pub struct Frame {
     pub grab: Option<bool>,
     pub captured: bool,
     pub close: bool,
-    pub missed: Option<String>,
     pub cursor: egui::CursorIcon,
 }
 
@@ -142,7 +173,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, sent: None, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -193,7 +224,11 @@ impl MapView {
     }
 
     pub fn loading(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| held.loading && held.shown.is_some())
+        self.loading_parts().is_some()
+    }
+
+    pub fn loading_parts(&self) -> Option<&[&'static str]> {
+        self.held.as_ref().and_then(|held| held.loading.as_deref())
     }
 
     pub fn input(&mut self, event: egui::Event) {
@@ -219,8 +254,6 @@ impl MapView {
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }
-        let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
-        held.missed = output.focus_missed;
         let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
         let place = output.place.map(|place| Place { x: place.x, z: place.z, height: place.height });
         if place.is_some() && place == held.moving && place != held.placed {
@@ -243,7 +276,6 @@ impl MapView {
             grab: output.grab,
             captured: output.captured,
             close: output.close,
-            missed,
             cursor: output.platform.cursor_icon,
             ..Frame::default()
         };
@@ -267,6 +299,26 @@ impl MapView {
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clip: Option<embed::Area>) {
         if let Some(held) = &mut self.held {
             held.map.render_within(encoder, target, clip);
+        }
+    }
+
+    pub fn canvas(&mut self, colour: egui::Color32) {
+        if let Some(held) = &mut self.held {
+            held.map.canvas(colour);
+        }
+    }
+
+    pub fn apart_bounds(&self) -> Option<egui::Rect> {
+        self.held.as_ref().and_then(|held| held.map.apart_bounds())
+    }
+
+    pub fn prepare_apart(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
+        self.held.as_mut().map(|held| held.map.prepare_apart(encoder, size)).unwrap_or_default()
+    }
+
+    pub fn render_apart(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        if let Some(held) = &mut self.held {
+            held.map.render_apart(encoder, target);
         }
     }
 

@@ -76,6 +76,35 @@ pub fn is_older_format(error: &io::Error) -> bool {
         .is_some_and(|refused| matches!(refused, recording_format::Refused::OlderFormat { .. }))
 }
 
+struct TempReadFile {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl TempReadFile {
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let file = File::open(&path)?;
+        Ok(Self { file: Some(file), path })
+    }
+}
+
+impl ReadAt for TempReadFile {
+    fn len(&self) -> io::Result<u64> {
+        self.file.as_ref().ok_or_else(|| io::Error::other("closed"))?.len()
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        self.file.as_ref().ok_or_else(|| io::Error::other("closed"))?.read_at(at, out)
+    }
+}
+
+impl Drop for TempReadFile {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 struct Upto {
     file: Arc<dyn ReadAt + Send + Sync>,
     length: u64,
@@ -146,12 +175,21 @@ impl Recorded {
     }
 
     fn open_with(path: &Path, which: Which, threads: Threads) -> io::Result<Self> {
-        let newest = file::newest(path)?;
+        #[cfg(feature = "recording")]
+        let fallback = if which == Which::Saved { refresh_for_open(path)? } else { None };
+        #[cfg(not(feature = "recording"))]
+        let fallback: Option<PathBuf> = None;
+
+        let read_path = fallback.as_deref().unwrap_or(path);
+        let newest = file::newest(read_path)?;
         let revision = match which {
             Which::Newest => newest.revision,
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
-        let file: Arc<dyn ReadAt + Send + Sync> = Arc::new(File::open(path)?);
+        let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
+            Some(temp) => Arc::new(TempReadFile::open(temp)?),
+            None => Arc::new(File::open(path)?),
+        };
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
         let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
         if recorded.revision != revision {
@@ -405,5 +443,161 @@ impl Recorded {
             spans.push((span.branch, span.first_hour, span.last_hour, super::clock_signal(&frame)));
         }
         build_history(self.campaign_id, self.identity, self.sessions, &self.branches, &self.gaps, &self.controls, &spans)
+    }
+}
+
+#[cfg(feature = "recording")]
+fn rebuild_opened(src: &recording_format::RecordingFile, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
+    let pack = src.fact(recording_facts::SESSION_FACTS).map_err(io::Error::from)?.map(|(fmt, bytes)| (fmt, Arc::new(bytes)));
+    let identity = file::read_records(src)?.0.sessions.first().map(|s| s.identity.clone());
+    let facts = recording_facts::facts(pack, identity.as_ref(), None);
+    let mut opts = options.clone();
+    if opts.resume_caller.is_none() {
+        opts.resume_caller = resume_caller_for_rebuild(src)?;
+    }
+    recorder_forms::rebuild::rebuild_to_path(src, dst_path, &facts, &opts)
+}
+
+#[cfg(feature = "recording")]
+fn resume_caller_for_rebuild(src: &recording_format::RecordingFile) -> io::Result<Option<Vec<u8>>> {
+    let Some(caller) = recording_writer::caller_state(src)? else { return Ok(None) };
+    let mut state = file::ResumeState::decode(&caller)?;
+    if matches!(state.saved, file::Saved::Earlier(_)) {
+        state.saved = file::Saved::This;
+    }
+    Ok(Some(state.encode()?))
+}
+
+#[cfg(feature = "recording")]
+fn refresh_for_open(path: &Path) -> io::Result<Option<PathBuf>> {
+    let src = file::open_reading(path)?;
+    if !src.root().open.is_empty() || src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
+        return Ok(None);
+    }
+    let stale = recorder_forms::cache::stale_forms(&src);
+    if stale.is_empty() {
+        return Ok(None);
+    }
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
+    let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
+    let (tmp, in_place) = match rebuild_opened(&src, &beside, &recorder_forms::rebuild::RebuildOptions::default()) {
+        Ok(_) => (beside, true),
+        Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
+            let _ = std::fs::remove_file(&beside);
+            let fallback = std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
+            if let Err(err) = rebuild_opened(&src, &fallback, &recorder_forms::rebuild::RebuildOptions::default()) {
+                let _ = std::fs::remove_file(&fallback);
+                return Err(err);
+            }
+            (fallback, false)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&beside);
+            return Err(error);
+        }
+    };
+    drop(src);
+    if in_place && std::fs::rename(&tmp, path).is_ok() {
+        return Ok(None);
+    }
+    Ok(Some(tmp))
+}
+
+#[cfg(feature = "recording")]
+pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuild::RebuildReport>> {
+    let src = file::open_reading(path)?;
+    if !src.root().open.is_empty() || src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
+        return Ok(None);
+    }
+    let stale = recorder_forms::cache::stale_forms(&src);
+    if stale.is_empty() {
+        return Ok(None);
+    }
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
+    let tmp = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
+    let report = match rebuild_opened(&src, &tmp, &recorder_forms::rebuild::RebuildOptions::default()) {
+        Ok(report) => report,
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    };
+    drop(src);
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(Some(report))
+}
+
+#[cfg(feature = "recording")]
+pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
+    let src = file::open_reading(src_path)?;
+    rebuild_opened(&src, dst_path, options)
+}
+
+#[cfg(feature = "recording")]
+pub fn convert_v18_to_v19(src_path: &Path, dst_path: &Path) -> io::Result<recorder_forms::rebuild::RebuildReport> {
+    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(file::reading(src_path)?);
+    let src = recording_format::RecordingFile::open_legacy_v18(read).map_err(io::Error::from)?;
+    rebuild_opened(&src, dst_path, &recorder_forms::rebuild::RebuildOptions::default())
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use std::collections::HashMap;
+
+    use recording_format::{CUTOVER_FORMAT, ColumnKind};
+    use replay_data::rows::{LOGS, TableId};
+
+    #[test]
+    fn recorded_schema_is_monotonic_extension_of_v19_baseline() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!("../../../recording-format/schema-v19.json")).expect("valid schema-v19.json");
+        assert_eq!(doc["cutover_format"].as_u64(), Some(u64::from(CUTOVER_FORMAT)));
+        let baseline = doc["tables"].as_array().expect("tables array");
+
+        let mut live: HashMap<u16, TableId> = HashMap::new();
+        for table in TableId::ALL {
+            let id = table as u16;
+            assert!(live.insert(id, table).is_none(), "duplicate TableId discriminant {id} ({table:?})");
+        }
+
+        for entry in baseline {
+            let id = u16::try_from(entry["id"].as_u64().expect("table id")).expect("u16 id");
+            let expected_name = entry["name"].as_str().expect("table name");
+            let expected_shape = entry["shape"].as_str().expect("table shape");
+            let expected_key_bits = entry["key_bits"].as_u64().expect("key_bits") as u32;
+            let expected_cols = entry["columns"].as_array().expect("columns");
+
+            let table = *live.get(&id).unwrap_or_else(|| panic!("breaking schema change: baseline table {expected_name} (id {id}) was removed"));
+            let live_name = format!("{table:?}");
+            assert_eq!(live_name, expected_name, "breaking schema change: table id {id} renamed from {expected_name} to {live_name}");
+            let live_shape = if LOGS.contains(&table) { "log" } else { "state" };
+            assert_eq!(live_shape, expected_shape, "breaking schema change: table {expected_name} (id {id}) shape changed");
+            assert_eq!(table.key_bits(), expected_key_bits, "breaking schema change: table {expected_name} (id {id}) key_bits changed");
+
+            let live_schema = table.schema();
+            assert!(
+                live_schema.len() >= expected_cols.len(),
+                "breaking schema change: table {expected_name} (id {id}) shrank from {} to {} columns",
+                expected_cols.len(),
+                live_schema.len()
+            );
+            for (idx, col) in expected_cols.iter().enumerate() {
+                let want_kind = col["kind"].as_str().expect("column kind");
+                let want_stored = col["stored"].as_str().expect("stored kind");
+                let got_kind = format!("{:?}", live_schema[idx]);
+                let got_stored = match ColumnKind::of(live_schema[idx]) {
+                    ColumnKind::Number => "number",
+                    ColumnKind::Bytes => "bytes",
+                };
+                assert_eq!(got_kind, want_kind, "breaking schema change: table {expected_name} column {idx} kind changed from {want_kind} to {got_kind}");
+                assert_eq!(got_stored, want_stored, "breaking schema change: table {expected_name} column {idx} stored kind changed from {want_stored} to {got_stored}");
+            }
+        }
     }
 }

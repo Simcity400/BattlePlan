@@ -470,6 +470,37 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown() {
+    app_shell::install();
+    let run = Run::new("full-screen-frame");
+    let recording = run.recording("campaign");
+    let (hidden, shown) = (run.path("hidden.png"), run.path("shown.png"));
+    let steps = script([vec![
+        app(json!({ "Load": recording })),
+        json!("settle"),
+        app(json!({ "Go": "Map" })),
+        json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }),
+        json!({ "full-screen": true }),
+        frames(3),
+        json!("settle"),
+        json!({ "shot": hidden }),
+        json!({ "move": { "x": 640.0, "y": 1.0 } }),
+        frames(10),
+        json!("settle"),
+        json!({ "snapshot": run.path("shown.json") }),
+        json!({ "shot": shown }),
+    ]]);
+    run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
+    assert!(labels(&run.snapshot("shown.json")).iter().any(|label| label == app_shell::frame::input::EXIT_FULL_SCREEN), "the plate is shown when the second frame is taken");
+    let read = |path: &str| app_harness::Shot::read_png(std::path::Path::new(path)).expect("the frame reads back");
+    let (before, after) = (read(&hidden), read(&shown));
+    assert!(before == after, "the controls plate never reaches the map window's frame, so a capture of it is pixel-equal with and without the plate");
+    let canvas = &before.rgba[..4];
+    assert!(before.rgba.chunks_exact(4).all(|pixel| pixel == canvas), "with no map picture the frame is the canvas alone: the map's failure panel, like the loading state, is drawn in the capture-excluded window");
+}
+
 #[test]
 fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
     app_shell::install();
@@ -944,13 +975,19 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.label = "Second".into();
     let shared = first.layouts[0].placements[0].clone();
     let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: 6, y: 0, w: 6, h: 10 });
-    second.layouts[0].placements = vec![shared.clone(), other];
+    let reused = first.layouts[0].placements[1].clone();
+    let renamed = fixture::placement(fixture::VIEWS.len() - 2, reused.id.0, Cell { x: 0, y: 10, w: 6, h: 10 });
+    assert_ne!(renamed.view, reused.view, "the second page gives one of the first page's ids to another view");
+    second.layouts[0].placements = vec![shared.clone(), other, renamed];
     document.pages = vec![first, second];
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!({ "snapshot": run.path("turning.json") }), json!("settle"), frames(12)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
     assert_eq!(end["app"]["page"]["id"], "second");
+    let first_only = before["dashboard"]["widgets"].as_array().unwrap().len() - 1;
+    assert_eq!(run.snapshot("turning.json")["dashboard"]["turning"], json!([first_only, 2]), "the first page's own widgets fade out while the second's fade in, an id reused for another view among them; the shared one stays");
+    assert_eq!(end["dashboard"]["turning"], json!([0, 0]), "and the cross-fade ends with the old widgets gone");
     assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a page switch keeps the page: it is arranged, never built anew");
     assert!(end["dashboard"]["arranged"].as_u64().unwrap() > before["dashboard"]["arranged"].as_u64().unwrap());
     let id = u64::from(shared.id.0);
@@ -958,6 +995,30 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     assert_eq!(widget(&end, id)["body"], widget(&before, id)["body"], "and its reading");
     assert_eq!(widget(&end, id)["requests"], widget(&before, id)["requests"], "nothing was asked again for the shared source");
     assert!(widget(&end, 90)["body"].is_string());
+}
+
+#[test]
+fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_an_amber_dot() {
+    app_shell::install();
+    let run = Run::new("no-levels");
+    let recording = run.recording("campaign");
+    let steps = script([
+        opened(&recording),
+        vec![frames(3), json!({ "snapshot": run.path("page.json") }), json!({ "shot": run.path("page.png") })],
+        vec![app(json!({ "Go": "Map" })), frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("map.json") }), json!({ "shot": run.path("map.png") })],
+    ]);
+    run.play(steps, &[]);
+    let dot = |surface: &str| {
+        let snapshot = run.snapshot(&format!("{surface}.json"));
+        let speed = find(&snapshot, "Speed").unwrap_or_else(|| panic!("the speed steps are named on the {surface}"));
+        let [_, y0, x1, _] = rect(speed).unwrap();
+        let shot = app_harness::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
+        let at = ((y0 + 3.0) as u32 * shot.width + (x1 - 3.0) as u32) as usize * 4;
+        let [r, g, b] = [0, 1, 2].map(|k| i32::from(shot.rgba[at + k]));
+        (speed["value"].as_str().unwrap().to_owned(), r > g && g > b && r - b > 80)
+    };
+    assert_eq!(dot("map"), ("Map Speed 3, 1 week/s".to_owned(), true), "the map plays its level 3 at the page level 3 rate and its steps carry the amber dot at their top right");
+    assert_eq!(dot("page"), ("Page Speed 1, 1 day/s".to_owned(), false), "the pages have their own levels, so no dot there");
 }
 
 #[test]
