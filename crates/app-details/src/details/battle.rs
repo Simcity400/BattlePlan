@@ -808,6 +808,7 @@ impl Held {
 pub struct Laid {
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
+    pub controls: Vec<crate::access::Control>,
     pub body: Rect,
     pub track: Rect,
     pub content_height: f32,
@@ -1097,7 +1098,7 @@ impl Battles {
                 let laid = held.laid.as_ref()?;
                 let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
             })
             .collect()
     }

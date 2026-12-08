@@ -1764,6 +1764,15 @@ impl Shell {
                 Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+                Act::StepDetail { id, key, by } => {
+                    if self.battles.hit_of(id, key) == Some(crate::details::battle::Hit::Scrub) {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.focus = Some(crate::details::battle::Hit::Scrub);
+                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false);
+                        }
+                        self.redraw = true;
+                    }
+                }
                 Act::ActivateDetail { id, key } => {
                     if let Some(hit) = self.battles.hit_of(id, key) {
                         self.press_battle(id, hit);

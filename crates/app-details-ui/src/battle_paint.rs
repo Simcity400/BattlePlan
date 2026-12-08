@@ -1,4 +1,5 @@
 use app_base::access;
+use app_details::details::controls::{self, Face, Icon};
 use app_details::details::battle::{
     BATTLE_TAB, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DETAILS_TAB, HEADER, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, Tab, hour_text, key,
 };
@@ -19,11 +20,8 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
     let mut b = SceneBuilder::new();
     let mut hits = Vec::new();
     let mut nodes = Vec::new();
-    let focus_ring = |b: &mut SceneBuilder, hit: Hit, rect: Rect| {
-        if held.focus == Some(hit) {
-            b.rect(Key::of(("battle focus", key(hit).0)), rect, &RectStyle::fill(Color::TRANSPARENT).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
-        }
-    };
+    let mut controls = Vec::new();
+    let kit = controls::Look { tokens, styles: &styles, text };
     app_details::details::panel(&mut b, Key::of("battle panel"), Rect::new(0.0, 0.0, w, h), pad, c.control_stroke, tokens);
     b.rect(Key::of("battle header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
@@ -60,24 +58,18 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
     nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: display_title, value: span_text, bounds: Rect::new(0.0, 0.0, title_room, header) });
     hits.push((Rect::new(0.0, 0.0, tab_rects[0].1.x0, header), Hit::Title));
     for (tab, rect) in tab_rects {
-        let on = held.tab == tab;
-        b.rect(Key::of(("battle tab fill", tab as u8)), rect, &RectStyle::fill(ink(if on { ColourRole::FillControlHover } else { ColourRole::FillControl })).radius(half_pad));
         let name = match tab {
             Tab::Battle => BATTLE_TAB,
             Tab::Map => MAP_TAB,
             Tab::Details => DETAILS_TAB,
         };
-        let shaped = text.shape(name, if on { &title_style } else { &body_style }, Some(rect.width()));
-        b.text(key(Hit::Tab(tab)), Point::new(rect.x0 + f32::midpoint(rect.width() - shaped.width, 0.0), widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink(if on { ColourRole::TextPrimary } else { ColourRole::TextSecondary }));
-        focus_ring(&mut b, Hit::Tab(tab), rect);
+        let (node, control) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Tab(tab)), rect, label: name, name, face: Face::Choice { selected: held.tab == tab }, enabled: true, focused: held.focus == Some(Hit::Tab(tab)) });
         hits.push((rect, Hit::Tab(tab)));
-        nodes.push(access::Node { key: key(Hit::Tab(tab)), parent: None, role: egui::accesskit::Role::Tab, actionable: true, name: name.to_owned(), value: on.then(|| "selected".to_owned()), bounds: rect });
+        nodes.push(node);
+        controls.extend(control);
     }
-    focus_ring(&mut b, Hit::Close, close);
-    let cross = text.shape("×", &title_style, None);
-    b.text(key(Hit::Close), Point::new(close.x0 + f32::midpoint(close.width() - cross.width, 0.0), widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
+    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: CLOSE, enabled: true, focused: held.focus == Some(Hit::Close) }));
     hits.push((close, Hit::Close));
-    nodes.push(access::Node { key: key(Hit::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: CLOSE.to_owned(), value: None, bounds: close });
 
     let transport = Rect::new(0.0, (h - c.battle_transport_height).max(header), w, h);
     let notes_line = Rect::new(0.0, (transport.y0 - c.battle_notes_height).max(header), w, transport.y0);
@@ -159,9 +151,10 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
     let play = Rect::new(pad, transport.y0 + half_pad, pad + transport.height() - pad, transport.y1 - half_pad);
     let playing = held.clock.as_ref().is_some_and(Local::playing);
     let playable = held.clock.as_ref().is_some_and(|clock| clock.span().last > clock.span().first);
-    let glyph = text.shape(if playing { "❚❚" } else { "▶" }, &title_style, None);
-    b.text(key(Hit::Play), Point::new(play.x0 + f32::midpoint(play.width() - glyph.width, 0.0), widget_data::ctx::baseline(play.y0, play.height(), &glyph)), &glyph, ink(if playable { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
-    focus_ring(&mut b, Hit::Play, play);
+    controls::glyph(&mut b, &kit, key(Hit::Play), play, if playing { Icon::Pause } else { Icon::Play }, if playable { ColourRole::TextPrimary } else { ColourRole::TextTertiary });
+    if held.focus == Some(Hit::Play) {
+        controls::ring(&mut b, &kit, key(Hit::Play), play);
+    }
     hits.push((play, Hit::Play));
     nodes.push(access::Node { key: key(Hit::Play), parent: None, role: egui::accesskit::Role::Button, actionable: playable, name: if playing { PAUSE } else { PLAY }.to_owned(), value: None, bounds: play });
     let mut track = Rect::new(play.x1 + pad, transport.y0, w - pad, transport.y1);
@@ -192,14 +185,17 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
         let knob_r = c.battle_knob_radius;
         b.rect(Key::of("battle fill"), Rect::new(track.x0, mid - stroke, knob_x, mid + stroke), &RectStyle::fill(ink(ColourRole::FocusRing)));
         b.rect(Key::of("battle knob"), Rect::new(knob_x - knob_r, mid - knob_r, knob_x + knob_r, mid + knob_r), &RectStyle::fill(ink(ColourRole::TextPrimary)).radius(knob_r));
-        focus_ring(&mut b, Hit::Scrub, track);
+        if held.focus == Some(Hit::Scrub) {
+            controls::ring(&mut b, &kit, key(Hit::Scrub), track);
+        }
         hits.push((track, Hit::Scrub));
         nodes.push(access::Node { key: key(Hit::Scrub), parent: None, role: egui::accesskit::Role::Slider, actionable: playable, name: BATTLE_TIME.to_owned(), value: Some(date), bounds: track });
+        controls.push(access::Control::range(key(Hit::Scrub), access::Range { value: clock.position(), low: f64::from(span.first), high: f64::from(span.last), step: 1.0 }));
     } else {
         let why = held.battle_note().unwrap_or_default();
         let shaped = text.shape(&why, &label_style, Some(track.width().max(0.0)));
         b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
-    (b.finish(), Laid { hits, nodes, body, track, content_height, max_scroll })
+    (b.finish(), Laid { hits, nodes, controls, body, track, content_height, max_scroll })
 }
 
