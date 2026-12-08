@@ -2321,7 +2321,7 @@ impl Shell {
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false });
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0 });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -2406,7 +2406,8 @@ impl Shell {
         };
         let canvas = self.tokens.colour(scene_style::ColourRole::SurfaceCanvas);
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart });
+        let reveal = if self.look.reduced { 0.0 } else { self.tokens.motion.page.seconds() };
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }

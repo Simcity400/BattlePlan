@@ -783,6 +783,8 @@ pub struct Viewer {
     pub(crate) chrome_apart: bool,
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
+    pub(crate) reveal_seconds: f32,
+    revealed_at: Option<f64>,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -1373,6 +1375,8 @@ impl Viewer {
             chrome_apart: false,
             host_canvas: None,
             embedded: false,
+            reveal_seconds: 0.0,
+            revealed_at: None,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -1771,6 +1775,7 @@ impl Viewer {
         if let Some(side) = self.playhead_map.take() {
             if !self.dashboard_map {
                 self.shown_whole = false;
+                self.revealed_at = None;
                 self.rendered = None;
                 self.forget_overlay();
                 if side.has_campaign_buildings() && let Some(scene) = &mut self.scene {
@@ -3355,6 +3360,7 @@ impl Viewer {
                     self.volumes = document.game_audio;
                 }
                 self.shown_whole = false;
+                self.revealed_at = None;
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
                     let base_vp = source_viewport.unwrap_or(self.options.size);
@@ -7158,6 +7164,14 @@ impl Viewer {
                 self.scene_target.request = None;
                 self.rendered = None;
                 return Ok(());
+            }
+        } else if self.reveal_seconds > 0.0 && !self.chrome_hidden {
+            let now = ui.input(|input| input.time);
+            let from = *self.revealed_at.get_or_insert(now);
+            let gone = ((now - from) as f32 / self.reveal_seconds).min(1.0);
+            if gone < 1.0 {
+                map_painter.rect_filled(rect.intersect(ui.clip_rect()), 0.0, self.loading_cover(ui.visuals()).gamma_multiply(1.0 - gone));
+                ui.ctx().request_repaint();
             }
         }
         if let Some(slot) = first_picture_slot {

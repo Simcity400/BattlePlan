@@ -169,6 +169,52 @@ pub fn plate_id() -> egui::Id {
     egui::Id::new("full screen overlay")
 }
 
+/// The transport's five speed steps, as the top bar draws them: a click picks a level, arrows step it.
+fn speed_steps(m: &mut Menu<'_>, steps: &crate::frame::Steps, open: bool, acts: &mut Vec<Act>) {
+    use app_state::speeds::SpeedEvent;
+    let c = m.kit.c;
+    let group = Style { padding: build::pad(c.speed_group_pad_x, 0.0), ..build::row(0.0) };
+    let (response, ()) = m.hit(plate_id().with("steps"), Look::Bare, Sense::click(), group, |m, _| {
+        for k in 1..=crate::frame::STEPS {
+            let column = Style { size: Size { width: length(c.speed_step_column), height: length(c.speed_group_height) }, justify_content: JustifyContent::CENTER, ..build::row(0.0) };
+            m.boxed(column, |m| {
+                let filled = (steps.filled - f32::from(k - 1)).clamp(0.0, 1.0);
+                let bar = m.add(build::fixed(c.speed_step_width, c.speed_step_height), crate::menu::Kind::Fill { role: c.speed_step_track, radius: c.speed_step_radius, opacity: 1.0 });
+                if filled > 0.0 {
+                    m.inside(bar, |m| {
+                        let whole = Style { position: Position::Absolute, size: Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() };
+                        m.add(whole, crate::menu::Kind::Fill { role: c.speed_step_on_mark, radius: c.speed_step_radius, opacity: filled });
+                    });
+                }
+            });
+        }
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, open, crate::frame::input::SPEED_LEVELS));
+    if response.clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        app(acts, AppEvent::Speeds(SpeedEvent::Level(crate::frame::input::step_column(&c, response.rect, at.x))));
+    }
+    if response.has_focus() {
+        let keys = response.ctx.input(|input| input.events.iter().filter_map(|event| match event {
+            egui::Event::Key { key: egui::Key::ArrowRight, pressed: true, .. } => Some(SpeedEvent::Up),
+            egui::Event::Key { key: egui::Key::ArrowLeft, pressed: true, .. } => Some(SpeedEvent::Down),
+            _ => None,
+        }).collect::<Vec<_>>());
+        for event in keys {
+            app(acts, AppEvent::Speeds(event));
+        }
+    }
+    if let Some(at) = response.hover_pos() {
+        let k = crate::frame::input::step_column(&c, response.rect, at.x);
+        let tip = match &steps.missing {
+            Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
+            None => steps.hovers[usize::from(k.clamp(1, crate::frame::STEPS) - 1)].clone(),
+        };
+        kit_ui::on_hover_tooltip(response, &m.kit, &tip, true);
+    }
+}
+
 pub fn speed_id() -> egui::Id {
     egui::Id::new("full screen speed")
 }
@@ -338,6 +384,7 @@ impl Overlay {
             app(acts, AppEvent::Playback(PlaybackEvent::Toggle));
         }
         if let Some(transport) = transport {
+            speed_steps(m, &transport.steps, transport.open, acts);
             let id = plate_id().with("speed");
             let (response, ()) = m.hit(id, Look::Button(crate::components::Kind::Quiet), Sense::click(), Style { size: Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m, _| {
                 m.text(&transport.speed, TypeRole::Data, c.overlay_ink);

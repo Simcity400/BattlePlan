@@ -161,6 +161,9 @@ pub struct View {
     pub sample: Option<Sample>,
     pub scrubbing: bool,
     pub apart: bool,
+    /// Seconds the canvas takes to give way to the map's first whole picture; zero shows it at once
+    /// (reduced motion, exports and hidden passes).
+    pub reveal: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,6 +431,7 @@ impl Map {
         held.viewer.set_scrubbing(view.scrubbing);
         held.viewer.chrome_apart = view.apart;
         held.viewer.host_canvas = held.canvas;
+        held.viewer.reveal_seconds = view.reveal;
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }
