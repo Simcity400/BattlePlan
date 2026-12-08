@@ -81,7 +81,7 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
         let key = Key::of(("flow", "headers"));
         out.group(key, *stamp, |out| draw(out, key.child("marks"), marks, None, None, cx));
     }
-    let view = Rect::new(l.body.x0, l.content_top, l.body.x1, l.content_top + l.window);
+    let view = Rect::new(l.body.x0, l.content_top, l.body.x1, l.content_top + l.viewport);
     let clip = out.b.clip(view);
     out.b.set_clip(clip);
     out.clock(model.hour);

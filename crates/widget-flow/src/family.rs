@@ -39,7 +39,11 @@ impl Family for Flow {
     }
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        if matches!(input, Input::Wheel { .. }) {
+            return (state.clone(), Vec::new());
+        }
+        let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        list.scroll = widget_core::Scroll::default();
         let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {
@@ -92,10 +96,6 @@ impl Family for Flow {
 
     fn pointed(model: &FlowModel, state: &FlowState, layout: &FlowLayout) -> Option<FlowTarget> {
         state.list.pointed(&layout.rows(model))
-    }
-
-    fn scroll(state: &mut FlowState) -> Option<&mut widget_core::Scroll> {
-        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {

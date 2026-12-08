@@ -142,12 +142,9 @@ pub struct FlowLayout {
     pub cols: Cols,
     pub plan: Plan,
     pub stops: Vec<Stop>,
-    pub bands: Vec<(f32, f32)>,
     pub content_top: f32,
     pub viewport: f32,
-    pub window: f32,
     pub extent: f32,
-    pub scroll: f32,
     pub fixed: Fixed,
     pub links: Vec<Placed>,
     pub nodes: Vec<Placed>,
@@ -157,7 +154,7 @@ pub struct FlowLayout {
 
 impl FlowLayout {
     pub fn offset(&self) -> f32 {
-        self.content_top - self.scroll
+        self.content_top
     }
 
     pub fn placed(&self, target: &FlowTarget) -> Option<&Placed> {
@@ -201,11 +198,6 @@ impl Rows<FlowTarget> for RowsOf<'_> {
 
     fn extent(&self) -> f32 {
         self.layout.extent
-    }
-
-    fn band(&self, y: f32) -> (f32, f32) {
-        let bands = &self.layout.bands;
-        widget_core::list::band_of(bands.len(), |i| bands[i].0, self.layout.extent, y)
     }
 }
 
@@ -1012,16 +1004,6 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     let content_top = header_top + header_h + st.body_gap;
     let viewport = (plot.y1 - content_top).max(0.0);
     let extent = geo.extent;
-    let column = |side: Side| -> Vec<(f32, f32)> { plan.entries.iter().zip(&geo.nodes).filter(|(e, _)| e.side == side).map(|(_, g)| g.slot).collect() };
-    let (left, right) = (column(Side::Left), column(Side::Right));
-    let bottom = |c: &[(f32, f32)]| c.iter().map(|(top, h)| top + h).fold(0.0f32, f32::max);
-    let mut bands = if bottom(&right) > bottom(&left) { right } else { left };
-    bands.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (scroll, window) = {
-        let track = widget_core::list::spans(&bands, extent, viewport);
-        let scroll = track.clamp(state.list.scroll.at());
-        (scroll, track.window(scroll))
-    };
     let mut stops: Vec<Stop> = Vec::with_capacity(all_nodes.len() + all_links.len());
     for (p, i) in all_nodes.iter().zip(0..) {
         let g = geo.nodes[i];
@@ -1032,7 +1014,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     }
     let present: Vec<Key> = all_links.iter().chain(&all_nodes).map(|p| p.group).collect();
     recede(lens(state), &plan, &mut all_links.iter_mut().chain(all_nodes.iter_mut()).collect::<Vec<_>>());
-    let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + window;
+    let visible = |r: &Rect| r.y1 >= 0.0 && r.y0 <= viewport;
     all_links.retain(|p| visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));
     if let Some(prev) = &previous {
@@ -1072,7 +1054,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, bands, content_top, viewport, window, extent, scroll, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

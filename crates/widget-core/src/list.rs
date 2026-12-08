@@ -101,12 +101,26 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         if whole > 0.0 { whole } else { (self.extent - edge).clamp(0.0, self.viewport) }
     }
 
+    fn after(&self, y: f32) -> Option<f32> {
+        let mut probe = y;
+        while probe < self.extent {
+            let (top, h) = (self.band)(probe);
+            let next = top + h;
+            if h <= 0.0 {
+                return None;
+            }
+            if above(next, y) {
+                return Some(next);
+            }
+            probe = if next > probe { next } else { probe.next_up() };
+        }
+        None
+    }
+
     fn whole(&self, edge: f32) -> f32 {
         let mut reach = edge;
-        while reach < self.extent {
-            let (top, h) = (self.band)(reach);
-            let next = top + h;
-            if h <= 0.0 || next <= reach || above(next - edge, self.viewport) {
+        while let Some(next) = self.after(reach) {
+            if above(next - edge, self.viewport) {
                 break;
             }
             reach = next;
@@ -125,6 +139,23 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         from + (self.fit(top + h) - from) * k
     }
 
+    pub fn tighten(&self, from: f32, most: f32) -> f32 {
+        let room = self.viewport - from;
+        if !(most > 0.0) || room <= 0.0 || !above(self.extent - from, room) {
+            return 0.0;
+        }
+        let (mut reach, mut rows) = (from, 0u32);
+        while let Some(next) = self.after(reach) {
+            rows += 1;
+            if above(next - from, room) {
+                let trim = (next - from - room) / rows as f32;
+                return if trim <= most { trim } else { 0.0 };
+            }
+            reach = next;
+        }
+        0.0
+    }
+
     fn before(&self, edge: f32) -> f32 {
         if edge <= 0.0 { 0.0 } else { (self.band)(edge.next_down()).0 }
     }
@@ -134,11 +165,10 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         let mut at = self.clamp(from);
         for _ in 0..rows.unsigned_abs() {
             if rows > 0 {
-                let (top, h) = (self.band)(at);
-                if h <= 0.0 || at >= end {
-                    break;
+                match self.after(at) {
+                    Some(next) if at < end => at = next,
+                    _ => break,
                 }
-                at = top + h;
             } else {
                 if at <= 0.0 {
                     break;
@@ -191,14 +221,38 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         let (t, bh) = (self.band)(y);
         let mut at = if above(y, t) { t + bh } else { t };
         while at < top && above(top + h, at + self.fit(at)) {
-            let (_, bh) = (self.band)(at);
-            if bh <= 0.0 {
-                break;
+            match self.after(at) {
+                Some(next) => at = next,
+                None => break,
             }
-            at += bh;
         }
         self.clamp(at.min(top))
     }
+}
+
+pub fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
+    if !(trim > 0.0) {
+        return 0.0;
+    }
+    let mut shift = 0.0;
+    let mut open: Option<(f32, bool)> = None;
+    for (top, h) in tops.iter_mut() {
+        open = match open {
+            Some((band, held)) if *top > band => {
+                if held {
+                    shift += trim;
+                }
+                Some((*top, *h > 0.0))
+            }
+            Some((band, held)) => Some((band, held || *h > 0.0)),
+            None => Some((*top, *h > 0.0)),
+        };
+        *top -= shift;
+        if *h > 0.0 {
+            *h = (*h - trim).max(0.0);
+        }
+    }
+    shift + if open.is_some_and(|(_, held)| held) { trim } else { 0.0 }
 }
 
 pub fn spans(tops: &[(f32, f32)], extent: f32, viewport: f32) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
@@ -671,6 +725,40 @@ mod tests {
         assert_eq!(t.page(40.0, -1), 0.0);
         let tall = pitch(250.0, 1_000.0, 210.0);
         assert_eq!((tall.end(), tall.page(0.0, 1), tall.page(750.0, -1)), (750.0, 250.0, 500.0));
+    }
+
+    #[test]
+    fn rows_tighten_to_show_one_more_only_within_the_tolerance_and_never_stretch() {
+        let tops = even(30);
+        let just = spans(&tops, 600.0, 198.0);
+        assert_eq!(just.tighten(0.0, 1.0), 0.2, "ten rows overflow 2 px, a fifth of a pixel each");
+        let short = spans(&tops, 600.0, 185.0);
+        assert_eq!(short.tighten(0.0, 1.0), 0.0, "ten rows would need 1.5 px each, past the tolerance, so nine stay whole");
+        let roomy = spans(&tops, 600.0, 210.0);
+        assert_eq!(roomy.tighten(0.0, 1.0), 10.0 / 11.0, "an eleventh row fits by trimming each of eleven under a pixel");
+        assert_eq!((roomy.tighten(0.0, 0.5), roomy.window(0.0)), (0.0, 200.0), "past a smaller tolerance ten rows stay whole and the room is not stretched into");
+        let fits = spans(&tops[..4], 80.0, 210.0);
+        assert_eq!(fits.tighten(0.0, 1.0), 0.0, "a list that fits keeps its rows");
+        let headed = spans(&tops, 600.0, 238.0);
+        assert_eq!(headed.tighten(40.0, 1.0), 0.2, "rows below a head count from where they start");
+        assert_eq!(just.tighten(0.0, 0.0), 0.0);
+        let mut chips = vec![(0.0, 20.0), (0.0, 20.0), (20.0, 0.0), (20.0, 20.0), (40.0, 30.0)];
+        assert_eq!(tightened(&mut chips, 0.5), 1.5);
+        assert_eq!(chips, vec![(0.0, 19.5), (0.0, 19.5), (19.5, 0.0), (19.5, 19.5), (39.0, 29.5)]);
+    }
+
+    #[test]
+    fn edges_that_drift_by_a_float_step_still_count_every_row() {
+        let tops: Vec<(f32, f32)> = (0..18).scan(0.0f32, |y, i| {
+            let h = if i % 3 == 0 { 25.666_666 } else { 37.666_668 };
+            let span = (*y, h);
+            *y += h;
+            Some(span)
+        }).collect();
+        let extent = tops.last().map_or(0.0, |(t, h)| t + h);
+        let t = spans(&tops, extent, 202.0);
+        assert_eq!(t.window(0.0).round(), 202.0, "six trimmed rows fill the room though their summed edges drift");
+        assert_eq!(t.step(0.0, 3).round(), 101.0);
     }
 
     #[test]

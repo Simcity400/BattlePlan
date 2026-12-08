@@ -779,9 +779,19 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let has_figure = has_item(cols.figure);
     let measured = measure_columns(model, &cols, has_figure, cx);
     let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
-    let (tops, end) = slots(model, &cols, state, &base_geo, head_top + head.height, cx);
-    let extent = end + st.pad_bottom;
+    let start = head_top + head.height;
+    let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let viewport = body.height().max(0.0);
+    let extent = {
+        let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
+        let full = end + st.pad_bottom;
+        let trim = widget_core::Track::new(full, viewport, |y| widget_core::list::band_of(spans.len(), |i| spans[i].0, full, y)).tighten(start, cx.styles.frame.row_tighten);
+        let shrunk = widget_core::list::tightened(&mut spans, trim);
+        for (slot, (top, height)) in tops.iter_mut().zip(spans) {
+            (slot.top, slot.height) = (top, height);
+        }
+        full - shrunk
+    };
     let (scroll, window) = {
         let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(tops.len(), |i| tops[i].top, extent, y));
         let scroll = track.clamp(state.list.scroll.at());

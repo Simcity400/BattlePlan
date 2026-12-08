@@ -614,7 +614,7 @@ struct Prior<'a> {
 fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
-    let (lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
+    let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
     let entries = legend_entries(model, cx);
     let index = match previous.as_mut() {
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
@@ -622,6 +622,15 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     };
     let desired = desired_label_width(model, &lines, &index, compact, cx);
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+    let extent = {
+        let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
+        let trim = widget_core::list::spans(&tops, extent, geo.viewport).tighten(0.0, cx.styles.frame.row_tighten);
+        let shrunk = widget_core::list::tightened(&mut tops, trim);
+        for (line, (top, height)) in lines.iter_mut().zip(tops) {
+            (line.top, line.height) = (top, height);
+        }
+        extent - shrunk
+    };
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
@@ -861,7 +870,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let two = !heading && lane.sub.is_some() && !geo.compact && h >= st.lane_height;
+    let two = !heading && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (name_mid, sub_mid) = if two { (mid - st.name_rise, mid + st.sub_drop) } else { (mid, mid) };
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
     let room = (right - x).max(0.0);

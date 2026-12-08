@@ -244,6 +244,7 @@
    "typeaheadResetMs",
    "scrollMotion",
    "scrollRestMs",
+   "rowTighten",
    "loadingLabelDelayMs",
    "pulseMs",
    "pulseLowOpacity",
