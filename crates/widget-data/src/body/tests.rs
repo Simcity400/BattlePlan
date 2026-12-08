@@ -327,12 +327,6 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(choose.title, None, "the body never repeats its own action as a sentence");
     assert_eq!(choose.actions, [Action::ChooseCountry]);
     assert_eq!(choose.actions[0].label(), "Choose Country");
-    let holder = Body::Choose {
-        choice: Choice::Holder { tag: "GER".into() },
-    }
-    .text(&plain);
-    assert_eq!(holder.title, None);
-    assert_eq!(holder.actions.iter().map(Action::label).collect::<Vec<_>>(), ["Choose Country For GER"], "an ambiguous tag is one action naming the tag");
     for scope in [
         NoMembers::Ever,
         NoMembers::Hour,

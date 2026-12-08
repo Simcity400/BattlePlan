@@ -586,7 +586,7 @@ impl ProductionDetails {
                     .filter(|node| node.bounds.y1 <= laid.body.y0 || (node.bounds.y1 > laid.body.y0 && node.bounds.y0 < laid.body.y1))
                     .map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes, controls: Vec::new() })
             })
             .collect()
     }

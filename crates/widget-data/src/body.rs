@@ -93,7 +93,6 @@ pub enum EmptyReason {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Country { prompt: Option<String> },
-    Holder { tag: String },
     Row { prompt: String, action: &'static str },
 }
 
@@ -154,7 +153,6 @@ pub enum Gate {
     Unbound { message: String },
     Loading,
     Choose { prompt: Option<String> },
-    Holders { tag: String },
     Absent { reason: Option<String> },
     Failed { failure: Failure },
 }
@@ -267,11 +265,6 @@ pub fn decide(facts: BodyFacts) -> Body {
                 choice: Choice::Country { prompt },
             };
         }
-        Gate::Holders { tag } => {
-            return Body::Choose {
-                choice: Choice::Holder { tag },
-            };
-        }
         Gate::Absent { reason } => {
             return Body::NotApplicable {
                 reason: reason.unwrap_or_else(|| ABSENT_MESSAGE.to_owned()),
@@ -351,7 +344,6 @@ kinds!(GateKind {
     Unbound => "unbound",
     Loading => "loading",
     Choose => "choose",
-    Holders => "holders",
     Absent => "absent",
     Failed => "failed",
 });
@@ -458,9 +450,6 @@ impl DecisionInput {
                 },
                 GateKind::Loading => Gate::Loading,
                 GateKind::Choose => Gate::Choose { prompt: None },
-                GateKind::Holders => Gate::Holders {
-                    tag: "tag".to_owned(),
-                },
                 GateKind::Absent => Gate::Absent { reason: None },
                 GateKind::Failed => Gate::Failed {
                     failure: placeholder_failure(),
@@ -535,7 +524,6 @@ impl BodyFacts {
                 Gate::Unbound { .. } => GateKind::Unbound,
                 Gate::Loading => GateKind::Loading,
                 Gate::Choose { .. } => GateKind::Choose,
-                Gate::Holders { .. } => GateKind::Holders,
                 Gate::Absent { .. } => GateKind::Absent,
                 Gate::Failed { .. } => GateKind::Failed,
             },
@@ -632,20 +620,18 @@ pub enum Action {
     Retry(Retry),
     ChooseCountry,
     ChooseCountries,
-    ChooseHolder { tag: String },
     Choose(&'static str),
 }
 
 impl Action {
-    pub fn label(&self) -> std::borrow::Cow<'static, str> {
+    pub fn label(&self) -> &'static str {
         match self {
-            Action::ChangeTime => "Change Time".into(),
-            Action::Details { .. } => "Details".into(),
-            Action::Retry(_) => "Retry".into(),
-            Action::ChooseCountry => "Choose Country".into(),
-            Action::ChooseCountries => "Choose Countries".into(),
-            Action::ChooseHolder { tag } => format!("Choose Country For {tag}").into(),
-            Action::Choose(label) => (*label).into(),
+            Action::ChangeTime => "Change Time",
+            Action::Details { .. } => "Details",
+            Action::Retry(_) => "Retry",
+            Action::ChooseCountry => "Choose Country",
+            Action::ChooseCountries => "Choose Countries",
+            Action::Choose(label) => label,
         }
     }
 
@@ -799,10 +785,6 @@ impl Body {
             Body::Choose { choice } => match choice {
                 Choice::Country { .. } => StateText {
                     actions: vec![Action::ChooseCountry],
-                    ..StateText::default()
-                },
-                Choice::Holder { tag } => StateText {
-                    actions: vec![Action::ChooseHolder { tag: tag.clone() }],
                     ..StateText::default()
                 },
                 Choice::Row { prompt, action } => StateText {
