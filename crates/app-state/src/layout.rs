@@ -186,18 +186,10 @@ pub struct Page {
     pub current: LayoutId,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PagesDocument {
     pub pages: Vec<Page>,
     pub shown: PageId,
-    #[serde(skip)]
-    pub defaults_written: bool,
-}
-
-impl PartialEq for PagesDocument {
-    fn eq(&self, other: &Self) -> bool {
-        self.pages == other.pages && self.shown == other.shown
-    }
 }
 
 impl Eq for PagesDocument {}
@@ -480,7 +472,7 @@ impl Catalogue {
         } else {
             self.pages.iter().map(|default| blank(default.id.clone(), default.label.clone()).with(self.defaults(&default.id))).collect()
         };
-        PagesDocument { shown: pages[0].id.clone(), pages, defaults_written: false }
+        PagesDocument { shown: pages[0].id.clone(), pages }
     }
 
     pub fn unavailable(&self, placement: &Placement) -> Option<String> {
@@ -743,208 +735,6 @@ impl PagesDocument {
     }
 }
 
-const BREAKDOWN_KINDS: &[&str] = &["casualties-breakdown", "equipment-losses", "bombing-damage-breakdown", "construction-spending", "dockyard-spending", "military-factory-spending", "political-power-spending-breakdown"];
-const FORM_CHOSEN: &[&str] = &["casualties-breakdown", "bombing-damage-breakdown"];
-const DROPPED: &[&str] = &["form", "namesInRing", "factories"];
-
-fn breakdown_view(placement: &mut Placement) {
-    let chosen = match placement.options.get("form") {
-        Some(OptionValue::Choice(form)) if FORM_CHOSEN.contains(&placement.view.kind.as_str()) => Some(form.clone()),
-        _ => None,
-    };
-    match (chosen, placement.view.view.as_str()) {
-        (Some(form), _) if matches!(form.as_str(), "ring" | "parts" | "mosaic") => placement.view.view = form,
-        (_, "default") => placement.view.view = "ring".to_owned(),
-        _ => {}
-    }
-}
-
-impl PagesDocument {
-    fn breakdowns(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            match placement.view.kind.as_str() {
-                "territory-breakdown" => {
-                    placement.view = ViewRef { kind: "territory".to_owned(), view: "share".to_owned() };
-                }
-                "production-spending" => {
-                    let dockyards = matches!(placement.options.get("factories"), Some(OptionValue::Choice(f)) if f == "dockyards");
-                    placement.view.kind = if dockyards { "dockyard-spending" } else { "military-factory-spending" }.to_owned();
-                    breakdown_view(placement);
-                    if !dockyards && placement.view.view != "months" {
-                        placement.options.insert("scope".to_owned(), OptionValue::Choice("all".to_owned()));
-                    }
-                }
-                kind if BREAKDOWN_KINDS.contains(&kind) => breakdown_view(placement),
-                _ => continue,
-            }
-            let breakdown = placement.view.view != "months";
-            if breakdown {
-                placement.time = match placement.time {
-                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
-                    TimeMode::Campaign => TimeMode::Follow,
-                    kept => kept,
-                };
-            }
-            if placement.view.kind == "military-factory-spending" && breakdown
-                && let Some(OptionValue::Choice(equipment)) = placement.options.remove("equipment")
-            {
-                placement.options.insert("scope".to_owned(), OptionValue::Choice(equipment));
-            }
-            if placement.options.contains_key("refits") || matches!(placement.view.kind.as_str(), "military-factory-spending" | "dockyard-spending") && breakdown {
-                placement.options.insert("refits".to_owned(), OptionValue::Toggle(true));
-            }
-            if !breakdown {
-                placement.options.remove("refits");
-            }
-            for dropped in DROPPED {
-                placement.options.remove(*dropped);
-            }
-        }
-    }
-}
-
-const HEAT_LANES: &[(&str, &str)] = &[("air-superiority", "timeline"), ("air-superiority", "timeline-sides"), ("naval-supremacy", "timeline"), ("convoy-health", "default"), ("weather-by-region", "default")];
-const HEAT_DROPPED: &[&str] = &["top", "modifier", "playback", "days"];
-
-impl PagesDocument {
-    fn heat_lanes(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            if placement.view.kind == "weather-by-region" && placement.view.view == "modifiers" {
-                placement.view.view = "default".to_owned();
-            }
-            if HEAT_LANES.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
-                for dropped in HEAT_DROPPED {
-                    placement.options.remove(*dropped);
-                }
-            }
-        }
-    }
-}
-
-const MATRICES: &[(&str, &str)] = &[
-    ("casualties-between", "matrix"),
-    ("diplomatic-relations", "default"),
-    ("trade-flows", "matrix"),
-    ("intel-network-coverage", "default"),
-    ("who-spies-on-whom", "matrix"),
-    ("decryption", "matrix"),
-];
-const MATRIX_TOPS: [u32; 4] = [5, 10, 15, 20];
-
-fn nearest_top(n: u32) -> u32 {
-    MATRIX_TOPS.into_iter().min_by_key(|t| (t.abs_diff(n), *t)).unwrap_or(n)
-}
-
-impl PagesDocument {
-    fn matrices(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            if !MATRICES.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
-                continue;
-            }
-            if let Some(OptionValue::Count(Some(n))) = placement.options.get_mut("top") {
-                *n = nearest_top(*n);
-            }
-            if placement.view.kind == "decryption" {
-                placement.options.remove("role");
-            }
-        }
-    }
-}
-
-impl PagesDocument {
-    fn cards(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements.filter(|p| p.view.kind == "war-goals") {
-            placement.options.remove("targetNames");
-        }
-    }
-
-    fn produced(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
-            if let Some(measure) = placement.options.remove("measure") {
-                placement.options.insert("period".to_owned(), measure);
-            }
-            if let Some(OptionValue::Rows(types)) = placement.options.remove("equipment")
-                && let [token] = types.as_slice()
-                && placement.root.is_empty()
-            {
-                placement.root = vec![format!("token:{token}")];
-            }
-            let units = matches!(placement.options.get("count"), Some(OptionValue::Choice(c)) if c == "units") || !placement.options.contains_key("count");
-            let count = if units && !placement.root.is_empty() { "units" } else { "ic" };
-            placement.options.insert("count".to_owned(), OptionValue::Choice(count.to_owned()));
-            if placement.options.remove("refits").is_some() {
-                placement.options.insert("conversions".to_owned(), OptionValue::Toggle(true));
-            }
-        }
-    }
-}
-
-const FLOWS: &[(&str, &str)] = &[("trade-flows", "flow"), ("production-licences", "default"), ("volunteers", "default")];
-
-impl PagesDocument {
-    fn flows(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            if !FLOWS.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
-                continue;
-            }
-            if matches!(placement.options.get("top"), None | Some(OptionValue::Count(None))) {
-                placement.options.insert("top".to_owned(), OptionValue::Count(Some(10)));
-            }
-            let totals = match placement.view.kind.as_str() {
-                "trade-flows" => matches!(placement.options.get("measure"), Some(OptionValue::Choice(m)) if m == "ic"),
-                "production-licences" => true,
-                _ => false,
-            };
-            if !totals {
-                placement.time = match placement.time {
-                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
-                    TimeMode::Campaign => TimeMode::Follow,
-                    kept => kept,
-                };
-            }
-        }
-    }
-}
-
-const OLD_FOLLOW_MODES: &[(&str, &str, bool, u32)] = &[
-    ("air-kills-losses", "lines", true, 21),
-    ("naval-losses", "lines", true, 14),
-    ("navy-size", "lines", true, 14),
-    ("stability", "default", true, 21),
-    ("occupation-trend", "lines", true, 21),
-    ("raid-tally", "lines", false, 365),
-    ("command-power", "default", false, 365),
-    ("nuclear-arsenal", "lines", false, 365),
-    ("occupation-trend", "mix", false, 365),
-    ("political-power", "default", false, 365),
-];
-const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
-
-impl PagesDocument {
-    fn live_windows(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            let Some(&(_, _, recent_default, days_default)) = OLD_FOLLOW_MODES.iter().find(|(kind, view, ..)| placement.view.kind == *kind && placement.view.view == *view) else { continue };
-            let recent = match placement.options.remove("playback") {
-                Some(OptionValue::Choice(mode)) => mode == "Recent window",
-                _ => recent_default,
-            };
-            let days = match placement.options.remove("days") {
-                Some(OptionValue::Count(Some(days))) => days,
-                _ => days_default,
-            };
-            let window = if recent { LIVE_WINDOWS.into_iter().min_by_key(|(_, length)| length.abs_diff(days)).map_or("start", |(window, _)| window) } else { "start" };
-            placement.options.insert("window".to_owned(), OptionValue::Choice(window.to_owned()));
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overriding {
     pub page: PageId,
@@ -954,35 +744,6 @@ pub struct Overriding {
 }
 
 impl Catalogue {
-    fn bound_named(&self, name: &str, value: &OptionValue) -> bool {
-        self.views.iter().flat_map(|entry| &entry.options).any(|option| option.name == name && bound(option).is_some() && option.kind.default_value() == *value)
-    }
-
-    pub fn unwritten(&self, doc: &mut PagesDocument) {
-        let placements = doc.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            if let Some(entry) = self.view(&placement.view) {
-                for option in entry.options.iter().filter(|option| bound(option).is_some()) {
-                    if placement.options.get(&option.name) == Some(&option.kind.default_value()) {
-                        placement.options.remove(&option.name);
-                    }
-                }
-            }
-            placement.aside.retain(|name, value| !self.bound_named(name, value));
-            let table = &mut placement.table;
-            if table.height == Some(crate::table::RowHeight::Normal) {
-                table.height = None;
-            }
-            if table.bars == Some(crate::table::Bars::Sorted) {
-                table.bars = None;
-            }
-            if table.rank == Some(false) {
-                table.rank = None;
-            }
-        }
-        doc.defaults_written = false;
-    }
-
     pub fn overriding(&self, doc: &PagesDocument, key: Key) -> Vec<Overriding> {
         let mut out = Vec::new();
         for page in &doc.pages {
@@ -1013,35 +774,6 @@ impl Catalogue {
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
     const VERSION: u32 = 16;
-    const OLDEST: u32 = 7;
-
-    fn upgraded(mut self, from: u32) -> Self {
-        if from < 8 {
-            self.breakdowns();
-        }
-        if from < 9 {
-            self.heat_lanes();
-        }
-        if from < 10 {
-            self.produced();
-        }
-        if from < 11 {
-            self.matrices();
-        }
-        if from < 12 {
-            self.cards();
-        }
-        if from < 13 {
-            self.flows();
-        }
-        if from < 14 {
-            self.live_windows();
-        }
-        if from < 16 {
-            self.defaults_written = true;
-        }
-        self
-    }
 
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));

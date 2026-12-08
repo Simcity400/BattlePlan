@@ -31,9 +31,9 @@ fn the_recordings_and_user_folders_live_in_the_shared_store_and_leave_the_settin
     value.folders = crate::settings::Folders { game: Some(r"C:\Game".into()), user: Some(r"C:\User".into()), recordings: Some(r"D:\Recordings".into()) };
     let text = serde_json::to_string(&crate::document::Stored(value)).unwrap();
     assert!(text.contains("\"game\"") && !text.contains("\"user\"") && !text.contains("\"recordings\""), "{text}");
-    let older = text.replacen("\"game\":", "\"user\":\"/old\",\"recordings\":\"/library\",\"game\":", 1);
-    let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
-    assert_eq!((restored.0.folders.user, restored.0.folders.recordings), (None, None), "an older file’s folders are read only by the shared store’s migration");
+    let held = text.replacen("\"game\":", "\"user\":\"/old\",\"recordings\":\"/library\",\"game\":", 1);
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&held).unwrap();
+    assert_eq!((restored.0.folders.user, restored.0.folders.recordings), (None, None), "the settings file never supplies the shared folders");
 }
 
 #[test]
@@ -57,23 +57,6 @@ fn the_catalogue_reopens_in_the_view_last_used_and_older_settings_open_it_as_a_l
     assert_ne!(older, text, "the catalogue view is written with the settings");
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
     assert_eq!(restored.0.catalogue, CatalogueView { look: CatalogueLook::List, columns: GalleryColumns::Two }, "settings saved before the gallery open the catalogue as a list");
-}
-
-#[test]
-fn settings_saved_before_themes_held_their_style_read_with_the_dark_theme_chosen_and_the_text_size_kept() {
-    use crate::document::{Document, Stored};
-    let old = r##"{"version":2,"document":{"appearance":{"scheme":"System","dark_theme":"theme-1","light_theme":"battleplan","contrast":90.0,"glass":60.0,"chrome_glass":70.0,"radius":4.0,"motion":"Full","chart_motion":"Snappy","frame_rate":"Thirty","backdrop":{"kind":"Ambient","dim":55,"blur":0},"workspace_backdrop":null},"fonts":{"interface":"Segoe UI","display":"","tables":"","diagnostics":""},"typography":{"advanced":false,"interface_size":18,"display_size":14,"diagnostics_size":12,"smoothing":true,"word_wrap":false},"sidebar_icons":{},"widget_icons":{},"themes":[{"id":"theme-1","name":"Dusk","dark":{"canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}],"sidebar":{"shown":true,"width":232,"library_open":true},"folders":{"game":null,"user":null,"recordings":null},"map":{"vsync":true,"interface_scale":100,"map_scale":100,"frame_limit":null,"fog":true,"diagnostics":false,"muted":false},"channel":"Stable","export_backend":"Auto"}}"##;
-    let read = serde_json::from_str::<Stored<Settings>>(old).unwrap().0;
-    assert_eq!(read.appearance.theme, "theme-1", "the dark scheme's theme is the one theme now");
-    assert_eq!((read.appearance.chart_motion, read.typography.size, read.typography.word_wrap), (crate::settings::ChartMotion::Snappy, 18, false));
-    assert!(!read.show_hidden, "settings saved before hidden game content could be shown keep it hidden");
-    let dusk = &read.themes[0];
-    assert_eq!((dusk.dark.accent.as_str(), dusk.dark.contrast, *dusk.style.clone()), ("#ff8800", crate::look::REFERENCE_CONTRAST, crate::settings::ThemeStyle::default()), "an older theme reads with the reference contrast and style");
-    assert!(dusk.dark.colours.is_empty() && dusk.light.series.is_empty());
-    assert_eq!(read.check(), Ok(()));
-    let saved = serde_json::to_string(&Stored(read.clone())).unwrap();
-    assert!(saved.starts_with(&format!("{{\"version\":{},", Settings::VERSION)), "{saved}");
-    assert_eq!(serde_json::from_str::<Stored<Settings>>(&saved).unwrap().0, read);
 }
 
 #[test]

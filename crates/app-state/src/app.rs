@@ -36,7 +36,6 @@ pub enum MapPage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(from = "SectionWire")]
 pub enum Section {
     Folders,
     Appearance,
@@ -44,42 +43,6 @@ pub enum Section {
     Widgets,
     KeyBindings,
     About,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SectionWire {
-    Paged(PagedSection),
-    Plain(PlainSection),
-}
-
-#[derive(Deserialize)]
-enum PagedSection {
-    Folders,
-    Appearance,
-    Map(MapPage),
-    Widgets,
-    KeyBindings,
-    About,
-}
-
-#[derive(Deserialize)]
-enum PlainSection {
-    Map,
-}
-
-impl From<SectionWire> for Section {
-    fn from(wire: SectionWire) -> Self {
-        match wire {
-            SectionWire::Paged(PagedSection::Folders) => Section::Folders,
-            SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
-            SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
-            SectionWire::Paged(PagedSection::Widgets) => Section::Widgets,
-            SectionWire::Paged(PagedSection::KeyBindings) => Section::KeyBindings,
-            SectionWire::Paged(PagedSection::About) => Section::About,
-            SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

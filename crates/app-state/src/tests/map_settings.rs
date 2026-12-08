@@ -4,7 +4,6 @@ use crate::app::{AppEffect, AppEvent};
 use crate::document::{SaveEffect, SaveEvent, WriteStatus};
 use crate::machine::Outcome;
 use crate::map_settings::{Choice, MapChange, MapChoices, Sound, Switch, Texture, VisualMod, BAD_SAMPLES, BAD_VOLUME};
-use crate::session::{CampaignNotes, RecordingId};
 use crate::settings::{Folders, PathSyntax, Settings};
 
 use super::app::started;
@@ -113,18 +112,11 @@ fn map_choices_persist_through_the_settings_and_notes_files() {
 }
 
 #[test]
-fn settings_version_3_with_a_counter_filter_reads_without_it_and_saves_at_the_current_version() {
+fn the_full_screen_plate_place_round_trips_and_a_place_outside_the_screen_is_refused() {
     use crate::document::{Document, Stored};
     let mut value = Settings::default();
     value.map.choices.switches.insert(Switch::Rivers, false);
-    let text = serde_json::to_string(&Stored(value.clone())).unwrap();
-    assert!(text.starts_with(&format!("{{\"version\":{},", Settings::VERSION)), "{text}");
-    let older = text.replacen(&format!("\"version\":{}", Settings::VERSION), "\"version\":3", 1).replacen("\"switches\":", "\"counters\":{\"Countries\":[\"GER\",\"ITA\"]},\"switches\":", 1);
-    assert!(older.contains("counters"), "{older}");
-    let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
-    assert_eq!(read, value, "the counter filter is dropped, the other choices kept");
-    assert!(serde_json::to_string(&Stored(read.clone())).unwrap().starts_with(&format!("{{\"version\":{},", Settings::VERSION)));
-    assert_eq!(read.map.overlay, None, "a version 3 file has no full-screen plate place: the plate starts at its default");
+    assert_eq!(value.map.overlay, None, "the plate starts at its default place");
     let mut placed = value.clone();
     placed.map.overlay = Some(crate::settings::OverlayPlace { x: 2_500, y: crate::settings::PLACE_WHOLE });
     let back = serde_json::from_str::<Stored<Settings>>(&serde_json::to_string(&Stored(placed.clone())).unwrap()).unwrap().0;
@@ -133,19 +125,4 @@ fn settings_version_3_with_a_counter_filter_reads_without_it_and_saves_at_the_cu
     outside.map.overlay = Some(crate::settings::OverlayPlace { x: crate::settings::PLACE_WHOLE + 1, y: 0 });
     assert_eq!(Document::check(&outside), Err(crate::Refusal::new(crate::settings::BAD_OVERLAY_PLACE)), "a place outside the screen is refused by name");
     super::document::unknown_version_is_refused_by_name(value);
-}
-
-#[test]
-fn campaign_notes_version_1_with_map_choices_and_chosen_counter_countries_read_as_version_2_without_them() {
-    use crate::document::{Document, Stored};
-    let id = RecordingId("r1".into());
-    let value = CampaignNotes::default().edited(crate::session::NoteEdit::Rename(id, "Spain".into()));
-    let text = serde_json::to_string(&Stored(value.clone())).unwrap();
-    assert!(text.starts_with("{\"version\":2,"), "{text}");
-    let held = "\"counter_countries\":{\"campaign\":[\"GER\"],\"widget:3\":[\"SOV\"]},\"map\":{\"fog\":false,\"choices\":{\"switches\":{\"dayNight\":false},\"counters\":\"Players\"}},\"joins\"";
-    let older = text.replacen("\"version\":2", "\"version\":1", 1).replacen("\"joins\"", held, 1);
-    assert!(older.contains("counter_countries"), "{older}");
-    let read = serde_json::from_str::<Stored<CampaignNotes>>(&older).unwrap().0;
-    assert_eq!(read, value, "each campaign's map overrides and chosen counter countries are dropped");
-    assert!(serde_json::to_string(&Stored(read)).unwrap().starts_with(&format!("{{\"version\":{},", CampaignNotes::VERSION)));
 }
