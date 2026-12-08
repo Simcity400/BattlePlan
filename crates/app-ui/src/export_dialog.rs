@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use app_state::app::{App, AppEvent};
-use app_state::export::{CUT_SECONDS, Crop, ExportConfig, ExportEvent, Exporting, Fps, Framing, Job, Output, Phase, Preview, Progress, Quality, Target, PRESETS};
+use app_state::export::{CUT_SECONDS, Crop, ExportConfig, ExportEvent, Exporting, Fps, Framing, Job, Output, Phase, Preview, Progress, Quality, Shape, Target};
 use app_state::layout::TimeMode;
 use egui::{Id, Sense, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
@@ -240,13 +240,13 @@ fn number(m: &mut Menu<'_>, id: Id, name: &str, shown: String, width: f32) -> Op
 
 fn preset_label(config: &ExportConfig, viewport: Option<[u32; 2]>) -> String {
     let size = [config.width, config.height];
-    let name = PRESETS.iter().find(|(_, at)| *at == size).map(|(name, _)| *name).or_else(|| viewport.filter(|view| *view == size).map(|_| MATCH_VIEW)).unwrap_or(CUSTOM);
+    let name = Shape::ALL.iter().flat_map(|shape| shape.sizes()).find(|(_, at)| *at == size).map(|(name, _)| *name).or_else(|| viewport.filter(|view| *view == size).map(|_| MATCH_VIEW)).unwrap_or(CUSTOM);
     format!("{name} · {} × {}", config.width, config.height)
 }
 
 fn presets(job: &Job) -> Vec<(String, [u32; 2])> {
-    let mut all: Vec<(String, [u32; 2])> = PRESETS.iter().map(|(name, size)| (format!("{name} · {} × {}", size[0], size[1]), *size)).collect();
-    if let Some(view) = job.framed.viewport {
+    let mut all: Vec<(String, [u32; 2])> = job.config.shape.sizes().iter().map(|(name, size)| (format!("{name} · {} × {}", size[0], size[1]), *size)).collect();
+    if let Some(view) = job.framed.viewport.filter(|_| job.config.shape == Shape::View) {
         let size = app_state::export::within(view, [app_state::export::LONG_SIDE, app_state::export::SHORT_SIDE]);
         all.push((format!("{MATCH_VIEW} · {} × {}", size[0], size[1]), size));
     }

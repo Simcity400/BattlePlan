@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+﻿use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use playback_clock::Extent;
@@ -115,7 +115,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PopOutEvent::Retry,
             PopOutEvent::Made { token: token(4) },
             PopOutEvent::NotMade { token: token(4), why: "No window.".into() },
-            PopOutEvent::Lost { token: token(4), why: "The window can’t be drawn any more.".into() },
+            PopOutEvent::Lost { token: token(4), why: "The window canâ€™t be drawn any more.".into() },
             PopOutEvent::Moved { token: token(4) },
             PopOutEvent::NotMoved { token: token(4), why: "No other monitor.".into() },
         ]
@@ -283,6 +283,10 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Edit(ExportConfig { crop: crate::export::Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 }, follow_pinned: true, date_stamp: false, audio: true, ..config }),
             ExportEvent::Viewport([1600, 900]),
             ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
+            ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
+            ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new() }),
+            ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),
+            ExportEvent::Advanced(true),
             ExportEvent::Preview,
             ExportEvent::PreviewWhole,
             ExportEvent::PreviewShown { token: token(7) },
@@ -341,9 +345,9 @@ fn every_sendable_event() -> Vec<AppEvent> {
             InputEvent::KeyDown { code: 1, key: Key::Escape, mods: Mods::default(), repeat: false },
             InputEvent::KeyDown { code: 99, key: Key::Other(99), mods: Mods { logo: true, ..Mods::default() }, repeat: false },
             InputEvent::KeyUp { code: 48 },
-            InputEvent::Text("é".into()),
+            InputEvent::Text("Ã©".into()),
             InputEvent::Paste("GER".into()),
-            InputEvent::Compose("ü".into()),
+            InputEvent::Compose("Ã¼".into()),
             InputEvent::FocusLost,
             InputEvent::Grab { surface: Surface::Map(0), on: true },
             InputEvent::Grab { surface: Surface::Map(0), on: false },
@@ -437,7 +441,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) => return None,
     })
 }
 
