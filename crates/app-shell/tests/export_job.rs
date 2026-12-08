@@ -251,7 +251,7 @@ fn two_pages_with_the_same_placement_number_resolve_distinctly() {
     let beta = gui(&job(&recording, Target::Widget(PageId(BETA.into()), PlacementId(1)), picture(20.0), &out), &document, &recording, &reader).expect("beta's widget 1 resolves");
     let page = |recipe: &Recipe| match &recipe.drawing {
         Drawing::Page { content, .. } => (content.page.clone(), content.placements.iter().map(|placement| (placement.id, placement.view.clone())).collect::<Vec<_>>()),
-        Drawing::Map => panic!("a widget target draws its page"),
+        Drawing::Map(_) => panic!("a widget target draws its page"),
     };
     let (alpha_page, alpha_views) = page(&alpha);
     let (beta_page, beta_views) = page(&beta);
@@ -263,7 +263,7 @@ fn two_pages_with_the_same_placement_number_resolve_distinctly() {
     assert_eq!(app_shell::args::target("widget:7").unwrap_err(), "a widget is named by its page as well as its number: widget:PAGE/N");
     assert_eq!(app_shell::args::target("widget:beta/1").unwrap(), Target::Widget(PageId(BETA.into()), PlacementId(1)));
     let map = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).expect("the map target is frozen");
-    assert!(matches!(map.drawing, Drawing::Map) && map.inputs.placements.is_empty(), "the map target draws the map and no page");
+    assert!(matches!(map.drawing, Drawing::Map(None)) && map.inputs.placements.is_empty(), "the map target draws the map and no page");
 }
 
 fn still(at: f64) -> ExportConfig {
