@@ -241,7 +241,10 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     if let Some(profile) = &options.profile {
         copy_profile(profile, &chosen.config().map_err(|error| error.to_string())?)?;
     }
-    let args = crate::args::Args { data: Some(data.clone()), headless: true, ..crate::args::Args::default() };
+    let config = chosen.config().map_err(|error| error.to_string())?;
+    let saved = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
+    let detected = if saved.game.is_none() || saved.user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
+    let args = crate::args::Args { data: Some(data.clone()), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user: saved.user.is_none().then_some(detected.user).flatten(), ..crate::args::Args::default() };
     let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     viewer_runtime::parallel::name_shared_pool();

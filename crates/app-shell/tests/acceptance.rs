@@ -398,6 +398,11 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4"), "--confirm"]).output().unwrap();
     assert_eq!(uhd.status.code(), Some(2), "a size past 2160p is a refused argument");
     assert!(String::from_utf8_lossy(&uhd.stdout).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stdout));
+    let empty = run.dir.join("no-game");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut settings = app_state::settings::Settings::default();
+    (settings.folders.game, settings.folders.user) = (Some(empty.clone()), Some(empty));
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
     let map = Command::new(battleplan()).args(["render", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png"), "--confirm"]).output().unwrap();
     assert_eq!(map.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&map.stdout).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stdout));
