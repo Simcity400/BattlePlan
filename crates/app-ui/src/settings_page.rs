@@ -1212,7 +1212,7 @@ mod tests {
             vec![vec![egui::Event::PointerMoved(at), press(true)], vec![press(false)]]
         };
         let mut nodes = Vec::new();
-        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::About, Section::Map(MapPage::Layers)] {
+        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::Widgets, Section::About, Section::Map(MapPage::Layers)] {
             app.step(AppEvent::Go(Location::Settings(at)));
             nodes = settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
         }
