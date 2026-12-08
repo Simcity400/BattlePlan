@@ -36,7 +36,8 @@ a widget draws a colour by reading its family's binding (a field such as `st.ran
 path is a colour the gate does not see. It is not enforced yet; the count falls to zero as the
 widgets move to their bindings.
 
-Controls come from one kit: chrome-controls, whose retained adapter is crates/app-ui/src/menu/
+Controls come from one kit: scene-controls draws their faces without egui, chrome-controls adds
+focus, access, density and the egui painters, and its retained adapter is crates/app-ui/src/menu/
 controls.rs (KIT names it, its painter and the module that declares its marks). In the app's UI
 crates (CONTROL_CRATES), outside tests and outside the kit, the gate counts per file: an egui
 control constructor (checkbox, radio, slider, combo box, selectable label), a retained control
@@ -107,7 +108,7 @@ KIT = {
 }
 CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
 CONTROLS_RATCHET = Path("tools") / "controls-ratchet.json"
-CONTROL_HELP = "draw it with the controls kit (chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
+CONTROL_HELP = "draw it with the controls kit (scene-controls and chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
 CONTROL_CALL = re.compile(r"\bui\.(?:checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\(|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b|\begui::Button::selectable\b")
 CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
 CONTROL_SIZE = re.compile(
