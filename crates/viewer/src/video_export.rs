@@ -1452,6 +1452,8 @@ fn run_map_video_on_thread(
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
+        rate: video_export::Rate::Quality,
+        software: false,
     };
     if !matches!(target, VideoTarget::Frames { .. }) {
         video_config.validate().map_err(|e| e.to_string())?;

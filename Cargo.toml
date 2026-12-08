@@ -410,6 +410,7 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 gif = { version = "0.13", default-features = false, features = ["std"] }
 color_quant = "1.1"
+webp-animation = { version = "0.9", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
 accesskit = "0.24.1"

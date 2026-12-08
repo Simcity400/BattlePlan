@@ -16,6 +16,7 @@ use widget_core::body::{Body, Span, Subject};
 use super::stamp::Stamp;
 use super::{Control, Device, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
+use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
@@ -49,6 +50,69 @@ impl CameraPath {
             }
             _ => Some(view),
         }
+    }
+}
+
+pub const FOLLOW_MARGIN: f32 = 0.12;
+pub const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
+
+pub(super) struct FollowCamera {
+    spec: app_state::export::CameraSpec,
+    hours: Vec<i32>,
+    frames: viewer::embed::reader_frames::Frames,
+    branch: u64,
+    radius: usize,
+    views: Option<std::collections::BTreeMap<i32, video_export::camera::View>>,
+    pub(super) followed: Option<super::follow::Followed>,
+}
+
+impl FollowCamera {
+    fn of(run: &Run<'_>) -> Result<Option<Self>, String> {
+        let job = &run.recipe.inputs.job;
+        if job.framed.camera.mode != app_state::export::CameraMode::Follow {
+            return Ok(None);
+        }
+        let plan = super::plan(run.recipe, run.reader)?;
+        let mut cursor = if plan.is_still() { plan.still_cursor(run.work) } else { plan.video_cursor(run.work) }.map_err(|error| error.to_string())?;
+        let mut hours = std::collections::BTreeSet::new();
+        while let Some(frame) = cursor.next_frame().map_err(|error| error.to_string())? {
+            if let Some(position) = position(&frame) {
+                hours.insert(position.floor() as i32);
+            }
+        }
+        let (fps, hours_per_second) = match &run.recipe.media {
+            super::Media::Video { schedule, .. } | super::Media::Loop { schedule, .. } => (f64::from(schedule.fps), schedule.hours_per_second),
+            super::Media::Picture { .. } => (1.0, 1.0),
+        };
+        let radius = (FOLLOW_SMOOTH_SECONDS * fps.min(hours_per_second)).round().max(1.0) as usize;
+        let native = run.reader.native();
+        let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+        Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), frames, branch: job.branch, radius, views: None, followed: None }))
+    }
+
+    fn prepare(&mut self, map: &MapView, size: [u32; 2]) -> Result<(), String> {
+        let provinces = match map.follow_provinces() {
+            Some(provinces) => provinces?,
+            None => return Err(super::follow::NO_PROVINCES.to_owned()),
+        };
+        let followed = super::follow::followed(&self.frames, self.branch, &self.hours, &self.spec, &provinces)?;
+        let [low, high] = map.camera_limits().ok_or(super::follow::NO_PROVINCES)?;
+        let limits = video_export::camera::Limits { min_height: low, max_height: high };
+        let mut fitted: Vec<video_export::camera::View> = Vec::with_capacity(followed.targets.len());
+        for bounds in &followed.targets {
+            let place = map.fit_ground([bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]], size, FOLLOW_MARGIN);
+            let view = place.map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height }).or_else(|| fitted.last().copied());
+            fitted.push(view.ok_or(super::follow::NO_PROVINCES)?);
+        }
+        let smooth = video_export::camera::smoothed(&fitted, self.radius);
+        self.views = Some(self.hours.iter().copied().zip(smooth.into_iter().map(|view| video_export::camera::zoomed(view, self.spec.zoom, limits))).collect());
+        self.followed = Some(followed);
+        Ok(())
+    }
+
+    fn at(&self, position: f64) -> Option<video_export::camera::View> {
+        let views = self.views.as_ref()?;
+        views.range(..=position.floor() as i32).next_back().or_else(|| views.iter().next()).map(|(_, view)| *view)
     }
 }
 
@@ -113,6 +177,9 @@ pub(super) struct Map {
     layout: DrawLayout,
     shown: Option<Shown>,
     path: CameraPath,
+    pub(super) follow: Option<FollowCamera>,
+    region: Option<Rect>,
+    pending: Option<video_export::camera::View>,
 }
 
 fn named(failed: &[video_export::readiness::Failed]) -> String {
@@ -120,7 +187,7 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
 }
 
 impl Map {
-    pub(super) fn new(run: &Run<'_>) -> Result<Self, String> {
+    pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
         let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
@@ -146,12 +213,13 @@ impl Map {
             map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
         }
         let [width, height] = run.recipe.size;
-        let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
+        let area = region.map_or(embed::Area { x: 0, y: 0, width, height }, |region| embed::Area { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
         card.set_tier(GlassTier::Full);
-        let widget = card.add_widget(Placement { rect: Rect::new(0.0, 0.0, width as f32, height as f32), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
+        let widget = card.add_widget(Placement { rect: region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let output_seconds = match &run.recipe.media {
@@ -159,13 +227,32 @@ impl Map {
             super::Media::Picture { .. } => 0.0,
         };
         let path = CameraPath::of(job, output_seconds);
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path })
+        let follow = FollowCamera::of(run)?;
+        let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
+        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region, pending })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         watch.at(Stage::Read, frame.key.frame_index);
         self.shown = None;
-        if let Some(view) = position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time)) {
+        if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
+            let mut quiet = Quiet::default();
+            while self.map.follow_provinces().is_none() {
+                control.check()?;
+                if let Some((_, why)) = self.map.frame(self.view).failed {
+                    return Err(control.stopped(why));
+                }
+                if quiet.turn(self.woken.wait(), Vec::new()) {
+                    return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
+                }
+            }
+            let size = [self.view.area.width, self.view.area.height];
+            if let Some(follow) = self.follow.as_mut() {
+                follow.prepare(&self.map, size).map_err(|why| control.stopped(why))?;
+            }
+        }
+        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position))).or(self.pending);
+        if let Some(view) = followed.or_else(|| position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time))) {
             self.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
         }
         let mut quiet = Quiet::default();
@@ -205,20 +292,29 @@ impl Map {
         let [width, height] = self.target.size();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1);
         let mut out = widget_core::out::Out::<()>::new();
-        widget_core::states::marks(&body, &said, Rect::new(0.0, 0.0, width as f32, height as f32), &cx, &mut out);
+        widget_core::states::marks(&body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), &cx, &mut out);
         self.scene.reconcile(out.finish().0, Fades::NONE);
         self.card.apply(self.widget, &self.scene.patch()).map_err(|error| error.to_string())
     }
 
-    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>) -> Result<(), String> {
+    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>, widgets: Option<&mut super::Page>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
         let canvas_clear = Some(self.tokens.colour(ColourRole::SurfaceCanvas));
-        let mut passes = match self.shown {
-            Some(Shown::Map) => DrawPasses { canvas_clear, renderers: Vec::new(), layers: vec![Layer::Map { pass: &mut self.map, clip: None }] },
-            Some(Shown::Card) => DrawPasses { canvas_clear, renderers: vec![&mut self.card], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] },
+        let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
+        let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
+        match self.shown {
+            Some(Shown::Map) => passes.layers.push(Layer::Map { pass: &mut self.map, clip }),
+            Some(Shown::Card) => {
+                passes.layers.push(Layer::Scene { renderer: 0, backdrop: true, only: None, clip });
+                passes.renderers.push(&mut self.card);
+            }
             None => return Err(UNSETTLED.to_owned()),
-        };
+        }
+        if let Some(widgets) = widgets {
+            passes.layers.push(Layer::Scene { renderer: passes.renderers.len(), backdrop: false, only: Some(widgets.page.widget_ids()), clip: None });
+            passes.renderers.push(&mut widgets.renderer);
+        }
         if let Some(stamp) = stamp {
             passes.layers.push(Stamp::layer(passes.renderers.len()));
             passes.renderers.push(stamp.renderer());

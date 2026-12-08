@@ -254,6 +254,28 @@
         ]
       },
       {
+        "name": "libwebp",
+        "use": "Encodes exported WebP loops.",
+        "files": [
+          "LICENSES/libwebp-COPYING.txt",
+          "LICENSES/libwebp-PATENTS.txt"
+        ]
+      },
+      {
+        "name": "libwebp-sys2",
+        "use": "Builds and binds libwebp for exported WebP loops.",
+        "files": [
+          "LICENSES/libwebp-sys2-LICENSE.txt"
+        ]
+      },
+      {
+        "name": "webp-animation",
+        "use": "Writes exported WebP loops through libwebp's animation encoder.",
+        "files": [
+          "LICENSES/webp-animation-LICENSE-MIT.txt"
+        ]
+      },
+      {
         "name": "byteorder-lite",
         "use": "Byte-order reading, used by the image library.",
         "files": [

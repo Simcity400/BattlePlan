@@ -92,6 +92,30 @@ pub fn x264_threads(width: u32, height: u32) -> u64 {
 
 const COLOR_TAGS: [&str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
+pub fn rate_args(encoder: &str, config: &VideoConfig) -> io::Result<Vec<String>> {
+    use crate::Rate;
+    let text = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+    let capped = |bps: u32| text(&["-b:v", &bps.to_string(), "-maxrate", &bps.to_string(), "-bufsize", &VideoConfig::buffer_bits(bps).to_string()]);
+    let mut args = match (encoder, config.rate) {
+        ("libx264", Rate::Quality) => text(&["-crf", &config.quality.ffmpeg_crf().to_string()]),
+        ("libx264", Rate::Constant) => text(&["-crf", &crate::PROBE_CRF.to_string()]),
+        ("libx264", Rate::Capped(bps)) => capped(bps),
+        (_, Rate::Constant) => return Err(io::Error::other(crate::NO_CONSTANT_QUALITY)),
+        ("libopenh264", Rate::Capped(bps)) => text(&["-b:v", &bps.to_string(), "-maxrate", &bps.to_string()]),
+        ("h264_nvenc", Rate::Capped(bps)) => [text(&["-rc", "cbr"]), capped(bps)].concat(),
+        (_, Rate::Capped(bps)) => capped(bps),
+        (_, Rate::Quality) => text(&["-b:v", &config.mean_bitrate().to_string()]),
+    };
+    match encoder {
+        "libx264" => {
+            args.extend(text(&["-preset", "medium", "-profile:v", "high", "-pix_fmt", "yuv420p", "-threads", &x264_threads(config.width, config.height).to_string(), "-rc-lookahead", X264_LOOKAHEAD]));
+        }
+        "libopenh264" => args.extend(text(&["-pix_fmt", "yuv420p"])),
+        _ => args.extend(text(&["-profile:v", "high"])),
+    }
+    Ok(args)
+}
+
 pub struct FfmpegSink {
     ffmpeg_path: PathBuf,
     encoder_name: String,
@@ -113,7 +137,7 @@ pub struct FfmpegSink {
 impl FfmpegSink {
     pub fn open(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Self> {
         let info = probe(config.ffmpeg_path.as_deref())?;
-        let encoder = info.encoder.clone();
+        let encoder = info.encoders.iter().find(|encoder| config.takes(encoder)).cloned().ok_or_else(|| io::Error::other(crate::NO_SOFTWARE))?;
         Self::open_with(&info, &encoder, config, audio, staged_path, EncoderControl::new())
     }
 
@@ -142,20 +166,7 @@ impl FfmpegSink {
             .args(["-s:v", &format!("{}x{}", config.width, config.height), "-r", &config.fps.to_string()])
             .args(COLOR_TAGS)
             .args(["-i", "pipe:0", "-c:v", encoder]);
-        match encoder {
-            "libx264" => {
-                cmd.args(["-preset", "medium", "-crf", &config.quality.ffmpeg_crf().to_string(), "-profile:v", "high", "-pix_fmt", "yuv420p"])
-                    .args(["-threads", &x264_threads(config.width, config.height).to_string(), "-rc-lookahead", X264_LOOKAHEAD]);
-            }
-            "libopenh264" => {
-                let bitrate = config.quality.target_bitrate(config.width, config.height, config.fps);
-                cmd.args(["-b:v", &bitrate.to_string(), "-pix_fmt", "yuv420p"]);
-            }
-            _ => {
-                let bitrate = config.quality.target_bitrate(config.width, config.height, config.fps);
-                cmd.args(["-b:v", &bitrate.to_string(), "-profile:v", "high"]);
-            }
-        }
+        cmd.args(rate_args(encoder, config)?);
         cmd.args(COLOR_TAGS).args(["-f", "mp4", "-movflags", "+faststart+write_colr"]).arg(&video_output);
 
         let child = OwnedChild::spawn(cmd, ChildOptions::default()).and_then(|child| control.adopt(child.killer()).map(|()| child));
@@ -351,5 +362,43 @@ impl VideoSink for FfmpegSink {
 
     fn child_pid(&self) -> Option<u32> {
         self.child.as_ref().map(OwnedChild::pid)
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+    use crate::Rate;
+
+    fn config(rate: Rate) -> VideoConfig {
+        VideoConfig { rate, ..VideoConfig::new([1280, 720], 30, crate::Quality::High, crate::BackendChoice::Ffmpeg, None) }
+    }
+
+    #[test]
+    fn a_size_limit_bounds_the_peak_and_the_probe_runs_at_crf_23() {
+        let args = rate_args("libx264", &config(Rate::Capped(800_000))).unwrap();
+        assert!(args.windows(6).any(|run| run == ["-b:v", "800000", "-maxrate", "800000", "-bufsize", "800000"]), "{args:?}");
+        assert!(!args.contains(&"-crf".to_owned()), "a capped libx264 encode drops CRF");
+        assert!(rate_args("libx264", &config(Rate::Constant)).unwrap().windows(2).any(|run| run == ["-crf", "23"]));
+        assert!(rate_args("h264_nvenc", &config(Rate::Capped(800_000))).unwrap().windows(2).any(|run| run == ["-rc", "cbr"]));
+        assert!(rate_args("libopenh264", &config(Rate::Capped(800_000))).unwrap().windows(4).any(|run| run == ["-b:v", "800000", "-maxrate", "800000"]));
+        assert_eq!(rate_args("h264_qsv", &config(Rate::Constant)).unwrap_err().to_string(), crate::NO_CONSTANT_QUALITY);
+        assert!(rate_args("libx264", &config(Rate::Quality)).unwrap().windows(2).any(|run| run == ["-crf", "18"]), "no limit is unchanged");
+    }
+
+    #[test]
+    fn the_size_limit_retry_runs_on_a_software_encoder_at_the_bounded_rate() {
+        use crate::size_plan;
+        let first = config(Rate::Capped(2_000_000));
+        let (limit, seconds, overshoot) = (20.0, 60.0, 1.3);
+        let again = size_plan::retry_rate(f64::from(first.mean_bitrate()), limit, limit * size_plan::MB * overshoot, seconds, 0.0, 40_000.0);
+        let retry = VideoConfig { rate: Rate::Capped(again.round() as u32), software: true, ..first };
+        assert!(retry.takes("libx264") && retry.takes("libopenh264"), "the retry keeps FFmpeg's software encoders");
+        assert!(!retry.takes("h264_nvenc") && !retry.takes("h264_qsv") && !retry.takes("h264_amf"), "and never a hardware one");
+        let bps = (again.round() as u32).to_string();
+        let buffer = VideoConfig::buffer_bits(again.round() as u32).to_string();
+        let args = rate_args("libx264", &retry).unwrap();
+        assert!(args.windows(6).any(|run| run == ["-b:v", bps.as_str(), "-maxrate", bps.as_str(), "-bufsize", buffer.as_str()]), "{args:?}");
+        assert!(size_plan::bounded_bytes(again, seconds, 0.0, 40_000.0) <= limit * size_plan::MB + 1e-6, "the retry's worst case fits the limit");
     }
 }

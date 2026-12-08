@@ -278,7 +278,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Viewport([1600, 900]),
             ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
-            ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new() }),
+            ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
             ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),
             ExportEvent::Advanced(true),
             ExportEvent::Preview,

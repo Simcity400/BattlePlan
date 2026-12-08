@@ -218,7 +218,7 @@ fn encoder_request(size: [u32; 2], fps: u32, audio: bool) -> Option<EncodeReques
         return None;
     };
     Some(EncodeRequest {
-        video: VideoConfig { width: size[0], height: size[1], fps, quality: Quality::High, backend, ffmpeg_path: None },
+        video: VideoConfig::new(size, fps, Quality::High, backend, None),
         audio: audio.then(AudioConfig::default),
         worker: Some(worker()),
     })
@@ -321,7 +321,7 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
     for backend in backends {
         let choice = if backend == Backend::MediaFoundation { BackendChoice::MediaFoundation } else { BackendChoice::Ffmpeg };
         let request = EncodeRequest {
-            video: VideoConfig { width: UHD_4K_SIZE[0], height: UHD_4K_SIZE[1], fps: 30, quality: Quality::High, backend: choice, ffmpeg_path: None },
+            video: VideoConfig::new(UHD_4K_SIZE, 30, Quality::High, choice, None),
             audio: Some(AudioConfig::default()),
             worker: Some(worker()),
         };
