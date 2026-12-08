@@ -12,6 +12,7 @@ pub mod readiness;
 pub mod schedule;
 pub mod size_plan;
 pub mod transport;
+pub mod webp_loop;
 
 pub use color::ColorSignal;
 pub use readiness::Readiness;
@@ -99,6 +100,20 @@ pub fn candidates(choice: BackendChoice) -> Vec<Backend> {
     }
 }
 
+pub const PROBE_CRF: u32 = 23;
+pub const PROBE_MF_QUALITY: u32 = 70;
+pub const NO_CONSTANT_QUALITY: &str = "The size probe needs a constant-quality H.264 encoder (Media Foundation's software encoder or FFmpeg's libx264)";
+pub const NO_SOFTWARE: &str = "This FFmpeg build has no software H.264 encoder (libx264 or libopenh264) for the size limit's retry";
+pub const SOFTWARE_ENCODERS: [&str; 2] = ["libx264", "libopenh264"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rate {
+    #[default]
+    Quality,
+    Capped(u32),
+    Constant,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoConfig {
     pub width: u32,
@@ -107,9 +122,30 @@ pub struct VideoConfig {
     pub quality: Quality,
     pub backend: BackendChoice,
     pub ffmpeg_path: Option<PathBuf>,
+    pub rate: Rate,
+    pub software: bool,
 }
 
 impl VideoConfig {
+    pub fn new(size: [u32; 2], fps: u32, quality: Quality, backend: BackendChoice, ffmpeg_path: Option<PathBuf>) -> Self {
+        VideoConfig { width: size[0], height: size[1], fps, quality, backend, ffmpeg_path, rate: Rate::Quality, software: false }
+    }
+
+    pub fn mean_bitrate(&self) -> u32 {
+        match self.rate {
+            Rate::Capped(bps) => bps,
+            Rate::Quality | Rate::Constant => self.quality.target_bitrate(self.width, self.height, self.fps),
+        }
+    }
+
+    pub fn buffer_bits(bps: u32) -> u32 {
+        (f64::from(bps) * size_plan::VBV_SECONDS).round() as u32
+    }
+
+    pub fn takes(&self, encoder: &str) -> bool {
+        !self.software || SOFTWARE_ENCODERS.contains(&encoder)
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if self.width < 2 || self.height < 2 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Video width and height must each be at least 2 pixels"));
@@ -356,7 +392,7 @@ fn probe_ffmpeg(request: &EncodeRequest, probe_stage: &Path, control: &EncoderCo
         return Err(io::Error::other(ffmpeg::MISSING_AAC));
     }
     let mut failures = Vec::new();
-    for encoder in &info.encoders {
+    for encoder in info.encoders.iter().filter(|encoder| request.video.takes(encoder)) {
         let selection = Selection { ffmpeg: Some((info.clone(), encoder.clone())), ..Selection::bare(Backend::Ffmpeg) };
         match probe_one(request, &selection, probe_stage, control) {
             Ok(selection) => return Ok(selection),
@@ -417,7 +453,7 @@ pub fn open_selected(request: &EncodeRequest, selection: &Selection, stage: &Pat
                 Some((info, encoder)) => (info.clone(), encoder.clone()),
                 None => {
                     let info = ffmpeg::probe(request.video.ffmpeg_path.as_deref())?;
-                    let encoder = info.encoder.clone();
+                    let encoder = info.encoders.iter().find(|encoder| request.video.takes(encoder)).cloned().ok_or_else(|| io::Error::other(NO_SOFTWARE))?;
                     (info, encoder)
                 }
             };

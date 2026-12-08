@@ -391,6 +391,35 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.0.as_ref()?.viewer.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.reframed(viewer_gpu::camera::Placement::map([from.x, from.z], from.height), frame, drag, notches, at)?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
+        let [x, y, width, height] = crop;
+        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height })?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
+        let crop = self.0.as_ref()?.viewer.camera_crop(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, viewer_gpu::camera::Placement::map([framing.x, framing.z], framing.height), output)?;
+        Some([crop.x, crop.y, crop.width, crop.height])
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.0.as_ref()?.viewer.camera_limits()
+    }
+
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         let held = self.held();
         held.viewer.set_interface_scale(scale);

@@ -2699,6 +2699,115 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        use content_reader_map::adjacencies::{IMPASSABLE, SEA_CROSSING};
+        use video_export::follow::{Bounds, Link, Provinces};
+        let document = self.document.as_ref()?;
+        let (graph, geometry) = match document.icons.raids.mission_topology() {
+            Ok(topology) => topology,
+            Err(why) => return Some(Err(format!("The map's province links are unavailable: {why}"))),
+        };
+        let height = geometry.height as f32;
+        let flipped = geometry.centroids.iter().find_map(|(&id, &[_, y])| {
+            let world = document.province_geometry.centroid(id)?;
+            Some((world[1] - y as f32).abs() > (world[1] - (height - y as f32)).abs())
+        });
+        let Some(flipped) = flipped else { return Some(Err("The map's province positions are unavailable".to_owned())) };
+        let z = |y: i32| if flipped { height - y as f32 } else { y as f32 };
+        let bounds = geometry
+            .bounds
+            .iter()
+            .filter(|(id, _)| geometry.land.contains(id))
+            .map(|(&id, &[x, y, width, rows])| (id, Bounds { min: [x as f32, z(y).min(z(y + rows))], max: [(x + width) as f32, z(y).max(z(y + rows))] }))
+            .collect();
+        let links = graph
+            .edges
+            .iter()
+            .filter(|(id, _)| geometry.land.contains(id))
+            .map(|(&from, edges)| {
+                let linked = edges
+                    .iter()
+                    .filter(|(to, _)| geometry.land.contains(to))
+                    .filter_map(|&(to, _)| match graph.crossing(from, to).map(|crossing| crossing.kind) {
+                        Some(IMPASSABLE) => None,
+                        Some(SEA_CROSSING) => Some((to, Link::Strait)),
+                        _ => Some((to, Link::Land)),
+                    })
+                    .collect();
+                (from, linked)
+            })
+            .collect();
+        Some(Ok(Provinces { links, bounds }))
+    }
+
+    pub(crate) fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let map = viewer_gpu::camera::MapSize::of(&document.map);
+        let defines = document.map_defines;
+        let pad = |low: f32, high: f32| ((high - low) * margin).max(8.0);
+        let (pad_x, pad_z) = (pad(bounds[0], bounds[2]), pad(bounds[1], bounds[3]));
+        let wanted = [bounds[0] - pad_x, bounds[1] - pad_z, bounds[2] + pad_x, bounds[3] + pad_z];
+        let center = [(wanted[0] + wanted[2]) * 0.5, (wanted[1] + wanted[3]) * 0.5];
+        let covers = |height: f32| {
+            Placement::map(center, height).on(map, defines).visible_ground(viewport, 0.0).is_some_and(|seen| seen[0] <= wanted[0] && seen[1] <= wanted[1] && seen[2] >= wanted[2] && seen[3] >= wanted[3])
+        };
+        let [mut low, mut high] = defines.heights;
+        if !covers(high) {
+            return Some(Placement::map(center, high));
+        }
+        for _ in 0..40 {
+            let middle = 0.5 * (low + high);
+            if covers(middle) { high = middle } else { low = middle }
+        }
+        Some(Placement::map(center, high))
+    }
+
+    pub(crate) fn reframed(&self, from: Placement, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let map = viewer_gpu::camera::MapSize::of(&document.map);
+        let mut camera = Placement::map(from.center, from.height).on(map, document.map_defines);
+        if let Some((start, end)) = drag {
+            camera.pan(start, end, frame);
+        }
+        if notches != 0 {
+            let texels = document.assets.heightmap_texels();
+            let fits = texels.len() as u64 == u64::from(document.map.width) * u64::from(document.map.height);
+            let floor = |x: f32, z: f32| if fits { terrain_height(&document.map, texels, [x, z]) } else { 0.0 };
+            let ground = motion_ground_point(&camera, at, frame, &document.map, texels).ok().flatten();
+            let steps: Vec<i32> = std::iter::repeat_n(notches.signum(), notches.unsigned_abs() as usize).collect();
+            let mut motion = Motion::default();
+            motion.wheel(&camera, &document.camera_law, 1.0 / 60.0, &steps, ground, &floor);
+            if let Some(target) = motion.target() {
+                (camera.center, camera.height) = (target.center, target.height);
+            }
+        }
+        let [low, high] = document.map_defines.heights;
+        camera.height = camera.height.clamp(low, high);
+        camera.clamp_center(frame);
+        Some(camera.placement())
+    }
+
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        Some(crate::video_export::cropped_placement(&camera, view, crop))
+    }
+
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2]) -> Option<crate::video_export::CropRect> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
+        let height = framing.height / reference.height.max(f32::MIN_POSITIVE);
+        let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
+        let width = height * aspect;
+        let (cx, cy) = (sx / view[0].max(1) as f32, sy / view[1].max(1) as f32);
+        Some(crate::video_export::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
+    }
+
+    pub(crate) fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.document.as_ref().map(|document| document.map_defines.heights)
+    }
+
     pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
         self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
     }
@@ -2721,6 +2830,7 @@ impl Viewer {
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
             && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
+            && !self.map_loading()
             && self.picture_whole(target, false)
     }
 
