@@ -68,6 +68,7 @@
       "$PLUGINSDIR/System.dll",
       "$PLUGINSDIR/nsDialogs.dll",
       "$PLUGINSDIR/nsExec.dll",
+      "$PLUGINSDIR/user-path.ps1",
       "$PLUGINSDIR/modern-wizard.bmp"
     ]
   },

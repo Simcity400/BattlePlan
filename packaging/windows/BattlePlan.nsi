@@ -30,9 +30,6 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
 !include "x64.nsh"
-!include "StrFunc.nsh"
-${StrStr}
-${UnStrRep}
 
 !define BP_PRODUCT_NAME "BattlePlan"
 !define BP_PUBLISHER "BattlePlan"
@@ -212,6 +209,17 @@ Function BpCheckVcRuntime
   ${Loop}
 FunctionEnd
 
+!macro BP_USER_PATH action
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\user-path.ps1" "${__FILEDIR__}\user-path.ps1"
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\user-path.ps1" -Action ${action} -Folder "$INSTDIR"'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "The user PATH could not be updated (${action}, $0); battleplan-cli stays in $INSTDIR."
+  ${EndIf}
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+!macroend
+
 !macro BP_REMOVE_OBSOLETE_FILES
   Delete "$INSTDIR\replay-desktop.exe"
   Delete "$INSTDIR\viewer.exe"
@@ -362,16 +370,7 @@ Section "BattlePlan" SecMain
   WriteRegStr HKCU "${BP_CAPABILITIES_KEY}\FileAssociations" "${BP_FILE_EXT}" "${BP_PROG_ID}"
   WriteRegStr HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}" "${BP_CAPABILITIES_KEY}"
 
-  ReadRegStr $0 HKCU "Environment" "Path"
-  ${StrStr} $1 ";$0;" ";$INSTDIR;"
-  ${If} $1 == ""
-    ${If} $0 == ""
-      WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
-    ${Else}
-      WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
-    ${EndIf}
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
-  ${EndIf}
+  !insertmacro BP_USER_PATH "add"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
@@ -422,14 +421,7 @@ Section "Uninstall"
   DeleteRegKey /ifempty HKCU "Software\BattlePlan"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}"
 
-  ReadRegStr $0 HKCU "Environment" "Path"
-  ${UnStrRep} $1 ";$0;" ";$INSTDIR;" ";"
-  StrCpy $1 $1 "" 1
-  StrCpy $1 $1 -1
-  ${If} $1 != $0
-    WriteRegExpandStr HKCU "Environment" "Path" "$1"
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
-  ${EndIf}
+  !insertmacro BP_USER_PATH "remove"
   RMDir /r "$LOCALAPPDATA\BattlePlan\agent"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
