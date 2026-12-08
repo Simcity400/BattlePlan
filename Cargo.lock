@@ -9610,6 +9610,7 @@ version = "0.1.0"
 dependencies = [
  "app-state",
  "app-update",
+ "chrome-controls",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
@@ -9645,6 +9646,7 @@ dependencies = [
  "mio",
  "naga",
  "platform",
+ "png",
  "pollster 1.0.1",
  "recorder",
  "recorder-derive",
