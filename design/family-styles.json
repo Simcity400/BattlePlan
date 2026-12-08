@@ -15,7 +15,6 @@
   "stateIconDisc": 28,
   "stateMaxWidth": 360,
   "stateLineGap": 4,
-  "stateButtonHeight": 26,
   "heldOpacity": 0.55,
   "heldBadgeDelayMs": 500,
   "heldDimMs": 2000,

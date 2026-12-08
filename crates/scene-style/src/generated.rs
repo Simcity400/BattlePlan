@@ -2395,7 +2395,6 @@ pub struct FrameStyle {
     pub state_icon_disc: f32,
     pub state_max_width: f32,
     pub state_line_gap: f32,
-    pub state_button_height: f32,
     pub held_opacity: f32,
     pub held_badge_delay_ms: u32,
     pub held_dim_ms: u32,
@@ -2552,7 +2551,6 @@ impl FrameStyle {
         state_icon_disc: 28.0,
         state_max_width: 360.0,
         state_line_gap: 4.0,
-        state_button_height: 26.0,
         held_opacity: 0.55,
         held_badge_delay_ms: 500,
         held_dim_ms: 2000,
@@ -2702,7 +2700,6 @@ impl FrameStyle {
             state_icon_disc: scale.px(d.state_icon_disc),
             state_max_width: scale.px(d.state_max_width),
             state_line_gap: scale.px(d.state_line_gap),
-            state_button_height: scale.px(d.state_button_height * control_density()),
             held_opacity: d.held_opacity,
             held_badge_delay_ms: d.held_badge_delay_ms,
             held_dim_ms: d.held_dim_ms,
@@ -2837,7 +2834,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "stateButtonHeight", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "menuDotSize", "menuDotGap", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "stateIconStroke", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "viewMenuRadius", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateLabelInk", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateWarningBand", "stateWarningMark", "stateFailureBand", "stateFailureMark", "stateInfoBand", "stateInfoMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipFlagRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "menuDotSize", "menuDotGap", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "stateIconStroke", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "viewMenuRadius", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateLabelInk", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateWarningBand", "stateWarningMark", "stateFailureBand", "stateFailureMark", "stateInfoBand", "stateInfoMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipFlagRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2854,7 +2851,6 @@ impl FrameStyle {
             state_icon_disc: t.real("stateIconDisc")?,
             state_max_width: t.real("stateMaxWidth")?,
             state_line_gap: t.real("stateLineGap")?,
-            state_button_height: t.real("stateButtonHeight")?,
             held_opacity: t.real("heldOpacity")?,
             held_badge_delay_ms: t.whole("heldBadgeDelayMs")?,
             held_dim_ms: t.whole("heldDimMs")?,
