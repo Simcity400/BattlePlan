@@ -2141,3 +2141,112 @@ fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_a
     let texts: Vec<&str> = app.notices().shown().iter().map(|notice| notice.text.as_str()).collect();
     assert_eq!(texts, [crate::app::no_launch_branch(7).as_str(), crate::app::no_launch_hour(1, 999).as_str()], "each option it cannot use is named");
 }
+
+fn on_the_dashboard() -> (App, Role) {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Go(Location::Analytics));
+    (app, role)
+}
+
+fn expand(app: &mut App, id: crate::layout::PlacementId) -> Outcome<AppEffect> {
+    app.step(AppEvent::Expand(crate::frame::Expand::Toggle(id)))
+}
+
+#[test]
+fn one_widget_per_page_expands_a_second_takes_its_place_and_the_same_one_restores() {
+    let (mut app, _) = on_the_dashboard();
+    let [first, second] = [0, 1].map(|at| app.pages().placements()[at].id);
+    assert_eq!(app.expanded(), None);
+    let effects = expand(&mut app, first).effects();
+    assert_eq!(app.expanded(), Some(first));
+    assert_eq!(app.input().focus(), Surface::Widget(first), "the keys go to the expanded widget at once: {effects:?}");
+    expand(&mut app, second);
+    assert_eq!(app.expanded(), Some(second), "expanding a second widget restores the first");
+    expand(&mut app, second);
+    assert_eq!(app.expanded(), None, "the same control restores it");
+    assert_eq!(app.input().focus(), Surface::Widget(second), "and the keys stay with the widget it restored");
+    assert_eq!(app.step(AppEvent::Expand(crate::frame::Expand::Restore)), Outcome::Ignored(Ignored::Unchanged), "nothing to restore");
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Expand(crate::frame::Expand::Restore)).applied());
+    assert_eq!(app.expanded(), None);
+    assert_eq!(expand(&mut app, crate::layout::PlacementId(999)), Outcome::refuse(crate::pages::NO_WIDGET), "a widget not on the page is refused by name");
+}
+
+#[test]
+fn each_page_keeps_its_expanded_widget_in_memory_until_the_campaign_closes_and_the_pages_file_never_hears_of_it() {
+    let (mut app, role) = on_the_dashboard();
+    let land = crate::layout::PageId("land".into());
+    let overview = app.pages().shown().clone();
+    let first = app.pages().placements()[0].id;
+    let written = serde_json::to_vec(app.pages().document()).unwrap();
+    let effects = expand(&mut app, first).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Layouts(_))), "expanding writes nothing: {effects:?}");
+    assert_eq!(serde_json::to_vec(app.pages().document()).unwrap(), written, "the pages document is byte for byte what it was");
+    assert_eq!(app.layouts().kind(), "saved");
+    app.step(AppEvent::Pages(PagesEvent::Show(land.clone())));
+    assert_eq!(app.expanded(), None, "another page shows its own grid");
+    let table = app.pages().placements()[0].id;
+    expand(&mut app, table);
+    app.step(AppEvent::Pages(PagesEvent::Show(overview.clone())));
+    assert_eq!(app.expanded(), Some(first), "coming back finds the page as it was left");
+    app.step(AppEvent::Pages(PagesEvent::Show(land)));
+    assert_eq!(app.expanded(), Some(table), "and each page keeps its own");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    open(&mut app, 0);
+    app.step(AppEvent::Go(Location::Analytics));
+    assert_eq!(app.expanded(), None, "closing the campaign forgets every page's");
+    app.step(AppEvent::Pages(PagesEvent::Show(overview)));
+    assert_eq!(app.expanded(), None);
+}
+
+#[test]
+fn deleting_the_page_of_an_expanded_widget_forgets_it_and_the_other_pages_keep_theirs() {
+    let (mut app, _) = on_the_dashboard();
+    let land = crate::layout::PageId("land".into());
+    let first = app.pages().placements()[0].id;
+    expand(&mut app, first);
+    app.step(AppEvent::Pages(PagesEvent::Show(land.clone())));
+    let table = app.pages().placements()[0].id;
+    expand(&mut app, table);
+    app.step(AppEvent::Pages(PagesEvent::DeletePage(land.clone())));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert!(app.pages().document().page(&land).is_none());
+    assert_eq!(app.expanded(), Some(first), "the page shown after the deletion keeps its own expanded widget");
+    app.step(AppEvent::Pages(PagesEvent::ResetPages));
+    app.step(AppEvent::Pages(PagesEvent::Show(land)));
+    assert_eq!(app.pages().placements()[0].id, table, "the page comes back with a widget of the same id");
+    assert_eq!(app.expanded(), None, "but the deleted page's expanded widget is forgotten");
+}
+
+#[test]
+fn edit_and_add_widget_restore_first_and_edit_mode_never_expands() {
+    let (mut app, _) = on_the_dashboard();
+    let first = app.pages().placements()[0].id;
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    assert_eq!((app.expanded(), app.pages().kind()), (None, "editing"), "Edit restores, then edits");
+    assert_eq!(expand(&mut app, first), Outcome::Ignored(Ignored::NotNow), "nothing expands while the layout is edited");
+    assert_eq!(app.expanded(), None);
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied());
+    assert_eq!((app.expanded(), app.pages().kind()), (None, "picking"), "Add Widget restores, then opens the picker");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    expand(&mut app, first);
+    app.step(AppEvent::Pages(PagesEvent::Add(view("chart"))));
+    assert_eq!(app.expanded(), None, "a widget added to the page restores the expanded one so it can be seen");
+}
+
+#[test]
+fn expanding_changes_no_setting_and_a_change_made_while_expanded_stays_after_restore() {
+    let (mut app, _) = on_the_dashboard();
+    let first = app.pages().placements()[0].clone();
+    expand(&mut app, first.id);
+    assert_eq!(app.pages().placement(first.id), Some(&first), "expanding is not a setting");
+    app.step(AppEvent::Frames(FramesEvent::Set(first.id, Change::Zoom(150))));
+    assert_eq!(app.expanded(), Some(first.id), "changing a setting keeps the widget expanded");
+    expand(&mut app, first.id);
+    assert_eq!(app.pages().placement(first.id).map(|placement| placement.zoom), Some(150), "a change made while expanded is a change to the widget");
+}
