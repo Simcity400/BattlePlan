@@ -501,7 +501,7 @@ pub fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Heig
     settings_row_in(m, target_id, first, height, None, add);
 }
 
-pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<scene_style::ColourRole>, add: impl FnOnce(&mut Menu<'_>)) {
+pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<(scene_style::ColourRole, f32)>, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     if !first {
         hairline(m, true);
@@ -511,7 +511,7 @@ pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: H
     let style = m.row_style(height);
     let kind = match (shown, ground) {
         (Some((strength, _)), _) => Mark::Fill { role: c.placeholder_band, radius: 0.0, opacity: strength },
-        (None, Some(role)) => Mark::Fill { role, radius: 0.0, opacity: 1.0 },
+        (None, Some((role, opacity))) => Mark::Fill { role, radius: 0.0, opacity },
         (None, None) => Mark::Box,
     };
     let at = m.keyed(key, style, kind);
@@ -1215,11 +1215,24 @@ mod tests {
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             vec![vec![egui::Event::PointerMoved(at), press(true)], vec![press(false)]]
         };
-        let mut nodes = Vec::new();
-        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::Widgets, Section::About, Section::Map(MapPage::Layers)] {
+        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::Widgets, Section::KeyBindings, Section::About, Section::Map(MapPage::Layers)] {
             app.step(AppEvent::Go(Location::Settings(at)));
-            nodes = settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
+            settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
         }
+        let mut keyed = app.settings().value().clone();
+        keyed.keys.insert(app_state::keys::Action::Sidebar.id().to_owned(), vec!["Ctrl+K".parse().unwrap()]);
+        assert!(app.step(AppEvent::Settings(keyed)).applied());
+        app.step(AppEvent::Go(Location::Settings(Section::KeyBindings)));
+        let keys = settles(&app, Vec::new()).expect("Key Bindings under Reduced Motion snaps");
+        settles(&app, click(&keys, &|name| name == "Change Search, /")).expect("recording starts at once");
+        let ctrl_k = |pressed| egui::Event::Key { key: egui::Key::K, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::CTRL };
+        let keys = settles(&app, vec![vec![ctrl_k(true)], vec![ctrl_k(false)]]).expect("the Move Key question opens at once");
+        assert!(keys.iter().any(|(label, _)| label == crate::settings_keys::MOVE_KEY), "Ctrl+K is Toggle Sidebar's, so the page asks");
+        let keys = settles(&app, click(&keys, &|name| name == crate::settings_keys::MOVE_KEY)).expect("Move Key settles at once");
+        let keys = settles(&app, click(&keys, &|name| name == crate::settings_keys::RESET_ALL)).expect("the Reset All question opens at once");
+        settles(&app, click(&keys, &|name| name == crate::settings_keys::CANCEL)).expect("and closes at once");
+        app.step(AppEvent::Go(Location::Settings(Section::Map(MapPage::Layers))));
+        let nodes = settles(&app, Vec::new()).expect("back on Layers");
         let nodes = settles(&app, click(&nodes, &|name| name.starts_with("Borders ·"))).expect("opening a layer's parts snaps");
         assert!(nodes.iter().any(|(label, _)| label == "Land Borders"), "the parts open in place");
         let mut draft = app_state::look::built_in_theme(app_state::look::reference());

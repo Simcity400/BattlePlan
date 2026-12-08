@@ -241,7 +241,8 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<Act
         let count = (section_changed > 0).then(|| changed_count(section_changed));
         crate::settings_page::section(m, section.label(), count.as_deref(), |_| {}, |m| {
             for (at, action) in rows.iter().enumerate() {
-                let out = row(m, keymap, *action, at == 0, &query, recording);
+                let mode = match action { Action::Slot(slot) => app.slot_mode(*slot), _ => None };
+                let out = row(m, keymap, *action, at == 0, (&query, mode), recording);
                 start = start.or(out.start);
                 cleared = cleared.or(out.cleared);
                 reset = reset.or(out.reset.then_some(*action));
@@ -307,29 +308,50 @@ struct RowOut {
     reset: bool,
 }
 
-fn row(m: &mut Menu<'_>, keymap: &Keymap, action: Action, first: bool, query: &str, recording: Option<Recording>) -> RowOut {
+pub fn toward(m: &Menu<'_>, key: egui::Id, on: bool, motion: scene_style::Motion) -> f32 {
+    let ctx = m.ctx();
+    let (changed, before) = crate::menu::since(&ctx, key, &on);
+    let progress = if before.is_some() { crate::menu::eased(&ctx, &m.kit, motion, changed) } else { 1.0 };
+    if on { progress } else { 1.0 - progress }
+}
+
+pub fn settling<T: Clone + PartialEq + Send + Sync + 'static>(m: &Menu<'_>, key: egui::Id, value: &T, motion: scene_style::Motion) -> f32 {
+    let ctx = m.ctx();
+    let (changed, before) = crate::menu::since(&ctx, key, value);
+    if before.is_some() { crate::menu::eased(&ctx, &m.kit, motion, changed) } else { 1.0 }
+}
+
+fn row(m: &mut Menu<'_>, keymap: &Keymap, action: Action, first: bool, (query, mode): (&str, Option<&str>), recording: Option<Recording>) -> RowOut {
     let c = m.kit.c;
     let mut out = RowOut::default();
     let hovered = m.prev_rect(row_id(action)).is_some_and(|rect| m.ctx().pointer_hover_pos().is_some_and(|at| rect.contains(at)));
-    let ground = (hovered && recording.is_none()).then_some(c.row_hover_band);
+    let shade = toward(m, row_id(action).with("hover"), hovered && recording.is_none(), m.kit.tokens.motion.hover);
+    let ground = (shade > 0.0).then_some((c.row_hover_band, shade));
     crate::settings_page::settings_row_in(m, action.id(), first, Height::Tight, ground, |m| {
         let gap = m.kit.space(SpaceRole::Xs);
         let line = m.keyed(row_id(action), Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, Mark::Box);
-        m.inside(line, |m| row_line(m, keymap, action, query, recording, hovered, &mut out));
+        m.inside(line, |m| row_line(m, keymap, action, (query, mode), recording, hovered, &mut out));
     });
     out
 }
 
-fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, recording: Option<Recording>, hovered: bool, out: &mut RowOut) {
+fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, (query, mode): (&str, Option<&str>), recording: Option<Recording>, hovered: bool, out: &mut RowOut) {
     let c = m.kit.c;
     let changed = keymap.changed(action);
+    let marked = toward(m, row_id(action).with("changed"), changed, m.kit.tokens.motion.settle);
     let gap = m.kit.space(SpaceRole::Xs);
     m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, |m| {
-        if changed {
+        if changed || marked > 0.0 {
             let dot = c.campaign_dot_size;
-            m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Shape { fill: Some(ColourRole::Accent), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+            m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Fill { role: ColourRole::Accent, radius: f32::midpoint(dot, 0.0), opacity: marked });
         }
-        label(m, action.label(), query);
+        let named = row_id(action).with("label");
+        let at = m.keyed(named, build::row(0.0), Mark::Box);
+        m.inside(at, |m| label(m, action.label(), query));
+        if let Some(mode) = mode {
+            let response = m.interact(named, egui::Sense::hover());
+            kit_ui::on_hover_tooltip(response, &m.kit, mode, false);
+        }
         if changed {
             let tip = reset_tip(action, keymap.defaulted(action));
             out.reset = m.icon_button(row_id(action).with("reset"), Icon::Undo, &tip, false, Availability::Open).clicked();
@@ -367,11 +389,13 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
     let c = m.kit.c;
     let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
     let gap = caps.alternative_gap;
+    let here = recording.is_some_and(|held| held.action == action);
+    let field_in = toward(m, field_id(action).with("on"), here, m.kit.tokens.motion.hover);
     m.boxed(Style { flex_shrink: 0.0, align_items: AlignItems::CENTER, ..build::row(gap) }, |m| {
         if let Some(held) = recording.filter(|held| held.action == action) {
             let mods = app_base::input::mods(m.ctx().input(|input| input.modifiers));
             let parts: Vec<String> = [(mods.ctrl, "Ctrl"), (mods.shift, "Shift"), (mods.alt, "Alt")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).collect();
-            let (field, clear) = m.key_field(field_id(action), &parts, PRESS_KEYS, held.refused);
+            let (field, clear) = m.key_field(field_id(action), &parts, PRESS_KEYS, held.refused, field_in);
             if !field.has_focus() {
                 field.request_focus();
             }
@@ -381,7 +405,9 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
             }
             return;
         }
-        match keymap.bound(action) {
+        let bound = keymap.bound(action);
+        let shown = settling(m, row_id(action).with("keys"), bound, m.kit.tokens.motion.settle).min(1.0 - field_in);
+        match bound {
             Bound::NotRead(why) => {
                 let id = row_id(action).with("not read");
                 let at = m.keyed(id, build::row(0.0), Mark::Box);
@@ -390,7 +416,7 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
                 kit_ui::on_hover_tooltip(response, &m.kit, why, false);
             }
             Bound::Keys(chords) if chords.is_empty() => {
-                let (response, ()) = m.hit(row_id(action).with("none"), crate::menu::Look::KeyGroup, egui::Sense::click(), build::row(0.0), |m, _| m.text(NONE, TypeRole::Body, c.quiet_ink));
+                let (response, ()) = m.hit(row_id(action).with("none"), crate::menu::Look::KeyGroup, egui::Sense::click(), build::row(0.0), |m, _| m.fading(NONE, TypeRole::Body, c.quiet_ink, shown));
                 chrome_controls::access::button(&response, &change_name(action, None), Availability::Open);
                 if response.clicked() {
                     out.start = Some(Recording { action, slot: 0, refused: None });
@@ -402,7 +428,7 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
                         m.text(OR, TypeRole::Label, c.quiet_ink);
                     }
                     let matched = if query.trim().is_empty() { Vec::new() } else { keys::matched_part(*chord, query.trim()) };
-                    let response = m.key_group(row_id(action).with(("key", slot)), *chord, &change_name(action, Some(*chord)), &matched);
+                    let response = m.key_group(row_id(action).with(("key", slot)), *chord, &change_name(action, Some(*chord)), &matched, shown);
                     if response.clicked() {
                         out.start = Some(Recording { action, slot, refused: None });
                     }

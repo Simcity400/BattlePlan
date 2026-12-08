@@ -1474,6 +1474,7 @@
    "keycapGap",
    "keycapAlternativeGap",
    "keycapFieldWidth",
+   "exportPanKeyRatio",
    "keycapFont",
    "keycapMenuFont",
    "keycapArrowFont",

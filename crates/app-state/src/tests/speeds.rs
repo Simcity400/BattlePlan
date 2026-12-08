@@ -160,28 +160,3 @@ fn a_speed_key_changes_the_playing_speed_through_the_app() {
     app.step(AppEvent::Input(InputEvent::KeyDown { code: 4, key: Key::Char(' '), mods: Mods::default(), repeat: false }));
     assert_ne!(app.sample().is_some_and(|sample| sample.playing), before, "Space toggles play");
 }
-
-#[test]
-fn the_map_speed_levels_come_from_the_recording_never_from_the_installed_game() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut read = Vec::new();
-    for owner in ["app-state", "app-base", "app-details", "app-runtime", "app-ui"] {
-        let mut folders = vec![crates.join(owner).join("src")];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if !path.ends_with("tests") {
-                        folders.push(path);
-                    }
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    if ["GameSpeeds", "Loader::defines", "loader.defines()"].iter().any(|site| text.contains(site)) {
-                        read.push(path);
-                    }
-                }
-            }
-        }
-    }
-    assert!(read.is_empty(), "the playback rate reads the installed game's defines: {read:?}");
-}

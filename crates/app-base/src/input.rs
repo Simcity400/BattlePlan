@@ -196,6 +196,15 @@ impl<T> CampaignRead<T> {
     }
 }
 
+pub use viewer::keys::SLOT_MODE;
+
+pub fn slot_modes(read: &[(String, String)]) -> std::collections::BTreeMap<u8, String> {
+    (1..=keymap::MAP_SLOTS).filter_map(|slot| {
+        let id = format!("{}{SLOT_MODE}", keymap::Action::Slot(slot).id());
+        read.iter().find(|(held, _)| *held == id).map(|(_, name)| (slot, name.clone()))
+    }).collect()
+}
+
 pub const INTERFACE_FILES: &str = "The Game’s Interface Files";
 
 pub fn game_defaults(buttons: Option<&Result<Vec<(String, String)>, String>>, keybinds: &Result<content_reader_settings::keybinds::Keybinds, String>) -> GameDefaults {

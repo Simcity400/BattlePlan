@@ -137,6 +137,48 @@ def control_scan(root, problems=None):
     return counts, lines
 
 
+KEY_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-runtime", "app-state", "viewer", "viewer-combat")
+KEY_HOMES = {
+    "crates/app-state/src/keys.rs": "the keymap: every action's default chords",
+    "crates/app-base/src/input.rs": "the translation between egui's keys and the keymap's",
+    "crates/viewer/src/keys.rs": "the map's bindings, as the host hands them",
+    "crates/viewer/src/controls/walker.rs": "a scripted walk names held keys in its start file",
+}
+BINDABLE = re.compile(r"Key::(?:F1|F3|F4|F5|F6|F7|F8|F9|F11|F12|F13|Slash|Plus|Minus|Equals)|Key::Char\('/'\)")
+DEFINES_CRATES = ("app-state", "app-base", "app-details", "app-runtime", "app-ui")
+INSTALLED_DEFINES = re.compile(r"GameSpeeds|Loader::defines|loader\.defines\(\)")
+
+
+def test_source(relative):
+    return "tests" in relative.parts[:-1] or relative.name == "tests.rs" or relative.name.endswith("_tests.rs")
+
+
+def key_scan(root, problems):
+    crates = root / "crates"
+    for name in KEY_HOMES:
+        if (root / Path(*Path(name).parts[:2])).is_dir() and not (root / name).is_file():
+            problems.append(f"{name}: listed in KEY_HOMES but missing; remove it from the list")
+    for crate in sorted(set(KEY_CRATES) | set(DEFINES_CRATES)):
+        source = crates / crate / "src"
+        if not source.is_dir():
+            continue
+        for path in sorted(source.rglob("*.rs")):
+            relative = path.relative_to(root)
+            if test_source(relative):
+                continue
+            code = mask_rust(path.read_text(encoding="utf-8"))
+            skip = test_spans(code)
+            rules = []
+            if crate in KEY_CRATES and relative.as_posix() not in KEY_HOMES:
+                rules.append((BINDABLE, "a bindable key written as code: read its action's chords from the keymap (app_state::keys)"))
+            if crate in DEFINES_CRATES:
+                rules.append((INSTALLED_DEFINES, "the playback rate reads the installed game's defines: take the speed levels from the recording"))
+            for pattern, why in rules:
+                for m in pattern.finditer(code):
+                    if not any(a <= m.start() < b for a, b in skip):
+                        problems.append(f"{relative.as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {m[0]}: {why}")
+
+
 def ratchet_errors(counts, lines, listed, help_text, write_hint):
     errors = []
     for name in sorted(name for name, count in counts.items() if count > listed.get(name, 0)):
