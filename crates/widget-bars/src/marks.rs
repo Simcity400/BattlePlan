@@ -87,6 +87,10 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
+        if let Some(rect) = p.selected {
+            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
+        }
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {

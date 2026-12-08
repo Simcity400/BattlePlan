@@ -27,6 +27,7 @@ pub struct PickerEntry<'a> {
     pub note: Option<&'a str>,
     pub selected: bool,
     pub is_unset: bool,
+    pub ruled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,6 +350,9 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
                 if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
                     picked = Some(action_of(entry));
                 }
+                if entry.ruled {
+                    m.separator();
+                }
             }
             if let Some(head) = config.head {
                 m.space(c.menu_separator_pad_y);
@@ -434,6 +438,7 @@ pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) ->
         note: None,
         selected,
         is_unset: false,
+        ruled: false,
     }
 }
 
@@ -456,6 +461,7 @@ pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool
         note: None,
         selected,
         is_unset: true,
+        ruled: false,
     }
 }
 

@@ -2730,8 +2730,7 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     };
     let m = followed(true);
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
-    let st = &kit.styles.table;
-    let highlighted = |d: &Drawn| d.layout.placed.iter().filter(|p| p.all_marks().any(|(_, mark)| matches!(mark, Mark::Band { role, .. } if *role == st.selected_band))).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let highlighted = |d: &Drawn| d.layout.placed.iter().filter(|p| p.selected.is_some() && !p.ghost).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(highlighted(&d), ["d"], "the followed row is banded");
     let plain = followed(false);
     let quiet = draw(&kit, &plain, None, &TableState::default(), body(700.0, 400.0));

@@ -213,7 +213,7 @@ fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_ha
     let race = Bind { ranks: true, top: Some(10), followed: Some(RowKey::from("C38")), ..Bind::race("battalions") };
     let body = scene_marks::Rect::new(0.0, 0.0, 480.0, 420.0);
     let laid = |bind: &Bind| <crate::Bars as widget_core::Family>::layout(&project(bind, &t, 0).unwrap(), None, &crate::BarsState::default(), body, &cx);
-    let banded = |layout: &crate::layout::BarsLayout| layout.visible.iter().filter(|p| p.marks.iter().any(|m| matches!(m, crate::layout::Mark::Band { role, .. } if *role == styles.bars.selected_band))).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let banded = |layout: &crate::layout::BarsLayout| layout.visible.iter().filter(|p| p.selected.is_some()).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
     let shown = |layout: &crate::layout::BarsLayout| layout.visible.iter().map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
     let lit = laid(&race);
     assert_eq!(banded(&lit), ["C38"], "the highlight bands the followed row");

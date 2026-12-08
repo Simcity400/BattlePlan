@@ -89,6 +89,7 @@ impl Sheeted<'_> {
             Look::Button(kind) => scene::button(b, &kit, key, rect, kind, shown),
             Look::Segment { selected } => scene::segment(b, &kit, key, rect, selected, shown),
             Look::Ghost { danger } => scene::icon_button(b, &kit, key, rect, danger, shown),
+            Look::Pill { open } => scene::pill(b, &kit, key, rect, open, shown),
             Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit),
             Look::Refused => scene::field(b, &kit, key, rect, true, live.focused),
             Look::Slider => {

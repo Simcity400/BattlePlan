@@ -324,7 +324,8 @@ impl View {
 
     pub fn looks(&self) -> Vec<&'static OptionSpec> {
         let mut looks = Vec::new();
-        if self.options.iter().any(|spec| spec.name == common::FOLLOW.name) {
+        let banded = matches!(self.family, Family::Bars | Family::Table | Family::TimeChart);
+        if banded && self.options.iter().any(|spec| spec.name == common::FOLLOW.name) {
             looks.push(&common::HIGHLIGHT);
         }
         if self.family == Family::Bars && self.view == "race" {
