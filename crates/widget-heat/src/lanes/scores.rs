@@ -122,9 +122,9 @@ pub fn place(m: &LanesModel, next: Option<&LanesModel>, index: &Index, next_inde
         entries: vec![Entry::key(&format!("{FRIENDLY} {unit}"), Sample::Shade(Ramp::Diverging, 1.0)), Entry::key(&format!("{ENEMY} {unit}"), Sample::Shade(Ramp::Diverging, 0.0))],
         ..Legend::default()
     };
-    let head = Rect::new(area.x0, area.y0, geo.plot.x1, area.y0 + st.legend_height);
+    let head = Rect::new(area.x0, area.y0, geo.plot.x1, area.y0 + cx.styles.legend.row_height);
     let ships = ships_line(m);
-    let ships_h = if ships.is_some() { st.legend_height } else { 0.0 };
+    let ships_h = if ships.is_some() { cx.styles.legend.row_height } else { 0.0 };
     let plot = Rect::new(geo.plot.x0, head.y1 + st.plot_top_pad, geo.plot.x1, area.y1 - ships_h);
     if plot.height() < st.score_min || plot.width() <= 0.0 {
         return None;

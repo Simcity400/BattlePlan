@@ -233,7 +233,7 @@ pub fn presented<'f, 'g>(
                 if present { chip(format!("{name} · Pinned"), art) } else { chip(format!("{name} · Not at this date"), None) }
             }
             Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
-            Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().into_owned(), None),
+            Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
             None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
                 Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
                 None => crate::shell::multi_country_chip(catalogue, placement, lookup),
