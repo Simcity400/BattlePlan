@@ -1219,7 +1219,11 @@ impl App {
             AppEvent::Update(UpdateEvent::Install | UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Update(event) => {
                 let failed = matches!(event, UpdateEvent::NotInstalled { .. });
+                let told = self.update.told(&event);
                 let outcome = self.update.step(event).map(AppEffect::Update);
+                if let Some(told) = told.filter(|_| outcome.applied()) {
+                    self.notices.step(NoticeEvent::Raise(told.notice()));
+                }
                 if failed && outcome.applied() {
                     let mut effects = outcome.effects();
                     effects.extend(self.left(LeavingEvent::RestartFailed));
@@ -1227,7 +1231,7 @@ impl App {
                 }
                 outcome
             }
-            AppEvent::Leave(Leave::Restart) if !self.update.installable() => Outcome::refuse(crate::update::NOTHING_TO_INSTALL),
+            AppEvent::Leave(Leave::Restart) if self.update.install_refusal().is_some() => Outcome::refuse(self.update.install_refusal().unwrap_or_default().to_owned()),
             AppEvent::Leave(kind) => {
                 let remembered = if self.leaving == Leaving::Staying { self.remember() } else { Vec::new() };
                 let unsaved = self.unsaved();

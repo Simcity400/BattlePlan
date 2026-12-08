@@ -584,7 +584,7 @@ impl Chrome {
             crate::theme_editor::closing(&ctx, &kit, app);
             match app.location() {
                 Location::Settings(section) => {
-                    let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
+                    let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders, version: shown.version };
                     crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
                 }
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx, &kit),
@@ -2329,6 +2329,7 @@ mod tests {
             export: crate::export::dialog::Shown::default(),
             map_inputs,
             encoders: None,
+            version: "0.1.0",
             text: &MONO,
             brand: None,
             maximised: false,

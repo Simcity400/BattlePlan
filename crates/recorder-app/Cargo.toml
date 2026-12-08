@@ -39,7 +39,7 @@ scene-style.workspace = true
 scene-text.workspace = true
 widget-core.workspace = true
 wgpu.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 rfd.workspace = true

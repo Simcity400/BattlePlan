@@ -175,6 +175,17 @@ class Addresses(unittest.TestCase):
         self.assertEqual(matcher.scan_bytes("note.txt", data), [("email", 1)])
 
 
+class Strings(unittest.TestCase):
+    def test_words_a_binary_packs_side_by_side_are_not_read_as_a_path_or_a_key(self):
+        matcher = gate.Matcher([TERM], [], [])
+        packed = ("auto locate scan steam" + "library replays" + "Slov" + "akia" + "Slovenian" + "Slovenia").encode()
+        for form in FORMS.values():
+            self.assertEqual(matcher.scan_bytes("battleplan", form(packed.decode())), [], "a settings keyword list and a locale table")
+        for kind in ("steam-path", "aws-key"):
+            for form in FORMS.values():
+                self.assertEqual(matcher.scan_bytes("battleplan", b"x " + form(SAMPLES[kind]) + b" x"), [(kind, 1)], kind)
+
+
 class Terms(unittest.TestCase):
     def test_overlapping_terms_count_one_match(self):
         for terms in (["foo", "foobar"], ["FOOBAR", "foo"]):

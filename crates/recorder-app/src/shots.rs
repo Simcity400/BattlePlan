@@ -363,6 +363,18 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let mut ready = model(recording());
     ready.update = Some(update(Status::Available, Some("0.1.418"), Some("0.1.418")));
     scenes.push(("26-update-ready", panel_of(ready)));
+    for (name, state) in [
+        ("26a-update-check", update(Status::UpToDate, None, None)),
+        ("26b-update-checking", update(Status::Checking, None, None)),
+        ("26c-update-available", update(Status::Available, Some("0.1.418"), None)),
+        ("26d-update-downloading", update(Status::Downloading, Some("0.1.418"), None)),
+        ("26e-update-blocked", UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..update(Status::Available, Some("0.1.418"), Some("0.1.418")) }),
+        ("26f-update-download-failed", UpdateState { status: Status::Error, error_context: Some(app_update::Action::Download), message: Some("Update 0.1.418 couldn’t be downloaded: the connection was reset.".into()), ..update(Status::Available, Some("0.1.418"), None) }),
+    ] {
+        let mut shown = model(Snapshot { phase: Phase::NotRecording, spool_bytes: None, ..recording() });
+        shown.update = Some(state);
+        scenes.push((name, panel_of(shown)));
+    }
     let mut restart = model(Snapshot { phase: Phase::NotRecording, spool_bytes: None, ..recording() });
     restart.update = Some(update(Status::Available, Some("0.1.418"), Some("0.1.418")));
     restart.act(Act::UpdatePress, 1);
