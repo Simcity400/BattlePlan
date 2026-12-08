@@ -279,9 +279,7 @@ impl Draw<'_> {
                 kit::heading(ui, self.kit, title);
             })
             .response;
-        if ui.interact(response.rect, ui.id().with("drag-top"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
+        self.drag_from(ui, response.rect, "drag-top");
     }
 
     fn footer(&mut self, ui: &mut Ui, more: impl FnOnce(&mut Self, &mut Ui)) {
@@ -666,9 +664,7 @@ impl Draw<'_> {
                 });
             })
             .response;
-        if ui.interact(response.rect, ui.id().with("drag-head"), Sense::drag()).drag_started() {
-            self.out.drag = true;
-        }
+        self.drag_from(ui, response.rect, "drag-head");
     }
 
     fn main(&mut self, ui: &mut Ui) {
@@ -763,19 +759,28 @@ impl Draw<'_> {
 
 impl Draw<'_> {
     fn window_buttons(&mut self, ui: &mut Ui) {
-        let response = ui
-            .horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit::icon_button(ui, self.kit, widget_core::icons::Icon::Close, words::CLOSE).clicked() {
-                        self.act(Act::Close);
-                    }
-                    if kit::icon_button(ui, self.kit, widget_core::icons::Icon::WindowMinimise, words::MINIMISE).clicked() {
-                        self.act(Act::Minimise);
-                    }
-                });
+        let row = ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let close = kit::icon_button(ui, self.kit, widget_core::icons::Icon::Close, words::CLOSE);
+                if close.clicked() {
+                    self.act(Act::Close);
+                }
+                let minimise = kit::icon_button(ui, self.kit, widget_core::icons::Icon::WindowMinimise, words::MINIMISE);
+                if minimise.clicked() {
+                    self.act(Act::Minimise);
+                }
+                minimise.rect.left()
             })
-            .response;
-        if ui.interact(response.rect, ui.id().with("drag-window"), Sense::drag()).drag_started() {
+            .inner
+        });
+        let mut free = row.response.rect;
+        free.max.x = row.inner;
+        self.drag_from(ui, free, "drag-window");
+    }
+
+    fn drag_from(&mut self, ui: &Ui, rect: egui::Rect, tag: &str) {
+        let response = ui.interact(rect, ui.id().with(tag), Sense::drag());
+        if response.dragged() && response.drag_delta() != Vec2::ZERO {
             self.out.drag = true;
         }
     }

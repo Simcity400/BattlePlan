@@ -415,7 +415,10 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 if let Some(problem) = alert {
                     if let Some(tray) = &self.tray {
-                        tray.notify(&[Some(problem.title.as_str()), problem.reason.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "));
+                        tray.notify(&match &problem.reason {
+                            Some(reason) => format!("{}. {reason}", problem.title),
+                            None => problem.title.clone(),
+                        });
                     }
                     if !self.visible() {
                         self.open(event_loop, None, false, false);
