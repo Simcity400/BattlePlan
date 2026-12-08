@@ -107,6 +107,8 @@ pub struct Panel<F: Family> {
     fault: Option<Body>,
     subject: Subject,
     size: (f32, f32),
+    built_size: Option<(f32, f32)>,
+    resized: bool,
     zoom: f32,
     zoomed: Option<Zoomed>,
     model: Option<Valid<F::Model>>,
@@ -157,6 +159,8 @@ impl<F: Family> Panel<F> {
             fault: None,
             subject,
             size,
+            built_size: None,
+            resized: false,
             zoom: 1.0,
             zoomed: None,
             model: None,
@@ -425,6 +429,8 @@ impl<F: Family> Panel<F> {
         self.dirty = false;
         self.rested = None;
         self.fault = None;
+        self.resized |= self.built_size.is_some_and(|built| built != self.size);
+        self.built_size = Some(self.size);
         let _within = crate::missing::within(&self.subject.subject);
         if self.env != Some(env) {
             self.env = Some(env);
@@ -570,6 +576,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
+        let clock = &Clock { reset: clock.reset || std::mem::take(&mut self.resized), ..*clock };
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
@@ -757,6 +764,12 @@ impl<F: Family> Panel<F> {
             && let (Some(d), Some(anchor)) = (self.drill(), self.placed.band)
         {
             return Some(Tooltip::new(d.path(&self.frame.title), None, Vec::new(), anchor));
+        }
+        if self.hover == Some(FrameControl::Expand)
+            && let Some(expand) = self.frame.expand
+        {
+            let anchor = self.frame_layout.as_ref().and_then(|l| l.controls.iter().find(|p| p.control == FrameControl::Expand)).map(|p| p.rect)?;
+            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).sub(Some(expand.key().to_owned())));
         }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()

@@ -262,6 +262,7 @@ pub fn frame(kind: MeterKind, playing: bool) -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 

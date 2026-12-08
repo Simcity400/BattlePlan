@@ -9,8 +9,9 @@ use dataset::log::{Child, Occurrence, Run};
 use dataset::log_read::{Ask, Cost, Page, Row};
 use dataset::stream::{Dark, Record};
 use dataset::stream_out::Light;
-use dataset::keyed::NameKey;
+use dataset::keyed::{NameKey, Named};
 use dataset::{Facts, Instance, Registration};
+use widget_data::{Fixed, TextValue, Value};
 use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
 
 use crate::back::{names_resolve, refused, unwritten};
@@ -75,6 +76,7 @@ pub struct LogForm {
     key_at: Option<u16>,
     child_key_at: Option<u16>,
     named: Option<(&'static Naming, Columns, Vec<bool>)>,
+    numbering: Option<Numbering>,
     facts: Facts,
     decl: &'static Decl,
     descriptor: &'static dataset::Descriptor,
@@ -97,7 +99,32 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
     let child_key_at = crate::logs::names_children(decl).then(|| crate::logs::key_field(&child_fields));
     let amended = reader.form(&format!("{name}{}", recording::AMENDED));
     let counts = reader.form(&format!("{name}{}", crate::COUNTS));
-    Ok(LogForm { name: decl.name, index, children, amended, counts, fields, child_fields, key_at, child_key_at, named, facts: facts.clone(), decl, descriptor })
+    let numbering = named.as_ref().and_then(|(naming, ..)| Numbering::of(naming, descriptor));
+    Ok(LogForm { name: decl.name, index, children, amended, counts, fields, child_fields, key_at, child_key_at, named, numbering, facts: facts.clone(), decl, descriptor })
+}
+
+struct Numbering {
+    at: usize,
+    by: usize,
+    missing: &'static str,
+}
+
+impl Numbering {
+    fn of(naming: &Naming, descriptor: &dataset::Descriptor) -> Option<Numbering> {
+        let numbered = naming.numbered?;
+        let resolver = naming.resolver.filter(|resolver| resolver.pure)?;
+        Some(Numbering {
+            at: descriptor.columns.iter().position(|column| column.key == numbered.column)?,
+            by: resolver.columns.iter().position(|&column| column == numbered.by)?,
+            missing: numbered.missing,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Tally {
+    births: Vec<(Stretch, Range<u64>)>,
+    counts: HashMap<Arc<str>, u32>,
 }
 
 impl LogForm {
@@ -158,6 +185,20 @@ impl LogForm {
             columns.fill(naming, key, name_key, &mut out, asked, &self.facts, None);
         }
         Ok(out)
+    }
+
+    fn counted_as(&self, cells: &[Cell<'static>], by: usize) -> Result<Option<Arc<str>>, Refusal> {
+        let Some(resolver) = self.named.as_ref().and_then(|(naming, ..)| naming.resolver.map(|resolver| (naming.dataset, resolver))) else { return Ok(None) };
+        let Some(key) = self.name_key(cells, FIRST_CELL)? else { return Ok(None) };
+        let (dataset, resolver) = resolver;
+        let found = self.facts.resolved.cells(dataset, &key, || match (resolver.resolve)(&self.facts, "", Some(&key), 0) {
+            Some(Named::Cells(found)) => Some(found),
+            _ => None,
+        });
+        Ok(found.and_then(|found| match found.get(by) {
+            Some(widget_data::model::Cell::Text(TextValue::Known(text))) => Some(Arc::from(text.as_str())),
+            _ => None,
+        }))
     }
 
     fn hidden(&self, cells: &[Cell<'static>]) -> Result<bool, Refusal> {
@@ -284,6 +325,49 @@ pub struct LogCursor {
     pub gaps: Vec<Run>,
     pub total: u64,
     pub head: i32,
+    pub tally: Option<Tally>,
+}
+
+#[expect(clippy::too_many_arguments, reason = "a numbering pass reads one line of one form at one hour, from the tally of an earlier pass, into the occurrences found")]
+fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, births: &[(Stretch, Range<u64>)], from: Option<&Tally>, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<Option<Tally>, Refusal> {
+    let Some(numbering) = &form.numbering else { return Ok(None) };
+    let (mut counts, walked) = match from.and_then(|tally| births_extend(&tally.births, births).map(|added| (tally, added))) {
+        Some((tally, added)) => (tally.counts.clone(), added),
+        None => (HashMap::new(), pieces(births, 0, births.iter().map(|(_, rows)| rows.end - rows.start).sum())),
+    };
+    let owners: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
+    let index = TableId::Form(form.index);
+    for piece in &walked {
+        let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+        let mut start = piece.rows.start;
+        while start < piece.rows.end {
+            let end = (start + SCANNED).min(piece.rows.end);
+            let held = {
+                let mut batch = reader.batch(generation);
+                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
+                batch.run(None).take(slot)?
+            };
+            if held.rows.len() as u64 != end - start {
+                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
+            }
+            for at in 0..held.rows.len() {
+                let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                let number = match form.counted_as(cells, numbering.by)? {
+                    Some(place) => {
+                        let count = counts.entry(place).or_insert(0);
+                        *count = count.saturating_add(1);
+                        widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(*count))))
+                    }
+                    None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
+                };
+                if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
+                    *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
+                }
+            }
+            start = end;
+        }
+    }
+    Ok(Some(Tally { births: births.to_vec(), counts }))
 }
 
 fn births_extend(prev: &[(Stretch, Range<u64>)], next: &[(Stretch, Range<u64>)]) -> Option<Vec<Piece>> {
@@ -330,6 +414,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                 gaps: prev.gaps.clone(),
                 total: prev.total,
                 head: prev.head,
+                tally: prev.tally.clone(),
             });
         }
         let index = TableId::Form(form.index);
@@ -441,6 +526,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                     if !found.is_empty() && !new_child_stretches.is_empty() {
                         apply_children(reader, line, generation, form, hour, &new_child_stretches, &mut found)?;
                     }
+                    let tally = numbered(reader, line, generation, form, hour, &births, prev.tally.as_ref(), &mut found)?;
                     let head = if prev.births.is_empty() { births.first().map_or(hour, |(stretch, _)| stretch.first) } else { prev.head };
                     let lo = total.saturating_sub(u64::from(ask.limit));
                     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
@@ -449,7 +535,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                     let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
-                    return Ok(LogCursor { hour, births, page, found, gaps, total, head });
+                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally });
                 }
             }
         }
@@ -527,13 +613,14 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         }
         children(reader, line, generation, form, hour, &mut found)?;
     }
+    let tally = numbered(reader, line, generation, form, hour, &births, None, &mut found)?;
     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
     let mut gaps = all_gaps.clone();
     gaps.retain(|run| run.last >= from);
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head })
+    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally })
 }
 
 fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {

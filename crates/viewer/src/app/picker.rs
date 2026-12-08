@@ -606,18 +606,8 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn shown_counter_owners(
-        &self,
-        filtered: Option<std::sync::Arc<std::collections::BTreeSet<u32>>>,
-        ours: u32,
-    ) -> Option<std::sync::Arc<std::collections::BTreeSet<u32>>> {
-        if !self.player_counters {
-            return filtered;
-        }
-        let kept = filtered.is_none_or(|owners| owners.contains(&ours));
-        Some(std::sync::Arc::new(
-            kept.then_some(ours).into_iter().collect(),
-        ))
+    pub(crate) fn shown_counter_owners(&self, ours: u32) -> Option<std::sync::Arc<std::collections::BTreeSet<u32>>> {
+        self.player_counters.then(|| std::sync::Arc::new(std::collections::BTreeSet::from([ours])))
     }
 
     pub(crate) fn draw_picker(
@@ -1045,25 +1035,16 @@ mod tests {
     }
 
     #[test]
-    fn the_player_counters_toggle_keeps_the_viewing_countrys_own_counters() {
+    fn every_country_draws_its_counters_unless_the_games_player_counters_toggle_keeps_only_the_viewers() {
         let mut viewer = viewer();
         assert_eq!(viewer.picker_toggles().player_counters, Some(false));
+        assert_eq!(viewer.shown_counter_owners(4), None, "with the game's toggle off every country the fog shows draws its counters");
         viewer.picker_toggle("player_counters_toggle");
         assert_eq!(viewer.picker_toggles().player_counters, Some(true));
         assert!(toggles(&mut viewer).is_empty());
-        let filtered = |owners: Option<&[u32]>| {
-            viewer
-                .shown_counter_owners(
-                    owners.map(|owners| std::sync::Arc::new(owners.iter().copied().collect())),
-                    4,
-                )
-                .map(|owners| owners.iter().copied().collect::<Vec<_>>())
-        };
-        assert_eq!(filtered(None), Some(vec![4]));
-        assert_eq!(filtered(Some(&[2, 4])), Some(vec![4]));
-        assert_eq!(filtered(Some(&[2])), Some(vec![]));
+        assert_eq!(viewer.shown_counter_owners(4).map(|owners| owners.iter().copied().collect::<Vec<_>>()), Some(vec![4]));
         viewer.picker_toggle("player_counters_toggle");
-        assert_eq!(viewer.shown_counter_owners(None, 4), None);
+        assert_eq!(viewer.shown_counter_owners(4), None);
     }
 
     fn defaults() -> Vec<MapMode> {
