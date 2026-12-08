@@ -421,6 +421,28 @@ fn scale_style(style: &mut egui::Style, points: f32) {
     scroll.handle_min_length *= points;
 }
 
+pub(crate) fn apart_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("viewer drawings apart from the map"))
+}
+
+impl Viewer {
+    pub(crate) fn take_apart_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        std::mem::take(&mut self.apart_shapes)
+    }
+
+    fn shows_own_loading(&self) -> bool {
+        !self.dashboard_map && !self.embedded
+    }
+
+    fn loading_cover(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        loading_cover(self.host_canvas, visuals)
+    }
+}
+
+fn loading_cover(host_canvas: Option<egui::Color32>, visuals: &egui::Visuals) -> egui::Color32 {
+    host_canvas.unwrap_or(visuals.panel_fill)
+}
+
 pub(crate) fn map_overlay(
     ui: &mut egui::Ui,
     clip: egui::Rect,
@@ -758,6 +780,12 @@ pub struct Viewer {
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
+    pub(crate) chrome_apart: bool,
+    pub(crate) host_canvas: Option<egui::Color32>,
+    pub(crate) embedded: bool,
+    pub(crate) reveal_seconds: f32,
+    revealed_at: Option<f64>,
+    apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
     fly_footprints: crate::controls::flight::Footprints,
@@ -773,11 +801,9 @@ pub struct Viewer {
     opened: Option<Instant>,
     postfx: bool,
     pub(crate) graphics: dashboard_core::protocol::MapGraphics,
-    pub(crate) counter_filter: dashboard_core::protocol::CounterFilter,
     pub(crate) player_counters: bool,
     pub(crate) volumes: dashboard_core::protocol::MapAudio,
     overlay_layers: viewer_layer_core::scene_content::OverlayLayers,
-    counter_owners: crate::map_views::CounterOwners,
     resolved_settings: crate::map_views::ResolvedSettings,
     pub(crate) ui_scale: Setting,
     fly_aircraft: fly_aircraft::FlyAircraft,
@@ -1346,6 +1372,12 @@ impl Viewer {
             mode_handover: None,
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
+            chrome_apart: false,
+            host_canvas: None,
+            embedded: false,
+            reveal_seconds: 0.0,
+            revealed_at: None,
+            apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
             fly_footprints: Default::default(),
@@ -1356,11 +1388,9 @@ impl Viewer {
                 show_allied_plans: options.allied_plans.unwrap_or(option_defaults::ALLIED_PLANS),
                 ..Default::default()
             },
-            counter_filter: Default::default(),
             player_counters: option_defaults::PLAYER_COUNTERS,
             volumes: Default::default(),
             overlay_layers: Default::default(),
-            counter_owners: Default::default(),
             resolved_settings: Default::default(),
             ui_scale: Setting::MatchGame,
             fly_aircraft: Default::default(),
@@ -1692,9 +1722,6 @@ impl Viewer {
         }
         self.graphics = graphics;
         self.host_graphics = true;
-        if self.counter_filter != settings.counters {
-            self.counter_filter = settings.counters.clone();
-        }
         if self.volumes != settings.audio {
             self.volumes = settings.audio;
             self.apply_audio_mix();
@@ -1748,6 +1775,7 @@ impl Viewer {
         if let Some(side) = self.playhead_map.take() {
             if !self.dashboard_map {
                 self.shown_whole = false;
+                self.revealed_at = None;
                 self.rendered = None;
                 self.forget_overlay();
                 if side.has_campaign_buildings() && let Some(scene) = &mut self.scene {
@@ -1994,10 +2022,6 @@ impl Viewer {
 
     fn diagnostics_shown(&self) -> bool {
         if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
-    }
-
-    pub(crate) fn focus_missed(&self) -> Option<String> {
-        self.picker.find.missed()
     }
 
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
@@ -2649,7 +2673,13 @@ impl Viewer {
     }
 
     pub(crate) fn map_loading(&self) -> bool {
-        self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        !self.shown_whole || self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+    }
+
+    pub(crate) fn loading_parts(&self) -> Vec<&'static str> {
+        let furthest = self.live_map().and_then(|side| side.on_screen()).filter(|on| on.loading()).and_then(|on| on.furthest);
+        let pending = self.scene.iter().flat_map(|scene| scene.pending_parts()).map(|part| part.name());
+        furthest.into_iter().chain(pending).collect()
     }
 
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
@@ -3330,6 +3360,7 @@ impl Viewer {
                     self.volumes = document.game_audio;
                 }
                 self.shown_whole = false;
+                self.revealed_at = None;
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
                     let base_vp = source_viewport.unwrap_or(self.options.size);
@@ -4228,7 +4259,6 @@ impl Viewer {
             sound: self.audio_focus,
             audio: self.volumes,
             overlay,
-            counters: self.counter_filter.clone(),
             player_counters: self.player_counters,
             selected: self.diplomatic_selected,
         }
@@ -4584,7 +4614,7 @@ impl Viewer {
                 &mut self.scene_target,
                 &mut self.placed,
             );
-            if !painted_early {
+            if !painted_early && self.shows_own_loading() {
                 ui.centered_and_justified(|ui| {
                     ui.spinner();
                 });
@@ -5505,7 +5535,9 @@ impl Viewer {
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
             ui.ctx().request_repaint();
-            ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            if self.shows_own_loading() {
+                ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            }
             return Ok(());
         }
         let hovered_name_province = point
@@ -5662,15 +5694,7 @@ impl Viewer {
             let overlay_draw_cpu = viewer_runtime::profiling::thread_span("overlay_draw");
             let owners_span = viewer_runtime::profiling::span("overlay_owners");
             let ours = Some(tables.ours());
-            let head = head_rows::head(live_of(&self.playhead_map));
-            let filtered = self.counter_owners.get(frame, head, &self.counter_filter);
-            let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(
-                &self.graphics,
-                match ours {
-                    Some(ours) => self.shown_counter_owners(filtered, ours),
-                    None => filtered,
-                },
-            );
+            let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(&self.graphics, ours.and_then(|ours| self.shown_counter_owners(ours)));
             let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| {
                 side.raids_drawable(&self.perspective, self.graphics.counter(self.graphics.raid_icons), self.audio_focus)
             });
@@ -6055,55 +6079,6 @@ impl Viewer {
             }
             self.head_rows.click_at(self.click_hour());
             self.head_rows.clickable(self.clickable(document));
-            if *self.shown_mode()
-                == viewer_map_modes::map_mode::MapMode::Stock(
-                    viewer_map_modes::map_mode::Stock::StrategicNavy,
-                )
-            {
-                let head = head_rows::head(live_of(&self.playhead_map));
-                let mut fleet_added = false;
-                response.context_menu(|ui| {
-                    let choices = match ours {
-                        Some(ours) => self.head_rows.clicks(head, frame, |frame| viewer_counters::naval_selection::fleet_choices(frame, ours)).unwrap_or_else(|| Err(std::io::Error::other("the fleets at the head are loading"))),
-                        None => Err(std::io::Error::other("the viewing country is loading")),
-                    };
-                    match choices {
-                        Err(why) => {
-                            ui.label(why.to_string());
-                        }
-                        Ok(choices) => {
-                            for (fleet, name) in choices {
-                                if ui
-                                    .selectable_label(
-                                        self.fleet_selection.fleets().contains(&fleet),
-                                        name,
-                                    )
-                                    .clicked()
-                                {
-                                    let shift = ui.input(|input| input.modifiers.shift);
-                                    let was = self.fleet_selection.fleets().contains(&fleet);
-                                    self.fleet_selection.click(fleet, shift);
-                                    fleet_added |= !was && self.fleet_selection.fleets().contains(&fleet);
-                                    if !shift {
-                                        self.unit_selection.clear();
-                                        self.ground_selection = None;
-                                        self.air_selection.clear();
-                                    }
-                                    self.counter_view.selected =
-                                        Arc::clone(self.unit_selection.units());
-                                    self.counter_view.fleets_selected =
-                                        Arc::clone(self.fleet_selection.fleets());
-                                    ui.close();
-                                    ui.ctx().request_repaint();
-                                }
-                            }
-                        }
-                    }
-                });
-                if fleet_added {
-                    self.selection_sounds(document, &[], true, ours, frame, viewer_native_gui::native_gui::pointer::LAST);
-                }
-            }
             let overlay_ms = overlay_timer.elapsed().as_secs_f64() * 1000.0;
             overlay_draw_cpu.finish();
             laps.lap("overlay_draw");
@@ -7049,8 +7024,15 @@ impl Viewer {
             || self.combat.is_loading()
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
+        let map_painter = ui.painter().clone();
+        let apart = self.chrome_apart.then(apart_layer);
+        let mut apart_ui = apart.map(|layer| ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(ui.max_rect())));
+        let ui: &mut egui::Ui = match apart_ui.as_mut() {
+            Some(child) => child,
+            None => ui,
+        };
         let diagnostics = self.diagnostics_shown();
-        if !self.chrome_hidden && (loading_art || diagnostics) {
+        if !self.chrome_hidden && ((loading_art && self.shows_own_loading()) || diagnostics) {
             let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;
             map_overlay(
@@ -7060,7 +7042,7 @@ impl Viewer {
                 self.interface_points,
                 &overlay_style,
                 |ui, height| {
-                    if loading_art {
+                    if loading_art && self.shows_own_loading() {
                         ui.spinner();
                     }
                     if diagnostics {
@@ -7160,6 +7142,7 @@ impl Viewer {
                 }
             }
         }
+        self.apart_shapes = apart.and_then(|layer| ui.ctx().graphics_mut(|graphics| graphics.get_mut(layer).map(std::mem::take))).map(|list| list.all_entries().cloned().collect()).unwrap_or_default();
         if !self.dashboard_map {
             self.ask_live(document);
         }
@@ -7173,12 +7156,22 @@ impl Viewer {
         }
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
-            ui.painter().rect_filled(cover, 0.0, ui.visuals().panel_fill);
-            ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            map_painter.rect_filled(cover, 0.0, self.loading_cover(ui.visuals()));
+            if self.shows_own_loading() {
+                ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            }
             if !self.dashboard_map {
                 self.scene_target.request = None;
                 self.rendered = None;
                 return Ok(());
+            }
+        } else if self.reveal_seconds > 0.0 && !self.chrome_hidden {
+            let now = ui.input(|input| input.time);
+            let from = *self.revealed_at.get_or_insert(now);
+            let gone = ((now - from) as f32 / self.reveal_seconds).min(1.0);
+            if gone < 1.0 {
+                map_painter.rect_filled(rect.intersect(ui.clip_rect()), 0.0, self.loading_cover(ui.visuals()).gamma_multiply(1.0 - gone));
+                ui.ctx().request_repaint();
             }
         }
         if let Some(slot) = first_picture_slot {
@@ -7793,16 +7786,20 @@ impl Viewer {
                         return true;
                     }
                     if self.loading.is_some() {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.spinner();
-                        });
+                        if self.shows_own_loading() {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(100.0);
+                                ui.spinner();
+                            });
+                        }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                     } else if self.building_scene() || !self.document_fallback_current() {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(100.0);
-                            ui.spinner();
-                        });
+                        if self.shows_own_loading() {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(100.0);
+                                ui.spinner();
+                            });
+                        }
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
                     } else if let Some(error) = self.reported_error() {
                         let error_ink = self.overlay_style.error_ink;

@@ -129,7 +129,7 @@ pub struct Shown<'a> {
     pub app: &'a App,
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
-    pub map_loading: bool,
+    pub map_loading: Option<String>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
@@ -159,6 +159,7 @@ pub struct Shown<'a> {
     pub text: &'a dyn scene_marks::TextMeasure,
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,
+    pub full_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -218,6 +219,8 @@ pub trait ChromeHost: PreparedPass {
     fn main_rect(&self) -> Option<scene_marks::Rect>;
     fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
+    fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
+    fn campaign_flag(&self) -> Option<widget_data::art::Art>;
     fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
     fn probe_frame(&self, cx: &widget_data::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
     fn probe_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> scene_marks::Build;

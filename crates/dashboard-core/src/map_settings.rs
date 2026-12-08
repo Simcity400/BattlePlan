@@ -416,7 +416,7 @@ fn parse_game_keys(keys: &content_reader_settings::settings::SettingsKeys) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{CounterFilter, MapAudioOverrides};
+    use crate::protocol::MapAudioOverrides;
 
     fn parse_game(bytes: &[u8]) -> io::Result<Game> {
         use engine_executable::executable_tables::{self, Tables};
@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn nato_and_counter_filters_inherit_per_scope() {
+    fn nato_counters_and_volumes_inherit_per_scope() {
         let mut store = Store::default();
         store.game.graphics.nato_counters = Some(true);
         store.entries.insert(
@@ -642,7 +642,6 @@ mod tests {
                     nato_counters: Some(true),
                     ..Default::default()
                 },
-                counters: Some(CounterFilter::Players),
                 audio: MapAudioOverrides {
                     voice: Some(0.0),
                     ..Default::default()
@@ -652,11 +651,9 @@ mod tests {
         );
         let widget = restored.get("campaign/widget/map-a");
         assert_eq!(widget.graphics.nato_counters, Some(true));
-        assert_eq!(widget.counters, CounterFilter::Players);
         assert_eq!(widget.audio.voice, 0.0);
         let sibling = restored.get("campaign/widget/map-b");
         assert_eq!(sibling.graphics.nato_counters, Some(false));
-        assert_eq!(sibling.counters, CounterFilter::All);
         assert_eq!(sibling.audio.voice, 100.0);
     }
 

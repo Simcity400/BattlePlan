@@ -141,8 +141,8 @@ impl Expand {
 
     pub const fn icon(self) -> Icon {
         match self {
-            Expand::Expand => Icon::Expand,
-            Expand::Restore => Icon::Restore,
+            Expand::Expand => Icon::WidgetExpand,
+            Expand::Restore => Icon::WidgetRestore,
         }
     }
 }

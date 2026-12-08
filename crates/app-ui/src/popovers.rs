@@ -124,10 +124,10 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
 
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
 
-pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::Centre).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, &kit, config, |m| {
         let c = m.kit.c;
@@ -1949,7 +1949,7 @@ pub(crate) mod tests {
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 10.0), egui::vec2(60.0, 20.0)));
-                speed_popover(ui.ctx(), &kit, current, id, anchor, &mut acts);
+                speed_popover(ui.ctx(), &kit, current, id, anchor, PopoverAlign::Centre, &mut acts);
             });
             out.textures_delta.clear();
             (acts, out.platform_output.accesskit_update)

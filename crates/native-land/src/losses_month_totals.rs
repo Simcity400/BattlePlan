@@ -179,21 +179,45 @@ impl<K: Ord + Copy, V> Default for Mirror<K, V> {
 
 impl<K: Ord + Copy, V> Mirror<K, V> {
     pub fn update(&mut self, input: &In<'_>, stale: bool, key: impl Fn(u128) -> K, read: impl Fn(&In<'_>, u32) -> Option<V>) -> bool {
+        self.update_filtered(input, stale, key, |_| true, read)
+    }
+
+    pub fn update_filtered(
+        &mut self,
+        input: &In<'_>,
+        stale: bool,
+        key: impl Fn(u128) -> K,
+        keep: impl Fn(&K) -> bool,
+        read: impl Fn(&In<'_>, u32) -> Option<V>,
+    ) -> bool {
         if input.whole || stale {
-            self.rows = input.rows().into_iter().filter_map(|(row, k)| Some((key(k), read(input, row)?))).collect();
+            self.rows = input
+                .rows()
+                .into_iter()
+                .filter_map(|(row, k)| {
+                    let k = key(k);
+                    keep(&k).then(|| Some((k, read(input, row)?))).flatten()
+                })
+                .collect();
             return true;
         }
         let mut dirty = false;
         for &(_, k) in input.deleted() {
-            self.rows.remove(&key(k));
-            dirty = true;
+            let k = key(k);
+            if keep(&k) {
+                self.rows.remove(&k);
+                dirty = true;
+            }
         }
         for (row, k) in input.touched() {
-            match read(input, row) {
-                Some(value) => self.rows.insert(key(k), value),
-                None => self.rows.remove(&key(k)),
-            };
-            dirty = true;
+            let k = key(k);
+            if keep(&k) {
+                match read(input, row) {
+                    Some(value) => self.rows.insert(k, value),
+                    None => self.rows.remove(&k),
+                };
+                dirty = true;
+            }
         }
         dirty
     }
@@ -401,6 +425,10 @@ impl Carried {
         }
     }
 
+    pub fn is_frozen(&self, group: Group) -> bool {
+        self.frozen.contains_key(&group)
+    }
+
     pub fn refuse(&mut self, why: Option<&str>) {
         self.refused = why.is_some();
         self.shown.refuse(why.map(Arc::from));
@@ -446,16 +474,23 @@ impl Carried {
                 continue;
             }
             let id = (slot, month, part);
-            self.apply_row(id, &part_text, key.clone(), amount.clone());
             let entry = (part_text, key, amount);
             if month < current {
                 self.open_rows.remove(&id);
-                if self.kept_rows.get(&id) != Some(&entry) {
-                    self.kept_rows.insert(id, entry);
+                let unchanged = self.set.contains_key(&id) && self.kept_rows.get(&id) == Some(&entry);
+                if !unchanged {
+                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    if self.kept_rows.get(&id) != Some(&entry) {
+                        self.kept_rows.insert(id, entry);
+                    }
                 }
             } else {
                 self.kept_rows.remove(&id);
-                self.open_rows.insert(id, entry);
+                let unchanged = self.set.contains_key(&id) && self.open_rows.get(&id) == Some(&entry);
+                if !unchanged {
+                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    self.open_rows.insert(id, entry);
+                }
             }
         }
         if month_last_hour(current) == hour {
@@ -658,24 +693,32 @@ impl MonthTotals {
         for (&(country, group, _), row) in &self.manpower.rows {
             let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
             let month = match row.date {
-                Some(date) => month_index(date),
+                Some(date) => {
+                    let m = month_index(date);
+                    if self.carried.is_frozen((slot, m)) {
+                        continue;
+                    }
+                    m
+                }
                 None => {
                     undated.insert(slot);
                     current
                 }
             };
-            let parts: Vec<(u64, Result<i32, &'static str>)> = if self.by_group {
-                let total = row.losses.iter().zip(SOURCE_NOT_RECORDED).try_fold(0i32, |sum, (value, why)| value.map(|v| sum.wrapping_add(v)).ok_or(why));
-                vec![(self.armies.group_of(handle), total)]
-            } else {
-                row.losses.iter().zip(SOURCE_NOT_RECORDED).enumerate().map(|(part, (value, why))| (part as u64, value.ok_or(why))).collect()
-            };
-            for (part, value) in parts {
+            let mut add = |part: u64, value: Result<i32, &'static str>| {
                 let acc = sums.entry((slot, month, part)).or_insert(Ok(0));
                 *acc = match (*acc, value) {
                     (Ok(sum), Ok(v)) => Ok(sum.wrapping_add(v)),
                     (Err(why), _) | (Ok(_), Err(why)) => Err(why),
                 };
+            };
+            if self.by_group {
+                let total = row.losses.iter().zip(SOURCE_NOT_RECORDED).try_fold(0i32, |sum, (value, why)| value.map(|v| sum.wrapping_add(v)).ok_or(why));
+                add(self.armies.group_of(handle), total);
+            } else {
+                for (part, (value, why)) in row.losses.iter().zip(SOURCE_NOT_RECORDED).enumerate() {
+                    add(part as u64, value.ok_or(why));
+                }
             }
         }
         let rows = sums

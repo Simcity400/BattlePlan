@@ -1353,11 +1353,99 @@ impl RunWriter {
     }
 }
 
+pub struct FormShard {
+    pub bytes: Vec<u8>,
+    pub forms: Vec<FormDecl>,
+    pub tables: Vec<TableDir>,
+}
+
+pub struct ShardWriter {
+    sink: Vec<u8>,
+    codec: Codec,
+    forms: Vec<FormDecl>,
+    run: RunWriter,
+}
+
+impl ShardWriter {
+    pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter {
+        let mut run = RunWriter::new(run_id, start, CloseRules::START);
+        run.lexicon = LexiconWriter::shared_view(shared_lexicon);
+        ShardWriter { sink: Vec::new(), codec: CHOSEN, forms: Vec::new(), run }
+    }
+
+    pub fn with_codec(mut self, codec: Codec) -> ShardWriter {
+        self.codec = codec;
+        self
+    }
+
+    pub fn run_with_forms(&mut self) -> (FormRegistry<'_>, &mut RunWriter) {
+        (FormRegistry(&mut self.forms), &mut self.run)
+    }
+
+    pub fn end_hour(&mut self, hour: Hour) -> io::Result<()> {
+        let mut pending = Vec::new();
+        self.run.end_hour(hour, &mut pending);
+        self.place(pending)
+    }
+
+    fn place(&mut self, pending: Vec<Pending>) -> io::Result<()> {
+        let codec = self.codec;
+        for mut item in pending {
+            let raw = match &mut item {
+                Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
+                Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
+                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
+            };
+            let extent = match raw {
+                Some(raw) => Some(put(&mut self.sink, codec, raw)?),
+                None => None,
+            };
+            self.run.place(item, extent);
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, through: Hour) -> io::Result<FormShard> {
+        let mut pending = Vec::new();
+        self.run.flush(&mut pending, true);
+        self.place(pending)?;
+        self.run.take_standings();
+        self.run.dir.through = through;
+        self.run.dir.extend_open(through);
+        Ok(FormShard { bytes: self.sink, forms: self.forms, tables: self.run.dir.tables })
+    }
+}
+
+fn shift_extent(extent: &mut Extent, delta: u64) {
+    extent.offset += delta;
+}
+
+fn shift_table_dir(table: &mut TableDir, delta: u64) {
+    for block in &mut table.key_blocks {
+        shift_extent(&mut block.extent, delta);
+    }
+    for col in &mut table.columns {
+        for entry in &mut col.recent {
+            for part in &mut entry.parts {
+                shift_extent(&mut part.extent, delta);
+            }
+        }
+    }
+    for block in &mut table.log_blocks {
+        shift_extent(&mut block.extent, delta);
+    }
+    for amend in &mut table.amendments {
+        shift_extent(&mut amend.extent, delta);
+    }
+}
+
 pub struct FormRegistry<'a>(&'a mut Vec<FormDecl>);
 
 impl FormRegistry<'_> {
     pub fn form(&mut self, decl: FormDecl) -> FormId {
         if let Some(at) = self.0.iter().position(|held| held.name == decl.name) {
+            self.0[at].version = decl.version;
+            self.0[at].derived = decl.derived;
             return FormId(at as u16);
         }
         self.0.push(decl);
@@ -1639,6 +1727,229 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn commit(&mut self) -> io::Result<Revision> {
+        let mut open = Vec::with_capacity(self.runs.len());
+        for at in 0..self.runs.len() {
+            open.push(self.settle_run(at, false)?);
+        }
+        self.publish(open)
+    }
+
+    fn copy_extent_buf(&mut self, src: &crate::file::RecordingFile, extent: &Extent, buf: &mut Vec<u8>) -> io::Result<Extent> {
+        buf.resize(extent.stored as usize, 0);
+        extent.read_stored(&**src.reader(), src.revision().length, buf)?;
+        let offset = self.sink.len();
+        self.sink.append(buf)?;
+        Ok(Extent { offset, stored: extent.stored, raw: extent.raw, codec: extent.codec, check: extent.check })
+    }
+
+    pub fn copy_extent_raw(&mut self, src: &crate::file::RecordingFile, extent: &Extent) -> io::Result<Extent> {
+        let mut buf = Vec::new();
+        self.copy_extent_buf(src, extent, &mut buf)
+    }
+
+    pub fn copy_facts(&mut self, src: &crate::file::RecordingFile) -> io::Result<()> {
+        for fact in src.facts() {
+            let extent = self.copy_extent_raw(src, &fact.extent)?;
+            self.facts.push(FactRef { name: fact.name.clone(), format: fact.format, extent });
+        }
+        if self.runs.is_empty() && self.finished.is_empty() {
+            self.facts_floor = self.facts_floor.max(self.sink.len());
+        }
+        Ok(())
+    }
+
+    pub fn copy_named_raw(&mut self, src: &crate::file::RecordingFile, name: &str, extent: &Extent) -> io::Result<()> {
+        let copied = self.copy_extent_raw(src, extent)?;
+        match self.named.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => *held = copied,
+            None => self.named.push((name.to_owned(), copied)),
+        }
+        Ok(())
+    }
+
+    fn copy_table_dir_buf(
+        &mut self,
+        src: &crate::file::RecordingFile,
+        table: &TableDir,
+        remapped_table: TableId,
+        buf: &mut Vec<u8>,
+        pending_pages: &mut Vec<(usize, usize, usize, Vec<u8>)>,
+        table_idx: usize,
+    ) -> io::Result<TableDir> {
+        let mut spec = table.spec.clone();
+        spec.table = remapped_table;
+        let mut out = TableDir {
+            spec,
+            keys: table.keys,
+            key_blocks: Vec::with_capacity(table.key_blocks.len()),
+            standings: table.standings.clone(),
+            columns: Vec::with_capacity(table.columns.len()),
+            log_blocks: Vec::with_capacity(table.log_blocks.len()),
+            amendments: Vec::with_capacity(table.amendments.len()),
+        };
+        for block in &table.key_blocks {
+            out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent: self.copy_extent_buf(src, &block.extent, buf)? });
+        }
+        for (col_idx, col) in table.columns.iter().enumerate() {
+            let years = vec![None; col.years.len()];
+            for (year_idx, year) in col.years.iter().enumerate() {
+                if let Some(extent) = year {
+                    let mut page = src.year_page(extent).map_err(io::Error::from)?;
+                    for entry in &mut page.epochs {
+                        for part in &mut entry.parts {
+                            part.extent = self.copy_extent_buf(src, &part.extent, buf)?;
+                        }
+                    }
+                    pending_pages.push((table_idx, col_idx, year_idx, page.encode()));
+                }
+            }
+            let mut recent = Vec::with_capacity(col.recent.len());
+            for entry in &col.recent {
+                let mut copied = entry.clone();
+                for part in &mut copied.parts {
+                    part.extent = self.copy_extent_buf(src, &part.extent, buf)?;
+                }
+                recent.push(copied);
+            }
+            out.columns.push(crate::directory::ColumnDir { years, recent });
+        }
+        for block in &table.log_blocks {
+            out.log_blocks.push(LogBlockEntry {
+                first_row: block.first_row,
+                rows: block.rows,
+                first: block.first,
+                last: block.last,
+                extent: self.copy_extent_buf(src, &block.extent, buf)?,
+            });
+        }
+        for amend in &table.amendments {
+            out.amendments.push(AmendEntry {
+                first: amend.first,
+                last: amend.last,
+                low: amend.low,
+                high: amend.high,
+                count: amend.count,
+                extent: self.copy_extent_buf(src, &amend.extent, buf)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn copy_table_dir(&mut self, src: &crate::file::RecordingFile, table: &TableDir, remapped_table: TableId) -> io::Result<TableDir> {
+        let mut buf = Vec::new();
+        let mut pages = Vec::new();
+        let mut out = self.copy_table_dir_buf(src, table, remapped_table, &mut buf, &mut pages, 0)?;
+        for (_, col_idx, year_idx, raw) in pages {
+            out.columns[col_idx].years[year_idx] = Some(put(&mut self.sink, self.codec, raw)?);
+        }
+        Ok(out)
+    }
+
+    pub fn write_rebuilt_run(
+        &mut self,
+        src: &crate::file::RecordingFile,
+        src_dir: &RunDir,
+        keep_form: impl Fn(&FormDecl) -> bool,
+        shards: Vec<FormShard>,
+        extra_lexicon: Option<Vec<u8>>,
+    ) -> io::Result<Revision> {
+        let mut buf = Vec::new();
+        let mut lexicon = Vec::with_capacity(src_dir.lexicon.len() + usize::from(extra_lexicon.is_some()));
+        for extent in &src_dir.lexicon {
+            lexicon.push(self.copy_extent_buf(src, extent, &mut buf)?);
+        }
+        if let Some(raw) = extra_lexicon {
+            lexicon.push(put(&mut self.sink, self.codec, raw)?);
+        }
+        let src_forms = &src.root().forms;
+        let mut tables = Vec::with_capacity(src_dir.tables.len());
+        let mut pending_pages: Vec<(usize, usize, usize, Vec<u8>)> = Vec::new();
+        for table in &src_dir.tables {
+            let remapped = match table.spec.table {
+                TableId::Recorded(id) => Some(TableId::Recorded(id)),
+                TableId::Form(id) => src_forms.get(usize::from(id.0)).filter(|decl| keep_form(decl)).map(|decl| TableId::Form(self.form(decl.clone()))),
+                TableId::Carry(id) => src_forms.get(usize::from(id.0)).filter(|decl| keep_form(decl)).map(|decl| TableId::Carry(self.form(decl.clone()))),
+            };
+            if let Some(target_id) = remapped {
+                let tidx = tables.len();
+                tables.push(self.copy_table_dir_buf(src, table, target_id, &mut buf, &mut pending_pages, tidx)?);
+            }
+        }
+        let first = src_dir.start.first;
+        for shard in shards {
+            let base = self.sink.len();
+            self.sink.append(&shard.bytes)?;
+            let form_map: Vec<FormId> = shard.forms.into_iter().map(|decl| self.form(decl)).collect();
+            for mut table in shard.tables {
+                table.spec.table = match table.spec.table {
+                    TableId::Form(id) => TableId::Form(form_map[usize::from(id.0)]),
+                    TableId::Carry(id) => TableId::Carry(form_map[usize::from(id.0)]),
+                    TableId::Recorded(id) => TableId::Recorded(id),
+                };
+                shift_table_dir(&mut table, base);
+                let tidx = tables.len();
+                for (col_idx, col) in table.columns.iter_mut().enumerate() {
+                    let mut by_year: std::collections::BTreeMap<u32, Vec<EpochEntry>> = std::collections::BTreeMap::new();
+                    for entry in col.recent.drain(..) {
+                        by_year.entry(year_of(first, entry.first)).or_default().push(entry);
+                    }
+                    for (year, epochs) in by_year {
+                        if col.years.len() <= year as usize {
+                            col.years.resize(year as usize + 1, None);
+                        }
+                        pending_pages.push((tidx, col_idx, year as usize, YearPage { epochs }.encode()));
+                    }
+                }
+                tables.push(table);
+            }
+        }
+        if !pending_pages.is_empty() {
+            let mut coords = Vec::with_capacity(pending_pages.len());
+            let mut raws = Vec::with_capacity(pending_pages.len());
+            for (tidx, col_idx, year_idx, raw) in pending_pages {
+                coords.push((tidx, col_idx, year_idx));
+                raws.push(Some(raw));
+            }
+            let compressed = if self.parallel_compression && self.codec != Codec::Packed && raws.len() >= 8 {
+                compress_batch(self.codec, raws)?
+            } else {
+                raws.into_iter()
+                    .map(|raw| {
+                        raw.map(|raw| {
+                            let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                            let (used, stored) = self.codec.compress(raw);
+                            let checksum = check(&stored);
+                            Ok((raw_length, used, stored, checksum))
+                        })
+                        .transpose()
+                    })
+                    .collect::<io::Result<Vec<_>>>()?
+            };
+            for ((tidx, col_idx, year_idx), ready) in coords.into_iter().zip(compressed) {
+                let (raw_length, used, stored, checksum) = ready.expect("encoded year page");
+                let offset = self.sink.len();
+                self.sink.append(&stored)?;
+                tables[tidx].columns[col_idx].years[year_idx] = Some(Extent {
+                    offset,
+                    stored: stored.len() as u32,
+                    raw: raw_length,
+                    codec: used,
+                    check: checksum,
+                });
+            }
+        }
+        let dir = RunDir {
+            run: src_dir.run,
+            start: src_dir.start.clone(),
+            through: src_dir.through,
+            finished: true,
+            lexicon,
+            tables,
+        };
+        let directory = put(&mut self.sink, self.codec, dir.encode())?;
+        let finished = RunRef { run: dir.run, first: dir.start.first, through: dir.through, directory: Some(directory), page: None };
+        self.finished.push(finished);
+        self.finished_dirty = true;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false)?);
