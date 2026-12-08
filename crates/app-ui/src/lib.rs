@@ -23,6 +23,7 @@ pub mod table_menu;
 pub mod theme_editor;
 pub mod theme_library;
 pub mod update_entry;
+mod update_marks;
 
 pub(crate) use app_base::{access, catalogue, groups, header, map, map_settings, missing, popout, shield_flag, style, table_choices};
 pub(crate) mod dashboard {

@@ -599,7 +599,7 @@ impl Draw<'_> {
                 if let Some(pill) = words::update_pill(model.update.as_ref(), model.update_pending) {
                     let availability = chrome_controls::Availability::held_if(!pill.enabled, pill.tip.as_deref().unwrap_or(&pill.name));
                     let press = chrome_controls::icon_button(ui, &self.kit.c, &self.kit.tokens, kit::icon_size(self.kit), pill.glyph.icon(), &pill.name, availability);
-                    chrome_controls::update::marks(ui, &self.kit.c, &self.kit.frame, &self.kit.tokens, press.rect, pill.glyph, pill.failed, self.kit.reduced);
+                    crate::update_marks::marks(ui, &self.kit.c, &self.kit.frame, &self.kit.tokens, press.rect, pill.glyph, pill.failed, self.kit.reduced);
                     let press = press.on_hover_text(pill.tip.as_deref().unwrap_or(&pill.name));
                     self.focus(&press, Focus::Update);
                     if press.clicked() {
