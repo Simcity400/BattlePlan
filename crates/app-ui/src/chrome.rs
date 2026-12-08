@@ -17,6 +17,7 @@ pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
+pub const UPDATING_RECORDING: &str = "Updating Recording";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
@@ -2132,12 +2133,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 }
             }
             _ if opening => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                if let Some(updating) = shown.updating {
+                    kit_ui::loading_state_with(
+                        ui.ctx(),
+                        kit,
+                        egui::Id::new("updating recording"),
+                        ui.max_rect(),
+                        UPDATING_RECORDING,
+                        true,
+                        Some(&updating.quantity),
+                        updating.hover.as_deref(),
+                    );
+                } else {
+                    kit_ui::empty_state(
+                        ui,
+                        kit,
+                        egui::Id::new("empty map opening"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                    );
+                }
             }
             Some(app_state::map::MapView::Creating { .. }) => {
                 kit_ui::empty_state(
@@ -2157,12 +2171,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => {
-            kit_ui::empty_state(
-                ui,
-                kit,
-                egui::Id::new("empty analytics opening"),
-                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
-            );
+            if let Some(updating) = shown.updating {
+                kit_ui::loading_state_with(
+                    ui.ctx(),
+                    kit,
+                    egui::Id::new("updating recording"),
+                    ui.max_rect(),
+                    UPDATING_RECORDING,
+                    true,
+                    Some(&updating.quantity),
+                    updating.hover.as_deref(),
+                );
+            } else {
+                kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty analytics opening"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                );
+            }
         }
         Location::Analytics if !open => no_campaign(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
@@ -2231,6 +2258,7 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
+            updating: None,
             map_tile: None,
             grid_height: 0.0,
             semantics: &[],

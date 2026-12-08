@@ -1,8 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use dataset::{Facts, Identities, Names, Registration};
 use rayon::prelude::*;
@@ -73,17 +76,162 @@ const HEAVY_FAMILIES: &[&str] = &[
     "world.states",
 ];
 
-#[derive(Clone, Debug)]
+pub const UPDATING_RECORDING: &str = "Updating Recording";
+pub const CANCELLED_MESSAGE: &str = "recording update cancelled";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebuildProgress {
+    pub forms_done: usize,
+    pub forms_total: usize,
+    pub hours_done: usize,
+    pub hours_total: usize,
+    pub elapsed: Duration,
+    pub stale_names: Vec<String>,
+}
+
+fn grouped_count(mut n: usize) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    let mut parts = Vec::new();
+    while n >= 1_000 {
+        parts.push(format!("{:03}", n % 1_000));
+        n /= 1_000;
+    }
+    parts.push(n.to_string());
+    parts.reverse();
+    parts.join(",")
+}
+
+fn format_eta(remaining: Duration) -> String {
+    let secs = remaining.as_secs().max(1);
+    if secs < 60 {
+        format!("~{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 { format!("~{mins}m") } else { format!("~{mins}m {rem}s") }
+    }
+}
+
+impl RebuildProgress {
+    pub fn estimate_remaining(&self) -> Option<Duration> {
+        if self.hours_done == 0 || self.hours_done >= self.hours_total {
+            return None;
+        }
+        let elapsed_ms = self.elapsed.as_millis();
+        if elapsed_ms < 250 {
+            return None;
+        }
+        let remaining_hours = (self.hours_total - self.hours_done) as u128;
+        let est_ms = elapsed_ms.saturating_mul(remaining_hours) / (self.hours_done as u128);
+        u64::try_from(est_ms).ok().map(Duration::from_millis)
+    }
+
+    pub fn quantity(&self) -> String {
+        let base = if self.hours_total > 0 {
+            format!("{} / {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+        } else {
+            format!("{} / {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+        };
+        match self.estimate_remaining() {
+            Some(rem) => format!("{base} · {}", format_eta(rem)),
+            None => base,
+        }
+    }
+
+    pub fn hover_stale_names(&self) -> Option<String> {
+        if self.stale_names.is_empty() {
+            return None;
+        }
+        if self.stale_names.len() <= 12 {
+            Some(self.stale_names.join("\n"))
+        } else {
+            Some(format!("{}\n+ {} More", self.stale_names[..10].join("\n"), self.stale_names.len() - 10))
+        }
+    }
+}
+
+pub type ProgressSink = Arc<dyn Fn(RebuildProgress) + Send + Sync>;
+
+pub fn is_cancelled(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Interrupted && error.to_string().contains(CANCELLED_MESSAGE)
+}
+
+fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+    }
+    Ok(())
+}
+
+struct ProgressTracker {
+    forms_total: usize,
+    hours_total: usize,
+    hours_done: AtomicUsize,
+    started: Instant,
+    stale_names: Vec<String>,
+    sink: Option<ProgressSink>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl ProgressTracker {
+    fn emit(&self, forms_done: usize, hours_done: usize) {
+        if let Some(sink) = &self.sink {
+            sink(RebuildProgress {
+                forms_done: forms_done.min(self.forms_total),
+                forms_total: self.forms_total,
+                hours_done: hours_done.min(self.hours_total),
+                hours_total: self.hours_total,
+                elapsed: self.started.elapsed(),
+                stale_names: self.stale_names.clone(),
+            });
+        }
+    }
+
+    fn advance_hours(&self, delta: usize) {
+        let done = self.hours_done.fetch_add(delta, Ordering::AcqRel) + delta;
+        self.emit(0, done);
+    }
+
+    fn cancel_flag(&self) -> Option<&AtomicBool> {
+        self.cancel.as_deref()
+    }
+}
+
+#[derive(Clone)]
 pub struct RebuildOptions {
     pub chunk_hours: usize,
     pub force_stale: BTreeSet<String>,
     pub codec: Option<Codec>,
     pub resume_caller: Option<Vec<u8>>,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub progress: Option<ProgressSink>,
+}
+
+impl fmt::Debug for RebuildOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RebuildOptions")
+            .field("chunk_hours", &self.chunk_hours)
+            .field("force_stale", &self.force_stale)
+            .field("codec", &self.codec)
+            .field("resume_caller", &self.resume_caller.as_ref().map(Vec::len))
+            .field("cancel", &self.cancel.is_some())
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
 }
 
 impl Default for RebuildOptions {
     fn default() -> Self {
-        Self { chunk_hours: DEFAULT_CHUNK_HOURS, force_stale: BTreeSet::new(), codec: None, resume_caller: None }
+        Self {
+            chunk_hours: DEFAULT_CHUNK_HOURS,
+            force_stale: BTreeSet::new(),
+            codec: None,
+            resume_caller: None,
+            cancel: None,
+            progress: None,
+        }
     }
 }
 
@@ -180,6 +328,7 @@ impl Sink for DeferredSyncSink {
 }
 
 pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, options: &RebuildOptions) -> io::Result<RebuildReport> {
+    check_cancelled(options.cancel.as_deref())?;
     let file = File::options().read(true).write(true).create(true).truncate(true).open(dst_path)?;
     let sink = DeferredSyncSink(FileSink::new(file)?);
     let mut writer = FileWriter::create(sink)?;
@@ -187,9 +336,23 @@ pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, opti
         writer = writer.with_codec(codec);
     }
     let path = dst_path.to_path_buf();
-    let report = rebuild_into_writer(src, &mut writer, || RecordingFile::open(Arc::new(File::open(&path)?)).map_err(io::Error::from), facts, options)?;
-    writer.into_sink().0.sync()?;
-    Ok(report)
+    let result = rebuild_into_writer(src, &mut writer, || RecordingFile::open(Arc::new(File::open(&path)?)).map_err(io::Error::from), facts, options);
+    match result {
+        Ok(report) => {
+            if let Err(err) = check_cancelled(options.cancel.as_deref()) {
+                drop(writer);
+                let _ = std::fs::remove_file(dst_path);
+                return Err(err);
+            }
+            writer.into_sink().0.sync()?;
+            Ok(report)
+        }
+        Err(err) => {
+            drop(writer);
+            let _ = std::fs::remove_file(dst_path);
+            Err(err)
+        }
+    }
 }
 
 pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOptions) -> io::Result<(Vec<u8>, RebuildReport)> {
@@ -214,18 +377,31 @@ fn rebuild_into_writer<S: Sink>(
     if !src.root().open.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot rebuild derived forms while runs are still open"));
     }
+    check_cancelled(options.cancel.as_deref())?;
     let legacy_v18 = src.format() < CUTOVER_FORMAT;
     let stale = stale_forms_with(src, &options.force_stale);
+    let total_hours: usize = src.runs().iter().map(|run| (run.through - run.first + 1).max(0) as usize).sum();
     let report = RebuildReport {
         rebuilt_groups: stale.groups.len(),
         fresh_groups: stale.total_groups.saturating_sub(stale.groups.len()),
         dropped_orphans: stale.orphans.len(),
         runs: src.runs().len(),
-        total_hours: src.runs().iter().map(|run| (run.through - run.first + 1).max(0) as usize).sum(),
+        total_hours,
         legacy_v18,
     };
+    let tracker = ProgressTracker {
+        forms_total: stale.groups.len(),
+        hours_total: total_hours,
+        hours_done: AtomicUsize::new(0),
+        started: Instant::now(),
+        stale_names: stale.groups.iter().cloned().collect(),
+        sink: options.progress.clone(),
+        cancel: options.cancel.clone(),
+    };
+    tracker.emit(0, 0);
 
     writer.copy_facts(src)?;
+    check_cancelled(tracker.cancel_flag())?;
     for chunk in recording_writer::records::read(src).map_err(io::Error::from)? {
         recording_writer::records::append(writer, &chunk)?;
     }
@@ -259,27 +435,35 @@ fn rebuild_into_writer<S: Sink>(
         let built: Vec<(RunDir, Vec<FormShard>, Option<Vec<u8>>)> = ordered_runs
             .into_par_iter()
             .map(|dir| {
-                let (shards, extra_lexicon) = rebuild_run(src, &dir, None, &facts, &stale, chunk_hours, codec)?;
+                check_cancelled(tracker.cancel_flag())?;
+                let (shards, extra_lexicon) = rebuild_run(src, &dir, None, &facts, &stale, chunk_hours, codec, &tracker)?;
                 Ok((dir, shards, extra_lexicon))
             })
             .collect::<io::Result<Vec<_>>>()?;
         for (dir, shards, extra_lexicon) in built {
+            check_cancelled(tracker.cancel_flag())?;
             writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
         }
+        check_cancelled(tracker.cancel_flag())?;
         writer.finish_rebuilt()?;
     } else {
         let mut committed: Option<RecordingFile> = None;
         let run_count = ordered_runs.len();
         for (idx, dir) in ordered_runs.into_iter().enumerate() {
+            check_cancelled(tracker.cancel_flag())?;
             let (shards, extra_lexicon) = if stale.groups.is_empty() {
+                let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
+                tracker.advance_hours(run_hours);
                 (Vec::new(), None)
             } else {
-                rebuild_run(src, &dir, committed.as_ref(), &facts, &stale, chunk_hours, codec)?
+                rebuild_run(src, &dir, committed.as_ref(), &facts, &stale, chunk_hours, codec, &tracker)?
             };
+            check_cancelled(tracker.cancel_flag())?;
             writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl, legacy_v18), shards, extra_lexicon)?;
             let is_last = idx + 1 == run_count;
             let need_publish = is_last || stale.any_branch_carried;
             if need_publish {
+                check_cancelled(tracker.cancel_flag())?;
                 writer.finish_rebuilt()?;
             }
             if !is_last && stale.any_branch_carried {
@@ -287,6 +471,7 @@ fn rebuild_into_writer<S: Sink>(
             }
         }
     }
+    tracker.emit(stale.groups.len(), total_hours);
 
     Ok(report)
 }
@@ -845,7 +1030,7 @@ struct ShardWorker {
 }
 
 impl ShardWorker {
-    fn apply_chunk(&mut self, chunks: &[TableChunk], lex: &Lexicon, run_first: Hour, chunk_first: Hour, chunk_len: usize) -> io::Result<()> {
+    fn apply_chunk(&mut self, chunks: &[TableChunk], lex: &Lexicon, run_first: Hour, chunk_first: Hour, chunk_len: usize, cancel: Option<&AtomicBool>) -> io::Result<()> {
         let mut cursors: Vec<ChunkCursors> = self
             .tables
             .iter()
@@ -873,6 +1058,9 @@ impl ShardWorker {
             .collect();
 
         for offset in 0..chunk_len {
+            if offset & 255 == 0 {
+                check_cancelled(cancel)?;
+            }
             let hour = chunk_first + offset as i32;
             let off_u16 = offset as u16;
             let is_first = hour == run_first;
@@ -1257,6 +1445,7 @@ fn rebuild_run(
     stale: &StaleForms,
     chunk_hours: usize,
     codec: Option<Codec>,
+    tracker: &ProgressTracker,
 ) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>)> {
     let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
     let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
@@ -1576,21 +1765,35 @@ fn rebuild_run(
         })
         .collect::<io::Result<Vec<_>>>()?;
 
+    let cancel = tracker.cancel_flag();
     let mut chunk_first = first;
     while chunk_first <= through {
+        check_cancelled(cancel)?;
         let chunk_last = (chunk_first + chunk_hours as i32 - 1).min(through);
         let chunk_len = (chunk_last - chunk_first + 1) as usize;
         let chunks: Vec<TableChunk> = streams
             .par_iter_mut()
-            .map(|stream| stream.extract_chunk(src, dir, first, chunk_first, chunk_last))
+            .map(|stream| {
+                check_cancelled(cancel)?;
+                stream.extract_chunk(src, dir, first, chunk_first, chunk_last)
+            })
             .collect::<io::Result<Vec<_>>>()?;
+        check_cancelled(cancel)?;
         workers
             .par_iter_mut()
-            .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, first, chunk_first, chunk_len))?;
+            .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, first, chunk_first, chunk_len, cancel))?;
+        tracker.advance_hours(chunk_len);
         chunk_first = chunk_last + 1;
     }
 
-    let shards: Vec<FormShard> = workers.into_par_iter().map(|worker| worker.finish(through)).collect::<io::Result<Vec<_>>>()?;
+    check_cancelled(cancel)?;
+    let shards: Vec<FormShard> = workers
+        .into_par_iter()
+        .map(|worker| {
+            check_cancelled(cancel)?;
+            worker.finish(through)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     let extra_lexicon = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_block();
     Ok((shards, extra_lexicon))
 }
