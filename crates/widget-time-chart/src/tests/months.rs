@@ -379,6 +379,27 @@ fn by_month_columns_show_every_month_with_month_labels_and_each_year_under_janua
 }
 
 #[test]
+fn a_month_total_with_no_reading_shown_is_not_recorded_and_a_recorded_zero_stays_zero() {
+    let (origin, head) = (at(1940, 1, 10, 1), at(1940, 4, 14, 9));
+    let said = |model: &TimeChartModel| {
+        let total = crate::months::total(model, None, crate::layout::window_of(model, None)).expect("month columns have a foot total");
+        (total.words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), total.value)
+    };
+    let unread = losses(origin, head, true, |b| {
+        b.line("F", who("Factories", 0));
+    });
+    let (words, value) = said(&unread);
+    assert_eq!(words, ["Total", "Not Recorded"], "a series with no reading in any month shown has no sum, never Total 0");
+    assert!(matches!(value, Value::NotRecorded(_)), "the foot keeps the reason the whole is missing: {value:?}");
+    let none = losses(origin, head, true, |_| {});
+    assert_eq!(said(&none).0, ["Total", "Not Recorded"], "with no parts at all the whole is not recorded either");
+    let zero = losses(origin, head, true, |b| {
+        b.line("F", who("Factories", 0)).readings([(at(1940, 1, 31, 24), known(0)), (at(1940, 2, 28, 24), known(0)), (at(1940, 3, 31, 24), known(0)), (at(1940, 4, 14, 9), known(0))]);
+    });
+    assert_eq!(said(&zero), (vec!["Total".to_owned(), "0".to_owned()], Value::known(Fixed::ZERO)), "months recorded as zero add up to a real zero");
+}
+
+#[test]
 fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed_are_not_gaps() {
     use game_base::calendar::{month_index, month_last_hour};
     let kit = Kit::new();

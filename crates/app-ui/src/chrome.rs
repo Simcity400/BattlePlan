@@ -17,6 +17,7 @@ pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
+pub const UPDATING_RECORDING: &str = "Updating Recording";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
@@ -497,12 +498,12 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, editing, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to);
+                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
-                                kit.busy(ui, tile);
+                                kit_ui::loading_state(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), crate::map::LOADING_MAP, shown.map_loading.as_deref());
                             }
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
@@ -541,7 +542,7 @@ impl Chrome {
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
-            let size = view.size() * pixels_per_point * zoom;
+            let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
             crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
@@ -804,6 +805,12 @@ impl app_base::draw_pass::PreparedPass for Chrome {
 }
 
 impl app_base::chrome_host::ChromeHost for Chrome {
+    fn timeline_span(&self) -> Option<playback_clock::Extent> {
+        let timeline = self.model.as_ref()?.timeline.as_ref()?;
+        let view = self.frame.goal(timeline);
+        Some(playback_clock::Extent { first: view.from.floor() as i32, last: view.to.ceil() as i32 })
+    }
+
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         Chrome::replace_device(self, device, format);
     }
@@ -858,6 +865,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn scroll_by(&mut self, points: f32) {
         Chrome::scroll_by(self, points);
+    }
+
+    fn expansion(&self) -> Option<app_base::ui_types::Expansion> {
+        self.frame.motion.expansion()
     }
 
     fn focus_search(&mut self) {
@@ -1535,9 +1546,9 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
         actions: page_actions(app),
+        expanded: app.expanded().filter(|_| app.page() == Location::Analytics),
     };
-    frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
-    frame.motion.step(dt);
+    frame.motion.frame(&goals, &kit.tokens.motion, kit.reduced, dt);
     let float = if peek {
         Float::Peek
     } else if narrow {
@@ -1992,7 +2003,7 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
@@ -2000,6 +2011,8 @@ fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) 
         held
     });
     let area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
+    let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {
         Some(offset) => area.vertical_scroll_offset(offset),
         None => area,
@@ -2115,12 +2128,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 }
             }
             _ if opening => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                if let Some(updating) = shown.updating {
+                    kit_ui::loading_state_with(
+                        ui.ctx(),
+                        kit,
+                        egui::Id::new("updating recording"),
+                        ui.max_rect(),
+                        UPDATING_RECORDING,
+                        true,
+                        Some(&updating.quantity),
+                        updating.hover.as_deref(),
+                    );
+                } else {
+                    kit_ui::empty_state(
+                        ui,
+                        kit,
+                        egui::Id::new("empty map opening"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                    );
+                }
             }
             Some(app_state::map::MapView::Creating { .. }) => {
                 kit_ui::empty_state(
@@ -2140,12 +2166,25 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => {
-            kit_ui::empty_state(
-                ui,
-                kit,
-                egui::Id::new("empty analytics opening"),
-                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
-            );
+            if let Some(updating) = shown.updating {
+                kit_ui::loading_state_with(
+                    ui.ctx(),
+                    kit,
+                    egui::Id::new("updating recording"),
+                    ui.max_rect(),
+                    UPDATING_RECORDING,
+                    true,
+                    Some(&updating.quantity),
+                    updating.hover.as_deref(),
+                );
+            } else {
+                kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty analytics opening"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
+                );
+            }
         }
         Location::Analytics if !open => no_campaign(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
@@ -2214,6 +2253,7 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
+            updating: None,
             map_tile: None,
             grid_height: 0.0,
             semantics: &[],
@@ -2419,7 +2459,7 @@ mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None, false).1);
                 }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));

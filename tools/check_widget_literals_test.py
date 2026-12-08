@@ -62,6 +62,12 @@ class Findings(unittest.TestCase):
             path.write_text(source, encoding="utf-8")
             self.assertEqual(wl.colour_roles(Path(temp)), [("crates/widget-demo/src/lib.rs", 3, "ColourRole::TextPrimary")])
 
+    def test_only_the_widget_frame_paints_a_foot(self):
+        text = 'fn marks() { out.b.text(Key::of(("bars", "foot-left")), p, &t, ink); out.b.text(Key::of(("tc", "total", n)), p, &t, ink); out.b.text(Key::of(("bars", "caption")), p, &t, ink); }\n#[cfg(test)]\nmod tests { fn t() { Key::of(("bars", "foot")); } }\n'
+        found = wl.foot_painters("crates/widget-bars/src/marks.rs", text)
+        self.assertEqual([line.split(": ", 1)[1].split(";")[0] for line in found], ["paints a foot 'foot-left'", "paints a foot 'total'"], "a family painting its own foot fails; a top caption and test code do not")
+        self.assertEqual(wl.foot_painters(wl.FOOT_OWNER, text), [], "the widget frame owns the foot")
+
     def test_only_widget_crate_sources_outside_tests_are_checked(self):
         self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
         self.assertTrue(wl.checked(Path("crates/app-ui/src/popovers.rs")))

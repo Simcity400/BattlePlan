@@ -1226,8 +1226,9 @@ fn more_opens_the_legend_to_every_category_each_one_hideable_and_fewer_folds_it_
 }
 
 #[test]
-fn a_lane_that_becomes_active_slides_in_at_the_top_on_the_lifted_plate_and_reduced_motion_snaps() {
+fn a_lane_that_becomes_active_slides_in_at_the_top_and_reduced_motion_snaps() {
     use widget_core::Clock;
+    widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
     let s = jan_1936();
@@ -1253,18 +1254,15 @@ fn a_lane_that_becomes_active_slides_in_at_the_top_on_the_lifted_plate_and_reduc
         let l = p.layout().unwrap();
         let rest = l.geo.rows_top + l.placed(&RowKey::from("1")).unwrap().top - l.scroll;
         let at = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1")).unwrap().translate.y;
-        let lifted = |p: &Panel<HeatLanes>| p.scene().transform(crate::lanes::marks::lane_slot("1").child("plate")).map_or(0.0, |t| t.opacity);
         let first = at(&p);
-        let mut plate = lifted(&p);
         for _ in 0..40 {
             p.pose(&cx, &tick);
-            plate = plate.max(lifted(&p));
         }
-        (first, rest, plate)
+        (first, rest, at(&p))
     };
-    let (y, rest, plate) = run(false);
+    let (y, rest, landed) = run(false);
     assert!(y < rest - 1.0, "the new lane starts above its place and slides down into it: {y} against {rest}");
-    assert_eq!(plate, 1.0, "it slides over the lanes it passes on the lifted plate");
+    assert!((landed - rest).abs() < 1.0, "and lands on it: {landed} against {rest}");
     let (y, rest, _) = run(true);
     assert!((y - rest).abs() < 1.0, "reduced motion puts it in place at once");
 }

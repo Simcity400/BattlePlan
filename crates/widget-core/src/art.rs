@@ -1,10 +1,10 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Color, Key, Point, Rect, RectStyle};
-use scene_style::{ColourRole, TypeRole};
+use scene_marks::{Color, Key, Rect, RectStyle};
+use scene_style::ColourRole;
 
-use crate::ctx::{Ctx, baseline};
+use crate::ctx::Ctx;
 use crate::out::Out;
 
 pub use widget_data::art::*;
@@ -71,7 +71,8 @@ pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art
 }
 
 pub fn not_recorded<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
-    let dash = cx.shape(crate::missing::DASH, TypeRole::Micro, Some(rect.width()));
-    let x = (rect.centre().x - f32::midpoint(dash.width, 0.0)).round();
-    out.b.text(key.child("missing"), Point::new(x, baseline(rect.y0, rect.height(), &dash)), &dash, cx.ink(ColourRole::Missing));
+    let rect = snapped(rect);
+    let radius = cx.radius(scene_style::RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
+    out.b.hatch(key.child("missing"), rect, &crate::paint::hatch(cx, radius));
+    out.b.rect(key.child("missing edge"), rect, &crate::paint::outline_in(cx, cx.ink(ColourRole::Missing), radius));
 }

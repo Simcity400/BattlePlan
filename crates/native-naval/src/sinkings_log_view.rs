@@ -18,7 +18,7 @@ pub const DETAIL: &str = "battle:sinking";
 
 const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No recorded sinkings match these settings.";
+pub const EMPTY: &str = "No Matching Sinkings";
 const MISSING_CELL: &str = "The sinkings log holds no text here";
 pub const FIRST_RECORDED: &str = "First recorded";
 

@@ -52,7 +52,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty("No divisions in training", None);
+        b.empty("No Divisions In Training", None);
     }
     let mut first = true;
     let progress_bar = |value: Value| match &value {
